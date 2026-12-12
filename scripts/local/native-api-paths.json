@@ -433,6 +433,10 @@
     },
     {
       "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}/confirm"
+    },
+    {
+      "method": "POST",
       "path": "supplier-promises/{id}"
     },
     {
