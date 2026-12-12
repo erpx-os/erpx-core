@@ -416,14 +416,25 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
   // product-company read. Without this transport `productCompany` keeps the
   // development service from the ambient environment, which has no target for
   // the Company this fixture creates at runtime and answers 404.
+  // The expense fixture actor carries holdingSlug 'test' for h001; the
+  // Organization command client selects by (holdingId, holdingSlug), so
+  // register the fixture slug beside the manifest slug (the proxy rewrites
+  // /holdings/test/ to the manifest slug for the h001 Host).
   process.env.ERPX_NATIVE_ORGANIZATION_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
     timeoutMs: 10_000,
-    holdings: holdings.map(slot => ({
-      holdingId: slot.id,
-      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
-      origin: `https://${HOLDING_HOSTS[slot.id]}`,
-    })),
+    holdings: [
+      ...holdings.map(slot => ({
+        holdingId: slot.id,
+        holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      })),
+      ...holdings.filter(slot => slot.id === 'h001').map(slot => ({
+        holdingId: slot.id,
+        holdingSlug: 'test',
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      })),
+    ],
   });
   process.env.ERPX_NATIVE_FILES_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
@@ -576,6 +587,23 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     holdings: holdings.map(slot => ({
       origin: `https://${HOLDING_HOSTS[slot.id]}`,
       holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+      companyId: 'acme-co',
+    })),
+  });
+  // Lane-7 authority/clock reads fail closed without this rewrite: the
+  // ambient config points at the live PDA and maps only 'acme-co', so the
+  // companyId target path never matches a leased fixture company. The
+  // expense fixture actor carries holdingSlug 'test' for h001 (the proxy
+  // rewrites /holdings/test/ to the manifest slug); pass the actor through
+  // at the lane-7 call sites so selection matches on (holdingId, slug).
+  process.env.ERPX_NATIVE_PEOPLE_PAYROLL_LANE7_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      host: HOLDING_HOSTS[slot.id],
+      holdingSlug: slot.id === 'h001' ? 'test' : slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
       holdingId: slot.id,
       companyId: 'acme-co',
     })),

@@ -58,7 +58,7 @@ function nativeFinanceWorkspace(provided?:SqlDatabase){let write:SqlDatabase;
       WHERE ${clauses.join(" AND ")}`,
     args, scope: [actor.holdingId,actor.companyId,"finance-payment-records",search,query.status], cursor: query.cursor, limit:query.limit, descending: true,
   });
-},peoplePayments:actor=>financeWorkspacePeoplePayments(write,actor.companyId),workbenchCounters:async(actor,today)=>nativeFinanceReadFirst<CountRow>('finance_rd_workspace_workbench_counters',[actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,today],write),
+},peoplePayments:actor=>financeWorkspacePeoplePayments(write,actor.companyId,actor),workbenchCounters:async(actor,today)=>nativeFinanceReadFirst<CountRow>('finance_rd_workspace_workbench_counters',[actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,today,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,actor.companyId,today],write),
 firstCurrency:async(actor)=>{const currency=(await setupFacts(actor)).firstCurrency;return currency===null?null:{base_currency:currency};},
 dueAmounts:async(actor,today)=>(await nativeFinanceReadAll<{kind:string;currency:string;amount_minor:number}>('finance_rd_workspace_due_amounts',[actor.companyId,today,today],write)).results,
 genericPayments:async(actor)=>(await nativeFinanceReadAll<Record<string,string|number|null>>('finance_rd_workspace_generic_payments',[actor.companyId],write)).results,
