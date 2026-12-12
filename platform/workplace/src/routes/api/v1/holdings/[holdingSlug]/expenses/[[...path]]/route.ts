@@ -4,7 +4,6 @@ import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
 import {
-  confirmExpensePayment,
   saveExpensePayment,
   revokePaymentSlip,
   expensePaymentSchema,
@@ -38,15 +37,7 @@ export async function POST(request: Request, context: Context) {
       );
     const input = await request.json();
     let data;
-    if (p.length === 4 && p[1] === "payments" && p[3] === "confirm")
-      data = await confirmExpensePayment(
-        actor,
-        p[2],
-        expensePaymentSchema.parse(input),
-        key,
-        p[0],
-      );
-    else if (p.length === 3 && p[1] === "payments")
+    if (p.length === 3 && p[1] === "payments")
       data = await saveExpensePayment(
         actor,
         p[2],
