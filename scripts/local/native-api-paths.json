@@ -1932,6 +1932,26 @@
       "host": "admin.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/stripe/webhook"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/commercial"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/commercial/packages"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/packages/preview"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/packages/apply"
     }
   ],
   "platformPrefixes": [
