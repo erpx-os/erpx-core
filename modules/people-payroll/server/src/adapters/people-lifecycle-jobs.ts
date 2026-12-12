@@ -1,4 +1,4 @@
-import { nativePpQuery } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
+import { nativePpQuery, withPpCallerUnit } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import { PP_LOCK_LIFECYCLE_CASE_CLAIM, PP_LOCK_LIFECYCLE_ENGAGEMENT_ROW, PP_LOCK_LIFECYCLE_PERSON_ROW, PP_LOCK_LIFECYCLE_SCHEDULED_CLAIM, PP_LOCK_LIFECYCLE_WORKER_TRY, lifecycleCaseSourceImage, lifecyclePayrollDate, ppLockRows } from './pp-read-tail-r67-native';
 import {PP_LOCK_LIFECYCLE_JOB_CLAIM_OPEN,PP_LOCK_LIFECYCLE_JOB_CLAIM_ENFORCED} from './pp-lock-tail-r68-native';
 import { lifecycleJobSaved, lifecycleCompensationExists, lifecyclePriorPolicy, lifecycleCaseActive } from './pp-read-tail-r66-native';
@@ -84,7 +84,7 @@ export async function drainPeopleLifecycle(raw: PostgresDatabase, now = Date.now
                     parseLifecycleCases(rows.rows);const row=rows.rows[0];if(mode!=="disabled"&&row){selected={id:row.id,company_id:row.company_id,person_id:row.person_id,engagement_id:row.engagement_id,kind:row.kind};sourceImage=await lifecycleCaseSourceImage(database, row.id);if(row.workflow==="placement")queuedAuthority=(row as LifecycleCase&{authorizing_assignment_id?:string}).authorizing_assignment_id;const scope={companyId:row.company_id,capability:"people.lifecycle",purpose:["offboarding","suspend"].includes(row.kind)?"settle-existing" as const:"new-work" as const};await checkPurchasedCapability(database,mode,scope);boundaryKey=`people-lifecycle-job:${crypto.randomUUID()}`;boundary=purchaseCommandBoundary(database,mode,boundaryKey,scope);await runPurchaseBoundary(database, boundary!.before);}
                     return rows;
                 }};
-                const result = await run({ repository: guarded });
+                const result = await withPpCallerUnit(database,false,()=>run({ repository: guarded }));
                 if(projectJob)await projectJob.finish();
                 else if(selected){await flushFinanceDeferredEffects(database);if(queuedAuthority&&!(await original.readValid(queuedAuthority,Date.now())).rowCount)throw Error("LIFECYCLE_AUTHORITY_CHANGED");const current=await lifecycleCaseSourceImage(database, selected.id);if(!sourceImage||sourceImage!==current)throw Error("LIFECYCLE_PURCHASE_SOURCE_CHANGED");const observed=await runPurchaseBoundary(database, [...boundary!.after,clearWorkflowCommandAssertions(database, boundaryKey!)]);boundary!.observe?.(observed);}
                 await ppLockRows(PP_TX_COMMIT, [], database);

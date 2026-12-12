@@ -12,7 +12,7 @@ pub use crate::adapters::position_gpo_directory::{
 pub use crate::adapters::position_gpo_http::{
     PositionGpoHttpBackend, PositionGpoHttpCommand, PositionGpoHttpFuture, PositionGpoHttpRequest,
     PositionGpoHttpResponse, PositionGpoHttpTarget, position_gpo_http_router,
-    system_position_gpo_http_router,
+    system_position_gpo_http_router, system_position_gpo_http_router_with_default,
 };
 pub use crate::adapters::position_gpo_postgres::PgPositionGpo;
 pub use crate::application::position_gpo::{

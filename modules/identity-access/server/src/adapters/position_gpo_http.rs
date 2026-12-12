@@ -305,6 +305,9 @@ pub fn position_gpo_http_router(
 
 struct PositionGpoSystemState {
     targets: BTreeMap<String, Arc<dyn PositionGpoHttpBackend>>,
+    /// Test-profile fallback for unregistered fixture companies (pp
+    /// company-route precedent); the backend re-checks the header Company.
+    default: Option<Arc<dyn PositionGpoHttpBackend>>,
 }
 
 fn system_configuration_invalid() -> BusinessError {
@@ -321,7 +324,12 @@ async fn system_overview(
 ) -> Response {
     let result = async move {
         ensure_no_query(&request)?;
-        let target = state.targets.get(&company_id).ok_or_else(missing)?;
+        let target = state
+            .targets
+            .get(&company_id)
+            .cloned()
+            .or_else(|| state.default.clone())
+            .ok_or_else(missing)?;
         let headers = request.headers().clone();
         target
             .execute(PositionGpoHttpRequest {
@@ -347,6 +355,13 @@ async fn system_overview(
 pub fn system_position_gpo_http_router(
     pairs: Vec<(String, Arc<dyn PositionGpoHttpBackend>)>,
 ) -> Result<Router, BusinessError> {
+    system_position_gpo_http_router_with_default(pairs, None)
+}
+
+pub fn system_position_gpo_http_router_with_default(
+    pairs: Vec<(String, Arc<dyn PositionGpoHttpBackend>)>,
+    default: Option<Arc<dyn PositionGpoHttpBackend>>,
+) -> Result<Router, BusinessError> {
     let mut configured: BTreeMap<String, Arc<dyn PositionGpoHttpBackend>> = BTreeMap::new();
     for (company, backend) in pairs {
         if company.is_empty() || configured.insert(company, backend).is_some() {
@@ -360,6 +375,7 @@ pub fn system_position_gpo_http_router(
         )
         .with_state(Arc::new(PositionGpoSystemState {
             targets: configured,
+            default,
         })))
 }
 

@@ -1264,22 +1264,22 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // native-pp_people_templates-sql
     NativeStatement {
         kind: "tech_provision_stmt_1",
-        sql: r#"INSERT INTO people_provision_operations(id,company_id,definition,evidence,status,created_by,assignment_id,session_id,created_at,updated_at) VALUES($1,$2,$3,$4,'queued',$5,$6,$7,$8,$8)"#,
+        sql: r#"INSERT INTO people_provision_operations(id,company_id,definition,evidence,status,created_by,assignment_id,session_id,created_at,updated_at) VALUES($1,$2,$3::jsonb,$4::jsonb,'queued',$5,$6,$7,$8,$8)"#,
         bind_count: 8,
     }, // native-tech-provision-sql
     NativeStatement {
         kind: "tech_provision_stmt_2",
-        sql: r#"INSERT INTO people_applied_packages(id,company_id,person_id,engagement_id,position_id,package_id,package_revision,definition,source_kind,scope,operation_id,authorizing_assignment_id,valid_from,valid_until,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$13)"#,
+        sql: r#"INSERT INTO people_applied_packages(id,company_id,person_id,engagement_id,position_id,package_id,package_revision,definition,source_kind,scope,operation_id,authorizing_assignment_id,valid_from,valid_until,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10::jsonb,$11,$12,$13,$14,$13)"#,
         bind_count: 14,
     }, // native-tech-provision-sql
     NativeStatement {
         kind: "tech_provision_stmt_3",
-        sql: r#"INSERT INTO people_provision_grants(id,operation_id,application_id,definition,review_id) VALUES($1,$2,$3,$4,$5)"#,
+        sql: r#"INSERT INTO people_provision_grants(id,operation_id,application_id,definition,review_id) VALUES($1,$2,$3,$4::jsonb,$5)"#,
         bind_count: 5,
     }, // native-tech-provision-sql
     NativeStatement {
         kind: "tech_provision_stmt_4",
-        sql: r#"UPDATE people_provision_operations SET steps=$2 WHERE id=$1"#,
+        sql: r#"UPDATE people_provision_operations SET steps=$2::jsonb WHERE id=$1"#,
         bind_count: 2,
     }, // native-tech-provision-sql
     NativeStatement {
@@ -1289,7 +1289,7 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // native-tech-provision-sql
     NativeStatement {
         kind: "tech_provision_stmt_6",
-        sql: r#"UPDATE people_provision_operations SET status=$2,steps=$3,last_error=$4 WHERE id=$1"#,
+        sql: r#"UPDATE people_provision_operations SET status=$2,steps=$3::jsonb,last_error=$4 WHERE id=$1"#,
         bind_count: 4,
     }, // native-tech-provision-sql
     NativeStatement {
@@ -1324,7 +1324,7 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // native-tech-provision-sql
     NativeStatement {
         kind: "tech_provision_stmt_13",
-        sql: r#"UPDATE people_provision_operations SET status='completed',steps=$2,version=version+1,updated_at=$3,last_error=NULL WHERE id=$1"#,
+        sql: r#"UPDATE people_provision_operations SET status='completed',steps=$2::jsonb,version=version+1,updated_at=$3,last_error=NULL WHERE id=$1"#,
         bind_count: 3,
     }, // native-tech-provision-sql
     NativeStatement {

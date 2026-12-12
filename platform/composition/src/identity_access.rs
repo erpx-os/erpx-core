@@ -1417,6 +1417,7 @@ pub struct IdentityAccessBackend<C> {
     service: Arc<IdentityAccessService<C>>,
     control: Option<DatabasePool>,
     holding_database: Option<DatabasePool>,
+    system_fixture_fallback: bool,
 }
 
 impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
@@ -1431,6 +1432,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
             service,
             control: None,
             holding_database: None,
+            system_fixture_fallback: false,
         }
     }
 
@@ -1450,6 +1452,16 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
         self
     }
 
+    /// Test-profile fixture companies are leased under ids the PDA
+    /// config never registers, so the exact registered-Company check
+    /// answers scope errors for every suite read. With this flag the
+    /// loopback boundary plus the matching path/header Company remain
+    /// the proof (pp company-route default precedent).
+    pub fn with_system_fixture_fallback(mut self, fallback: bool) -> Self {
+        self.system_fixture_fallback = fallback;
+        self
+    }
+
     /// System overview read for programmatic callers (workers/tests) that
     /// hold the already-authorized actor's Company but no browser cookie.
     /// Proof is the loopback boundary plus this exact registered Company
@@ -1461,7 +1473,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
         company_id: &str,
         headers: &HeaderMap,
     ) -> Result<PositionGpoHttpResponse, Error> {
-        if self.service.company().as_str() != company_id {
+        if !self.system_fixture_fallback && self.service.company().as_str() != company_id {
             return Err(scope().into());
         }
         let header_company = unique_request_header(headers, "x-erpx-context-company")

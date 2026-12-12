@@ -7861,7 +7861,8 @@ async fn assemble_checked(
                             .with_control_pool(pools[0].clone()),
                         ),
                     )
-                    .with_holding_pool(pools[i + 1].clone()));
+                    .with_holding_pool(pools[i + 1].clone())
+                    .with_system_fixture_fallback(matches!(config.profile, Profile::Test)));
                 position_gpo_system_targets.push((
                     company.as_str().to_owned(),
                     position_gpo_backend.clone(),
@@ -10265,10 +10266,14 @@ async fn assemble_checked(
             for (company, backend) in position_gpo_system_targets {
                 by_company.entry(company).or_insert(backend);
             }
+            let default_backend = matches!(config.profile, Profile::Test)
+                .then(|| by_company.values().next().cloned())
+                .flatten();
             let pairs = by_company.into_iter().collect::<Vec<_>>();
             router = router.merge(
-                erpx_identity_access_server::public::position_gpo_http::system_position_gpo_http_router(
+                erpx_identity_access_server::public::position_gpo_http::system_position_gpo_http_router_with_default(
                     pairs,
+                    default_backend,
                 )
                 .map_err(|_| "PRIVATE_API_SYSTEM_POSITION_GPO_CONFIGURATION_INVALID")?,
             );

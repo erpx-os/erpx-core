@@ -540,6 +540,16 @@ export async function nativePpQuery<T = Record<string, unknown>>(
 ): Promise<{ rows: T[]; rowCount: number; command: string }> {
   const config = configuration();
   if (config.holdings.length !== 1) return unavailable();
+  const unit = callerUnit.getStore();
+  if (unit) {
+    // Inside the caller's open unit the PDA-held connection would wait
+    // on the caller's own row locks (and commit outside the caller's
+    // rollback). Plan the owner SQL and execute it here instead; the
+    // PDA execute path writes no receipt, so none is written here.
+    const plan = await nativePpPlanSystem('', kind, values);
+    const results = await executeNativePlan(unit.database, plan);
+    return { rows: [] as T[], rowCount: results.reduce((sum, result) => sum + result.meta.changes, 0), command: '' };
+  }
   const result = await nativePpCommandSystem(config.holdings[0]!.companyId, kind, values, key, now);
   return { rows: result.rows as T[], rowCount: result.rowCount, command: '' };
 }
