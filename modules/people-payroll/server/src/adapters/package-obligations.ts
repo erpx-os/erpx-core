@@ -13,7 +13,7 @@ export async function lockPeoplePackageObligationSources(owner:PostgresDatabase,
  const {database,companyId}=packageSettlementSource(owner,lock);
  await finalPayCancellationTerminalSourceReadLocks(database);
  await ppLockRows(PP_LOCK_TABLE_PACKAGE_OBLIGATION, [], database, companyId);
- await database.batch(peoplePackageReviewSourceReadLocks(database));sources.set(database,companyId);
+ for(const lock of peoplePackageReviewSourceReadLocks(database))await lock.run();sources.set(database,companyId);
 }
 export function assertPeoplePackageObligationSources(owner:PostgresDatabase,database:SqlDatabase,companyId:string){owner.assertActiveTransaction(database);if(sources.get(database)!==companyId)throw Error("PEOPLE_PACKAGE_OBLIGATION_SOURCE_REQUIRED");}
 /** Employment, standing identity, reviewed compensation and past shifts are

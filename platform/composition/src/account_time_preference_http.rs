@@ -374,7 +374,14 @@ impl<C: Clock + Send + Sync + 'static> IdentityWriteBackend for IdentityOwnerWri
                     })
                 })
                 .await
-                .map_err(business)?;
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => BusinessError::new(
+                        FailureKind::Unavailable,
+                        "IDENTITY_OWNER_WRITE_UNAVAILABLE",
+                        "The identity owner-write service is unavailable.",
+                    ),
+                })?;
             Ok(outcome)
         })
     }

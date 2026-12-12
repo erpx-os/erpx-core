@@ -1,5 +1,5 @@
 import { nativeIdentityWrite } from '@erpx/identity-access-server/public/native-identity-write';
-import {planIdentityControlRead, planIdentityGuard} from './native-control-read-plan';
+import {planIdentityControlRead, planIdentityGuard, planIdentityStatement} from './native-control-read-plan';
 import { nativePrepare } from '@erpx/identity-access-server/public/native-identity-write';
 import {identityLifecycleCases,identityLifecycleClearanceOwners,identityLifecycleLinkedAccounts,identityLifecyclePreparation} from '@erpx/people-payroll-server/public/iam-subject-facts';
 import "server-only";
@@ -54,8 +54,7 @@ export function peopleLifecycleIdentityAccessFacts(database: SqlDatabase, client
             return executeNativeFirst(database, plan);
         },
         stageSaveLifecycleEffect2(now: number, id: string) {
-            return nativePrepare("w_lifecycle_revoke_case")
-                .bind(now, id);
+            return planIdentityStatement(database, 'pc_lifecycle_revoke_case_assignments', [now, id]);
         },
         stageSaveLifecycleEffect3(companyId: string, id: string) {
             return nativePrepare("w_9a1fec78b9d4")
@@ -73,12 +72,10 @@ export function peopleLifecycleIdentityAccessFacts(database: SqlDatabase, client
         },
         guard46(key: string, value: string, companyId: string, owner: string, value2: string | null, value3: string | null, kind: "equipment" | "directory" | "handover" | "payroll" | "finance" | "hr") { return planIdentityGuard(database, companyId, key, value, 'pc_assignment_lifecycle_clearance', [companyId, owner, value2, value3, kind]); },
         stageCancelLifecycleEffect3(now: number, id: string) {
-            return nativePrepare("w_lifecycle_revoke_case")
-                .bind(now, id);
+            return planIdentityStatement(database, 'pc_lifecycle_revoke_case_assignments', [now, id]);
         },
         stageCancelLifecycleEffect4(id: string) {
-            return nativePrepare("w_lifecycle_fail_review_case")
-                .bind(id);
+            return planIdentityStatement(database, 'pc_lifecycle_fail_review_case', [id]);
         },
         async readPeopleLifecycleWorkReviews(companyId: string) {
             const plan = await planIdentityControlRead('pc_lifecycle_work_reviews', [companyId]);
@@ -96,7 +93,7 @@ export function peopleLifecycleIdentityAccessFacts(database: SqlDatabase, client
         async applyValidatePackageEffect3(companyId: unknown, connectionId: unknown, account: unknown) { const plan = await planIdentityControlRead('pc_lifecycle_connection_probe', [companyId as string, connectionId as string, account as string]); return executeNativeQuery<QueryResult<Record<string, unknown>>>(client!, plan); },
         applyValidatePackageEffect4(connectionId: unknown, id: unknown) { const plan = planIdentityControlRead('pc_lifecycle_group_probe', [connectionId as string, id as string]); return plan.then(planned => executeNativeQuery<QueryResult<Record<string, unknown>>>(client!, planned)); },
         applyRequestLifecycleAccessEffect(companyId: unknown, id: unknown) { const plan = planIdentityControlRead('pc_lifecycle_review_case_probe', [companyId as string, id as string]); return plan.then(planned => executeNativeQuery<QueryResult<Record<string, unknown>>>(client!, planned)); },
-        applyApplyLifecycleReviewEffect2(id: unknown, value: unknown) { return nativeIdentityWrite("w_lifecycle_revoke_case_pg", [id, value]); },
+        applyApplyLifecycleReviewEffect2(id: unknown, value: unknown) { const plan = planIdentityControlRead('pc_lifecycle_revoke_case_assignments_pg', [id, value]); return plan.then(planned => executeNativeQuery(client!, planned)); },
         applyApplyLifecycleReviewEffect3(companyId: unknown, id: unknown) { return nativeIdentityWrite("w_569a11c3d974", [companyId, id]); },
         applyApplyLifecycleReviewEffect5(userId: unknown, created_by: unknown, companyId: unknown) { const plan = planIdentityControlRead('pc_same_person_query', [userId as string, created_by as string, companyId as string]); return plan.then(planned => executeNativeQuery<QueryResult<{ same: boolean }>>(client!, planned)); },
         applyApplyLifecycleReviewEffect7(assignment: unknown, effective_at: unknown) { return nativeIdentityWrite("w_5d80557e76ba", [assignment, effective_at]); } };

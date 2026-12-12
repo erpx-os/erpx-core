@@ -29,7 +29,7 @@ function serviceTransaction(c: PoolClient, actor: IamActor): IamServiceTransacti
     return { ...grantTransaction(c, actor),
 insertIndependentReview: async (facts) => {
             const { id, kind, payload, observedNow, reason } = facts;
-            return void await nativeIdentityWrite("w_79a0164b4d68", [
+            return void await executeNativeQuery(c, await planIdentityControlRead('pc_iam_review_insert', [
                 id,
                 actor.companyId,
                 kind,
@@ -41,7 +41,7 @@ insertIndependentReview: async (facts) => {
                 actor.iam?.personId ?? actor.userId,
                 observedNow,
                 reason,
-            ]);
+            ]));
         },
 lockRevokedAssignment: async (facts) => {
             const { id } = facts;

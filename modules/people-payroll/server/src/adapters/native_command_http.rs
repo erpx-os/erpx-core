@@ -706,7 +706,7 @@ async fn lock_plan(
         let target = target(&state, &headers, &slug)?;
         let key = mutation_key(&headers)?;
         let command = bounded_lock_body(request).await?;
-        if !command.kind.starts_with("pp_lock_") {
+        if !(command.kind.starts_with("pp_lock_") || command.kind.starts_with("pp_tx_")) {
             return Err(invalid());
         }
         target
@@ -738,7 +738,7 @@ async fn company_lock_plan(
         let headers = request.headers().clone();
         let key = mutation_key(&headers)?;
         let command = bounded_lock_body(request).await?;
-        if !command.kind.starts_with("pp_lock_") {
+        if !(command.kind.starts_with("pp_lock_") || command.kind.starts_with("pp_tx_")) {
             return Err(invalid());
         }
         backend
