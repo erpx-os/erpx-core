@@ -846,13 +846,13 @@ fn ordinary_content_response(
 pub fn attachment_read_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, true, true, false, false, false, false, false, false)
+    routes(targets, true, true, false, false, false, false, false, false, false)
 }
 
 pub fn attachment_read_router_without_withdraw(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, true, false, false, false, false, false, false, false)
+    routes(targets, true, false, false, false, false, false, false, false, false)
 }
 
 /// Bare-path content GETs only (`attachment-links/{id}/content` and
@@ -863,13 +863,23 @@ pub fn attachment_read_router_without_withdraw(
 pub fn attachment_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, false, true)
+    routes(targets, false, false, false, false, false, false, false, true, false)
+}
+
+/// Bare-path list + content GETs (`attachment-sets` list and the two
+/// content GETs), without link status. For composition mounts where the
+/// field-service reservation read router already owns bare link status:
+/// mounting the full reads router there would duplicate that route.
+pub fn attachment_list_content_router(
+    targets: Vec<AttachmentReadHttpTarget>,
+) -> Result<Router, BusinessError> {
+    routes(targets, false, false, false, false, false, false, false, true, true)
 }
 
 pub fn attachment_withdraw_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, true, true, false, false, false, false, false)
+    routes(targets, false, true, true, false, false, false, false, false, false)
 }
 
 /// Bare-path generic `POST /attachment-sets` create. Kept on its own router
@@ -878,7 +888,7 @@ pub fn attachment_withdraw_router(
 pub fn attachment_create_set_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, true, false, false, false)
+    routes(targets, false, false, false, false, true, false, false, false, false)
 }
 
 /// Generic `POST /attachment-sets/{setId}/links` reuse. Kept on its own
@@ -886,7 +896,7 @@ pub fn attachment_create_set_router(
 pub fn attachment_link_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, true, false, false)
+    routes(targets, false, false, false, false, false, true, false, false, false)
 }
 
 /// Generic bare `PUT /uploads/{uploadId}/content` completion (Stage 1
@@ -898,13 +908,13 @@ pub fn attachment_link_router(
 pub fn attachment_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, false, false, false, true, false)
+    routes(targets, false, false, false, false, false, false, true, false, false)
 }
 
 pub fn pms_record_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    routes(targets, false, false, false, true, false, false, false, false)
+    routes(targets, false, false, false, true, false, false, false, false, false)
 }
 
 fn routes(
@@ -917,6 +927,7 @@ fn routes(
     link_existing: bool,
     upload: bool,
     content: bool,
+    include_list: bool,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -990,10 +1001,11 @@ fn routes(
             put(upload_content),
         );
     }
+    if reads || include_list {
+        router = router.route("/api/v1/holdings/{holding_slug}/attachment-sets", get(list));
+    }
     if reads {
-        router = router
-        .route("/api/v1/holdings/{holding_slug}/attachment-sets", get(list))
-        .route(
+        router = router.route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/status",
             get(status_of_link),
         );
@@ -2502,6 +2514,62 @@ mod tests {
             seen.lock().unwrap().last().unwrap(),
             "attachment|acme.example.test|acme|attachment-1|preview|0",
         );
+    }
+
+    #[tokio::test]
+    async fn list_content_router_mounts_list_and_content_without_status() {
+        // N322 T2 guard: the list+content router must merge beside the
+        // withdraw router without panic, mount list/content, and leave
+        // bare link status unmounted (field-service reservation reads
+        // own it in PDA; re-registering it would panic on merge).
+        let backend: Arc<dyn AttachmentReadHttpBackend> = Arc::new(Probe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            broken: false,
+        });
+        let router = attachment_list_content_router(vec![target(
+            "acme.example.test",
+            backend.clone(),
+        )])
+        .unwrap()
+        .merge(attachment_withdraw_router(vec![target(
+            "acme.example.test",
+            backend,
+        )]).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        // List mounted: handler filter validation rejects the bare
+        // query (422), not axum plain 404.
+        let (status, _, body) = http(
+            addr,
+            get("/api/v1/holdings/acme/attachment-sets", "acme.example.test"),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_ne!(body, b"Not Found");
+        // Status deliberately unmounted here: axum plain 404.
+        let (status, _, body) = http(
+            addr,
+            get(
+                "/api/v1/holdings/acme/attachment-links/link-1/status",
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(body.is_empty() || body == b"Not Found");
+        // Content mounted.
+        let (status, _, _) = http(
+            addr,
+            get(
+                "/api/v1/holdings/acme/attachment-links/link-1/content?variant=original",
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
     }
 
     #[tokio::test]

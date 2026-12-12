@@ -4471,6 +4471,7 @@ async fn assemble_checked(
     if let Some(directory) = directory_connection {
         router = router.merge(directory);
     }
+    let mut generic_attachment_targets: BTreeSet<(String, String)> = BTreeSet::new();
     let mut finance_targets = BTreeSet::new();
     let mut finance_service_invoice_targets = BTreeSet::new();
     #[cfg(feature = "finance-field-write")]
@@ -12534,16 +12535,22 @@ async fn assemble_checked(
             || !config.finance_journal_reads.is_empty()
             || !config.field_attachment_links.is_empty()
             || !config.field_attachment_binds.is_empty();
+        generic_attachment_targets = files_targets
+            .iter()
+            .map(|target| (target.host.clone(), target.holding_slug.clone()))
+            .collect();
         if !files_targets.is_empty() && !field_files_router_owned {
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_read_router_without_withdraw(files_targets)
                     .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );
         } else if field_files_router_owned && !files_targets.is_empty() {
-            // Duplicate-status gate (77ce4c0ed4): when Field/Finance reads
-            // own the namespaced attachment routes, the generic list and
-            // status routes must stay unmounted here. Only the bare-path
-            // content GETs mount, deduped to one backend per
+            // Duplicate-status gate (77ce4c0ed4, N322 T2): when Field/Finance
+            // reads own the namespaced attachment routes, bare link status
+            // stays with the field-service reservation read router
+            // (field_service_reservation_read_http), so the full reads
+            // router must not mount here. Bare list + content GETs mount
+            // via the list/content router, deduped to one backend per
             // (host, holding_slug) because the finance loop above pushes
             // one target per configured company and the router rejects
             // duplicate keys.
@@ -12553,7 +12560,7 @@ async fn assemble_checked(
                 .filter(|target| seen.insert((target.host.clone(), target.holding_slug.clone())))
                 .collect();
             router = router.merge(
-                erpx_files_server::public::attachment_http::attachment_content_router(content_targets)
+                erpx_files_server::public::attachment_http::attachment_list_content_router(content_targets)
                     .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );
         }
@@ -14304,6 +14311,7 @@ async fn assemble_checked(
     };
     let state = Arc::new(Boundary {
         field_files_targets,
+        generic_attachment_targets,
         withdrawal_targets: withdrawal_targets_keys,
         service_package_provider_host,
         account_mfa: config.account_security_keys.is_some(),
@@ -14794,6 +14802,7 @@ struct Boundary {
     service_stock_setup_targets: BTreeSet<(String, String)>,
     service_initial_count_targets: BTreeSet<(String, String)>,
     field_files_targets: BTreeSet<(String, String)>,
+    generic_attachment_targets: BTreeSet<(String, String)>,
     withdrawal_targets: BTreeSet<(String, String)>,
     field_attachment_targets: BTreeSet<(String, String)>,
     field_attachment_bind_targets: BTreeSet<(String, String)>,
@@ -18613,6 +18622,33 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         ) if !slug.is_empty() && !report_id.is_empty() => state.policy.audience(host).is_some(),
         _ => false,
     };
+    let generic_attachment_reads = match (
+        request.method(),
+        request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice(),
+    ) {
+        (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", slug, "attachment-sets"],
+        ) => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", slug, "attachment-links", id, "content"],
+        )
+        | (
+            &axum::http::Method::GET,
+            ["", "api", "v1", "holdings", slug, "attachments", id, "content"],
+        ) if !id.is_empty() => state
+            .generic_attachment_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        _ => false,
+    };
     let allowed = (matches!(
         request.uri().path(),
         "/api/auth/get-session" | "/api/health" | "/api/ready"
@@ -18639,6 +18675,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || holding_people_read
         || agents_root
         || attachment_withdrawal
+        || generic_attachment_reads
         || quality
         || quality_work_context
         || authority_flow_preview
@@ -18789,7 +18826,8 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || service_initial_count
             || field_files
             || field_attachment
-            || field_attachment_bind)
+            || field_attachment_bind
+            || generic_attachment_reads)
         || request.method() == axum::http::Method::POST
             && request.uri().path().ends_with("/customer-360/read-plan")
         || request.method() == axum::http::Method::GET
