@@ -1,16 +1,16 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "0c3da799ba9bad044d3608df5214fda2838f6f09",
- "generatedAt": "2026-12-12T16:59:56Z",
+ "sourceSha": "787b96c6699cb84ed8e9260f2cd0b5ba34d522e8",
+ "generatedAt": "2026-12-12T18:11:12Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 88,
-  "remaining": 160,
+  "retired": 89,
+  "remaining": 159,
   "deleteReady": 0,
-  "catchAlls": 41,
-  "R3-ts-read": 136,
+  "catchAlls": 40,
+  "R3-ts-read": 135,
   "R2-native-exec": 5,
   "R5-provider": 19,
   "R4-transport": 0,
@@ -27,10 +27,10 @@
   },
   {
    "lane": "L02",
-   "handlers": 14,
+   "handlers": 13,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 14
+    "R3-ts-read": 13
    }
   },
   {
@@ -373,6 +373,8 @@
    "gatewayEntries": [
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/charts/{}/accounts",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/invoices",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/journals",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/payables/{}",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/payments",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/statements",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/trial-balance",
@@ -646,7 +648,7 @@
     "add gateway entry and cutover test, then delete handler and app re-exports"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L02",
@@ -874,7 +876,6 @@
    "path": "/api/v1/holdings/{holdingSlug}/expenses/{...path}",
    "handler": "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts",
    "methods": [
-    "GET",
     "POST"
    ],
    "class": "R3-ts-read",
@@ -2011,7 +2012,9 @@
    "gatewayEntries": [
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/page",
-    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/{}"
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/{}",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/{}/{}"
    ],
    "deletionPlan": [
     "Migrate initial-physical and service-count families to exact Rust owner routes first",
@@ -3234,13 +3237,10 @@
    ],
    "blockers": [],
    "gatewayEntries": [
-    "admin.jesadakorn.com|DELETE|/api/v1/platform/operations/provision",
     "admin.jesadakorn.com|GET|/api/v1/platform/operations/provision",
     "admin.jesadakorn.com|HEAD|/api/v1/platform/operations/provision",
     "admin.jesadakorn.com|OPTIONS|/api/v1/platform/operations/provision",
-    "admin.jesadakorn.com|PATCH|/api/v1/platform/operations/provision",
-    "admin.jesadakorn.com|POST|/api/v1/platform/operations/provision",
-    "admin.jesadakorn.com|PUT|/api/v1/platform/operations/provision"
+    "admin.jesadakorn.com|POST|/api/v1/platform/operations/provision"
    ],
    "deletionPlan": [],
    "estimatedEffort": "medium",
@@ -3529,13 +3529,9 @@
    ],
    "blockers": [],
    "gatewayEntries": [
-    "admin.jesadakorn.com|DELETE|/api/v1/platform/billing/forecast",
     "admin.jesadakorn.com|GET|/api/v1/platform/billing/forecast",
     "admin.jesadakorn.com|HEAD|/api/v1/platform/billing/forecast",
-    "admin.jesadakorn.com|OPTIONS|/api/v1/platform/billing/forecast",
-    "admin.jesadakorn.com|PATCH|/api/v1/platform/billing/forecast",
-    "admin.jesadakorn.com|POST|/api/v1/platform/billing/forecast",
-    "admin.jesadakorn.com|PUT|/api/v1/platform/billing/forecast"
+    "admin.jesadakorn.com|OPTIONS|/api/v1/platform/billing/forecast"
    ],
    "deletionPlan": [],
    "estimatedEffort": "medium",
@@ -5139,6 +5135,7 @@
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/messaging/people",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/messaging/rooms/{}/members",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/messaging/rooms/{}/messages",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/messaging/teams/{}/channels",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/messaging/teams/{}/members",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/messaging/files/{}/discard",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/messaging/rooms",
@@ -5218,6 +5215,9 @@
    ],
    "gatewayEntries": [
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/executive/{}/jobs",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/executive/{}/preview-contexts",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/executive/{}/recipients",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/executive/{}/transfer-candidates",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/executive",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/executive/{}/cancel",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/executive/{}/generate",
@@ -8374,7 +8374,40 @@
     "Upload/content-stream provider semantics and TS owner SQL guards remain on this path",
     "No gateway entries and integration tests import the Next handler"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/content",
+    "acme.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/status",
+    "acme.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-sets",
+    "acme.jesadakorn.com|GET|/api/customer-portal/{}/attachments/shared/{}/content",
+    "acme.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-links/{}/withdraw",
+    "acme.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets",
+    "acme.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets/{}/files",
+    "acme.jesadakorn.com|PUT|/api/customer-portal/{}/attachments/uploads/{}/content",
+    "admin.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/content",
+    "admin.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/status",
+    "admin.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-sets",
+    "admin.jesadakorn.com|GET|/api/customer-portal/{}/attachments/shared/{}/content",
+    "admin.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-links/{}/withdraw",
+    "admin.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets",
+    "admin.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets/{}/files",
+    "admin.jesadakorn.com|PUT|/api/customer-portal/{}/attachments/uploads/{}/content",
+    "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/content",
+    "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/status",
+    "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-sets",
+    "ezze-dev.jesadakorn.com|GET|/api/customer-portal/{}/attachments/shared/{}/content",
+    "ezze-dev.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-links/{}/withdraw",
+    "ezze-dev.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets",
+    "ezze-dev.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets/{}/files",
+    "ezze-dev.jesadakorn.com|PUT|/api/customer-portal/{}/attachments/uploads/{}/content",
+    "northstar.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/content",
+    "northstar.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-links/{}/status",
+    "northstar.jesadakorn.com|GET|/api/customer-portal/{}/attachments/attachment-sets",
+    "northstar.jesadakorn.com|GET|/api/customer-portal/{}/attachments/shared/{}/content",
+    "northstar.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-links/{}/withdraw",
+    "northstar.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets",
+    "northstar.jesadakorn.com|POST|/api/customer-portal/{}/attachments/attachment-sets/{}/files",
+    "northstar.jesadakorn.com|PUT|/api/customer-portal/{}/attachments/uploads/{}/content"
+   ],
    "deletionPlan": [
     "Implement native routes for every attachment subpath/method the catch-all serves",
     "Add gateway entries for the Portal host and bind native attachment command config",
@@ -11010,7 +11043,10 @@
     "R3: raw SELECT in overtime/overtime-read adapters and R2 nativePpStatement binding remain",
     "Catch-all also exports PATCH=POST; every subpath and method must be native before the file can be deleted"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/overtime-requests/{}"
+   ],
    "deletionPlan": [
     "keep handler until every blocker is cleared",
     "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -11071,6 +11107,7 @@
    ],
    "gatewayEntries": [
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/iam/assignments",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/iam/people-relationships",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/iam/access-review-items/{}/decide",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/iam/access-reviews",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/iam/access-reviews/{}/cancel",
@@ -11472,7 +11509,9 @@
     "No Rust route for /profiles/{userId}; only /people/profiles/me is native and it is POST-only",
     "R3: memberProfileView reads via TS SQL; before/beforeId pagination is TS business logic"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/profiles/{}"
+   ],
    "deletionPlan": [
     "keep handler until every blocker is cleared",
     "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -12810,16 +12849,16 @@
   }
  ],
  "routeFiles": {
-  "current": 658,
-  "app": 529,
-  "handlers": 129,
+  "current": 656,
+  "app": 528,
+  "handlers": 128,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 536,
-  "retiredApp": 515,
-  "retiredHandlers": 21
+  "retired": 538,
+  "retiredApp": 516,
+  "retiredHandlers": 22
  }
 }
