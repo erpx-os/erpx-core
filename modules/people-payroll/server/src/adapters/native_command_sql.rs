@@ -253,12 +253,12 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // native-people-lifecycle-sql
     NativeStatement {
         kind: "people_lifecycle_stmt_16",
-        sql: r#"INSERT INTO people_access_packages(company_id,id,version,published_revision,definition) VALUES($1,$2,$3,$4,$5) ON CONFLICT(company_id,id) DO UPDATE SET version=excluded.version,published_revision=excluded.published_revision,definition=excluded.definition"#,
+        sql: r#"INSERT INTO people_access_packages(company_id,id,version,published_revision,definition) VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT(company_id,id) DO UPDATE SET version=excluded.version,published_revision=excluded.published_revision,definition=excluded.definition"#,
         bind_count: 5,
     }, // native-people-lifecycle-sql
     NativeStatement {
         kind: "people_lifecycle_stmt_17",
-        sql: r#"INSERT INTO people_package_revisions VALUES($1,$2,$3,$4,$5,$6)"#,
+        sql: r#"INSERT INTO people_package_revisions VALUES($1,$2,$3,$4::jsonb,$5,$6)"#,
         bind_count: 6,
     }, // native-people-lifecycle-sql
     NativeStatement {
@@ -278,7 +278,7 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // native-people-lifecycle-sql
     NativeStatement {
         kind: "people_lifecycle_stmt_21",
-        sql: r#"INSERT INTO people_lifecycle_grants(id,company_id,case_id,user_id,grant_index,definition,review_id) VALUES($1,$2,$3,$4,$5,$6,$7)"#,
+        sql: r#"INSERT INTO people_lifecycle_grants(id,company_id,case_id,user_id,grant_index,definition,review_id) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7)"#,
         bind_count: 7,
     }, // native-people-lifecycle-sql
     NativeStatement {

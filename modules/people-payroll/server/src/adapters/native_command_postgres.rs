@@ -48,7 +48,7 @@ fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
                 query.bind(Value::Array(items).to_string())
             }
         }
-        Value::Object(_) => query.bind(value.to_string()),
+        Value::Object(_) => query.bind(value),
     }
 }
 

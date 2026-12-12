@@ -3,6 +3,7 @@ import { headers as requestHeaders } from 'next/headers';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeSystemNotificationStatement } from './native-system-notification';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -152,13 +153,21 @@ export async function nativeNotificationStatement(
     headers.set('host', new URL(target.origin).host);
     headers.set('origin', target.origin);
   }
+  let scoped = true;
   try {
     const incoming = await requestHeaders();
     const cookie = incoming.get('cookie');
     if (headers.get('host') !== null && incoming.get('host') === headers.get('host') && cookie) headers.set('cookie', cookie);
   } catch (error) {
     if (!(error instanceof Error && error.message.includes('outside a request scope'))) throw error;
+    scoped = false;
   }
+  // Outside a Next request scope (jobs, direct server calls) there is no
+  // session cookie to forward, so the holding route can only fail 401. The
+  // caller has already authorized the actor; plan the same INSERT through
+  // the loopback-only Company-keyed system route instead.
+  if (!system && !scoped)
+    return nativeSystemNotificationStatement(db, actor.companyId, input as Parameters<typeof nativeSystemNotificationStatement>[2], key, now);
   if (actor.branchId) headers.set('x-erpx-workspace-branch', actor.branchId);
   if (actor.departmentId) headers.set('x-erpx-workspace-department', actor.departmentId);
   const requestBody = JSON.stringify({ ...input, now, idempotencyKey: key });

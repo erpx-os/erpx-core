@@ -1,7 +1,7 @@
 import { PP_GUARD_LIFECYCLE_CASE_NOOP, PP_GUARD_LIFECYCLE_CASE_VERSION_CURRENT, PP_LOCK_LIFECYCLE_CASE_PENDING_REVIEW, PP_LOCK_LIFECYCLE_CASE_ROW, PP_LOCK_LIFECYCLE_GRANT_ROW, PP_LOCK_LIFECYCLE_PACKAGE_ROW, lifecycleGrantUnassigned, lifecyclePersonUserOk, lifecyclePersonUserSame, lifecyclePositionEngagements, lifecyclePreparationTasks, lifecyclePublishedPackage, lifecycleRevisionByKey, ppLockRows } from './pp-read-tail-r67-native';
 import { ppRd25ByIdCompany } from './pp-read-tail-r25-sources';
 import { ppRd32TwoColProjection } from './pp-read-tail-r32-sources';
-import { nativePpGuard, nativePpStatement, nativePpQuery } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
+import { nativePpGuard, nativePpStatement } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {projectWorkerNativeCommands,requireProjectWorkerNativeCommand,requireProjectWorkerUnit} from '@erpx/people-payroll-server/adapters/project-worker-startup-binding';
 import {filterPeopleLifecycleWork} from "@erpx/people-payroll-server/adapters/record-purchases";
@@ -49,6 +49,12 @@ function parseLifecycleCases<T>(rows: T[]): T[] { for (const row of rows) { pars
 function parseFirst<T>(row: T | null): T | null { if (row) { parseJsonField(row as Record<string, unknown>, 'definition'); parseJsonField(row as Record<string, unknown>, 'review_snapshot'); } return row; }
 function applicationPorts(raw: SqlDatabase, client?: PoolClient, actor?: WorkContext): PeopleLifecyclePorts<SqlStatement> {
     const database = client ? transactionDatabase(client) : raw;
+    // Owner-planned effects run on this caller unit (the iam transaction or
+    // the raw database), mirroring the stage* ports below. The Company-keyed
+    // execute route binds JSON text as TEXT, which Postgres rejects for the
+    // jsonb definition columns (42804 -> opaque 503), and commits outside
+    // the caller's transaction.
+    const ppEffect = async (kind: string, values: unknown[]) => { const result = await nativePpStatement(kind, { db: database }).bind(...values).run(); return { rows: result.results as Record<string, unknown>[], rowCount: result.meta?.changes ?? 0, command: '' }; };
     const repository: PeopleLifecycleRepository<SqlStatement> = { readLegacyCaseForPlacementRow(companyId: string, personId: string) {
             return nativePeoplePayrollReadAll<{ id: string; version: number; status: string; kind: LifecycleCase["kind"]; effective_at: number; branch_id: string | null; department_id: string | null }>('people_payroll_rd_lifecycle_legacy_case_row', [companyId, personId], database).then(result => result.results[0] ?? null);
         },
@@ -238,23 +244,23 @@ function applicationPorts(raw: SqlDatabase, client?: PoolClient, actor?: WorkCon
         applyValidatePackageEffect3(...args) { return peopleLifecycleIdentityAccessFacts(database, client).applyValidatePackageEffect3(...args); },
         applyValidatePackageEffect4(...args) { return peopleLifecycleIdentityAccessFacts(database, client).applyValidatePackageEffect4(...args); },
         readSavePackagecurrent(companyId: unknown, id: unknown) { return ppLockRows<AccessPackage>(PP_LOCK_LIFECYCLE_PACKAGE_ROW, [companyId, id], database, String(companyId ?? '')).then(result => ({ rows: parseDefinition(result.rows), rowCount: result.rowCount })); },
-        applySavePackageEffect(companyId: unknown, id: unknown, version: unknown, revision: unknown, value: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_16', [companyId, id, version, revision, value]); },
-        applySavePackageEffect2(companyId: unknown, id: unknown, revision: unknown, value: unknown, userId: unknown, value2: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_17', [companyId, id, revision, value, userId, value2]); },
-        applySavePackageEffect3(companyId: unknown, id: unknown, revision: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_18', [companyId, id, revision]); },
+        applySavePackageEffect(companyId: unknown, id: unknown, version: unknown, revision: unknown, value: unknown) { return ppEffect('people_lifecycle_stmt_16', [companyId, id, version, revision, value]); },
+        applySavePackageEffect2(companyId: unknown, id: unknown, revision: unknown, value: unknown, userId: unknown, value2: unknown) { return ppEffect('people_lifecycle_stmt_17', [companyId, id, revision, value, userId, value2]); },
+        applySavePackageEffect3(companyId: unknown, id: unknown, revision: unknown) { return ppEffect('people_lifecycle_stmt_18', [companyId, id, revision]); },
         applyLifecycleOutboxEffect(...args) { return peopleLifecycleWorkflowFacts(database, client).applyLifecycleOutboxEffect(...args); },
         readBindPositionPackageposition(...args) { return peopleLifecycleOrganizationFacts(database, client).readBindPositionPackageposition(...args); },
         readBindPositionPackagepkg(companyId: unknown, packageId: unknown, revision: unknown) { return lifecyclePublishedPackage<LifecyclePackageRevisionFact>(database, companyId, packageId, revision).then(result => ({ ...result, rows: parseDefinition(result.rows) })); },
         readBindPositionPackagepeople(companyId: unknown, id: unknown) { return lifecyclePositionEngagements<LifecyclePersonFact>(database, companyId, id); },
-        applyBindPositionPackageEffect(companyId: unknown, id: unknown, packageId: unknown, revision: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_19', [companyId, id, packageId, revision]); },
+        applyBindPositionPackageEffect(companyId: unknown, id: unknown, packageId: unknown, revision: unknown) { return ppEffect('people_lifecycle_stmt_19', [companyId, id, packageId, revision]); },
         applyBindPositionPackageEffect2(...args) { return peopleLifecycleOrganizationFacts(database, client).applyBindPositionPackageEffect2(...args); },
-        applyBindPositionPackageEffect3(companyId: unknown, id: unknown, value: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_20', [companyId, id, value]); },
+        applyBindPositionPackageEffect3(companyId: unknown, id: unknown, value: unknown) { return ppEffect('people_lifecycle_stmt_20', [companyId, id, value]); },
         readRequestLifecycleAccessrow(companyId: unknown, id: unknown) { return ppLockRows<LifecycleCase>(PP_LOCK_LIFECYCLE_CASE_ROW, [companyId, id], database, String(companyId ?? '')).then(result => ({ rows: parseLifecycleCases(result.rows), rowCount: result.rowCount })); },
         applyRequestLifecycleAccessEffect(...args) { return peopleLifecycleIdentityAccessFacts(database, client).applyRequestLifecycleAccessEffect(...args); },
         readRequestLifecycleAccessdefinition(companyId: unknown, package_id: unknown, package_revision: unknown) { return lifecycleRevisionByKey<LifecyclePackageRevisionFact>(database, companyId, package_id, package_revision).then(result => ({ ...result, rows: parseDefinition(result.rows) })); },
-        applyRequestLifecycleAccessEffect2(grantId: unknown, companyId: unknown, id: unknown, userId: unknown, index: unknown, value: unknown, id2: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_21', [grantId, companyId, id, userId, index, value, id2]); },
-        applyRequestLifecycleAccessEffect3(id: unknown, value: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_22', [id, value]); },
+        applyRequestLifecycleAccessEffect2(grantId: unknown, companyId: unknown, id: unknown, userId: unknown, index: unknown, value: unknown, id2: unknown) { return ppEffect('people_lifecycle_stmt_21', [grantId, companyId, id, userId, index, value, id2]); },
+        applyRequestLifecycleAccessEffect3(id: unknown, value: unknown) { return ppEffect('people_lifecycle_stmt_22', [id, value]); },
         readApplyLifecycleReviewrow(companyId: unknown, caseId: unknown) { return ppLockRows<LifecycleCase>(PP_LOCK_LIFECYCLE_CASE_PENDING_REVIEW, [companyId, caseId], database, String(companyId ?? '')).then(result => ({ rows: parseLifecycleCases(result.rows), rowCount: result.rowCount })); },
-        applyApplyLifecycleReviewEffect(id: unknown, value: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_23', [id, value]); },
+        applyApplyLifecycleReviewEffect(id: unknown, value: unknown) { return ppEffect('people_lifecycle_stmt_23', [id, value]); },
         applyApplyLifecycleReviewEffect2(...args) { return peopleLifecycleIdentityAccessFacts(database, client).applyApplyLifecycleReviewEffect2(...args); },
         applyApplyLifecycleReviewEffect3(...args) { return peopleLifecycleIdentityAccessFacts(database, client).applyApplyLifecycleReviewEffect3(...args); },
         applyApplyLifecycleReviewEffect4(companyId: unknown, person_id: unknown, userId: unknown) { return lifecyclePersonUserSame<{
@@ -268,9 +274,9 @@ function applicationPorts(raw: SqlDatabase, client?: PoolClient, actor?: WorkCon
             ok: boolean;
         }>(database, companyId, person_id, userId); },
         applyApplyLifecycleReviewEffect7(...args) { return peopleLifecycleIdentityAccessFacts(database, client).applyApplyLifecycleReviewEffect7(...args); },
-        applyApplyLifecycleReviewEffect8(id: unknown, assignment: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_24', [id, assignment]); },
+        applyApplyLifecycleReviewEffect8(id: unknown, assignment: unknown) { return ppEffect('people_lifecycle_stmt_24', [id, assignment]); },
         applyApplyLifecycleReviewEffect9(id: unknown) { return lifecycleGrantUnassigned<Record<string, unknown>>(database, id); },
-        applyApplyLifecycleReviewEffect10(id: unknown, value: unknown) { return nativePpQuery<Record<string, unknown>>('people_lifecycle_stmt_25', [id, value]); } };
+        applyApplyLifecycleReviewEffect10(id: unknown, value: unknown) { return ppEffect('people_lifecycle_stmt_25', [id, value]); } };
     return { repository, clock: { now: Date.now }, ids: { newId: () => crypto.randomUUID() }, authorize: requirePermission, commands: projectWorkerNativeCommands(database), digest: value => createHash('sha256').update(JSON.stringify(value)).digest('hex'), grantInput, iamCommand: (actor, key, operation, input, permission, run) => fromNative(() => iamCommand(raw as PostgresDatabase, actor, key, operation, input, permission, c => run(applicationPorts(raw, c)),c=>preparePeopleIamCommand(c,actor,key,operation,input))), effectiveGpoRules: actor => fromNative(async () => { if (!actor.holdingId) throw new ApiError(503, 'NATIVE_POSITION_GPO_REQUIRED', 'GPO rules require a Holding context.'); return nativeEffectiveGpoRules(await headers(), actor.holdingId, actor.companyId); }), eligibleClearanceOwner: (...args) => fromNative(() => eligibleClearanceOwner(database, ...args)), iamActorFromWork: (...args) => iamActorFromWork(...args), requireFreshMfa: (...args) => fromNative(() => requireFreshMfa(...args)), validateIamGrant: (...args) => fromNative(() => validateIamGrant(client!, ...args)), insertIamGrant: (...args) => fromNative(() => insertIamGrant(client!, ...args)), proposeIamReview: (...args) => fromNative(() => proposeIamReview(client!, ...args)), organizationGuard: (...args) => fromNative(() => organizationGuard(database, ...args)), validateStaffOrganization: (...args) => fromNative(() => validateStaffOrganization(database, ...args)), calendarCommand: (...args) => fromNative(() => calendarCommand(raw as PostgresDatabase, ...args)) };
 }
 async function fromNative<Result>(run: () => Promise<Result> | Result): Promise<Result> { try {

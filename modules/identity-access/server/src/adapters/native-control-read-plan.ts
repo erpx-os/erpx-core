@@ -651,7 +651,7 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_staff_person_assignment_guard']: 'd5414674831275d080e180c5eaf298a56b8adfe61fbf0d0ee3bb1a4dcbac6848',
   ['pc_staff_company_authority_guard']: '19c3653539adc5d52b6ce0ab7d87882032c3d7ec48570b4bd91fa15c78445ccd',
   ['pc_iam_current_authority_guard']: 'f89c859622dcafe1bfea89a642da2c828f36743e02c387c9b927e0be0d596a75',
-  ['pc_hr_appointment_guard']: 'd42d3da5070f141e8fd9ead4978cec662db2a795da78cd85054f84b8b0535944',
+  ['pc_hr_appointment_guard']: '2f451c09af61404c8bb9e67629be7f41c9d863dcaeff57d8e449e897ea3cc1ff',
   ['pc_operations_exceptions_guard']: '5d6b262a29e7ca05e33356ebc9ea0218cf3481bb460f4a847bc9a9e1ade2f1a3',
   ['pc_operations_review_authority_guard']: '76581775378567aaf7fde94fcfc5922df466e462d3ce097611b7f04a2aea22a2',
   ['pc_active_decision_role_guard']: '006b6dff4b9e3d2ee561dd7492af8da535c5129140386c1967dba19f59e99523',
