@@ -38,7 +38,7 @@ use erpx_files_server::public::native_r3_media_commands::{
 };
 use erpx_files_server::public::native_r3_profile_media::{
     HeaderProfileMediaAuthority, MinioProfileMediaFileStore, PgProfileMediaRowStore,
-    ProfileMediaFileStore, ProfileMediaTarget,
+    ProfileMediaFileStore, ProfileMediaRowStore, ProfileMediaTarget,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::HoldingId;
@@ -240,12 +240,14 @@ pub fn mount(
             break;
         };
         let files: Arc<dyn ProfileMediaFileStore> = Arc::new(files);
+        let rows: Arc<dyn ProfileMediaRowStore> =
+            Arc::new(PgProfileMediaRowStore::new(pools[index + 1].clone()));
         profile_targets.push((
             ProfileMediaTarget {
                 host: spec.host.clone(),
                 holding_slug: spec.slug.clone(),
             },
-            Arc::new(PgProfileMediaRowStore::new(pools[index + 1].clone())),
+            rows,
             files,
         ));
     }

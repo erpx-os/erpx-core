@@ -23,6 +23,7 @@ pub use domain::{
 };
 pub use file_store::{MinioPublicationConfig, MinioPublicationFileStore};
 pub use http::{
-    MediaPublicationsTarget, media_publications_router, media_publications_router_for_holdings,
+    MediaPublicationsTarget, media_publications_router, media_publications_router_bundle,
+    media_publications_router_for_holdings,
 };
 pub use postgres::{LIST_APPROVED_SQL, LIST_MANAGE_SQL, PgPublicationStore};

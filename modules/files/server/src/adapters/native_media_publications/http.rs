@@ -389,7 +389,7 @@ pub fn media_publications_router_bundle(
             "/api/v1/holdings/{holding_slug}/media-publications",
             get(list).post(create),
         )
-        .with_state(from_state(entries.into_iter()))?)
+        .with_state(from_state(entries.into_iter())?))
 }
 
 /// Per-holding constructor: each `(target, pool)` pair owns its own store while
