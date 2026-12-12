@@ -3338,3 +3338,175 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
         })
     }
 }
+
+pub struct FinanceMoneyBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<FinanceJournalDetailService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> FinanceMoneyBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<FinanceJournalDetailService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+        match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => BusinessError::new(
+                FailureKind::Unavailable,
+                "FINANCE_MONEY_UNAVAILABLE",
+                "The Finance money service is unavailable.",
+            ),
+        }
+    }
+
+    fn selection(
+        &self,
+        request: &erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'_>,
+        mutation: bool,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(missing());
+        }
+        let (branch, department) = self.scopes.slugs(request.headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.company_id().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpBackend
+    for FinanceMoneyBackend<C>
+{
+    fn resolve_actor<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'a>,
+    ) -> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpFuture<
+        'a,
+        erpx_finance_server::public::finance_money_http::ResolvedFinanceMoneyActor,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.selection(&request, false)?;
+            let inspector = self.service.receipt_entry_inspector().ok_or_else(missing)?;
+            let current = inspector
+                .inspect(request.host, proof, selection)
+                .await
+                .map_err(Self::business)?;
+            if current.workspace().company_id != *self.service.company_id() {
+                return Err(missing());
+            }
+            Ok(
+                erpx_finance_server::public::finance_money_http::ResolvedFinanceMoneyActor {
+                    company_id: self.service.company_id().as_str().to_owned(),
+                },
+            )
+        })
+    }
+
+    fn money_context<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'a>,
+    ) -> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpFuture<
+        'a,
+        erpx_finance_server::public::company_money::MoneyContext,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.selection(&request, false)?;
+            self.service
+                .money_context(request.host, proof, move || Ok(selection))
+                .await
+                .map_err(Self::business)
+        })
+    }
+
+    fn quote_conversion<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'a>,
+        input: erpx_finance_server::public::company_money::ConversionInput,
+    ) -> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpFuture<
+        'a,
+        erpx_finance_server::public::company_money::ConversionQuote,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.selection(&request, false)?;
+            self.service
+                .money_quote(request.host, proof, move || Ok(selection), input)
+                .await
+                .map_err(Self::business)
+        })
+    }
+
+    fn save_preference<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'a>,
+        input: erpx_finance_server::public::company_money::PreferenceInput,
+        key: String,
+    ) -> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpFuture<
+        'a,
+        erpx_finance_server::public::company_money::PreferenceResult,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.selection(&request, true)?;
+            let command = CommandKey::new(key)?;
+            self.service
+                .money_preference(request.host, proof, move || Ok(selection), command, input)
+                .await
+                .map_err(Self::business)
+        })
+    }
+
+    fn confirm_rate<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'a>,
+        input: erpx_finance_server::public::company_money::ManualRateInput,
+        key: String,
+    ) -> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpFuture<
+        'a,
+        erpx_finance_server::public::ManualRate,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.selection(&request, true)?;
+            let command = CommandKey::new(key)?;
+            self.service
+                .money_rate(request.host, proof, move || Ok(selection), command, input)
+                .await
+                .map_err(Self::business)
+        })
+    }
+
+    fn configure_scale<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_money_http::FinanceMoneyHttpRequest<'a>,
+        input: erpx_finance_server::public::company_money::CurrencyScaleInput,
+        key: String,
+    ) -> erpx_finance_server::public::finance_money_http::FinanceMoneyHttpFuture<
+        'a,
+        erpx_finance_server::public::company_money::ScaleResult,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.selection(&request, true)?;
+            let command = CommandKey::new(key)?;
+            self.service
+                .money_scale(request.host, proof, move || Ok(selection), command, input)
+                .await
+                .map_err(Self::business)
+        })
+    }
+}

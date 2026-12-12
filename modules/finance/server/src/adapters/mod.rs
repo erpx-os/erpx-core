@@ -141,6 +141,7 @@ pub(crate) mod downstream_reads;
 
 pub(crate) mod company_money_read;
 pub(crate) mod company_money_read_http;
+pub(crate) mod finance_money_http;
 pub(crate) mod expansion_close_http;
 pub mod period_close;
 

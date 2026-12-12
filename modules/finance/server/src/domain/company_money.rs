@@ -7,6 +7,9 @@ use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 
+use erpx_platform_shared_server::public::BusinessError;
+use erpx_workflow_server::public::commands::{CommandActor, CommandJson, command_fingerprint};
+
 use super::journal::JournalError;
 use super::money::{FinancePolicyError, decimal_units_with_max, half_away};
 
@@ -20,6 +23,12 @@ pub struct CurrencyRules(BTreeMap<String, Option<u8>>);
 impl CurrencyRules {
     pub fn contains(&self, currency: &str) -> bool {
         self.0.contains_key(currency)
+    }
+    /// Catalogue scale for a code: `Some(Some(scale))` when the ISO scale is
+    /// fixed, `Some(None)` when a Company scale must be configured, and
+    /// `None` for an unknown code.
+    pub fn definition_scale(&self, currency: &str) -> Option<Option<u8>> {
+        self.0.get(&currency.to_uppercase()).copied()
     }
     pub fn new(definitions: Vec<CurrencyDefinition>) -> Result<Self, FinancePolicyError> {
         let mut result = BTreeMap::new();
@@ -286,4 +295,475 @@ pub fn allocate_units(
         }
     }
     Ok(rows)
+}
+
+/// Holdings money wire types. Field declaration order is the retained
+/// TypeScript wire and receipt-fingerprint order; do not reorder.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrencyView {
+    pub code: String,
+    pub name: String,
+    pub scale: Option<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferenceInput {
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualRateInput {
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrencyScaleInput {
+    pub currency: String,
+    pub scale: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversionInput {
+    pub amount: String,
+    pub currency: String,
+    pub target_currency: String,
+    pub transaction_date: String,
+    pub require_rate: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoneyContext {
+    pub company_id: String,
+    pub default_currency: String,
+    pub display_currency: String,
+    pub scales: BTreeMap<String, i64>,
+    pub rates: Vec<ManualRate>,
+    pub currencies: Vec<CurrencyView>,
+    pub can_confirm_rate: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoneyAmount {
+    pub amount: String,
+    pub currency: String,
+    pub scale: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertedAmount {
+    pub amount: String,
+    pub currency: String,
+    pub scale: u8,
+    pub source_rate_version: Option<String>,
+    pub target_rate_version: Option<String>,
+    pub used_latest_fallback: bool,
+    pub reference_only: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ConversionQuote {
+    pub original: MoneyAmount,
+    pub converted: Option<ConvertedAmount>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PreferenceResult {
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleResult {
+    pub currency: String,
+    pub scale: i64,
+}
+
+fn currency_scale_required(rules: &CurrencyRules, currency: &str) -> BusinessError {
+    match rules.definition_scale(currency) {
+        None => BusinessError::invalid(
+            "CURRENCY_SCALE_REQUIRED",
+            "Unknown ISO 4217 currency.",
+        ),
+        Some(_) => BusinessError::invalid(
+            "CURRENCY_SCALE_REQUIRED",
+            "Configure the currency scale.",
+        ),
+    }
+}
+
+fn amount_supports_message(scale: u8) -> &'static str {
+    match scale {
+        0 => "Amount supports 0 decimal places.",
+        1 => "Amount supports 1 decimal places.",
+        2 => "Amount supports 2 decimal places.",
+        3 => "Amount supports 3 decimal places.",
+        4 => "Amount supports 4 decimal places.",
+        5 => "Amount supports 5 decimal places.",
+        6 => "Amount supports 6 decimal places.",
+        7 => "Amount supports 7 decimal places.",
+        8 => "Amount supports 8 decimal places.",
+        9 => "Amount supports 9 decimal places.",
+        10 => "Amount supports 10 decimal places.",
+        11 => "Amount supports 11 decimal places.",
+        _ => "Amount supports 12 decimal places.",
+    }
+}
+
+fn invalid_money_scale(scale: u8, error: &FinancePolicyError) -> BusinessError {
+    if error.0 == "Enter a decimal amount." {
+        BusinessError::invalid("INVALID_MONEY_SCALE", "Enter a decimal amount.")
+    } else {
+        BusinessError::invalid("INVALID_MONEY_SCALE", amount_supports_message(scale))
+    }
+}
+
+fn fx_rate_error(error: &FinancePolicyError) -> BusinessError {
+    match error.0.as_str() {
+        "Enter a decimal amount." => {
+            BusinessError::invalid("INVALID_FX_RATE", "Enter a decimal amount.")
+        }
+        _ => BusinessError::invalid("INVALID_FX_RATE", "Manual rates must be positive."),
+    }
+}
+
+/// Quote a conversion exactly as the retained TypeScript
+/// `quoteMoneyConversion` does: resolve Company scales for catalogue-null
+/// currencies, parse minor units at the source scale, short-circuit a
+/// same-currency quote, otherwise convert once through confirmed rates.
+pub fn quote_money_conversion(
+    rules: &CurrencyRules,
+    company_scales: &BTreeMap<String, i64>,
+    rates: &[ManualRate],
+    input: &ConversionInput,
+    collation: &FinanceCollation,
+) -> Result<ConversionQuote, BusinessError> {
+    let source_scale = rules
+        .scale(&input.currency, company_scales.get(&input.currency).copied())
+        .map_err(|_| currency_scale_required(rules, &input.currency))?;
+    let target_scale = rules
+        .scale(
+            &input.target_currency,
+            company_scales.get(&input.target_currency).copied(),
+        )
+        .map_err(|_| currency_scale_required(rules, &input.target_currency))?;
+    let amount_units = rate_decimal_units(&input.amount, source_scale)
+        .map_err(|error| invalid_money_scale(source_scale, &error))?;
+    let original = MoneyAmount {
+        amount: super::money::units_to_decimal(&amount_units, source_scale).map_err(|_| {
+            BusinessError::invalid(
+                "INVALID_MONEY_SCALE",
+                "Currency scale must be between 0 and 12.",
+            )
+        })?,
+        currency: input.currency.clone(),
+        scale: source_scale,
+    };
+    if input.currency == input.target_currency {
+        return Ok(ConversionQuote {
+            original,
+            converted: Some(ConvertedAmount {
+                amount: super::money::units_to_decimal(&amount_units, target_scale).map_err(|_| {
+                    BusinessError::invalid(
+                        "INVALID_MONEY_SCALE",
+                        "Currency scale must be between 0 and 12.",
+                    )
+                })?,
+                currency: input.target_currency.clone(),
+                scale: target_scale,
+                source_rate_version: None,
+                target_rate_version: None,
+                used_latest_fallback: false,
+                reference_only: !input.require_rate,
+            }),
+        });
+    }
+    let source = resolve_manual_rate(rates, &input.currency, &input.transaction_date, collation);
+    let target = resolve_manual_rate(
+        rates,
+        &input.target_currency,
+        &input.transaction_date,
+        collation,
+    );
+    let converted = match (&source, &target) {
+        (Some(source), Some(target)) => Some((
+            convert_currency_units(
+                &amount_units,
+                source_scale,
+                target_scale,
+                &source.rate.currency_per_usd,
+                &target.rate.currency_per_usd,
+            )
+            .map_err(|error| fx_rate_error(&error))?,
+            source,
+            target,
+        )),
+        _ => None,
+    };
+    if converted.is_none() && input.require_rate {
+        return Err(BusinessError::invalid(
+            "MANUAL_RATE_REQUIRED",
+            "A confirmed manual rate is required before this transaction can be recorded.",
+        ));
+    }
+    let converted_amount = match converted {
+        Some((units, source, target)) => Some(ConvertedAmount {
+            amount: super::money::units_to_decimal(&units, target_scale).map_err(|_| {
+                BusinessError::invalid(
+                    "INVALID_MONEY_SCALE",
+                    "Currency scale must be between 0 and 12.",
+                )
+            })?,
+            currency: input.target_currency.clone(),
+            scale: target_scale,
+            source_rate_version: Some(source.rate.id.clone()),
+            target_rate_version: Some(target.rate.id.clone()),
+            used_latest_fallback: source.used_latest_fallback || target.used_latest_fallback,
+            reference_only: !input.require_rate,
+        }),
+        None => None,
+    };
+    Ok(ConversionQuote {
+        original,
+        converted: converted_amount,
+    })
+}
+
+pub const MONEY_PREFERENCE_OPERATION: &str = "money.preference.set";
+pub const MONEY_RATE_OPERATION: &str = "money.rate.confirm";
+pub const MONEY_SCALE_OPERATION: &str = "money.scale.configure";
+
+pub fn money_preference_record_id(company_id: &str, user_id: &str) -> String {
+    format!("{company_id}:{user_id}")
+}
+
+pub fn money_scale_record_id(company_id: &str, currency: &str) -> String {
+    format!("{company_id}:{currency}")
+}
+
+/// Workflow receipt fingerprints, byte-identical to the retained TypeScript
+/// `commandFingerprint` for the three money operations. Inputs serialize in
+/// zod shape order, which is the DTO declaration order above.
+pub fn money_preference_fingerprint(
+    actor: &CommandActor,
+    input: &PreferenceInput,
+) -> Result<String, BusinessError> {
+    command_fingerprint(
+        actor,
+        MONEY_PREFERENCE_OPERATION,
+        &money_preference_record_id(actor.company_id.as_str(), actor.user_id.as_str()),
+        &CommandJson::from_serializable(input)?,
+    )
+}
+
+pub fn money_rate_fingerprint(
+    actor: &CommandActor,
+    input: &ManualRateInput,
+    id: &str,
+) -> Result<String, BusinessError> {
+    command_fingerprint(
+        actor,
+        MONEY_RATE_OPERATION,
+        id,
+        &CommandJson::from_serializable(input)?,
+    )
+}
+
+pub fn money_scale_fingerprint(
+    actor: &CommandActor,
+    input: &CurrencyScaleInput,
+) -> Result<String, BusinessError> {
+    command_fingerprint(
+        actor,
+        MONEY_SCALE_OPERATION,
+        &money_scale_record_id(actor.company_id.as_str(), &input.currency),
+        &CommandJson::from_serializable(input)?,
+    )
+}
+
+#[cfg(test)]
+mod money_holdings_tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, UserId};
+    use erpx_workflow_server::public::commands::{CommandField, WorkAuthority};
+
+    fn rules() -> CurrencyRules {
+        CurrencyRules::new(vec![
+            CurrencyDefinition {
+                code: "USD".to_owned(),
+                scale: Some(2),
+            },
+            CurrencyDefinition {
+                code: "THB".to_owned(),
+                scale: Some(2),
+            },
+            CurrencyDefinition {
+                code: "XAU".to_owned(),
+                scale: None,
+            },
+        ])
+        .unwrap()
+    }
+
+    fn conversion(amount: &str, currency: &str, target: &str, require_rate: bool) -> ConversionInput {
+        ConversionInput {
+            amount: amount.to_owned(),
+            currency: currency.to_owned(),
+            target_currency: target.to_owned(),
+            transaction_date: "2026-09-29".to_owned(),
+            require_rate,
+        }
+    }
+
+    fn thb_rate() -> ManualRate {
+        ManualRate {
+            id: "fx-1".to_owned(),
+            currency: "THB".to_owned(),
+            effective_date: "2026-01-01".to_owned(),
+            currency_per_usd: "36".to_owned(),
+            confirmed_at: 1,
+        }
+    }
+
+    #[test]
+    fn quote_same_currency_needs_no_rate() {
+        let collation = FinanceCollation::english().unwrap();
+        let quote = quote_money_conversion(
+            &rules(),
+            &BTreeMap::new(),
+            &[],
+            &conversion("100.00", "THB", "THB", true),
+            &collation,
+        )
+        .unwrap();
+        assert_eq!(quote.original.amount, "100.00");
+        let converted = quote.converted.unwrap();
+        assert_eq!(converted.amount, "100.00");
+        assert_eq!(converted.source_rate_version, None);
+        assert!(converted.reference_only == false);
+    }
+
+    #[test]
+    fn quote_usd_to_thb_uses_confirmed_rate() {
+        let collation = FinanceCollation::english().unwrap();
+        let quote = quote_money_conversion(
+            &rules(),
+            &BTreeMap::new(),
+            &[thb_rate()],
+            &conversion("100.00", "USD", "THB", true),
+            &collation,
+        )
+        .unwrap();
+        let converted = quote.converted.unwrap();
+        assert_eq!(converted.amount, "3600.00");
+        assert_eq!(converted.source_rate_version.as_deref(), Some("USD"));
+        assert_eq!(converted.target_rate_version.as_deref(), Some("fx-1"));
+        assert!(!converted.used_latest_fallback);
+    }
+
+    #[test]
+    fn quote_pins_scale_precision_and_rate_error_codes() {
+        let collation = FinanceCollation::english().unwrap();
+        let missing_scale = quote_money_conversion(
+            &rules(),
+            &BTreeMap::new(),
+            &[],
+            &conversion("1", "XAU", "USD", false),
+            &collation,
+        )
+        .unwrap_err();
+        assert_eq!(missing_scale.code, "CURRENCY_SCALE_REQUIRED");
+        assert_eq!(missing_scale.message, "Configure the currency scale.");
+
+        let precision = quote_money_conversion(
+            &rules(),
+            &BTreeMap::new(),
+            &[],
+            &conversion("1.001", "USD", "USD", false),
+            &collation,
+        )
+        .unwrap_err();
+        assert_eq!(precision.code, "INVALID_MONEY_SCALE");
+        assert_eq!(precision.message, "Amount supports 2 decimal places.");
+
+        let no_rate = quote_money_conversion(
+            &rules(),
+            &BTreeMap::new(),
+            &[],
+            &conversion("100.00", "USD", "THB", true),
+            &collation,
+        )
+        .unwrap_err();
+        assert_eq!(no_rate.code, "MANUAL_RATE_REQUIRED");
+    }
+
+    fn actor() -> CommandActor {
+        CommandActor {
+            user_id: UserId::new("money-approver").unwrap(),
+            assignment_id: AssignmentId::new("money-assignment-a").unwrap(),
+            role: "finance_approver".to_owned(),
+            company_id: CompanyId::new("money-company-a").unwrap(),
+            branch_id: CommandField::Null,
+            department_id: CommandField::Null,
+            authority: CommandField::Value(WorkAuthority {
+                session_id: "sess-1".to_owned(),
+                revision: 3,
+                assignment_version: 2,
+            }),
+            iam: CommandField::Omitted,
+            assignment_scope_kind: "holding".to_owned(),
+            assignment_scope_node_id: None,
+        }
+    }
+
+    // Expected hashes are sha256 of the retained TypeScript
+    // `JSON.stringify` fingerprint text for the same actor and inputs.
+    #[test]
+    fn fingerprints_match_typescript_command_text() {
+        assert_eq!(
+            money_preference_fingerprint(
+                &actor(),
+                &PreferenceInput {
+                    currency: "KWD".to_owned()
+                },
+            )
+            .unwrap(),
+            "728d605c9403334b263ecd4feb723471c33e6bf86f4f7112337b06784107bf3c"
+        );
+        assert_eq!(
+            money_rate_fingerprint(
+                &actor(),
+                &ManualRateInput {
+                    currency: "THB".to_owned(),
+                    effective_date: "2026-09-29".to_owned(),
+                    currency_per_usd: "36".to_owned(),
+                    note: "manual rate".to_owned(),
+                },
+                "fx-test-id",
+            )
+            .unwrap(),
+            "b5fb30bd7629a0d15b9b697ba7c6626bb0f24add0c0e7ed29a86cd186d2554ad"
+        );
+        assert_eq!(
+            money_scale_fingerprint(
+                &actor(),
+                &CurrencyScaleInput {
+                    currency: "XAU".to_owned(),
+                    scale: 6,
+                },
+            )
+            .unwrap(),
+            "44ad3c92f8836016c8e6b659ae2e3c4a09c08be2201cc127f0c258b6f87d091c"
+        );
+    }
 }

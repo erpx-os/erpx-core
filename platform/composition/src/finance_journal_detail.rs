@@ -31,13 +31,30 @@ use erpx_finance_server::public::{
     JournalAuthority as FinanceJournalAuthority, JournalDraft as FinanceJournalDraft,
     JournalError as FinanceJournalError,
 };
+use erpx_finance_server::public::company_money::{
+    ConversionInput, ConversionQuote, CurrencyScaleInput, ManualRateInput, MoneyCommandReceipt,
+    MoneyContext,
+    PreferenceInput, PreferenceResult, ScaleResult, company_currency_scale,
+    company_currency_scales, company_display_preference, company_fx_rates, company_money_settings,
+    lock_company_money_sources, lock_company_money_write_sources, money_command_receipt,
+    money_currency_views, money_preference_fingerprint, money_preference_record_id,
+    money_rate_fingerprint, money_scale_fingerprint, money_scale_record_id,
+    quote_money_conversion, MONEY_PREFERENCE_OPERATION, MONEY_RATE_OPERATION,
+    MONEY_SCALE_OPERATION,
+};
+use erpx_finance_server::public::finance_owner_write_application::{
+    OwnerWriteRepository, execute_command,
+};
+use erpx_finance_server::public::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
+use erpx_finance_server::public::{FinanceCollation, ManualRate, embedded_currency_rules};
+use erpx_workflow_server::public::commands::{CommandActor, CommandField};
 use erpx_identity_access_server::public::{
     DeviceProof,
     account_work_roles::{lock_account_work_roles, read_account_work_roles},
     command_metadata::project_command_iam,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
-        WorkAuthorizationRequest,
+        WorkAuthorizationRequest, WorkPermissionRequirement,
     },
     selected_command_authority::require_selected_actor_current,
     work_context::{HoldingWorkContextInspector, HoldingWorkspaceRequest, WorkScopeKind},
@@ -103,6 +120,7 @@ pub struct FinanceJournalReadConfiguration {
     environment: FinanceJournalEnvironment,
     field_service_parts: bool,
     field_service_invoices: bool,
+    purchase_mode: PackageEnforcementMode,
 }
 impl FinanceJournalReadConfiguration {
     pub fn new(
@@ -118,7 +136,12 @@ impl FinanceJournalReadConfiguration {
             environment,
             field_service_parts: false,
             field_service_invoices: false,
+            purchase_mode: PackageEnforcementMode::Enforced,
         })
+    }
+    pub fn with_purchase_mode(mut self, mode: PackageEnforcementMode) -> Self {
+        self.purchase_mode = mode;
+        self
     }
     pub fn with_field_service_invoices(mut self) -> Self {
         self.field_service_invoices = true;
@@ -136,6 +159,9 @@ impl FinanceJournalReadConfiguration {
     }
     pub(crate) fn purchases(&self) -> &Arc<CommercialCatalogue> {
         &self.purchases
+    }
+    pub(crate) fn purchase_mode(&self) -> PackageEnforcementMode {
+        self.purchase_mode
     }
 }
 impl HoldingWorkSourcePreparation for FinanceJournalReadConfiguration {
@@ -398,6 +424,139 @@ impl HoldingWorkSourcePreparation for ServiceInvoiceReadSources {
         })
     }
 }
+/// Retained TypeScript `financeReferenceCapabilities()` (purchase-boundary):
+/// accounting first, then every `finance.*` capability included by any
+/// catalogue definition, in catalogue order, deduplicated. Order decides
+/// which history-granted capability's denial surfaces, so it is load-bearing.
+fn finance_reference_capabilities(catalogue: &CommercialCatalogue) -> Vec<String> {
+    let mut capabilities = vec!["finance.accounting".to_owned()];
+    for definition in catalogue.definitions() {
+        for capability in &definition.included_capabilities {
+            if capability.starts_with("finance.") && !capabilities.contains(capability) {
+                capabilities.push(capability.clone());
+            }
+        }
+    }
+    capabilities
+}
+
+#[cfg(test)]
+mod money_purchase_tests {
+    use super::finance_reference_capabilities;
+
+    #[test]
+    fn reference_capabilities_match_typescript_set_and_order() {
+        let catalogue =
+            erpx_commercial_server::public::purchases::current_package_catalogue().unwrap();
+        assert_eq!(
+            finance_reference_capabilities(&catalogue),
+            vec![
+                "finance.accounting",
+                "finance.pos-posting",
+                "finance.hotel-posting",
+                "finance.sales-posting",
+                "finance.inventory-valuation",
+                "finance.asset-recognition",
+                "finance.asset-disposal",
+                "finance.service-invoice",
+                "finance.production-costing",
+            ]
+        );
+    }
+}
+
+fn money_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_MONEY_UNAVAILABLE",
+        "The Finance money service is unavailable.",
+    )
+}
+
+fn require_money_replay(
+    receipt: &MoneyCommandReceipt,
+    fingerprint: &str,
+    operation: &str,
+    record_id: &str,
+) -> Result<(), BusinessError> {
+    if receipt.request_hash == fingerprint
+        && receipt.operation == operation
+        && receipt.record_id == record_id
+    {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        ))
+    }
+}
+
+/// Receipt authority in the retained TypeScript `nativeFinanceCommit` shape:
+/// role, assignment, IAM, spread work authority, then Company scope facts.
+fn money_receipt_authority(actor: &CommandActor) -> Result<serde_json::Value, BusinessError> {
+    let iam = match &actor.iam {
+        CommandField::Value(value) => {
+            serde_json::from_str(value.as_str()).map_err(|_| money_unavailable())?
+        }
+        _ => serde_json::Value::Null,
+    };
+    let mut authority = serde_json::Map::new();
+    authority.insert("role".to_owned(), serde_json::json!(actor.role));
+    authority.insert(
+        "assignmentId".to_owned(),
+        serde_json::json!(actor.assignment_id.as_str()),
+    );
+    authority.insert("iam".to_owned(), iam);
+    if let CommandField::Value(work) = &actor.authority {
+        authority.insert(
+            "sessionId".to_owned(),
+            serde_json::json!(work.session_id),
+        );
+        authority.insert("revision".to_owned(), serde_json::json!(work.revision));
+        authority.insert(
+            "assignmentVersion".to_owned(),
+            serde_json::json!(work.assignment_version),
+        );
+    }
+    authority.insert(
+        "companyId".to_owned(),
+        serde_json::json!(actor.company_id.as_str()),
+    );
+    match &actor.branch_id {
+        CommandField::Value(branch) => {
+            authority.insert("branchId".to_owned(), serde_json::json!(branch));
+        }
+        CommandField::Null => {
+            authority.insert("branchId".to_owned(), serde_json::Value::Null);
+        }
+        CommandField::Omitted => {}
+    }
+    match &actor.department_id {
+        CommandField::Value(department) => {
+            authority.insert("departmentId".to_owned(), serde_json::json!(department));
+        }
+        CommandField::Null => {
+            authority.insert("departmentId".to_owned(), serde_json::Value::Null);
+        }
+        CommandField::Omitted => {}
+    }
+    Ok(serde_json::Value::Object(authority))
+}
+
+#[derive(Clone)]
+struct MoneySources;
+impl HoldingWorkSourcePreparation for MoneySources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_commercial_authority_sources(c).await?;
+            lock_company_money_sources(c).await?;
+            Ok(())
+        })
+    }
+}
+
 fn setup_company_scope() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -1476,6 +1635,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
     pub fn company_id(&self) -> &CompanyId {
         &self.configuration.company
     }
+
+    pub(crate) fn receipt_entry_inspector(
+        &self,
+    ) -> Option<Arc<HoldingWorkContextInspector>> {
+        self.receipt_entry_inspector.clone()
+    }
     pub async fn read_service_invoice<Input>(
         &self,
         host: &str,
@@ -1713,6 +1878,82 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                 },
             )
             .await
+    }
+
+    /// Money rates/scales shared-configuration gate, mirroring retained
+    /// TypeScript `withFinanceConfigurationCommand` selection: first
+    /// reference capability GRANTED for the purpose, else first GRANTED
+    /// for history, else accounting; that capability's denial (code
+    /// preserved, TypeScript message) surfaces. Disabled/Shadow modes
+    /// never deny, matching the TypeScript populated-mode returns; the
+    /// threaded mode comes from `finance_purchase_mode` at PDA assembly.
+    async fn require_configuration_purchase(
+        c: &mut PgConnection,
+        current: &AuthorizedWorkContext,
+        configuration: &FinanceJournalReadConfiguration,
+        purpose: CapabilityPurpose,
+        now: TimestampMillis,
+    ) -> Result<(), Error> {
+        if configuration.purchase_mode() != PackageEnforcementMode::Enforced {
+            return Ok(());
+        }
+        let candidates = finance_reference_capabilities(&configuration.purchases);
+        let mut selected: Option<String> = None;
+        for check_purpose in [purpose, CapabilityPurpose::History] {
+            for capability in &candidates {
+                let inspection = PgCompanyPurchaseReader::new(
+                    current.holding_id().clone(),
+                    configuration.company.clone(),
+                    c,
+                    &configuration.purchases,
+                )
+                .inspect(
+                    &PurchaseRequest {
+                        capabilities: vec![capability.clone()],
+                        purpose: check_purpose,
+                        mode: PackageEnforcementMode::Enforced,
+                    },
+                    now,
+                )
+                .await?;
+                if inspection
+                    .access
+                    .iter()
+                    .any(|access| access.decision.allowed)
+                {
+                    selected = Some(capability.clone());
+                    break;
+                }
+            }
+            if selected.is_some() || check_purpose == CapabilityPurpose::History {
+                break;
+            }
+        }
+        let capability = selected.unwrap_or_else(|| "finance.accounting".to_owned());
+        let inspection = PgCompanyPurchaseReader::new(
+            current.holding_id().clone(),
+            configuration.company.clone(),
+            c,
+            &configuration.purchases,
+        )
+        .inspect(
+            &PurchaseRequest {
+                capabilities: vec![capability],
+                purpose,
+                mode: PackageEnforcementMode::Enforced,
+            },
+            now,
+        )
+        .await?;
+        match inspection.require_allowed() {
+            Ok(_) => Ok(()),
+            Err(error) => Err(BusinessError::new(
+                FailureKind::Forbidden,
+                error.code,
+                "This package does not permit the requested work.",
+            )
+            .into()),
+        }
     }
 
     async fn require_sales_purchase(
@@ -2108,6 +2349,539 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             data,
                             context: rendered(current)?,
                         })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn money_context<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+    ) -> Result<MoneyContext, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: Some("finance".into()),
+                    destination: "finance/money".into(),
+                    api: true,
+                },
+                MoneySources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        let company = configuration.company.as_str();
+                        let settings = company_money_settings(c, company).await?;
+                        let preference =
+                            company_display_preference(c, company, current.user_id().as_str())
+                                .await?;
+                        let scales = company_currency_scales(c, company).await?;
+                        let rates = company_fx_rates(c, company).await?;
+                        let workspace = current.selection().workspace();
+                        let can_confirm_rate = workspace.branch_id.is_none()
+                            && workspace.department_id.is_none()
+                            && current.require_permission("finance.approve").is_ok();
+                        Ok(MoneyContext {
+                            company_id: configuration.company.as_str().to_owned(),
+                            default_currency: settings
+                                .clone()
+                                .unwrap_or_else(|| "USD".to_owned()),
+                            display_currency: preference
+                                .or_else(|| settings)
+                                .unwrap_or_else(|| "USD".to_owned()),
+                            scales,
+                            rates,
+                            currencies: money_currency_views()?,
+                            can_confirm_rate,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn money_quote<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        body: ConversionInput,
+    ) -> Result<ConversionQuote, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: Some("finance".into()),
+                    destination: "finance/money".into(),
+                    api: true,
+                },
+                MoneySources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        let company = configuration.company.as_str();
+                        let scales = company_currency_scales(c, company).await?;
+                        let rates = company_fx_rates(c, company).await?;
+                        let rules = embedded_currency_rules().map_err(|_| money_unavailable())?;
+                        let collation =
+                            FinanceCollation::english().map_err(|_| money_unavailable())?;
+                        Ok(quote_money_conversion(
+                            &rules, &scales, &rates, &body, &collation,
+                        )?)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn money_preference<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: CommandKey,
+        body: PreferenceInput,
+    ) -> Result<PreferenceResult, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: Some("finance".into()),
+                    destination: "finance/money".into(),
+                    api: true,
+                },
+                MoneySources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        lock_company_money_write_sources(c).await?;
+                        let actor = crate::finance_journal_actor::command_actor(current)?;
+                        let now = clock.now().get();
+                        let company = configuration.company.clone();
+                        let user_id = current.user_id().clone();
+                        let record_id =
+                            money_preference_record_id(company.as_str(), user_id.as_str());
+                        let fingerprint = money_preference_fingerprint(&actor, &body)?;
+                        if let Some(receipt) =
+                            money_command_receipt(c, command.as_str()).await?
+                        {
+                            require_money_replay(
+                                &receipt,
+                                &fingerprint,
+                                MONEY_PREFERENCE_OPERATION,
+                                &record_id,
+                            )?;
+                            return serde_json::from_value(receipt.result)
+                                .map_err(|_| money_unavailable().into());
+                        }
+                        let result = PreferenceResult {
+                            currency: body.currency.clone(),
+                        };
+                        let values = vec![
+                            serde_json::json!(company.as_str()),
+                            serde_json::json!(user_id.as_str()),
+                            serde_json::json!(body.currency),
+                            serde_json::json!(now),
+                        ];
+                        let mut repository =
+                            PgFinanceOwnerWriteRepository::new(c, company.clone());
+                        {
+                            let envelope = repository.envelope_mut();
+                            envelope.operation = Some(MONEY_PREFERENCE_OPERATION.to_owned());
+                            envelope.record_id = Some(record_id);
+                            envelope.request_hash = Some(fingerprint);
+                            envelope.result = Some(
+                                serde_json::to_value(&result).map_err(|_| money_unavailable())?,
+                            );
+                            envelope.authority = Some(money_receipt_authority(&actor)?);
+                        }
+                        execute_command(
+                            "currency_preference_insert",
+                            values,
+                            command.as_str(),
+                            now,
+                            &mut repository,
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                        Ok(result)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn money_rate<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: CommandKey,
+        body: ManualRateInput,
+    ) -> Result<ManualRate, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::Exact("finance.approve".to_owned()),
+                    module: Some("finance".into()),
+                    destination: "finance/money".into(),
+                    api: true,
+                },
+                MoneySources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        lock_company_money_write_sources(c).await?;
+                        current.require_permission("finance.approve")?;
+                        let workspace = current.selection().workspace();
+                        if workspace.branch_id.is_some() || workspace.department_id.is_some() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "COMPANY_FINANCE_REQUIRED",
+                                "A company-level Finance approver must confirm rates shared across the company.",
+                            )
+                            .into());
+                        }
+                        // The handler regex admits only unsigned decimals, so
+                        // positivity is exactly "some digit is nonzero".
+                        if !body
+                            .currency_per_usd
+                            .bytes()
+                            .any(|byte| (b'1'..=b'9').contains(&byte))
+                        {
+                            return Err(BusinessError::invalid(
+                                "INVALID_FX_RATE",
+                                "The manual rate must be positive.",
+                            )
+                            .into());
+                        }
+                        let existing_receipt =
+                            money_command_receipt(c, command.as_str()).await?;
+                        let purpose = if existing_receipt
+                            .as_ref()
+                            .is_some_and(|receipt| receipt.operation == MONEY_RATE_OPERATION)
+                        {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::NewWork
+                        };
+                        Self::require_configuration_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            purpose,
+                            clock.now(),
+                        )
+                        .await?;
+                        let actor = crate::finance_journal_actor::command_actor(current)?;
+                        let now = clock.now().get();
+                        let company = configuration.company.clone();
+                        let user_id = current.user_id().clone();
+                        let id = format!("fx-{}", uuid::Uuid::new_v4());
+                        let fingerprint = money_rate_fingerprint(&actor, &body, &id)?;
+                        if let Some(receipt) = existing_receipt {
+                            require_money_replay(
+                                &receipt,
+                                &fingerprint,
+                                MONEY_RATE_OPERATION,
+                                &id,
+                            )?;
+                            return serde_json::from_value(receipt.result)
+                                .map_err(|_| money_unavailable().into());
+                        }
+                        let result = ManualRate {
+                            id: id.clone(),
+                            currency: body.currency.clone(),
+                            effective_date: body.effective_date.clone(),
+                            currency_per_usd: body.currency_per_usd.clone(),
+                            confirmed_at: now,
+                        };
+                        let values = vec![
+                            serde_json::json!(id),
+                            serde_json::json!(company.as_str()),
+                            serde_json::json!(body.currency),
+                            serde_json::json!(body.effective_date),
+                            serde_json::json!(body.currency_per_usd),
+                            serde_json::json!(user_id.as_str()),
+                            serde_json::json!(now),
+                            serde_json::json!(body.note),
+                        ];
+                        let mut repository =
+                            PgFinanceOwnerWriteRepository::new(c, company.clone());
+                        {
+                            let envelope = repository.envelope_mut();
+                            envelope.operation = Some(MONEY_RATE_OPERATION.to_owned());
+                            envelope.record_id = Some(id);
+                            envelope.request_hash = Some(fingerprint);
+                            envelope.result = Some(
+                                serde_json::to_value(&result).map_err(|_| money_unavailable())?,
+                            );
+                            envelope.authority = Some(money_receipt_authority(&actor)?);
+                        }
+                        execute_command(
+                            "fx_rate_insert",
+                            values,
+                            command.as_str(),
+                            now,
+                            &mut repository,
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                        Ok(result)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn money_scale<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: CommandKey,
+        body: CurrencyScaleInput,
+    ) -> Result<ScaleResult, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::Exact("finance.approve".to_owned()),
+                    module: Some("finance".into()),
+                    destination: "finance/money".into(),
+                    api: true,
+                },
+                MoneySources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        lock_company_money_write_sources(c).await?;
+                        current.require_permission("finance.approve")?;
+                        let workspace = current.selection().workspace();
+                        if workspace.branch_id.is_some() || workspace.department_id.is_some() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "COMPANY_FINANCE_REQUIRED",
+                                "A company-level Finance approver must configure currency precision.",
+                            )
+                            .into());
+                        }
+                        let rules = embedded_currency_rules().map_err(|_| money_unavailable())?;
+                        match rules.definition_scale(&body.currency) {
+                            Some(Some(_)) => {
+                                return Err(BusinessError::invalid(
+                                    "FIXED_CURRENCY_SCALE",
+                                    "This ISO currency already has a fixed minor unit.",
+                                )
+                                .into());
+                            }
+                            Some(None) => {}
+                            None => return Err(money_unavailable().into()),
+                        }
+                        let existing_receipt =
+                            money_command_receipt(c, command.as_str()).await?;
+                        let purpose = if existing_receipt
+                            .as_ref()
+                            .is_some_and(|receipt| receipt.operation == MONEY_SCALE_OPERATION)
+                        {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::NewWork
+                        };
+                        Self::require_configuration_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            purpose,
+                            clock.now(),
+                        )
+                        .await?;
+                        let company_name = configuration.company.clone();
+                        if let Some(existing) = company_currency_scale(
+                            c,
+                            company_name.as_str(),
+                            &body.currency,
+                        )
+                        .await?
+                        {
+                            if existing != body.scale {
+                                return Err(BusinessError::new(
+                                    FailureKind::Conflict,
+                                    "CURRENCY_SCALE_LOCKED",
+                                    "Currency precision cannot change after setup.",
+                                )
+                                .into());
+                            }
+                        }
+                        let actor = crate::finance_journal_actor::command_actor(current)?;
+                        let now = clock.now().get();
+                        let user_id = current.user_id().clone();
+                        let record_id =
+                            money_scale_record_id(company_name.as_str(), &body.currency);
+                        let fingerprint = money_scale_fingerprint(&actor, &body)?;
+                        if let Some(receipt) = existing_receipt {
+                            require_money_replay(
+                                &receipt,
+                                &fingerprint,
+                                MONEY_SCALE_OPERATION,
+                                &record_id,
+                            )?;
+                            return serde_json::from_value(receipt.result)
+                                .map_err(|_| money_unavailable().into());
+                        }
+                        let result = ScaleResult {
+                            currency: body.currency.clone(),
+                            scale: body.scale,
+                        };
+                        let values = vec![
+                            serde_json::json!(company_name.as_str()),
+                            serde_json::json!(body.currency),
+                            serde_json::json!(body.scale),
+                            serde_json::json!(user_id.as_str()),
+                            serde_json::json!(now),
+                        ];
+                        let mut repository =
+                            PgFinanceOwnerWriteRepository::new(c, company_name.clone());
+                        {
+                            let envelope = repository.envelope_mut();
+                            envelope.operation = Some(MONEY_SCALE_OPERATION.to_owned());
+                            envelope.record_id = Some(record_id);
+                            envelope.request_hash = Some(fingerprint);
+                            envelope.result = Some(
+                                serde_json::to_value(&result).map_err(|_| money_unavailable())?,
+                            );
+                            envelope.authority = Some(money_receipt_authority(&actor)?);
+                        }
+                        execute_command(
+                            "currency_scale_insert",
+                            values,
+                            command.as_str(),
+                            now,
+                            &mut repository,
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                        Ok(result)
                     })
                 },
             )
