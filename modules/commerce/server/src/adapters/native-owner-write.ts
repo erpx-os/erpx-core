@@ -12,7 +12,7 @@ import { clearWorkflowCommandAssertions } from '@erpx/workflow-server/public/com
 import { prepareOwnerCommandStatements } from '@erpx/workflow-server/public/command-policies';
 import { replayCommand } from '@erpx/workflow-server/public/commands';
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
-import { resolveNativeEffects } from '@erpx/workflow-server/public/native-workflow-evidence';
+import { executeWithNativeEffects } from '@erpx/workflow-server/public/native-workflow-evidence';
 
 /** Thin fail-closed transport to the single native Commerce owner axum router.
  * `values` is a positional data array, never SQL text. */
@@ -239,10 +239,9 @@ export async function nativePostingCommit<Result extends Record<string, unknown>
     ];
     // Resolve native assertion descriptors onto the caller's open unit, exactly
     // as the workflow command application's batch boundary does.
-    const resolved = await resolveNativeEffects(guards, {
+    await executeWithNativeEffects(database, guards, {
       now: Date.now(), db: database, companyId: actor.companyId, key,
     });
-    await database.batch(resolved.statements);
   } catch (error) { throw financialConstraintError(error) ?? error; }
   try {
     const stored = await nativeCommerceCommand(kind, values, recordId, actor.userId, key, actor.companyId, envelope);

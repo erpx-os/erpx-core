@@ -16,7 +16,7 @@ import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/pac
 import type { FinancePurchaseControls } from "@erpx/finance-server/domain/purchase-controls";
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/adapters/finance-transactions";
 import {inFinanceSignatureParent,isFinanceSignatureOperation,requireFinanceSignatureParent} from '@erpx/finance-server/adapters/tax-signature-read-parent';
-import { resolveNativeEffects } from "@erpx/workflow-server/public/native-workflow-evidence";
+import { executeWithNativeEffects } from "@erpx/workflow-server/public/native-workflow-evidence";
 import { clearWorkflowCommandAssertions } from "@erpx/workflow-server/public/command-assertion-effects";
 
 type CompanyPurchase = { companyId: string; capability: string; purpose: CapabilityPurpose };
@@ -31,12 +31,11 @@ export async function requireFinanceCurrentAuthority(database: SqlDatabase, acto
     const now = Date.now();
     const row = await nativeFinanceLockEffect('finance_lock_assignments_actor_rows', [actor.assignmentId,actor.userId,actor.role,actor.companyId,now,now,actor.branchId,actor.branchId], transaction).first();
     if (!row) throw new ApiError(403, "FINANCE_ACCESS_CHANGED", "Choose a current Finance assignment.");
-    const { statements } = await resolveNativeEffects(
+    await executeWithNativeEffects(transaction,
       [...workContextGuards(transaction, actor, key), ...iamMutationGuards(transaction, actor, key),
         clearWorkflowCommandAssertions(transaction, key)],
-      { db: transaction, companyId: actor.companyId, holdingId: actor.holdingId, now },
+      { db: transaction, companyId: actor.companyId, holdingId: actor.holdingId, now, key },
     );
-    await transaction.batch(statements);
   };
   if (isTransactionalSqlDatabase(database)) await database.transaction(check);
   else await check(database);

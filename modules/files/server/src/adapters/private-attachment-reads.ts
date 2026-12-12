@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {resolveNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import type {SqlDatabase,StoredFile} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {AttachmentComponentKind} from '@erpx/files-server/public/attachments/types';
@@ -36,11 +36,10 @@ export async function requirePrivateAttachmentReaderCurrent(database:SqlDatabase
  try{
   // Workflow guards are native descriptors, not SQL statements; execute them
   // on the caller's open unit before batching the remaining owner SQL.
-  const resolved=await resolveNativeEffects(
-   [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key)],
+  await executeWithNativeEffects(database,
+   [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)],
    {db:database,companyId:actor.companyId,key,now:Date.now()},
   );
-  await database.batch([...resolved.statements,await nativeClearCommandAssertions(database, actor.companyId, key)]);
  }
  catch(error){let cause=error;for(let depth=0;depth<5&&cause&&typeof cause==='object';depth++){const item=cause as {code?:string;cause?:unknown};if(item.code==='23514')throw attachmentReadChanged();cause=item.cause;}throw error;}
 }

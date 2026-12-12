@@ -7362,7 +7362,9 @@ async fn assemble_checked(
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
                             backend: Arc::new(
-                                crate::collaboration::SystemNotificationBackend,
+                                crate::collaboration::SystemNotificationBackend::new(
+                                    pools[i + 1].clone(),
+                                ),
                             ),
                         },
                     );

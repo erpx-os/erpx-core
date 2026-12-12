@@ -6219,7 +6219,9 @@ impl StatementBackend for HoldingSystemNotificationBackend {
                     | "legal_envelope_expire"
                     | "beta_expire_upload"
             ) {
-                return SystemNotificationBackend.statement(request).await;
+                return SystemNotificationBackend::new(self.pool.clone())
+                    .statement(request)
+                    .await;
             }
             let input = request.input.clone();
             let company = match &self.company {
@@ -6286,7 +6288,19 @@ impl StatementBackend for HoldingSystemNotificationBackend {
 
 /// System-context statement backend: resolves the Company from the request
 /// payload and plans the notification INSERT without a browser DeviceProof.
-pub struct SystemNotificationBackend;
+/// Kinds whose retained planner needs the caller's unit (organization channel
+/// provisioning, organization-change notices, expense draft writes) run on
+/// one bounded transaction of the constructed Company pool, exactly as the
+/// CollaborationWorkService dispatch does; every other kind stays DB-free.
+pub struct SystemNotificationBackend {
+    pool: DatabasePool,
+}
+
+impl SystemNotificationBackend {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
 
 impl StatementBackend for SystemNotificationBackend {
     fn statement<'a>(&'a self, request: StatementRequest<'a>) -> StatementFuture<'a> {
@@ -6339,6 +6353,68 @@ impl StatementBackend for SystemNotificationBackend {
             }
             if request.input.kind.as_deref() == Some("workflow_notification") {
                 return plan_workflow_notification_statement(&company, &request.input);
+            }
+            if matches!(
+                request.input.kind.as_deref(),
+                Some(
+                    "collaboration_org_team"
+                        | "collaboration_org_room"
+                        | "expense_draft_write"
+                        | "organization_change"
+                )
+            ) {
+                let input = request.input.clone();
+                let company_id = company.clone();
+                return PgUnitOfWork::new(self.pool.clone())
+                    .run::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let company_id = company_id.clone();
+                            let input = input.clone();
+                            Box::pin(async move {
+                                match input.kind.as_deref() {
+                                    Some("collaboration_org_team") => {
+                                        collaboration_org_team_statement(
+                                            connection,
+                                            &company_id,
+                                            &input,
+                                        )
+                                        .await
+                                        .map_err(Into::into)
+                                    }
+                                    Some("collaboration_org_room") => {
+                                        collaboration_org_room_statement(
+                                            connection,
+                                            &company_id,
+                                            &input,
+                                        )
+                                        .await
+                                        .map_err(Into::into)
+                                    }
+                                    Some("expense_draft_write") => {
+                                        expense_draft_write_statement(
+                                            connection,
+                                            &company_id,
+                                            &input,
+                                        )
+                                        .await
+                                        .map_err(Into::into)
+                                    }
+                                    _ => organization_change_notification_statement(
+                                        connection,
+                                        &company_id,
+                                        input.record_id.as_str(),
+                                        &input.idempotency_key,
+                                        input.event.as_deref().unwrap_or("submitted"),
+                                    )
+                                    .await
+                                    .map_err(Into::into),
+                                }
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(business);
             }
             if let Some(planned) =
                 erpx_collaboration_server::public::notification_statement::plan_values_statement(

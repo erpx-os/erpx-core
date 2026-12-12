@@ -23,6 +23,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtim
 import {nativeInventoryReadFirst} from './native-inventory-read';
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 
 type Actor=Pick<WorkContext,"userId"|"assignmentId"|"role"|"companyId"|"branchId"|"departmentId"|"authority"|"iam">;
 type Source={id:string;company_id:string;branch_id:string|null;warehouse_id:string};
@@ -35,7 +36,7 @@ async function current(database:SqlDatabase,actor:Actor,key:string,permission:st
  if(actor.departmentId||!hasPermission(actor,permission))throw new ApiError(403,"COUNT_ACCESS_CHANGED","Choose a current inventory assignment.");
  const assignment=await nativeInventoryReadFirst<{allowed:boolean}>('inventory_rd_count_scope_allowed',[actor.assignmentId,actor.userId,actor.role,permission,actor.companyId,actor.branchId],database);
  if(!assignment?.allowed)throw new ApiError(403,"COUNT_ACCESS_CHANGED","Choose a current inventory assignment.");
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
+ await executeWithNativeEffects(database,[...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)],{db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 
 /** Count management is supply.counts; shared Stock posting/reservation facts

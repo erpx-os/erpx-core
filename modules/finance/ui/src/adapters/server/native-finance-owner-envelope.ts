@@ -17,7 +17,7 @@ import { clearWorkflowCommandAssertions } from '@erpx/workflow-server/public/com
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
 import { prepareOwnerCommandStatements } from '@erpx/workflow-server/public/command-policies';
 import { replayCommand } from '@erpx/workflow-server/public/commands';
-import { resolveNativeEffects } from '@erpx/workflow-server/public/native-workflow-evidence';
+import { executeWithNativeEffects } from '@erpx/workflow-server/public/native-workflow-evidence';
 
 /**
  * Ledger-preserving native Finance owner-write transport. The kind still
@@ -366,13 +366,12 @@ export async function nativeFinanceCommit<Result>(
       workflowAssignmentGuard(database, ctx, key),
       ...prepared,
     ];
-    const resolved = await resolveNativeEffects(guards, {
+    await executeWithNativeEffects(database, guards, {
       now: Date.now(),
       db: database,
       companyId: ctx.companyId,
       key,
     });
-    await database.batch(resolved.statements);
   } catch (error) {
     throw financialConstraintError(error) ?? error;
   }
