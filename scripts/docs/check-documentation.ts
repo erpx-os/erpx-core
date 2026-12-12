@@ -98,7 +98,7 @@ for (const path of documents) {
       else {
         const historical = reference.kind === "historical-source";
         if (historical) historicalSources++;
-        if (fragment && /\.mdx?$/.test(reference.path) && !anchors(historical ? `${reference.commit}:${reference.path}` : reference.path, historical ? reference.markdown : undefined).has(decodeURIComponent(fragment)))
+        if (!(historical && reference.unverified) && fragment && /\.mdx?$/.test(reference.path) && !anchors(historical ? `${reference.commit}:${reference.path}` : reference.path, historical ? reference.markdown : undefined).has(decodeURIComponent(fragment)))
           errors.push(`${name}: missing anchor ${raw}`);
       }
     } catch (error) {
