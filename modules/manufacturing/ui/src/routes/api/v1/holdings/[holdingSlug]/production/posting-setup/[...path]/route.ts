@@ -2,15 +2,16 @@ import {manufacturingExistingPostingSetup,confirmExistingManufacturingPostingSet
 import {requireWorkContext} from '@erpx/identity-access-server/public/authorization';
 import {requestPublicOrigin} from '@erpx/manage-erpx-server/public/public-origin';
 import {ApiError,errorResponse} from '@erpx/platform-runtime-server/public/http';
-import {manufacturingPostingPrerequisites,createManufacturingPostingChart,createManufacturingPostingAccount,createManufacturingPostingPeriod,confirmManufacturingPostingRate,manufacturingPostingChartSchema,manufacturingPostingAccountSchema,manufacturingPostingPeriodSchema,manufacturingPostingRateSchema} from '@erpx/finance-server/public/manufacturing-posting-prerequisites';
+import {createManufacturingPostingChart,createManufacturingPostingAccount,createManufacturingPostingPeriod,confirmManufacturingPostingRate,manufacturingPostingChartSchema,manufacturingPostingAccountSchema,manufacturingPostingPeriodSchema,manufacturingPostingRateSchema} from '@erpx/finance-server/public/manufacturing-posting-prerequisites';
+import {nativeManufacturingPostingPrerequisites} from '@erpx/manufacturing-ui/adapters/server/native-manufacturing-posting-prerequisites';
 import {manufacturingPostingProfiles,manufacturingPostingProfileSchema,manufacturingPostingProfileDecisionSchema} from '@erpx/manufacturing-server/public/posting-profiles';
 import {nativeAccountingProfileCommand,nativeManufacturingWave3Available} from '@erpx/manufacturing-ui/adapters/server/native-manufacturing-wave3';
 type Context={params:Promise<{holdingSlug:string;path:string[]}>};
 const headers={'Cache-Control':'private, no-store'};
 const missing=()=>new ApiError(404,'NOT_FOUND','Manufacturing setup action not found.');
 const failure=(error:unknown)=>{const response=errorResponse(error);response.headers.set('Cache-Control',headers['Cache-Control']);return response;};
-export async function GET(_request:Request,context:Context){
- try{const {holdingSlug,path}=await context.params,actor=await requireWorkContext(holdingSlug);if(path.length!==1||!['prerequisites','profiles','existing'].includes(path[0]))throw missing();return Response.json({data:path[0]==='existing'?await manufacturingExistingPostingSetup(actor):path[0]==='profiles'?await manufacturingPostingProfiles(actor):await manufacturingPostingPrerequisites(actor)},{headers});}catch(error){return failure(error);}
+export async function GET(request:Request,context:Context){
+ try{const {holdingSlug,path}=await context.params,actor=await requireWorkContext(holdingSlug);if(path.length!==1||!['prerequisites','profiles','existing'].includes(path[0]))throw missing();return Response.json({data:path[0]==='existing'?await manufacturingExistingPostingSetup(actor):path[0]==='profiles'?await manufacturingPostingProfiles(actor):await nativeManufacturingPostingPrerequisites(request,actor,holdingSlug)},{headers});}catch(error){return failure(error);}
 }
 export async function POST(request:Request,context:Context){
  try{

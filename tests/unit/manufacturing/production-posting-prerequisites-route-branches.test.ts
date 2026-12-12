@@ -65,7 +65,7 @@ const close = (server: ReturnType<typeof createServer>) =>
 
 afterEach(() => vi.unstubAllEnvs());
 
-describe('OC66 C1 manufacturing posting prerequisites (client prep, swap pending mount)', () => {
+describe('OC66 C1 manufacturing posting prerequisites (native client swap landed)', () => {
   it('fails closed with 503 when the native config is absent', async () => {
     expect(nativeManufacturingPostingPrerequisitesAvailable()).toBe(false);
     await expect(nativeManufacturingPostingPrerequisites(request(), actor, 'acme')).rejects.toMatchObject({
@@ -143,7 +143,7 @@ describe('OC66 C1 manufacturing posting prerequisites (client prep, swap pending
     }
   });
 
-  it('pins the owner Rust router and the still-TS route arms (swap only after composition mount)', () => {
+  it('pins the owner Rust router and the native prerequisites route arm (swap landed)', () => {
     const http = read('modules/manufacturing/server/src/adapters/native_r3_posting_prereq_http.rs');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/production/posting-setup/prerequisites"');
     expect(http).toContain('pub fn prerequisites_router');
@@ -157,7 +157,7 @@ describe('OC66 C1 manufacturing posting prerequisites (client prep, swap pending
 
     const route = read(routePath);
     expect(route).toContain("['prerequisites','profiles','existing'].includes(path[0])");
-    expect(route).toContain('await manufacturingPostingPrerequisites(actor)');
+    expect(route).toContain('await nativeManufacturingPostingPrerequisites(request,actor,holdingSlug)');
     expect(route).toContain('await manufacturingPostingProfiles(actor)');
     expect(route).toContain('await manufacturingExistingPostingSetup(actor)');
     expect(route).toContain('await createManufacturingPostingChart(actor');
@@ -166,6 +166,6 @@ describe('OC66 C1 manufacturing posting prerequisites (client prep, swap pending
     expect(route).toContain('await confirmManufacturingPostingRate(actor');
     expect(route).toContain('await confirmExistingManufacturingPostingSetup(actor');
     expect(route).toContain('nativeAccountingProfileCommand');
-    expect(route).not.toContain('nativeManufacturingPostingPrerequisites');
+    expect(route).toContain('nativeManufacturingPostingPrerequisites');
   });
 });
