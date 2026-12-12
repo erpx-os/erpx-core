@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37125,
+    "revision": 37129,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261212-muse-lead-r4",
       "agentId": "muse-lead",
       "startedAt": "2026-12-12T14:55:35.394Z",
-      "heartbeatAt": "2026-12-12T19:33:13.349Z",
-      "expiresAt": "2026-12-12T20:03:13.349Z",
+      "heartbeatAt": "2026-12-12T19:50:56.498Z",
+      "expiresAt": "2026-12-12T20:20:56.498Z",
       "generation": 352,
       "tokenHash": "dd975ebd9fd017591439a0e6aad22614938475c5b3af509955ad1a61b4f6a6c2"
     },
@@ -363657,13 +363657,21 @@
           "tests/integration/shared.evidence/engineering-recovery.test.ts",
           "tests/support/field_service/legacy-count-oracle-plugin.ts",
           "tests/support/helpers/native-workflow-commit.ts",
-          "tests/unit/shared.workflow/workflow-services.test.ts"
+          "tests/unit/shared.workflow/workflow-services.test.ts",
+          "modules/workflow/server/src/adapters/native-workflow-commit.ts"
         ],
         "resources": [
           "owner:workflow"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261212-muse-lead-r4",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-12T19:47:21.913Z",
+          "heartbeatAt": "2026-12-12T19:50:56.498Z",
+          "expiresAt": "2026-12-12T20:20:56.498Z",
+          "generation": 352
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -363686,8 +363694,8 @@
       "totalPackets": 3356,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 11,
-        "in_progress": 0,
+        "pending": 10,
+        "in_progress": 1,
         "ready_for_integration": 13,
         "integrating": 0,
         "migrated": 2869,
@@ -363697,7 +363705,7 @@
       }
     },
     "lastCoordinatorGeneration": 352,
-    "updatedAt": "2026-12-12T19:33:13.357Z",
+    "updatedAt": "2026-12-12T19:50:56.506Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
