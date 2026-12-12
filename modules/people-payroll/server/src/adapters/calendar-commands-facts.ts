@@ -43,7 +43,7 @@ export function calendarCommandsPeoplePayrollFacts(db: SqlDatabase, actor?: Work
             value7: number;
         }) => {
             if (!actor) throw new Error('CALENDAR_NOTIFICATION_ACTOR_REQUIRED');
-            return nativeCalendarRetirementNotification(db, actor, facts);
+            return nativeCalendarRetirementNotification(db, actor, facts).then(s=>s.run());
         },
         write11: (facts: {
             value1: "completed" | "not_required";
