@@ -1089,6 +1089,14 @@ pub fn expense_settlement_port_unavailable() -> BusinessError {
     )
 }
 
+pub fn expense_payment_notify_port_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "EXPENSE_PAYMENT_NOTIFY_PORT_UNAVAILABLE",
+        "The Operations expense-notification port is unavailable.",
+    )
+}
+
 pub fn changed(code: &'static str) -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,

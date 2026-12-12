@@ -11,10 +11,12 @@ use erpx_people_payroll_server::public::expense::{
     ExpenseApprovalInstance, ExpenseApprovalPort, ExpenseApprovalView, ExpenseCancelWrite,
     ExpenseClaimant, ExpenseCommandFuture, ExpenseCommandRepository, ExpenseDecisionInput,
     ExpenseDecisionInsert, ExpenseDraftInput, ExpenseEngagementScope, ExpenseEvidenceFacts,
-    ExpenseEvidenceOwner, ExpenseEvidencePort, ExpenseEvidenceRemoval, ExpenseFileBinding,
-    ExpenseInsert, ExpenseLedgerEntry, ExpensePayable, ExpensePaymentCancelWrite,
+    ExpenseEvidenceOwner, ExpenseEvidencePort, ExpenseEvidencePromotion, ExpenseEvidenceRemoval,
+    ExpenseFileBinding, ExpenseInsert, ExpenseLedgerEntry, ExpensePayable,
+    ExpensePaymentCancelWrite,
     ExpensePaymentCancellationInput, ExpensePaymentConfirmedWrite, ExpensePaymentDraft,
     ExpensePaymentDraftInsert, ExpensePaymentDraftWrite, ExpensePaymentInput,
+    ExpensePaymentNotice, ExpensePaymentNotifyPort,
     ExpensePaymentSettlement, ExpensePaymentSettlementRequest, ExpensePostWrite,
     ExpensePostingRequest, ExpensePostingSettlement, ExpenseReversalRequest,
     ExpenseReversalSettlement, ExpenseReverseWrite, ExpenseReviewWrite, ExpenseRoute,
@@ -651,6 +653,7 @@ struct FakeEvidence {
     facts: ExpenseEvidenceFacts,
     bindings: BTreeMap<(String, String), ExpenseFileBinding>,
     removals: usize,
+    promotions: usize,
 }
 
 impl Default for FakeEvidence {
@@ -664,6 +667,7 @@ impl Default for FakeEvidence {
             },
             bindings: BTreeMap::new(),
             removals: 0,
+            promotions: 0,
         }
     }
 }
@@ -702,6 +706,34 @@ impl ExpenseEvidencePort for FakeEvidence {
     ) -> ExpenseCommandFuture<'a, (), BusinessError> {
         Box::pin(async move {
             self.removals += 1;
+            Ok(())
+        })
+    }
+    fn promote<'a>(
+        &'a mut self,
+        _: Option<&'a mut PgConnection>,
+        _: &'a ExpenseEvidencePromotion<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            self.promotions += 1;
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+struct FakeNotify {
+    messages: Vec<&'static str>,
+}
+
+impl ExpensePaymentNotifyPort for FakeNotify {
+    fn notify_payment<'a>(
+        &'a mut self,
+        _: Option<&'a mut PgConnection>,
+        request: &'a ExpensePaymentNotice<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            self.messages.push(request.message);
             Ok(())
         })
     }
@@ -1390,6 +1422,7 @@ async fn payment_prepare_save_confirm_and_cancel_follow_treasury_policy() {
         outstanding: 0,
         ..FakeSettlement::default()
     };
+    let mut notify = FakeNotify::default();
     let confirmed = confirm_expense_payment(
         &payer(),
         draft_id,
@@ -1399,6 +1432,7 @@ async fn payment_prepare_save_confirm_and_cancel_follow_treasury_policy() {
         &mut FakeApproval::default(),
         &mut FakeEvidence::default(),
         &mut settlement,
+        &mut notify,
         NOW,
     )
     .await
@@ -1408,6 +1442,7 @@ async fn payment_prepare_save_confirm_and_cancel_follow_treasury_policy() {
     assert_eq!(repo.confirm_draft_calls, 1);
     assert_eq!(repo.settle_calls, 1);
     assert_eq!(settlement.confirms, 1);
+    assert_eq!(notify.messages, ["Your expense has been paid in full"]);
 
     let mut repo = FakeRepo::with_row(posted_row()).with_draft(payment_draft(draft_id, 1));
     let mut evidence = FakeEvidence::default();
@@ -1421,6 +1456,7 @@ async fn payment_prepare_save_confirm_and_cancel_follow_treasury_policy() {
         &mut FakeApproval::default(),
         &mut evidence,
         &mut FakeSettlement::default(),
+        &mut FakeNotify::default(),
         NOW,
     )
     .await

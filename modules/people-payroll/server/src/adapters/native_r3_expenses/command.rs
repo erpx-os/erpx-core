@@ -246,24 +246,27 @@ impl app::ExpenseRoutePort for PgExpenseCommandRoute {
 /// (one fresh `&mut` port per command attempt, mirroring the leave
 /// backend); composition binds the real Workflow/Files/Finance
 /// bridges at mount time.
-pub struct PgExpenseCommandPort<A, E, T>
+pub struct PgExpenseCommandPort<A, E, T, N>
 where
     A: app::ExpenseApprovalPort + 'static,
     E: app::ExpenseEvidencePort + 'static,
     T: app::ExpenseSettlementPort + 'static,
+    N: app::ExpensePaymentNotifyPort + 'static,
 {
     pool: DatabasePool,
     resolve_actor: ExpenseActorResolver,
     approval: Arc<dyn Fn() -> A + Send + Sync>,
     evidence: Arc<dyn Fn() -> E + Send + Sync>,
     settlement: Arc<dyn Fn() -> T + Send + Sync>,
+    notify: Arc<dyn Fn() -> N + Send + Sync>,
 }
 
-impl<A, E, T> PgExpenseCommandPort<A, E, T>
+impl<A, E, T, N> PgExpenseCommandPort<A, E, T, N>
 where
     A: app::ExpenseApprovalPort + 'static,
     E: app::ExpenseEvidencePort + 'static,
     T: app::ExpenseSettlementPort + 'static,
+    N: app::ExpensePaymentNotifyPort + 'static,
 {
     pub fn new(
         pool: DatabasePool,
@@ -271,6 +274,7 @@ where
         approval: impl Fn() -> A + Send + Sync + 'static,
         evidence: impl Fn() -> E + Send + Sync + 'static,
         settlement: impl Fn() -> T + Send + Sync + 'static,
+        notify: impl Fn() -> N + Send + Sync + 'static,
     ) -> Self {
         Self {
             pool,
@@ -278,6 +282,7 @@ where
             approval: Arc::new(approval),
             evidence: Arc::new(evidence),
             settlement: Arc::new(settlement),
+            notify: Arc::new(notify),
         }
     }
 }
@@ -289,6 +294,7 @@ pub type PgExpenseCommandPortDefault = PgExpenseCommandPort<
     app::NoExpenseApprovalPort,
     app::NoExpenseEvidencePort,
     app::NoExpenseSettlementPort,
+    app::NoExpensePaymentNotifyPort,
 >;
 
 /// Exact constructor for the composition mount step.
@@ -302,6 +308,7 @@ pub fn pg_expense_command_port(
         || app::NoExpenseApprovalPort,
         || app::NoExpenseEvidencePort,
         || app::NoExpenseSettlementPort,
+        || app::NoExpensePaymentNotifyPort,
     ))
 }
 
@@ -309,11 +316,12 @@ fn write_json<T: serde::Serialize>(result: T) -> Result<Value, BusinessError> {
     serde_json::to_value(result).map_err(|_| invalid())
 }
 
-impl<A, E, T> PgExpenseCommandPort<A, E, T>
+impl<A, E, T, N> PgExpenseCommandPort<A, E, T, N>
 where
     A: app::ExpenseApprovalPort + 'static,
     E: app::ExpenseEvidencePort + 'static,
     T: app::ExpenseSettlementPort + 'static,
+    N: app::ExpensePaymentNotifyPort + 'static,
 {
     /// Command on a caller-owned connection with a sealed actor already
     /// resolved by composition (the authorizer path; the leave
@@ -331,6 +339,7 @@ where
                 &self.approval,
                 &self.evidence,
                 &self.settlement,
+                &self.notify,
                 connection,
                 workforce,
                 path,
@@ -346,6 +355,7 @@ where
         approval: &Arc<dyn Fn() -> A + Send + Sync>,
         evidence: &Arc<dyn Fn() -> E + Send + Sync>,
         settlement: &Arc<dyn Fn() -> T + Send + Sync>,
+        notify: &Arc<dyn Fn() -> N + Send + Sync>,
         connection: &mut PgConnection,
         workforce: &WorkforceCommandActor,
         path: &ExpensePath,
@@ -366,6 +376,7 @@ where
         let mut approval_port = approval();
         let mut evidence_port = evidence();
         let mut settlement_port = settlement();
+        let mut notify_port = notify();
         let value = match path {
                             ExpensePath::Root => write_json(
                                 app::save_expense(
@@ -481,6 +492,7 @@ where
                                         &mut approval_port,
                                         &mut evidence_port,
                                         &mut settlement_port,
+                                        &mut notify_port,
                                         now,
                                     )
                                     .await?,
@@ -595,11 +607,12 @@ where
     }
 }
 
-impl<A, E, T> ExpenseCommandPort for PgExpenseCommandPort<A, E, T>
+impl<A, E, T, N> ExpenseCommandPort for PgExpenseCommandPort<A, E, T, N>
 where
     A: app::ExpenseApprovalPort + 'static,
     E: app::ExpenseEvidencePort + 'static,
     T: app::ExpenseSettlementPort + 'static,
+    N: app::ExpensePaymentNotifyPort + 'static,
 {
     /// Pool-owning path: the resolver mints the sealed actor from the
     /// header actor, then the command runs in its own serializable
@@ -623,6 +636,7 @@ where
         let approval = self.approval.clone();
         let evidence = self.evidence.clone();
         let settlement = self.settlement.clone();
+        let notify = self.notify.clone();
         Box::pin(async move {
             let now = TimestampMillis::new(now_ms());
             let workforce = resolve_actor(&actor, now.get())?;
@@ -638,11 +652,13 @@ where
                         let approval = approval.clone();
                         let evidence = evidence.clone();
                         let settlement = settlement.clone();
+                        let notify = notify.clone();
                         Box::pin(async move {
-                            PgExpenseCommandPort::<A, E, T>::run_on(
+                            PgExpenseCommandPort::<A, E, T, N>::run_on(
                                 &approval,
                                 &evidence,
                                 &settlement,
+                                &notify,
                                 connection,
                                 &workforce,
                                 &path,

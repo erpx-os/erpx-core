@@ -37,11 +37,12 @@ pub use domain::{
     validate_preview_input, vbool, vnum, vstr,
 };
 pub use bridges::{
-    ExpenseApprovalOpenStep, ExpenseEvidenceRemovePort, ExpenseEvidenceRemoveRequest,
-    ExpenseWorkflowApprovalPort, ExpenseWorkflowCloseRequest, ExpenseWorkflowDecisionOutcome,
-    ExpenseWorkflowOpenRequest, ExpenseWorkflowPrepareRequest, NoExpenseEvidenceRemovePort,
+    ExpenseApprovalOpenStep, ExpenseEvidencePromotePort, ExpenseEvidencePromoteRequest,
+    ExpenseEvidenceRemovePort, ExpenseEvidenceRemoveRequest, ExpenseWorkflowApprovalPort,
+    ExpenseWorkflowCloseRequest, ExpenseWorkflowDecisionOutcome, ExpenseWorkflowOpenRequest,
+    ExpenseWorkflowPrepareRequest, NoExpenseEvidencePromotePort, NoExpenseEvidenceRemovePort,
     NoExpenseWorkflowApprovalPort, PgExpenseApprovalBridge, PgExpenseEvidenceBridge,
-    PgExpenseEvidenceRemovePort,
+    PgExpenseEvidencePromotePort, PgExpenseEvidenceRemovePort,
 };
 pub use command::{
     ExpenseActorResolver, PgExpenseCommandPort, PgExpenseCommandPortDefault,

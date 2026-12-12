@@ -35,6 +35,7 @@ use crate::domain::expense::{
 use crate::domain::workforce::WorkforceCommandActor;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 
 type TxError = PgTransactionError<BusinessError>;
@@ -961,6 +962,284 @@ impl ExpenseEvidenceRemovePort for PgExpenseEvidenceRemovePort {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExpenseEvidencePromoteRequest {
+    pub company_id: String,
+    pub draft_id: String,
+    pub binding_type: String,
+    pub expected_version: i64,
+    pub command_id: String,
+    pub actor_id: String,
+    pub now: i64,
+}
+
+/// Files-owned expense slip promotion port (retained TS
+/// `preparePaymentEvidence` freeze). Errors propagate unchanged.
+/// The default fails loud.
+pub trait ExpenseEvidencePromotePort: Send + Sync {
+    fn promote_draft<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a ExpenseEvidencePromoteRequest,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+}
+
+/// Fail-loud unbound Files promotion port: every promotion
+/// unavailable, so an unbound composition can never freeze slips.
+/// Composition binds [`PgExpenseEvidencePromotePort`] for mounted
+/// holdings; this type stays the fail-loud default for unbound mounts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoExpenseEvidencePromotePort;
+
+impl ExpenseEvidencePromotePort for NoExpenseEvidencePromotePort {
+    fn promote_draft<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _request: &'a ExpenseEvidencePromoteRequest,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(expense_evidence_port_unavailable().into()) })
+    }
+}
+
+fn bind_changed() -> TxError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ATTACHMENT_BINDING_CHANGED",
+        "The original file set changed. Reload the files and try again.",
+    )
+    .into()
+}
+
+fn bind_invalid(code: &'static str, message: &'static str) -> TxError {
+    BusinessError::new(FailureKind::InvalidInput, code, message).into()
+}
+
+fn bind_conflict(code: &'static str, message: &'static str) -> TxError {
+    BusinessError::new(FailureKind::Conflict, code, message).into()
+}
+
+/// Exact expense-slip context: purpose `payment_slip`, kind `action`,
+/// ref `legacy-upload-adapter` (retained TS binding contract;
+/// ref trimmed-equal, mirroring the leave binder).
+fn slip_context_matches(purpose: &str, kind: &str, component_ref: Option<&str>) -> bool {
+    purpose == "payment_slip"
+        && kind == "action"
+        && component_ref.is_some_and(|value| value.trim() == "legacy-upload-adapter")
+}
+
+/// TS `set.bound` event id for one set (first 16 digest bytes as hex).
+fn bind_event_id(command_id: &str, set_id: &str) -> String {
+    let digest = Sha256::digest(format!("{command_id}\0{set_id}").as_bytes());
+    let mut out = String::with_capacity(48);
+    out.push_str("attachment-bind-");
+    for byte in &digest[..16] {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn slip_file_bytes(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64, BusinessError> {
+    row.try_get::<i64, _>(column)
+        .or_else(|_| row.try_get::<i32, _>(column).map(i64::from))
+        .map_err(|_| expense_evidence_port_unavailable())
+}
+
+/// Real Files promotion port (retained TS `preparePaymentEvidence`
+/// effects): freeze every still-draft slip set authorized against
+/// the draft's expected version — conditional `draft -> bound` link
+/// updates under the caller's binding type/id, the set bound update,
+/// and the cumulative-manifest `set.bound` event per set (the leave
+/// binder shape, narrowed to the `expense_payment` contract). Zero
+/// draft sets is a no-op (sets bound on save stay bound; presence is
+/// the caller's bound-count verdict). Any drift or short write fails
+/// closed; unexpected DB errors collapse to the evidence-unavailable
+/// shape (the remove-port precedent).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgExpenseEvidencePromotePort;
+
+impl ExpenseEvidencePromotePort for PgExpenseEvidencePromotePort {
+    fn promote_draft<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a ExpenseEvidencePromoteRequest,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let unavailable = expense_evidence_port_unavailable();
+            let sets = sqlx::query(
+                "SELECT id,purpose_key,component_kind,component_ref,required_count \
+                 FROM attachment_sets WHERE company_id=$1 AND target_type='expense_payment' \
+                 AND target_id=$2 AND component_kind='action' AND purpose_key='payment_slip' \
+                 AND expected_target_version=$3 AND state='draft' ORDER BY created_at,id FOR UPDATE",
+            )
+            .bind(&request.company_id)
+            .bind(&request.draft_id)
+            .bind(request.expected_version)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|_| unavailable.clone())?;
+            if sets.len() > 20 {
+                return Err(bind_invalid(
+                    "ATTACHMENT_SETS_REQUIRED",
+                    "Choose one to twenty file sets.",
+                ));
+            }
+            let mut manifest: Vec<serde_json::Value> = Vec::new();
+            for set in &sets {
+                let set_id: String =
+                    set.try_get("id").map_err(|_| unavailable.clone())?;
+                let purpose: String =
+                    set.try_get("purpose_key").map_err(|_| unavailable.clone())?;
+                let kind: String =
+                    set.try_get("component_kind").map_err(|_| unavailable.clone())?;
+                let component_ref: Option<String> =
+                    set.try_get("component_ref").map_err(|_| unavailable.clone())?;
+                let required: i64 =
+                    set.try_get("required_count").map_err(|_| unavailable.clone())?;
+                if !slip_context_matches(&purpose, &kind, component_ref.as_deref()) {
+                    return Err(bind_invalid(
+                        "ATTACHMENT_BINDING_CONTEXT",
+                        "Choose only files prepared for this exact domain action and component.",
+                    ));
+                }
+                let links = sqlx::query(
+                    "SELECT l.id,l.state,l.attachment_id,a.source_state,a.checksum_sha256,\
+                     a.detected_media_type,a.media_type,a.bytes \
+                     FROM attachment_links l \
+                     LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=$2 \
+                     WHERE l.set_id=$1 ORDER BY l.created_at,l.id",
+                )
+                .bind(&set_id)
+                .bind(&request.company_id)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| unavailable.clone())?;
+                if links.is_empty() {
+                    return Err(bind_invalid(
+                        "ATTACHMENT_SET_EMPTY",
+                        "Bind at least one available file.",
+                    ));
+                }
+                if links.iter().any(|link| {
+                    link.try_get::<String, _>("state")
+                        .map(|value| value != "draft")
+                        .unwrap_or(true)
+                }) {
+                    return Err(bind_conflict(
+                        "ATTACHMENT_SET_LOCKED",
+                        "A file set was already bound or closed.",
+                    ));
+                }
+                let mut items: Vec<serde_json::Value> = Vec::new();
+                for link in &links {
+                    let scan_pending = || {
+                        bind_conflict(
+                            "ATTACHMENT_SCAN_PENDING",
+                            "Every active file must pass malware scanning before this action.",
+                        )
+                    };
+                    let source_state: Option<String> = link
+                        .try_get("source_state")
+                        .map_err(|_| unavailable.clone())?;
+                    if source_state.as_deref() != Some("available") {
+                        return Err(scan_pending());
+                    }
+                    let media_type: Option<String> = link
+                        .try_get::<Option<String>, _>("detected_media_type")
+                        .map_err(|_| unavailable.clone())?
+                        .or_else(|| {
+                            link.try_get::<Option<String>, _>("media_type")
+                                .ok()
+                                .flatten()
+                        });
+                    let (Some(source_id), Some(checksum), Some(media_type)) = (
+                        link.try_get::<Option<String>, _>("attachment_id")
+                            .map_err(|_| unavailable.clone())?,
+                        link.try_get::<Option<String>, _>("checksum_sha256")
+                            .map_err(|_| unavailable.clone())?,
+                        media_type,
+                    ) else {
+                        return Err(scan_pending());
+                    };
+                    items.push(serde_json::json!({
+                        "linkId": link.try_get::<String, _>("id").map_err(|_| unavailable.clone())?,
+                        "sourceId": source_id,
+                        "purposeKey": purpose,
+                        "checksumSha256": checksum,
+                        "mediaType": media_type,
+                        "bytes": slip_file_bytes(link, "bytes")?,
+                    }));
+                }
+                if (links.len() as i64) < required {
+                    return Err(bind_invalid(
+                        "ATTACHMENT_REQUIRED",
+                        "The reviewed file set does not meet its required count.",
+                    ));
+                }
+                for item in &items {
+                    let link_id = item["linkId"]
+                        .as_str()
+                        .ok_or_else(|| bind_changed())?;
+                    let updated = sqlx::query(
+                        "UPDATE attachment_links SET state='bound',bound_at=$1,\
+                         binding_type=$2,binding_id=$3 \
+                         WHERE id=$4 AND set_id=$5 AND state='draft'",
+                    )
+                    .bind(request.now)
+                    .bind(&request.binding_type)
+                    .bind(&request.draft_id)
+                    .bind(link_id)
+                    .bind(&set_id)
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable.clone())?
+                    .rows_affected();
+                    if updated != 1 {
+                        return Err(bind_changed());
+                    }
+                    manifest.push(item.clone());
+                }
+                let updated = sqlx::query(
+                    "UPDATE attachment_sets SET state='bound',bound_at=$1,\
+                     bound_command_id=$2,updated_at=$1 \
+                     WHERE id=$3 AND company_id=$4 AND state='draft'",
+                )
+                .bind(request.now)
+                .bind(&request.command_id)
+                .bind(&set_id)
+                .bind(&request.company_id)
+                .execute(&mut *connection)
+                .await
+                .map_err(|_| unavailable.clone())?
+                .rows_affected();
+                if updated != 1 {
+                    return Err(bind_changed());
+                }
+                sqlx::query(
+                    "INSERT INTO attachment_events(id,company_id,set_id,actor_id,action,\
+                     details_json,created_at) VALUES($1,$2,$3,$4,'set.bound',$5,$6)",
+                )
+                .bind(bind_event_id(&request.command_id, &set_id))
+                .bind(&request.company_id)
+                .bind(&set_id)
+                .bind(&request.actor_id)
+                .bind(
+                    serde_json::json!({
+                        "bindingType": request.binding_type,
+                        "bindingId": request.draft_id,
+                        "manifest": manifest,
+                    })
+                    .to_string(),
+                )
+                .bind(request.now)
+                .execute(&mut *connection)
+                .await
+                .map_err(|_| unavailable.clone())?;
+            }
+            Ok(())
+        })
+    }
+}
+
 const CLAIM_TARGET: &str = "expense_claim";
 const PAYMENT_TARGET: &str = "expense_payment";
 
@@ -986,25 +1265,36 @@ fn owner_target(owner: app::ExpenseEvidenceOwner<'_>) -> (&'static str, &'_ str)
 /// Visibility/authority re-checks stay application-side (row locks
 /// already taken); this is a read projection, never a Files write.
 #[derive(Clone, Copy, Debug)]
-pub struct PgExpenseEvidenceBridge<B = NoExpenseEvidenceRemovePort> {
+pub struct PgExpenseEvidenceBridge<
+    B = NoExpenseEvidenceRemovePort,
+    P = NoExpenseEvidencePromotePort,
+> {
     remove_port: B,
+    promote_port: P,
 }
 
-impl<B> PgExpenseEvidenceBridge<B> {
-    pub fn new_with_remove(remove_port: B) -> Self {
-        Self { remove_port }
-    }
-}
-
-impl PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort> {
-    pub fn new() -> Self {
+impl<B, P> PgExpenseEvidenceBridge<B, P> {
+    pub fn new_with_ports(remove_port: B, promote_port: P) -> Self {
         Self {
-            remove_port: NoExpenseEvidenceRemovePort,
+            remove_port,
+            promote_port,
         }
     }
 }
 
-impl Default for PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort> {
+impl<B> PgExpenseEvidenceBridge<B, NoExpenseEvidencePromotePort> {
+    pub fn new_with_remove(remove_port: B) -> Self {
+        Self::new_with_ports(remove_port, NoExpenseEvidencePromotePort)
+    }
+}
+
+impl PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort, NoExpenseEvidencePromotePort> {
+    pub fn new() -> Self {
+        Self::new_with_ports(NoExpenseEvidenceRemovePort, NoExpenseEvidencePromotePort)
+    }
+}
+
+impl Default for PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort, NoExpenseEvidencePromotePort> {
     fn default() -> Self {
         Self::new()
     }
@@ -1029,7 +1319,9 @@ async fn link_counts(
     ))
 }
 
-impl<B: ExpenseEvidenceRemovePort> app::ExpenseEvidencePort for PgExpenseEvidenceBridge<B> {
+impl<B: ExpenseEvidenceRemovePort, P: ExpenseEvidencePromotePort> app::ExpenseEvidencePort
+    for PgExpenseEvidenceBridge<B, P>
+{
     fn facts<'a>(
         &'a mut self,
         unit: Option<&'a mut PgConnection>,
@@ -1109,6 +1401,31 @@ impl<B: ExpenseEvidenceRemovePort> app::ExpenseEvidencePort for PgExpenseEvidenc
                 .map_err(map_tx)
         })
     }
+
+    fn promote<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a app::ExpenseEvidencePromotion<'a>,
+    ) -> app::ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(expense_evidence_port_unavailable());
+            };
+            let mirror = ExpenseEvidencePromoteRequest {
+                company_id: request.company_id.to_owned(),
+                draft_id: request.draft_id.to_owned(),
+                binding_type: request.binding_type.to_owned(),
+                expected_version: request.expected_version,
+                command_id: request.command_id.to_owned(),
+                actor_id: request.actor_id.to_owned(),
+                now: request.now,
+            };
+            self.promote_port
+                .promote_draft(connection, &mirror)
+                .await
+                .map_err(map_tx)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1137,6 +1454,47 @@ mod tests {
             withdraw_event_id("cmd-1", "att-1"),
             withdraw_event_id("cmd-2", "att-1")
         );
+    }
+
+    #[test]
+    fn slip_context_is_exactly_the_payment_slip_contract() {
+        assert!(slip_context_matches(
+            "payment_slip",
+            "action",
+            Some("legacy-upload-adapter")
+        ));
+        assert!(slip_context_matches(
+            "payment_slip",
+            "action",
+            Some(" legacy-upload-adapter ")
+        ));
+        assert!(!slip_context_matches(
+            "payment_slip",
+            "record",
+            Some("legacy-upload-adapter")
+        ));
+        assert!(!slip_context_matches(
+            "payment_slip",
+            "action",
+            Some("leave-evidence:payment_slip")
+        ));
+        assert!(!slip_context_matches("payment_slip", "action", None));
+        assert!(!slip_context_matches(
+            "medical_certificate",
+            "action",
+            Some("legacy-upload-adapter")
+        ));
+    }
+
+    #[test]
+    fn bind_event_id_is_ts_hash_shape() {
+        let first = bind_event_id("cmd-1", "set-1");
+        assert_eq!(first, bind_event_id("cmd-1", "set-1"));
+        assert_ne!(first, bind_event_id("cmd-1", "set-2"));
+        assert_ne!(first, bind_event_id("cmd-2", "set-1"));
+        let hash = first.strip_prefix("attachment-bind-").unwrap();
+        assert_eq!(hash.len(), 32);
+        assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
 
     #[test]

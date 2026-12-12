@@ -13,7 +13,8 @@ mod fixture;
 use erpx_people_payroll_server::public::expense::{
     ExpenseApprovalDecision, ExpenseApprovalInstance, ExpenseApprovalPort, ExpenseApprovalView,
     ExpenseCommandFuture, ExpenseEvidenceFacts, ExpenseEvidenceOwner, ExpenseEvidencePort,
-    ExpenseEvidenceRemoval, ExpenseFileBinding, ExpensePayable, ExpensePaymentSettlement,
+    ExpenseEvidencePromotion, ExpenseEvidenceRemoval, ExpenseFileBinding, ExpensePayable,
+    ExpensePaymentNotice, ExpensePaymentNotifyPort, ExpensePaymentSettlement,
     ExpensePaymentSettlementRequest, ExpensePostingRequest, ExpensePostingSettlement,
     ExpenseReversalRequest, ExpenseReversalSettlement, ExpenseRoute, ExpenseRoutePort,
     ExpenseRouteStep, ExpenseRow, ExpenseSettlementPort, ExpenseStaffFacts, ExpenseStaffPort,
@@ -473,6 +474,25 @@ impl ExpenseEvidencePort for FakeEvidence {
         &'a mut self,
         _: Option<&'a mut PgConnection>,
         _: &'a ExpenseEvidenceRemoval<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+    fn promote<'a>(
+        &'a mut self,
+        _: Option<&'a mut PgConnection>,
+        _: &'a ExpenseEvidencePromotion<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct NoopNotify;
+
+impl ExpensePaymentNotifyPort for NoopNotify {
+    fn notify_payment<'a>(
+        &'a mut self,
+        _: Option<&'a mut PgConnection>,
+        _: &'a ExpensePaymentNotice<'a>,
     ) -> ExpenseCommandFuture<'a, (), BusinessError> {
         Box::pin(async { Ok(()) })
     }
@@ -1039,6 +1059,7 @@ async fn payment_preparation_confirmation_settles_the_claim() {
                         &mut FakeApproval::default(),
                         &mut FakeEvidence::default(),
                         &mut FakeSettlement::default(),
+                        &mut NoopNotify,
                         NOW,
                     )
                     .await

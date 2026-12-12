@@ -21,8 +21,9 @@ use crate::domain::expense::{
     ExpensePaymentPrepareInput, ExpensePostingInput, ExpenseReversalInput, ExpenseRow,
     ExpenseTransitionInput, ExpenseUpdateInput, ExpenseWriteResult, command_incomplete,
     expense_approval_port_unavailable, expense_evidence_port_unavailable, expense_not_found,
-    expense_route_port_unavailable, expense_settlement_port_unavailable,
-    expense_staff_port_unavailable, forbidden, has_permission, idempotency_conflict, is_reader,
+    expense_payment_notify_port_unavailable, expense_route_port_unavailable,
+    expense_settlement_port_unavailable, expense_staff_port_unavailable, forbidden,
+    has_permission, idempotency_conflict, is_reader,
     may_edit, not_found, permitted_actions, plan_accounting, plan_cancel, plan_decision,
     plan_draft, plan_gl_return, plan_payment_cancellation, plan_payment_confirm,
     plan_payment_prepare, plan_payment_save, plan_posting, plan_reversal, plan_submit,
@@ -381,6 +382,24 @@ pub struct ExpenseEvidenceRemoval<'a> {
     pub now: i64,
 }
 
+/// Files draft→bound promotion for one payment draft's slip sets
+/// (retained TS `preparePaymentEvidence` binding freeze):
+/// `expense_payment_preparation` on save, `expense_payment_confirmation`
+/// on confirm. `expected_version` is the draft version the slip sets
+/// were authorized against (the command input version). Zero draft
+/// sets is a successful no-op; slip presence is decided by the caller
+/// from the bound counts that follow.
+#[derive(Clone, Debug)]
+pub struct ExpenseEvidencePromotion<'a> {
+    pub company_id: &'a str,
+    pub draft_id: &'a str,
+    pub binding_type: &'static str,
+    pub expected_version: i64,
+    pub command_id: &'a str,
+    pub actor_id: &'a str,
+    pub now: i64,
+}
+
 /// Files-owned expense evidence port. The default fails closed so a submit,
 /// posting or payment confirmation never fabricates evidence.
 pub trait ExpenseEvidencePort: Send {
@@ -403,6 +422,14 @@ pub trait ExpenseEvidencePort: Send {
         &'a mut self,
         unit: Option<&'a mut PgConnection>,
         request: &'a ExpenseEvidenceRemoval<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError>;
+
+    /// Freeze one payment draft's still-draft slip sets as bound
+    /// under `binding_type` (save preparation / confirm confirmation).
+    fn promote<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a ExpenseEvidencePromotion<'a>,
     ) -> ExpenseCommandFuture<'a, (), BusinessError>;
 }
 
@@ -434,6 +461,51 @@ impl ExpenseEvidencePort for NoExpenseEvidencePort {
         _request: &'a ExpenseEvidenceRemoval<'a>,
     ) -> ExpenseCommandFuture<'a, (), BusinessError> {
         Box::pin(async { Err(expense_evidence_port_unavailable()) })
+    }
+
+    fn promote<'a>(
+        &'a mut self,
+        _unit: Option<&'a mut PgConnection>,
+        _request: &'a ExpenseEvidencePromotion<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async { Err(expense_evidence_port_unavailable()) })
+    }
+}
+
+/// Claimant payment notice staged on confirm (retained TS operations
+/// `notification(...)`: fixed paid-in-full / partial message selected
+/// by the caller from the settled outstanding, record version is the
+/// expense version after the settle write).
+#[derive(Clone, Debug)]
+pub struct ExpensePaymentNotice<'a> {
+    pub company_id: &'a str,
+    pub claimant_user_id: &'a str,
+    pub expense_id: &'a str,
+    pub version: i64,
+    pub message: &'static str,
+    pub command_id: &'a str,
+    pub now: i64,
+}
+
+/// Operations-owned claimant notification port. The default fails
+/// closed so a confirm never silently drops the payment notice.
+pub trait ExpensePaymentNotifyPort: Send {
+    fn notify_payment<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a ExpensePaymentNotice<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError>;
+}
+
+pub struct NoExpensePaymentNotifyPort;
+
+impl ExpensePaymentNotifyPort for NoExpensePaymentNotifyPort {
+    fn notify_payment<'a>(
+        &'a mut self,
+        _unit: Option<&'a mut PgConnection>,
+        _request: &'a ExpensePaymentNotice<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async { Err(expense_payment_notify_port_unavailable()) })
     }
 }
 
@@ -2111,11 +2183,18 @@ where
         payable.outstanding_minor,
         &payers,
     )?;
-    let _ = evidence
-        .facts(
+    evidence
+        .promote(
             repository.connection(),
-            actor.company_id.as_str(),
-            expense_id,
+            &ExpenseEvidencePromotion {
+                company_id: actor.company_id.as_str(),
+                draft_id,
+                binding_type: "expense_payment_preparation",
+                expected_version: input.expected_version,
+                command_id: key.as_str(),
+                actor_id: &actor.user_id,
+                now: now.get(),
+            },
         )
         .await?;
     let result = ExpensePaymentResult {
@@ -2154,7 +2233,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn confirm_expense_payment<R, A, E, S>(
+pub async fn confirm_expense_payment<R, A, E, S, N>(
     actor: &WorkforceCommandActor,
     draft_id: &str,
     raw: &Value,
@@ -2163,6 +2242,7 @@ pub async fn confirm_expense_payment<R, A, E, S>(
     approval: &mut A,
     evidence: &mut E,
     settlement: &mut S,
+    notify: &mut N,
     now: TimestampMillis,
 ) -> Result<ExpensePaymentResult, R::Error>
 where
@@ -2170,6 +2250,7 @@ where
     A: ExpenseApprovalPort,
     E: ExpenseEvidencePort,
     S: ExpenseSettlementPort,
+    N: ExpensePaymentNotifyPort,
     R::Error: From<BusinessError>,
 {
     require_payment(actor, now)?;
@@ -2199,6 +2280,20 @@ where
         )
         .await?
         .ok_or_else(payable_required)?;
+    evidence
+        .promote(
+            repository.connection(),
+            &ExpenseEvidencePromotion {
+                company_id: actor.company_id.as_str(),
+                draft_id,
+                binding_type: "expense_payment_confirmation",
+                expected_version: input.expected_version,
+                command_id: key.as_str(),
+                actor_id: &actor.user_id,
+                now: now.get(),
+            },
+        )
+        .await?;
     let facts = evidence
         .facts(
             repository.connection(),
@@ -2287,6 +2382,24 @@ where
             expected_version: expense.version,
             now: now.get(),
         })
+        .await?;
+    notify
+        .notify_payment(
+            repository.connection(),
+            &ExpensePaymentNotice {
+                company_id: actor.company_id.as_str(),
+                claimant_user_id: expense.claimant_user_id.as_deref().unwrap_or_default(),
+                expense_id: &expense.id,
+                version: expense.version + 1,
+                message: if settled.outstanding_minor == 0 {
+                    "Your expense has been paid in full"
+                } else {
+                    "A partial expense payment was recorded"
+                },
+                command_id: key.as_str(),
+                now: now.get(),
+            },
+        )
         .await?;
     Ok(ExpensePaymentResult {
         payment_id: Some(settled.payment_id),
