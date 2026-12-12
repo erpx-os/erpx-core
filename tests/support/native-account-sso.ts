@@ -580,6 +580,17 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       companyId: 'acme-co',
     })),
   });
+  // Migration lock/coverage planning is native-only; publish the loopback
+  // proxy so disposable suite databases never depend on the live PDA.
+  process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+    })),
+  });
   // Portal attachment commands/reads/content resolve the incoming Host against
   // this envelope. Product hosts share the first Holding in the fixture.
   const attachmentHoldings = [

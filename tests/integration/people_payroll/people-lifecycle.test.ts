@@ -30,7 +30,8 @@ import {
 import {PostgresDatabase} from '@erpx/platform-runtime-server/public/runtime/postgres';
 import { iamActorFromWork } from "@erpx/identity-access-server/public/iam-context";
 import { loadIamAuthority } from "@erpx/identity-access-server/public/iam-store";
-import { selectWorkRole } from "@erpx/work-projection-server/public/work-role-store";
+import { initializeWorkSelection, readWorkSelection, selectWorkRole } from "@erpx/work-projection-server/public/work-role-store";
+import {productSsoFixture} from "../../support/product-sso-store-oracle";
 import { decideIamReview } from "@erpx/identity-access-server/public/iam-service";
 import { setDirectoryStatus } from "@erpx/people-payroll-server/public/people-directory";
 import { transitionEngagement } from "@erpx/people-payroll-server/public/people-payroll";
@@ -105,27 +106,44 @@ it('drains scheduled People work with the single connection used by development 
  try{expect(await drainPeopleLifecycle(single,0)).toBe(0);}finally{await single.pool.end();}
 });
 async function purchaseCorePeople(companyId:string,state:'active'|'draining'='active',endsAt:number|null=null){const store=packageGrantStore(raw,{authorize:async(_tx,company)=>{if(company!==companyId)throw Error('ISOLATED_PEOPLE_PROVIDER_SCOPE');return {userId:'isolated-people-lifecycle-provider'};},obligations:async()=>{throw Error('No inactive cutover witness');}}),previous=(await readCompanyPackageGrants(raw,companyId)).find(row=>row.packageId==='people');return store.apply({expectedVersion:previous?.version??0,idempotencyKey:key(),grant:{companyId:companyId,packageId:'people',packageVersion:1,state,startsAt:0,endsAt,version:(previous?.version??0)+1,reason:'Isolated actual People lifecycle owner purchase',evidence:'test:people-lifecycle-purchase-owner'}});}
+const AUTHORIZE_HOST = "acme.jesadakorn.com";
+const authorizeCache = new Map<string, WorkContext>();
 async function authorize(a: WorkContext) {
-  const sessionId = key();
-  await selectWorkRole(raw, {
-    sessionId,
-    userId: a.userId,
-    companyId: a.companyId,
-    assignmentId: a.assignmentId,
-    assignmentVersion: 1,
-    revision: 0,
-    expiresAt: Date.now() + 86400000,
-  });
-  return {
+  const cacheKey = `${a.companyId}:${a.userId}`;
+  const cached = authorizeCache.get(cacheKey);
+  if (cached) return cached;
+  // Native work-role selection verifies a real Account proof; mirror the
+  // inventory-transit fixture: central session + device rows in CONTROL_DB
+  // and a product-SSO child token for the Holding audience.
+  const control = env.CONTROL_DB, now = Date.now(), createdAt = new Date(now - 1000), expiresAt = new Date(now + 3600000);
+  await control.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').bind(a.userId, a.name, `${a.userId}@example.test`, 1, now, now).run();
+  const parentId = randomUUID();
+  await control.prepare('INSERT INTO session(id,token,"userId","createdAt","updatedAt","expiresAt") VALUES(?,?,?,?,?,?)').bind(parentId, randomUUID(), a.userId, createdAt.toISOString(), createdAt.toISOString(), expiresAt.toISOString()).run();
+  const deviceBrowser = randomUUID();
+  await control.prepare('INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES(?,?,1,?)').bind(deviceBrowser, parentId, createdAt.getTime()).run();
+  await control.prepare('INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES(?,?,?)').bind(parentId, deviceBrowser, randomUUID()).run();
+  const audience = `holding:development:h001:${AUTHORIZE_HOST}`;
+  const store = productSsoFixture(control, 'development', { [audience]: `https://${AUTHORIZE_HOST}` });
+  await store.registerCentral({ id: parentId, createdAt, expiresAt });
+  const browser = await store.start(audience);
+  const grant = await store.authorize({ transactionId: browser.id, state: browser.state, challenge: browser.challenge, parentSessionId: parentId });
+  const child = await store.consume({ audience, code: grant.code, state: browser.state, browserCookie: browser.browserCookie });
+  const headers = new Headers({ host: AUTHORIZE_HOST, origin: `https://${AUTHORIZE_HOST}`, cookie: `__Host-erpx-product=${child.token}` });
+  const identity = { sessionId: child.sessionId, userId: a.userId, companyId: a.companyId, expiresAt: typeof child.expiresAt === 'number' ? child.expiresAt : (child.expiresAt as unknown as Date).getTime() };
+  let selection = await initializeWorkSelection(raw, identity, [], [], headers);
+  if (!selection) {
+    const current = await readWorkSelection(raw, child.sessionId, a.userId, a.companyId, headers);
+    const version = await raw.prepare('SELECT version FROM assignments WHERE id=?').bind(a.assignmentId).first<number>('version');
+    selection = await selectWorkRole(raw, { ...identity, assignmentId: a.assignmentId, assignmentVersion: Number(version), revision: current?.revision ?? 0 }, headers);
+  }
+  if (!selection) throw Error('WORK_ROLE_SELECTION_REQUIRED');
+  const resolved = {
     ...a,
-    authority: {
-      sessionId,
-      revision: 1,
-      assignmentVersion: 1,
-      expiresAt: Date.now() + 86400000,
-    },
+    authority: { sessionId: child.sessionId, revision: selection.revision, assignmentVersion: selection.assignment_version! },
     iam: await loadIamAuthority(db, a.companyId, a.userId, a.role),
   } as WorkContext;
+  authorizeCache.set(cacheKey, resolved);
+  return resolved;
 }
 async function fixture() {
   const f = await expenseFixture(false),
