@@ -2763,14 +2763,11 @@ pub fn mount(
     router = crate::media_r3::mount_publications(router, config, pools)?;
 
     // Files R3: media commands + profile-media byte read + assistant GET.
-    // Soft-skips only while no assistant backend is registered
-    // (`register_assistant_targets` not yet wired in `assistant.rs`);
-    // every other mount error still fails boot. TS keeps serving until then.
-    match crate::media_r3::mount(router.clone(), config, pools) {
-        Ok(mounted) => router = mounted,
-        Err("PRIVATE_API_MEDIA_R3_ASSISTANT_BACKEND_UNAVAILABLE") => {}
-        Err(error) => return Err(error),
-    }
+    // `mount` itself leaves only the assistant GET unmounted while no
+    // assistant backend is registered (`register_assistant_targets` not yet
+    // wired in `assistant.rs`); every mount error fails boot. TS keeps
+    // serving the assistant GET until then.
+    router = crate::media_r3::mount(router, config, pools)?;
 
     // Account R3: Holding-host account preferences read+write (Control pool).
     router = crate::account_r3::mount(router, config, pools)?;

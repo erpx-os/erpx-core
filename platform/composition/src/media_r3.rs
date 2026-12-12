@@ -14,8 +14,10 @@
 //! vector is assembled for `assistant_view_router_for_holdings`, call
 //! `crate::media_r3::register_assistant_targets(targets)?;` before `mount`. No
 //! such vector exists at this base (the owner router is exported but never
-//! assembled in composition), so `mount` fails closed until a backend is
-//! registered; backends are reused by `Arc`, never rebuilt here.
+//! assembled in composition), so the assistant GET stays unmounted until a
+//! backend is registered; the media commands and profile-media slices mount
+//! independently (see `mount`). Backends are reused by `Arc`, never rebuilt
+//! here.
 //!
 //! The media-publications GET/POST root is mounted by `mount_publications`
 //! below (real actor enrichment and real ports for every publishable
@@ -49,7 +51,6 @@ use std::{
 
 const MEDIA_ERROR: &str = "PRIVATE_API_MEDIA_R3_COMMANDS_INVALID";
 const ASSISTANT_ERROR: &str = "PRIVATE_API_MEDIA_R3_ASSISTANT_GET_INVALID";
-const BACKEND_UNAVAILABLE: &str = "PRIVATE_API_MEDIA_R3_ASSISTANT_BACKEND_UNAVAILABLE";
 const TARGET_INVALID: &str = "PRIVATE_API_MEDIA_R3_TARGET_INVALID";
 const BACKEND_MISMATCH: &str = "PRIVATE_API_MEDIA_R3_ASSISTANT_BACKEND_MISMATCH";
 
@@ -201,10 +202,14 @@ fn assistant_targets_match(
     Ok(())
 }
 
-/// Merge the native media commands and assistant GET into the private API.
-/// `pools[0]` is the Control pool; `pools[i + 1]` is the registered Holding pool
-/// used by the owner command store. An absent or mismatched assistant backend
-/// fails the whole mount closed; no partial or anonymous GET is ever exposed.
+/// Merge the native media commands, profile-media read and assistant GET into
+/// the private API. `pools[0]` is the Control pool; `pools[i + 1]` is the
+/// registered Holding pool used by the owner command store. A mismatched
+/// assistant backend fails the whole mount closed. An absent assistant backend
+/// (no production `register_assistant_targets` caller yet) mounts the media
+/// commands and profile-media slices without the assistant GET, mirroring
+/// `mount_publications`; no anonymous GET is ever exposed, because the
+/// assistant route simply stays absent.
 pub fn mount(
     router: Router,
     config: &DevelopmentApiConfiguration,
@@ -265,7 +270,12 @@ pub fn mount(
 
     let registered = registered_assistant_specs();
     if registered.is_empty() {
-        return Err(BACKEND_UNAVAILABLE);
+        // No assistant backend is registered yet. That must not discard the
+        // media-command and profile-media routers built above: returning an
+        // error here made the caller soft-skip the whole mount, so
+        // profile-media answered plain Axum 404 while the independent
+        // `mount_publications` slice served its JSON errors.
+        return Ok(router.merge(commands).merge(profile_media));
     }
     assistant_targets_match(&registered, &specs)?;
     let assistant =
