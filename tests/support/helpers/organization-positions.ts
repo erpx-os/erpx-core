@@ -24,11 +24,14 @@ export async function savePosition(
 ) {
   const recordId = id ?? `position-${commandKey}`,
     now = Date.now();
+  const conflict = id
+    ? "DO UPDATE SET branch_id=excluded.branch_id,department_id=excluded.department_id,title=excluded.title,level_id=excluded.level_id,reports_to_position_id=excluded.reports_to_position_id,is_ceo=excluded.is_ceo,roster_required=excluded.roster_required,active=1,version=organization_positions.version+1,updated_at=excluded.updated_at,requirements=excluded.requirements"
+    : "DO NOTHING";
   await database
     .prepare(
       `INSERT INTO organization_positions(id,company_id,branch_id,department_id,title,level_id,reports_to_position_id,is_ceo,roster_required,active,version,created_by,created_at,updated_at,requirements)
        VALUES(?,?,?,?,?,?,?,?,?,1,1,?,?,?,?)
-       ON CONFLICT(id) DO UPDATE SET branch_id=excluded.branch_id,department_id=excluded.department_id,title=excluded.title,level_id=excluded.level_id,reports_to_position_id=excluded.reports_to_position_id,is_ceo=excluded.is_ceo,roster_required=excluded.roster_required,active=1,version=organization_positions.version+1,updated_at=excluded.updated_at,requirements=excluded.requirements`,
+       ON CONFLICT(id) ${conflict}`,
     )
     .bind(
       recordId,
@@ -50,5 +53,9 @@ export async function savePosition(
           : JSON.stringify(input.requirements),
     )
     .run();
-  return { id: recordId, version: 1 };
+  const stored = await database
+    .prepare("SELECT version FROM organization_positions WHERE id=?")
+    .bind(recordId)
+    .first<{ version: number }>();
+  return { id: recordId, version: stored?.version ?? 1 };
 }
