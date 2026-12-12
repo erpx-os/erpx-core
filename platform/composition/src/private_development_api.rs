@@ -5315,7 +5315,16 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
         );
     }
-    if let Some(catalogue) = business_catalogue {
+    // Workflow wf3a13 planner (Company reads/writes, Holding reads and the
+    // executing route) mounts independently of the business catalogue,
+    // mirroring the Customer Authority wave3 mount below. The planner is
+    // stateless, the Company-keyed route is loopback-only at the boundary,
+    // and callers execute the returned statement on their own unit, so
+    // gating this mount on Finance/POS/CRM/Commerce reads only turned
+    // planner-backed reads into 404s. Test and Development profiles fall
+    // back to the default backend for unregistered fixture companies;
+    // Production and OasisDemoStaging stay fail-closed.
+    {
         // One Company may be registered under several Holdings; the
         // Company-keyed router admits each Company exactly once, so the
         // per-Holding sets are unioned and deduplicated before mounting.
@@ -5327,43 +5336,49 @@ async fn assemble_checked(
             .collect();
         workflow_companies.sort();
         workflow_companies.dedup();
+        let planner: Arc<dyn crate::workflow_wave3::WorkflowWave3Executor> =
+            Arc::new(crate::workflow_wave3::WorkflowWave3Planner);
         if !workflow_companies.is_empty() {
             router = router.merge(
                 crate::workflow_wave3::workflow_wave3_company_with_default(
-                    Arc::new(crate::workflow_wave3::WorkflowWave3Planner),
+                    planner.clone(),
                     workflow_companies,
-                    matches!(config.profile, Profile::Test),
+                    matches!(config.profile, Profile::Test | Profile::Development),
                 )
                 .map_err(|_| "PRIVATE_API_WORKFLOW_WAVE3_CONFIGURATION_INVALID")?,
             );
         }
-        router = router.merge(
-            crate::workflow_wave3::workflow_wave3_holding(
-                Arc::new(crate::workflow_wave3::WorkflowWave3Planner),
-                config
-                    .holdings
-                    .iter()
-                    .map(|holding| holding.registration.holding_id.as_str().to_owned())
-                    .collect(),
-            )
-            .map_err(|_| "PRIVATE_API_WORKFLOW_WAVE3_HOLDING_CONFIGURATION_INVALID")?,
-        );
-        router = router.merge(
-            crate::workflow_wave3::workflow_wave3_execute_pools(
-                config
-                    .holdings
-                    .iter()
-                    .enumerate()
-                    .map(|(i, holding)| {
-                        (
-                            holding.registration.holding_id.as_str().to_owned(),
-                            pools[i + 1].clone(),
-                        )
-                    })
-                    .collect(),
-            )
-            .map_err(|_| "PRIVATE_API_WORKFLOW_WAVE3_CONFIGURATION_INVALID")?,
-        );
+        if !config.holdings.is_empty() {
+            router = router.merge(
+                crate::workflow_wave3::workflow_wave3_holding(
+                    planner.clone(),
+                    config
+                        .holdings
+                        .iter()
+                        .map(|holding| holding.registration.holding_id.as_str().to_owned())
+                        .collect(),
+                )
+                .map_err(|_| "PRIVATE_API_WORKFLOW_WAVE3_HOLDING_CONFIGURATION_INVALID")?,
+            );
+            router = router.merge(
+                crate::workflow_wave3::workflow_wave3_execute_pools(
+                    config
+                        .holdings
+                        .iter()
+                        .enumerate()
+                        .map(|(i, holding)| {
+                            (
+                                holding.registration.holding_id.as_str().to_owned(),
+                                pools[i + 1].clone(),
+                            )
+                        })
+                        .collect(),
+                )
+                .map_err(|_| "PRIVATE_API_WORKFLOW_WAVE3_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
+    if let Some(catalogue) = business_catalogue {
         let finance_package_mode =
             crate::finance_journal_detail::finance_purchase_mode(config.environment())
                 .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
