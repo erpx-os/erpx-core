@@ -2773,6 +2773,16 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
     ) -> Result<erpx_collaboration_server::public::inbox_post_http::InboxWriteReply, Error> {
         let holding = self.configuration.holding.clone();
         let clock = self.clock.clone();
+        // State changes resolve staff sources and may delegate to the Field
+        // owner, so they prepare the same source locks as the read unit;
+        // notice sends need none.
+        let field_sources = self
+            .field_sources
+            .clone()
+            .filter(|_| matches!(kind, erpx_collaboration_server::public::inbox_post_http::InboxWriteKind::ChangeState { .. }));
+        let initial_count = field_sources
+            .as_ref()
+            .and_then(|sources| sources.initial_count.clone());
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -2788,12 +2798,13 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                     destination: "inbox".into(),
                     api: true,
                 },
-                CanonicalInboxSources(None),
+                CanonicalInboxSources(field_sources.clone()),
                 move |connection, current| {
                     let holding = holding.clone();
                     let clock = clock.clone();
                     let kind = kind.clone();
                     let key = key.clone();
+                    let initial_count = initial_count.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding {
                             return Err(scope_error().into());
@@ -2836,12 +2847,24 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                                 )
                             }
                             erpx_collaboration_server::public::inbox_post_http::InboxWriteKind::ChangeState { id, state } => {
+                                let mut visibility =
+                                    InboxStaffVisibility::new(current, &actor, now)?;
+                                let mut field = InboxFieldState {
+                                    current,
+                                    target: crate::field_collaboration_command::FieldCollaborationTarget {
+                                        holding: holding.clone(),
+                                        company: workspace.company_id.clone(),
+                                        clock: clock.clone(),
+                                        catalogue: Arc::new(current_package_catalogue()?),
+                                    },
+                                    initial_count: initial_count.clone(),
+                                };
                                 erpx_collaboration_server::public::inbox_post_http::InboxWriteReply::State(
                                     erpx_collaboration_server::public::inbox_post_http::change_inbox_state(
                                         Some(connection),
                                         &mut repository,
-                                        &mut InboxStaffVisibility,
-                                        &mut InboxFieldState,
+                                        &mut visibility,
+                                        &mut field,
                                         &actor,
                                         &id,
                                         state,
@@ -3045,53 +3068,350 @@ impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate f
     }
 }
 
-/// Staff-source visibility stays fail-closed until composition mirrors the TS
-/// `visibleNotifications` resolver chain. Gateway pins must not land before
-/// this port is faithful (N367 landing gate).
-struct InboxStaffVisibility;
+/// Retained visibility mapping shared by the staff port: a proved target
+/// is visible, an owner denial (403/404), an absent target and an
+/// unsupported source are not — exactly the read unit's per-row drop —
+/// while storage and port failures still fail the command.
+fn inbox_staff_visible(
+    result: Result<
+        Option<erpx_collaboration_server::public::inbox::InboxTarget>,
+        BusinessError,
+    >,
+) -> Result<bool, Error> {
+    match result {
+        Ok(Some(_)) => Ok(true),
+        Ok(None) => Ok(false),
+        Err(error)
+            if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound)
+                || error.code == "INBOX_TARGET_SOURCE_UNSUPPORTED" =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Staff-source visibility port: the same owner-delegate chain the read
+/// unit binds (`InboxService::read`), answering only visibility for the
+/// retained `visibleNotifications` resolvers. Delegates ignore the
+/// source version, so the candidate's absent version passes as 0.
+struct InboxStaffVisibility {
+    targets: erpx_collaboration_server::public::inbox::PgInboxTargets,
+}
+
+impl InboxStaffVisibility {
+    fn new(
+        current: &erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
+        actor: &erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        now: i64,
+    ) -> Result<Self, Error> {
+        use erpx_collaboration_server::public::inbox::{
+            CalendarInboxTargets, ChainedInboxTargets, CommerceInboxTargets, CrmInboxTargets,
+            CustomerInboxTargets, FinanceInboxTargets, GovernanceInboxTargets,
+            InventoryInboxTargets, LearningInboxTargets, OperationsInboxTargets,
+            PayrollInboxTargets, PeopleInboxTargets, PgInboxTargets, ProcurementInboxTargets,
+            QualityInboxTargets, RecordsInboxTargets, SupportInboxTargets, TalentInboxTargets,
+            WorkflowInboxTargets,
+        };
+        let branch_id = actor.branch_id.as_deref();
+        let department_id = actor.department_id.as_deref();
+        let assignment_id = actor.assignment_id.as_str();
+        let social_posts = Arc::new(social_home::InboxSocialPosts::new(current, now)?);
+        Ok(Self {
+            targets: PgInboxTargets::with_delegate(
+                branch_id,
+                department_id,
+                ChainedInboxTargets::chain(vec![
+                    Box::new(CalendarInboxTargets::new()),
+                    Box::new(
+                        CrmInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        CommerceInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        FinanceInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        PayrollInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        PeopleInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        SupportInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        ProcurementInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        InventoryInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        QualityInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        TalentInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        LearningInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        OperationsInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id))
+                            .selected_post_policy(now, social_posts.clone()),
+                    ),
+                    // Records settles last among its pair: people keeps
+                    // settling leave/expense as today, records adds request.
+                    Box::new(
+                        RecordsInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        GovernanceInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        CustomerInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id)),
+                    ),
+                    Box::new(
+                        WorkflowInboxTargets::new(branch_id, department_id)
+                            .assignment(Some(assignment_id))
+                            .selected_post_policy(now, social_posts)
+                            .selected_handbook_access(
+                                current.has_permission("module.collaboration.read")
+                                    && current
+                                        .modules()
+                                        .iter()
+                                        .any(|module| module == "collaboration"),
+                                actor.role == "holding_owner",
+                            ),
+                    ),
+                ]),
+            )
+            .assignment(Some(assignment_id))
+            .selected_at(now),
+        })
+    }
+}
 
 impl erpx_collaboration_server::public::inbox_post_http::InboxVisibilityPort
     for InboxStaffVisibility
 {
     fn staff_visible<'a>(
         &'a mut self,
-        _connection: Option<&'a mut PgConnection>,
-        _actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
-        _candidate: &'a erpx_collaboration_server::public::inbox_post_http::CandidateFacts,
+        connection: Option<&'a mut PgConnection>,
+        actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        candidate: &'a erpx_collaboration_server::public::inbox_post_http::CandidateFacts,
     ) -> InboxAppFuture<'a, bool> {
+        use erpx_collaboration_server::public::inbox::InboxTargetPort as _;
         Box::pin(async move {
-            Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "INBOX_VISIBILITY_PORT_UNAVAILABLE",
-                "The native Inbox visibility port is unavailable.",
-            )
-            .into())
+            let connection = connection.ok_or_else(inbox_write_unavailable)?;
+            let result = self
+                .targets
+                .target(
+                    connection,
+                    &actor.company_id,
+                    &actor.user_id,
+                    &candidate.source_type,
+                    &candidate.source_id,
+                    0,
+                )
+                .await;
+            inbox_staff_visible(result)
         })
     }
 }
 
-/// Field-owned state stays fail-closed until composition delegates to the
-/// field-service native owner (TS `nativeFieldInboxState`). Gateway pins
-/// must not land before this port is faithful (N367 landing gate).
-struct InboxFieldState;
+/// Retained state body for the Field command: only the keys the caller
+/// sent (`JSON.stringify(state)` in the retained client).
+fn inbox_field_state_value(
+    state: erpx_collaboration_server::public::inbox_post_http::InboxStateInput,
+) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    if let Some(read) = state.read {
+        object.insert("read".into(), serde_json::Value::Bool(read));
+    }
+    if let Some(archived) = state.archived {
+        object.insert("archived".into(), serde_json::Value::Bool(archived));
+    }
+    serde_json::Value::Object(object)
+}
 
-impl erpx_collaboration_server::public::inbox_post_http::InboxFieldStatePort for InboxFieldState {
+fn inbox_field_changed() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "INBOX_SOURCE_CHANGED",
+        "Refresh the Inbox and retry.",
+    )
+    .into()
+}
+
+/// The Field command's `{data}` receipt as the write port's receipt.
+fn inbox_field_receipt(
+    id: &str,
+    value: &serde_json::Value,
+) -> Result<erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt, Error> {
+    let data = value.get("data").ok_or_else(inbox_field_changed)?;
+    if data.get("id").and_then(serde_json::Value::as_str) != Some(id) {
+        return Err(inbox_field_changed());
+    }
+    let stamp = |key: &str| -> Result<Option<i64>, Error> {
+        match data.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(stamp) => stamp.as_i64().map(Some).ok_or_else(inbox_field_changed),
+        }
+    };
+    Ok(erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt {
+        id: id.to_owned(),
+        read_at: stamp("readAt")?,
+        archived_at: stamp("archivedAt")?,
+    })
+}
+
+/// Field-owned state port: delegates on the caller's connection to the
+/// same selected-unit Field command the retained
+/// `nativeFieldInboxState` client reached over HTTP (current Records
+/// authority, delivery state and Workflow receipt in one unit).
+struct InboxFieldState<'a, C> {
+    current: &'a erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
+    target: crate::field_collaboration_command::FieldCollaborationTarget<C>,
+    initial_count:
+        Option<crate::service_initial_physical_stock::ServiceInitialPhysicalStockEnvironment>,
+}
+
+impl<C: Clock + Send + Sync + 'static> erpx_collaboration_server::public::inbox_post_http::InboxFieldStatePort
+    for InboxFieldState<'_, C>
+{
     fn change_field_state<'a>(
         &'a mut self,
-        _connection: Option<&'a mut PgConnection>,
+        connection: Option<&'a mut PgConnection>,
         _actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
-        _id: &'a str,
-        _state: erpx_collaboration_server::public::inbox_post_http::InboxStateInput,
-        _key: &'a str,
+        id: &'a str,
+        state: erpx_collaboration_server::public::inbox_post_http::InboxStateInput,
+        key: &'a str,
     ) -> InboxAppFuture<'a, erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt> {
         Box::pin(async move {
-            Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "NATIVE_FIELD_INBOX_REQUIRED",
-                "This Field Inbox operation requires its native owner.",
+            let connection = connection.ok_or_else(inbox_write_unavailable)?;
+            let value = crate::field_inbox_command::execute(
+                connection,
+                self.current,
+                &self.target,
+                id,
+                key,
+                inbox_field_state_value(state),
+                self.initial_count.as_ref(),
             )
-            .into())
+            .await?;
+            inbox_field_receipt(id, &value)
         })
+    }
+}
+
+#[cfg(test)]
+mod inbox_write_port_tests {
+    use super::*;
+    use erpx_collaboration_server::public::inbox::InboxTarget;
+    use erpx_collaboration_server::public::inbox_post_http::{
+        InboxStateInput, InboxStateReceipt,
+    };
+
+    #[test]
+    fn field_state_value_keeps_only_sent_keys() {
+        assert_eq!(
+            inbox_field_state_value(InboxStateInput {
+                read: Some(true),
+                archived: None,
+            }),
+            serde_json::json!({"read": true})
+        );
+        assert_eq!(
+            inbox_field_state_value(InboxStateInput {
+                read: None,
+                archived: Some(false),
+            }),
+            serde_json::json!({"archived": false})
+        );
+        assert_eq!(
+            inbox_field_state_value(InboxStateInput {
+                read: Some(false),
+                archived: Some(true),
+            }),
+            serde_json::json!({"read": false, "archived": true})
+        );
+    }
+
+    #[test]
+    fn field_receipt_reads_the_data_envelope() {
+        let value = serde_json::json!({
+            "data": {"id": "d-1", "readAt": 7, "archivedAt": null},
+            "context": {"revision": 3},
+        });
+        assert_eq!(
+            inbox_field_receipt("d-1", &value).unwrap(),
+            InboxStateReceipt {
+                id: "d-1".into(),
+                read_at: Some(7),
+                archived_at: None,
+            }
+        );
+        let wrong = inbox_field_receipt("d-2", &value).unwrap_err();
+        match wrong {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "INBOX_SOURCE_CHANGED");
+                assert_eq!(error.kind, FailureKind::Conflict);
+            }
+            other => panic!("expected business error, got {other:?}"),
+        }
+        assert!(inbox_field_receipt("d-1", &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn staff_visible_drops_denials_and_propagates_failures() {
+        assert_eq!(
+            inbox_staff_visible(Ok(Some(InboxTarget {
+                href: Some("/x".into()),
+                source: None,
+            })))
+            .unwrap(),
+            true
+        );
+        assert_eq!(inbox_staff_visible(Ok(None)).unwrap(), false);
+        for error in [
+            BusinessError::new(FailureKind::Forbidden, "PACKAGE_REQUIRED", "Denied."),
+            BusinessError::new(FailureKind::NotFound, "SOURCE_MISSING", "Missing."),
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "INBOX_TARGET_SOURCE_UNSUPPORTED",
+                "Unsupported.",
+            ),
+        ] {
+            assert_eq!(inbox_staff_visible(Err(error)).unwrap(), false);
+        }
+        let failure = inbox_staff_visible(Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "INBOX_TARGET_QUERY_FAILED",
+            "Unavailable.",
+        )))
+        .unwrap_err();
+        match failure {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "INBOX_TARGET_QUERY_FAILED");
+            }
+            other => panic!("expected business error, got {other:?}"),
+        }
     }
 }
 

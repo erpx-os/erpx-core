@@ -179,7 +179,7 @@ impl IdentifierSource for Ids {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("UUID record id")
     }
 }
-async fn execute<C: Clock + Send + Sync>(
+pub(crate) async fn execute<C: Clock + Send + Sync>(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
     target: &FieldCollaborationTarget<C>,
