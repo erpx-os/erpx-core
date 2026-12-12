@@ -8,7 +8,6 @@
     "./routes/api/customer-portal/[holdingSlug]/tickets/[bindingId]/files/[linkId]/content/route": "./src/routes/api/customer-portal/[holdingSlug]/tickets/[bindingId]/files/[linkId]/content/route.ts",
     "./routes/api/customer-portal/[holdingSlug]/quick-access/route": "./src/routes/api/customer-portal/[holdingSlug]/quick-access/route.ts",
     "./routes/api/customer-portal/[holdingSlug]/route": "./src/routes/api/customer-portal/[holdingSlug]/route.ts",
-    "./routes/api/customer-portal/[holdingSlug]/attachments/[[...path]]/route": "./src/routes/api/customer-portal/[holdingSlug]/attachments/[[...path]]/route.ts",
     "./routes/customer-portal/enroll/page": "./src/routes/customer-portal/enroll/page.tsx",
     "./routes/customer-portal/[holdingSlug]/tickets/page": "./src/routes/customer-portal/[holdingSlug]/tickets/page.tsx",
     "./routes/customer-portal/[holdingSlug]/page": "./src/routes/customer-portal/[holdingSlug]/page.tsx"
