@@ -737,3 +737,8 @@ required-features = ["existing-business"]
 name = "staff_task_alert_worker_fixture"
 path = "../../tests/support/operations/rust-staff-task-alert-worker.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "agent_ai_transport_postgres"
+path = "../../tests/integration/agent/rust-agent-ai-transport-postgres.test.rs"
+required-features = ["existing-business"]
