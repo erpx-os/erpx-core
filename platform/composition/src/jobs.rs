@@ -12,6 +12,8 @@
 //! * `request-ai-drain-worker` for every reviewed Holding;
 //! * `sales-notification-worker` for every reviewed Holding;
 //! * `customer-portal-invitation-worker` for every reviewed Holding;
+//! * `pos-stripe-worker` (`complete_sale` only) for every reviewed Holding;
+//!   other `pos_jobs` kinds and provider flows stay with the TS POS pulse;
 //! * `executive-generation-worker` for every reviewed Holding, on the
 //!   120s AI-drain cadence and ungated for beta Holdings (matching the
 //!   retained TypeScript sweep; the native worker fails closed until its
@@ -33,8 +35,8 @@
 //! scheduled People/Finance sweeps. Those drains need a separate reviewed
 //! runtime configuration (Legal runtime JSON, POS provider env or
 //! `DevelopmentApiConfiguration`) and are not implicitly enabled by the
-//! jobs-role manifest. Precise blockers: POS only has native `complete_sale`
-//! (other `pos_jobs` kinds and provider flows are TS); Support SLA has a native
+//! jobs-role manifest. Precise blockers: POS `complete_sale` is cycle-owned
+//! above (other `pos_jobs` kinds and provider flows are TS); Support SLA has a native
 //! drain but its target Companies exist only in `support_sla_writes`; Legal
 //! reminders/invitations still carry TS application logic. The beta
 //! legacy inbox tail above is native; the rest of billing (per-Holding
@@ -43,8 +45,8 @@ use crate::records_request_ai;
 use crate::user_management_worker;
 use crate::workflow_projection_worker::ProjectionHolding;
 use crate::{
-    customer_portal_invitation_worker, executive_generation_worker, position_gpo_worker,
-    sales_notification_worker, workflow_projection_worker,
+    customer_portal_invitation_worker, executive_generation_worker, pos_stripe_worker,
+    position_gpo_worker, sales_notification_worker, workflow_projection_worker,
 };
 use erpx_identity_access_server::public::SystemAccountClock;
 use erpx_platform_runtime_server::public::postgres::{
@@ -226,6 +228,11 @@ async fn run_worker_cycle(
             "customer-portal-invitation",
             Some(holding_id),
             customer_portal_invitation_worker::run_once_file(path, holding_id).await,
+        ));
+        reports.push(worker_report(
+            "pos-complete-sale",
+            Some(holding_id),
+            pos_stripe_worker::run_once_file(path, holding_id).await,
         ));
         if request_ai {
             reports.push(worker_report(

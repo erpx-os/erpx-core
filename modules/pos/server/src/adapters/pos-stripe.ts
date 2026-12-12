@@ -296,12 +296,10 @@ function unit(db: SqlDatabase): PosStripeUnit {
             credit: number;
         }[]) => posting(db, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8),
         loadIamAuthority: (arg0: string, arg1: string, arg2: string) => loadIamAuthority(db, arg0, arg1, arg2),
-        drainNativeCompleteSales: async (holdingId: string) => {
-            const binary=process.env.ERPX_NATIVE_SERVER_BIN,manifest=process.env.ERPX_DATABASE_MANIFEST;
-            if(!binary||!manifest)throw Object.assign(new Error('The native POS Stripe worker is not configured.'),{code:'NATIVE_POS_STRIPE_WORKER_REQUIRED'});
-            try{const result=await nativeExec(binary,['pos-stripe-worker','--once','--database-manifest',manifest,'--holding',holdingId],{timeout:120_000,maxBuffer:2*1024*1024,env:process.env,windowsHide:true});console.error('NATIVE_WORKER_OUT',result.stdout,result.stderr);}
-            catch(error){console.error('NATIVE_WORKER_ERR',error);throw Object.assign(new Error('The native POS Stripe worker did not complete.'),{code:'NATIVE_POS_STRIPE_WORKER_FAILED'});}
-        },
+        // complete_sale is owned by the native jobs supervisor cycle
+        // ("pos-complete-sale"); no TS spawn remains. Other pos_jobs kinds
+        // and Stripe provider flows in this drain stay TS.
+        drainNativeCompleteSales: async () => {},
         controlOne1: (facts: {
             arg0: string;
             arg1: boolean;
