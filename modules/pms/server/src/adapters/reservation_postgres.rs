@@ -1,13 +1,17 @@
 //! PostgreSQL adapter for the native PMS staff reservation commands.
 //!
-//! Only PMS-owned rows are read or written here: `pms_properties`, `pms_records`,
+//! PMS-owned rows are the only writes here: `pms_properties`, `pms_records`,
 //! `pms_sources` and the shared `command_receipts`, `audit_events` and
-//! `outbox_events` records. Finance balances, payment providers, email delivery,
+//! `outbox_events` records. The `reservation.create` guard verdicts additionally
+//! read three registry tables inside the same unit — `company_fx_rates`,
+//! `marketing_campaigns` and `finance_parties` (existence probes only, the
+//! retained TS reads) — and a failed probe fails the load instead of reporting
+//! a `false` verdict. Finance balances, payment providers, email delivery,
 //! People/Commercial projections and browser state never enter this unit. The
 //! caller owns the serializable transaction; this adapter never commits or
 //! retries on its own.
 use crate::adapters::room_board::record_row;
-use crate::application::reservation::PmsReservationRepository;
+use crate::application::reservation::{PmsReservationRepository, property_currency};
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::reservation::{
     MAX_ACCOUNTS, MAX_BLOCKS, MAX_RATES, MAX_ROOM_TYPES, MAX_ROOMS, MAX_STAYS, PmsReservationActor,
@@ -307,6 +311,114 @@ async fn external_ref_exists(
     .fetch_one(&mut *c)
     .await?;
     Ok(exists)
+}
+
+/// Retained `tx.readCompanyFxRates` probe (`pms.ts:1834`): the latest
+/// confirmed company manual rate for the requested currency exists. Only
+/// consulted for a sent non-USD currency; the row order mirrors the retired
+/// native read so existence means the same latest rate.
+async fn fx_rate_configured(
+    c: &mut PgConnection,
+    company_id: &str,
+    currency: &str,
+) -> Result<bool, Error> {
+    let row = sqlx::query(
+        "SELECT id FROM company_fx_rates WHERE company_id=$1 AND currency=$2 \
+         ORDER BY effective_date DESC,confirmed_at DESC LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(currency)
+    .fetch_optional(&mut *c)
+    .await?;
+    Ok(row.is_some())
+}
+
+/// Retained `tx.readMarketingCampaigns` probe (`pms.ts:1839`): a campaign
+/// with the command's trimmed code is registered for this company.
+async fn campaign_registered(
+    c: &mut PgConnection,
+    company_id: &str,
+    code: &str,
+) -> Result<bool, Error> {
+    let row = sqlx::query("SELECT 1 FROM marketing_campaigns WHERE company_id=$1 AND code=$2")
+        .bind(company_id)
+        .bind(code)
+        .fetch_optional(&mut *c)
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Distinct non-empty `partyId` values the party guard checks: the loaded
+/// rates plus the property's credit facilities (retained
+/// `validateReferences`, `pms.ts:1584-1588`). Sorted so the probe order is
+/// deterministic.
+fn distinct_party_ids(rates: &[PmsRecord], credit_party_ids: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = rates
+        .iter()
+        .filter_map(|rate| rate.data.get("partyId").and_then(Value::as_str))
+        .filter(|party| !party.is_empty())
+        .map(str::to_owned)
+        .collect();
+    ids.extend(credit_party_ids.iter().cloned());
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Distinct credit-facility `partyId` values for this property, bounded like
+/// every other load in this adapter. Hitting the bound fails the load closed
+/// instead of checking a truncated set.
+async fn credit_party_ids(c: &mut PgConnection, property_id: &str) -> Result<Vec<String>, Error> {
+    let rows = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT data_json::jsonb->>'partyId' FROM pms_records \
+         WHERE property_id=$1 AND kind='credit' \
+         AND COALESCE(data_json::jsonb->>'partyId','')<>'' \
+         ORDER BY 1 LIMIT $2",
+    )
+    .bind(property_id)
+    .bind(MAX_RATES as i64)
+    .fetch_all(&mut *c)
+    .await?;
+    if rows.len() >= MAX_RATES {
+        return Err(Error::from(read_limit(
+            "The hotel has more credit parties than this command can read.",
+        )));
+    }
+    Ok(rows)
+}
+
+/// Retained `db.readFinanceParties2` probe per party (`pms.ts:1588`, executed
+/// by the Finance lane-4 guard as `PG_PARTY_CUSTOMER_SQL`): every distinct
+/// party is an active customer of this company priced in the property
+/// currency and not a person. No party or no configured property currency
+/// leaves the verdict `false` (the guard is then vacuous or trips closed).
+async fn party_rates_valid(
+    c: &mut PgConnection,
+    property: &PmsPropertyRow,
+    rates: &[PmsRecord],
+) -> Result<bool, Error> {
+    let parties = distinct_party_ids(rates, &credit_party_ids(c, &property.id).await?);
+    if parties.is_empty() {
+        return Ok(false);
+    }
+    let Some(currency) = property_currency(property) else {
+        return Ok(false);
+    };
+    for party in &parties {
+        let row = sqlx::query(
+            "SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2 \
+             AND kind='customer' AND status='active' AND currency=$3 AND person_id IS NULL",
+        )
+        .bind(party)
+        .bind(&property.company_id)
+        .bind(&currency)
+        .fetch_optional(&mut *c)
+        .await?;
+        if row.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn record_json(record: &PmsRecord) -> Result<String, Error> {
@@ -641,6 +753,28 @@ impl PmsReservationRepository for PgPmsReservationRepository<'_> {
                         )
                         .await?;
                     }
+                    // Bind the three application-guard verdicts inside this
+                    // locked unit. Each probe runs only when its guard can
+                    // trip; a failed probe fails the load (never a silent
+                    // `false`), per the port contract in
+                    // `application/reservation.rs`.
+                    if let Some(sent) = &input.currency
+                        && sent != "USD"
+                    {
+                        facts.fx_rate_configured =
+                            fx_rate_configured(self.connection, &property.company_id, sent).await?;
+                    }
+                    let campaign_code = input.campaign_code.trim();
+                    if !campaign_code.is_empty() {
+                        facts.campaign_registered = campaign_registered(
+                            self.connection,
+                            &property.company_id,
+                            campaign_code,
+                        )
+                        .await?;
+                    }
+                    facts.party_rates_valid =
+                        party_rates_valid(self.connection, &property, &facts.rates).await?;
                 }
                 PmsReservationCommandInput::Change(input) => {
                     let reservation = required_record(
@@ -664,6 +798,13 @@ impl PmsReservationRepository for PgPmsReservationRepository<'_> {
                         &input.reservation_id,
                     )
                     .await?;
+                    // Change reprices through the same domain kernel, so its
+                    // party verdict binds too (the planner refuses a
+                    // party-priced line without it). The post-plan party
+                    // guard remains create-only; see the lane report parity
+                    // notes before extending it.
+                    facts.party_rates_valid =
+                        party_rates_valid(self.connection, &property, &facts.rates).await?;
                 }
                 PmsReservationCommandInput::Cancel(input) => {
                     let reservation = required_record(
@@ -778,5 +919,41 @@ impl PmsReservationRepository for PgPmsReservationRepository<'_> {
             insert_outbox(self.connection, actor, key, loaded.operation, &plan, now).await?;
             Ok(plan.result)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(id: &str, party_id: &str) -> PmsRecord {
+        PmsRecord {
+            id: id.into(),
+            kind: "rate".into(),
+            version: 1,
+            updated_at: 1,
+            data: json!({"partyId": party_id}),
+        }
+    }
+
+    #[test]
+    fn distinct_party_ids_merges_rates_and_credits_sorted_unique() {
+        let rates = vec![
+            record("r1", "party-b"),
+            record("r2", ""),
+            record("r3", "party-a"),
+        ];
+        let credits = vec!["party-a".to_owned(), "party-c".to_owned()];
+        assert_eq!(
+            distinct_party_ids(&rates, &credits),
+            vec![
+                "party-a".to_owned(),
+                "party-b".to_owned(),
+                "party-c".to_owned()
+            ]
+        );
+        assert!(distinct_party_ids(&[], &[]).is_empty());
+        assert!(distinct_party_ids(&[record("r1", "")], &[]).is_empty());
     }
 }

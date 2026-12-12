@@ -11,8 +11,9 @@
 //!
 //! Public online booking, payment/prepayment, Stripe/email delivery and Finance
 //! posting are deliberately absent. A reservation line whose rate belongs to a
-//! Finance party (company/agent market) is refused until composition supplies
-//! the Finance party scope port.
+//! Finance party (company/agent market) prices only when the loader-bound
+//! `party_rates_valid` verdict is present; otherwise it is refused as an
+//! unbound Finance party port.
 use super::quote::{
     BookingPolicyFacts, CollectionFacts, JiffLocalDeadline, RoomPolicy, collection_amounts,
     json_string, parse_hh_mm, room_policy,
@@ -405,9 +406,10 @@ fn version_conflict() -> BusinessError {
     )
 }
 
-/// Retained `PMS_PARTY_INVALID` guard is a Finance owner fact. Until
-/// composition supplies the Finance party scope port, a party-priced rate is
-/// refused instead of inventing a local check.
+/// Retained `PMS_PARTY_INVALID` guard is a Finance owner fact. A
+/// party-priced rate is refused while the loader verdict is absent or
+/// invalid, instead of inventing a local check; a bound-valid verdict
+/// lets the line price like any other rate.
 fn finance_party_port_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -1374,7 +1376,8 @@ impl<'a> CapacityBook<'a> {
 }
 
 /// Retained `nightlyPrices`. The rate, room type and tax configuration are all
-/// PMS-owned rows; a party-priced rate needs the Finance party port.
+/// PMS-owned rows; a party-priced rate additionally needs the loader-bound
+/// Finance party verdict.
 fn nightly_prices(
     facts: &PmsReservationFacts,
     line: &PmsReservationLine,
@@ -1386,7 +1389,7 @@ fn nightly_prices(
         .find(|rate| rate.id == line.rate_id)
         .ok_or_else(record_not_found)?;
     let rate = rate_facts(rate_record)?;
-    if !rate.party_id.is_empty() {
+    if !rate.party_id.is_empty() && !facts.party_rates_valid {
         return Err(finance_party_port_required());
     }
     let room_type = facts

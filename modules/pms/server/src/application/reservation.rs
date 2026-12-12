@@ -12,14 +12,14 @@
 //! after it, before commit. All three read the verdicts composition's
 //! loader resolves inside the same locked unit
 //! ([`PmsReservationFacts::fx_rate_configured`] and siblings); a `false`
-//! verdict never passes a guard. Composition must resolve them with
-//! bound ports — company manual USD rate existence for the property
-//! currency, marketing-campaign existence by `(companyId, trimmed
-//! code)`, and active-customer validity for every distinct rate
-//! `partyId` — and must fail the load `Unavailable` while a port is
-//! unbound rather than report `false` (OC227 §1.1/§5). Until that bind
-//! lands the verdicts stay at their `false` defaults, so every guard
-//! that applies trips fail-closed instead of passing.
+//! verdict never passes a guard. The PostgreSQL loader resolves them
+//! inside the same locked unit with bound registry probes — company
+//! manual USD rate existence for the requested currency,
+//! marketing-campaign existence by `(companyId, trimmed code)`, and
+//! active-customer validity for every distinct rate/credit `partyId` —
+//! and a failed probe fails the load instead of reporting `false`
+//! (OC227 §1.1/§5). A verdict stays `false` only when its guard cannot
+//! trip (no sent currency, USD, blank campaign, no party-priced rate).
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::reservation::{
     PmsReservationActor, PmsReservationCommand, PmsReservationCommandInput,
@@ -126,7 +126,7 @@ where
 /// equals a client-sent currency — the retained TS comparison against
 /// `config.currency` (`pms.ts:1831-1833`). Malformed pricing still
 /// fails closed in the domain plan when no currency is sent.
-fn property_currency(property: &PmsPropertyRow) -> Option<String> {
+pub(crate) fn property_currency(property: &PmsPropertyRow) -> Option<String> {
     let config: Value = serde_json::from_str(&property.config_json).ok()?;
     match config.get("currency") {
         Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
@@ -175,9 +175,9 @@ fn create_pre_plan_guards(
 /// engine trial): every distinct non-empty rate `partyId` in the
 /// snapshot must be an active customer in this company priced in the
 /// property currency. No party-priced rate means no check — the
-/// vacuously-valid retained case. A selected party-priced rate never
-/// reaches here: the domain plan already refuses it `Unavailable`
-/// until composition binds the Finance party port.
+/// vacuously-valid retained case. A selected party-priced rate reaches
+/// here only with a bound-valid verdict: the domain plan already
+/// refuses it `Unavailable` while the verdict is absent or invalid.
 fn party_guard(facts: &PmsReservationFacts) -> Result<(), BusinessError> {
     let has_party_rate = facts.rates.iter().any(|rate| {
         rate.data
@@ -585,6 +585,22 @@ mod tests {
 
         // No party-priced rate: the false verdict is vacuous (TS parity).
         assert!(run(facts(), &create_command()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn party_priced_line_prices_only_with_bound_valid_verdict() {
+        // The booked line's own rate is party-priced: without the bound
+        // verdict the domain plan refuses it as an unbound Finance
+        // party port, before the post-plan guard.
+        let mut guarded = facts();
+        guarded.rates = vec![rate("rate-1", "party-1")];
+        let error = run(guarded.clone(), &create_command()).await.unwrap_err();
+        assert_eq!(error.code, "PMS_RESERVATION_FINANCE_PARTY_PORT_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+
+        // Bound-valid verdict: the line prices and commits like any rate.
+        guarded.party_rates_valid = true;
+        assert!(run(guarded, &create_command()).await.is_ok());
     }
 
     #[test]
