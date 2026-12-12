@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37092,
+    "revision": 37094,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -362930,7 +362930,7 @@
         "owner": "projects",
         "title": "Projects WBS purchase gate + lane-27 mount",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -362944,10 +362944,29 @@
             "result": "passed",
             "sourceSha": "c7f8be86ca434f0e37dac0313ca401016b77af11",
             "note": "Lane-27 mount at c7f8be86ca; TS gate deleted at bb0deebff9a266314f6c8fbe5cb4cec3ad39e183"
+          },
+          {
+            "command": "retirement:ts-entrypoints",
+            "result": "passed",
+            "sourceSha": "c7f8be86ca434f0e37dac0313ca401016b77af11",
+            "before": 1,
+            "after": 0,
+            "removedEntrypoints": [
+              "modules/projects/ui/src/public/native-project-wbs-owned.ts#admission"
+            ],
+            "note": "N350 stamp prep (N304 option A, entrypoint style): impl af19785601f8a799cd95abb9f48d117ac39af39f (WBS service gate), 661361b483056648f876a7067c587c0d3c278dea (lane-27 owner gate), c7f8be86ca434f0e37dac0313ca401016b77af11 (composition threading + project_read gate); TS deletion bb0deebff9a266314f6c8fbe5cb4cec3ad39e183 removed admission() + requireProjectPurchasedRead/ holdingResources imports from native-project-wbs-owned.ts (16 lines, 1 file), ownedProjectWbs now transport-only. Recount 0->0: literal SQL (SELECT/INSERT INTO/UPDATE..SET/DELETE FROM) in that file is 0 before bb0, 0 after bb0, 0 at pin; purchases.ts also 0 literal SQL (its only delete-word hit is Map units.delete()). So retirement:ts-writes/ts-statements after<before is unsatisfiable and NOT claimed; the honest delta is the one removed TS gate entrypoint admission() (1->0), file retained transport-only. Retained TS gate requireProjectPurchasedRead (purchases.ts, callers staff-projects/structure/task-purchases) is NOT counted here; see retainedLegacy removalCondition (delete only after fresh-PDA integration proof). Gate blobs at pin == c7f8be86ca."
           }
         ],
-        "retainedLegacy": [],
-        "blocker": "handoff",
+        "retainedLegacy": [
+          {
+            "path": "modules/projects/server/src/adapters/purchases.ts",
+            "symbol": "requireProjectPurchasedRead",
+            "capability": "projects.wbs",
+            "removalTaskId": "migrate.projects.wbs-purchase-gate",
+            "removalCondition": "Delete requireProjectPurchasedRead and its staff-projects.ts / structure.ts / task-purchases.ts callers in a follow-on projects TS-gate slice only after fresh-PDA integration proof passes on the PDA the dev config actually uses (N304 step 2): unauthed wbs/graph 401 UNAUTHENTICATED; mode disabled authed reads 200-shape; enforced unpurchased 403 PACKAGE_REQUIRED on wbs/detail/list/milestones/visible-project(s); purchased/history 200; garbage mode fails at PDA assembly, never silent permit. Until then the TS gate is the only gate on paths whose PDA may predate c7f8be86ca (bb0 removed TS admission on the WBS UI path)."
+          }
+        ],
+        "blocker": null,
         "handoff": {
           "runId": "run-20261212-muse-lead-r3",
           "agentId": "muse-lead",
@@ -362964,7 +362983,7 @@
         "resources": [
           "owner:projects"
         ],
-        "nextAction": "WBS gate owner-side + lane-27 composition mount at c7f8be86ca, TS gate deleted at bb0deebff9. Next: integrating claim with fresh retirement delta."
+        "nextAction": "TS purchases.ts gate retained until fresh-PDA integration proof; then retire (N350 stamp)"
       },
       {
         "id": "migrate.manufacturing.posting-prerequisites-client",
@@ -363614,20 +363633,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3355,
-      "migratedPackets": 2868,
+      "migratedPackets": 2869,
       "statusCounts": {
         "pending": 10,
         "in_progress": 0,
-        "ready_for_integration": 14,
+        "ready_for_integration": 13,
         "integrating": 0,
-        "migrated": 2868,
+        "migrated": 2869,
         "blocked": 463,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 352,
-    "updatedAt": "2026-12-12T18:31:32.130Z",
+    "updatedAt": "2026-12-12T18:32:01.313Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
