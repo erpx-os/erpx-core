@@ -446,6 +446,22 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       companyId: 'acme-co',
     })),
   });
+  // The Position GPO transport (native-position-gpo) reads
+  // ERPX_NATIVE_IDENTITY_ACCESS_CONFIG by holdingId. Without this publication
+  // the ambient .env.local value wins and the overview GET goes to the
+  // development PDA on 3197, which answers 404 for the test Holding. The GPO
+  // holdings validator requires unique origin hosts, so unlike the
+  // Organization config above there is no second 'test'-slug h001 entry; the
+  // manifest slug (acme) is what the test PDA registers for h001.
+  process.env.ERPX_NATIVE_IDENTITY_ACCESS_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      holdingId: slot.id,
+      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+    })),
+  });
   process.env.ERPX_NATIVE_INVENTORY_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
     timeoutMs: 10_000,

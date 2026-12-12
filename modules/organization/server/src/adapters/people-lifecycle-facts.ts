@@ -5,7 +5,7 @@ import { type PeopleLifecycleData } from "@erpx/people-payroll-ui/lib/people-lif
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { type LifecyclePositionFact } from '@erpx/people-payroll-server/public/people-lifecycle-contract';
 import { transactionDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
-import { nativeOrgAll, nativeOrgExecute, nativeOrgLock, nativeOrgOne } from './native-organization-owner-write';
+import { nativeOrgAll, nativeOrgLock, nativeOrgOne, nativeOrgStatement } from './native-organization-owner-write';
 import { organizationLevelPolicy, organizationPositionPackageByPosition, organizationPositionPackagesByPackage, organizationPositionPackagesByPosition } from '@erpx/people-payroll-server/public/organization-authority-people';
 export function peopleLifecycleOrganizationFacts(database: SqlDatabase, client?: PoolClient) {
     return { readPeopleLifecycleDataPositions(companyId: string) {
@@ -60,5 +60,5 @@ export function peopleLifecycleOrganizationFacts(database: SqlDatabase, client?:
         },
         applyValidatePackageEffect2(companyId: unknown, scopeNodeId: unknown, scopeKind: unknown) { return nativeOrgAll<Record<string,unknown>>(transactionDatabase(client!), String(companyId), 'lifecycle_guard_node_active', [companyId, scopeNodeId, scopeKind]).then(rows=>({rows,rowCount:rows.length})); },
         readBindPositionPackageposition(companyId: unknown, positionId: unknown) { return nativeOrgLock(transactionDatabase(client!), String(companyId), 'org_lock_lifecycle_position_row', [companyId, positionId]).then(statement=>statement.all<LifecyclePositionFact>()).then(result=>({rows:result.results,rowCount:result.results.length})); },
-        async applyBindPositionPackageEffect2(companyId: unknown, id: unknown) { const key=`lifecycle-position-version:${String(companyId)}:${String(id)}`;const result=await nativeOrgExecute(String(companyId),'lifecycle_position_version_step',[companyId,id],key);return { results: [], success: true, meta: { changes: result.rows, duration: 0 } }; } };
+        async applyBindPositionPackageEffect2(companyId: unknown, id: unknown) { const key=`lifecycle-position-version:${String(companyId)}:${String(id)}`;const statement=await nativeOrgStatement(transactionDatabase(client!), String(companyId), 'lifecycle_position_version_step', [companyId, id], key);const result=await statement.run();return { results: [], success: true, meta: { changes: result.meta.changes, duration: 0 } }; } };
 }

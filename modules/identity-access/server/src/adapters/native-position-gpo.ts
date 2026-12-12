@@ -148,6 +148,13 @@ function requestHeaders(source: Headers, holding: Holding, idempotencyKey?: stri
     const value = source.get(name);
     if (value) headers.set(name, value);
   }
+  // Node fetch cannot set Host, so Holding routes identify their target
+  // through Origin (the test proxy rewrites the loopback Host from it, and
+  // the PDA boundary resolves the Holding audience from it). A direct
+  // programmatic call has no incoming Origin to copy; without this fallback
+  // the request reaches the PDA on the loopback Host and the boundary
+  // answers a plain 404 before the router runs.
+  if (!headers.has('origin')) headers.set('origin', holding.origin);
   if (idempotencyKey) {
     headers.set('content-type', 'application/json');
     headers.set('idempotency-key', idempotencyKey);
