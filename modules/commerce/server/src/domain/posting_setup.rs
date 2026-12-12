@@ -6,6 +6,12 @@ use serde_json::Value;
 
 pub const POSTING_OPERATION: &str = "commerce.posting-setup.initialize";
 pub const SALES_GOODS_OPERATION: &str = "commerce.sales-goods-posting-setup.initialize";
+/// Deleted-TS manufacturing operation (`commerce.manufacturing-posting-setup.initialize`).
+/// Receipts under this operation replay through the owner `canonical()` hash,
+/// which does not byte-match the TS `nativePostingCommit` fingerprint, so a
+/// TS-issued receipt replays as source-changed (D3, commerce OC39 precedent;
+/// Rust-issued receipts round-trip internally).
+pub const MANUFACTURING_OPERATION: &str = "commerce.manufacturing-posting-setup.initialize";
 
 /// The 11 mapping fields, in TS `columns` order.
 pub const MAPPING_FIELDS: [&str; 11] = [

@@ -11,9 +11,9 @@
 //! HTTP transport); this adapter runs only on the caller's serializable
 //! unit and takes the backend-computed `context_key` as a bind.
 use crate::domain::posting_setup::{
-    MAPPING_FIELDS, POSTING_OPERATION, PostingSetupInput, SALES_GOODS_OPERATION,
-    SalesGoodsPostingSetupInput, conflict, configured_result, parse_posting_setup,
-    parse_sales_goods_posting_setup,
+    MANUFACTURING_OPERATION, MAPPING_FIELDS, POSTING_OPERATION, PostingSetupInput,
+    SALES_GOODS_OPERATION, SalesGoodsPostingSetupInput, conflict, configured_result,
+    parse_posting_setup, parse_sales_goods_posting_setup,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -312,6 +312,45 @@ pub async fn initialize_sales_goods_posting_setup(
         "COMMERCE_POSTING_ALREADY_CONFIGURED",
         "SALES_GOODS_POSTING_HISTORY_REQUIRES_REVIEW",
         "Goods economics without their original mapping require owner reconciliation. Initial Sales setup cannot repair them.",
+        true,
+    )
+    .await
+}
+
+/// Initialize (or replay) the Manufacturing posting mapping. The input
+/// schema is the Sales-goods schema (`expectedSalesDefaults` required),
+/// exactly as the deleted TS owner aliased it. Composition enforces the
+/// full TS manufacturing refusal (document goods + production/stock
+/// economics + finance history-invalid + defaults clauses) before calling
+/// this writer inside the same serializable unit; the owner probe here
+/// therefore stays goods-only (`GOODS_HISTORY_SQL`, the document-goods
+/// predicate again) as defense in depth. The commerce any-history probe
+/// (`goods_only=false`) would reject TS-legal order-only companies whose
+/// history clause is satisfied by approved defaults — flip only with a
+/// recorded decision.
+pub async fn initialize_manufacturing_posting_setup(
+    c: &mut PgConnection,
+    company_id: &str,
+    actor_id: &str,
+    raw: &Value,
+    key: &str,
+    now: i64,
+    expected_context: &str,
+) -> Result<Value, Error> {
+    let parsed: SalesGoodsPostingSetupInput =
+        parse_sales_goods_posting_setup(raw).map_err(Error::from)?;
+    initialize(
+        c,
+        company_id,
+        actor_id,
+        &parsed.base,
+        key,
+        now,
+        MANUFACTURING_OPERATION,
+        expected_context,
+        "COMMERCE_POSTING_ALREADY_CONFIGURED",
+        "MANUFACTURING_POSTING_HISTORY_REQUIRES_REVIEW",
+        "Original Stock/production economics or invalid financial lineage require their original owner reconciliation. Initial setup cannot rebind them.",
         true,
     )
     .await

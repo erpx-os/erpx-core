@@ -31,6 +31,7 @@
     "./public/native-planning-workspace-owned": "./src/public/native-planning-workspace-owned.ts",
     "./adapters/server/native-manufacturing-wave3": "./src/adapters/server/native-manufacturing-wave3.ts",
     "./adapters/server/native-manufacturing-posting-prerequisites": "./src/adapters/server/native-manufacturing-posting-prerequisites.ts",
+    "./adapters/server/native-manufacturing-posting-setup": "./src/adapters/server/native-manufacturing-posting-setup.ts",
     "./routes/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]/page": "./src/routes/holdings/[holdingSlug]/production/planning/records/planning_scenario/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/production/planning/page": "./src/routes/holdings/[holdingSlug]/production/planning/page.tsx",

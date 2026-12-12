@@ -24,6 +24,9 @@ pub type PostingSetupHttpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, B
 pub struct PostingSetupHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
+    /// Incoming headers, forwarded so composition can resolve the Account
+    /// session (prerequisites-router precedent). Never minted here.
+    pub headers: &'a HeaderMap,
 }
 
 /// The retained route returns only `{data}` (plus `Cache-Control`).
@@ -219,7 +222,11 @@ async fn read_setup(
         let target = target(&state, request.headers(), &slug)?;
         target
             .backend
-            .read(PostingSetupHttpRequest { host: &target.host, holding_slug: &target.holding_slug })
+            .read(PostingSetupHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: request.headers(),
+            })
             .await
     }
     .await;
@@ -244,12 +251,19 @@ async fn initialize(
         };
         check_origin(request.headers(), &origin)?;
         let key = require_key(request.headers())?;
+        // Clone before consuming the request body; the backend resolves
+        // the Account session from these headers inside its unit.
+        let headers = request.headers().clone();
         let body = input(request).await?;
         let backend = state.targets.get(&(host.clone(), slug.clone())).ok_or_else(missing)?;
         backend
             .backend
             .initialize(
-                PostingSetupHttpRequest { host: &host, holding_slug: &backend.holding_slug },
+                PostingSetupHttpRequest {
+                    host: &host,
+                    holding_slug: &backend.holding_slug,
+                    headers: &headers,
+                },
                 body,
                 &key,
             )
@@ -336,6 +350,43 @@ mod tests {
                 Err(BusinessError::new(FailureKind::Conflict, "TEST_CONFLICT", "Test conflict."))
             })
         }
+    }
+
+    struct Capture(Arc<std::sync::Mutex<Option<String>>>);
+
+    impl PostingSetupHttpBackend for Capture {
+        fn read<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+            let host = request.headers.get("host").and_then(|value| value.to_str().ok()).map(str::to_owned);
+            *self.0.lock().unwrap() = host;
+            Box::pin(async { Ok(serde_json::json!({"configuration": null, "charts": [], "accounts": []})) })
+        }
+        fn initialize<'a>(
+            &'a self,
+            request: PostingSetupHttpRequest<'a>,
+            input: Value,
+            key: &'a str,
+        ) -> PostingSetupHttpFuture<'a, Value> {
+            let host = request.headers.get("host").and_then(|value| value.to_str().ok()).map(str::to_owned);
+            *self.0.lock().unwrap() = host;
+            Box::pin(async move { Ok(serde_json::json!({"echo": input, "key": key})) })
+        }
+    }
+
+    #[tokio::test]
+    async fn backend_receives_forwarded_headers() {
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let raw = format!("GET {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
+        let (status, _, _) = call(probe_router(Arc::new(Capture(seen.clone()))), raw).await;
+        assert_eq!(status, 200);
+        assert_eq!(seen.lock().unwrap().as_deref(), Some("acme.example.test"));
+        let payload = "{\"chartId\":\"c1\"}";
+        let raw = format!(
+            "POST {PATH} HTTP/1.1\r\n{HOST}Origin: https://acme.example.test\r\nIdempotency-Key: setup-key-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        let (status, _, _) = call(probe_router(Arc::new(Capture(seen.clone()))), raw).await;
+        assert_eq!(status, 201);
+        assert_eq!(seen.lock().unwrap().as_deref(), Some("acme.example.test"));
     }
 
     fn probe_router(backend: Arc<dyn PostingSetupHttpBackend>) -> Router {

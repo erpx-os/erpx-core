@@ -267,7 +267,7 @@ function provisionPreconditions(headers: IncomingHttpHeaders): IncomingHttpHeade
   };
 }
 
-export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
+export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
   const { base, environment, req, res, recordAction, routineCommand, qualityRead, qualityCommand, qualityMissing, contextGuard } = options;
   const requestPath = (options.url ?? req.url ?? "/").split("?")[0];
   const leaveSummaryBase = (environment ?? process.env).ERPX_DEV_LEAVE_SUMMARY_API;
@@ -289,6 +289,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     if (contextGuard === "commerce-order-reservations") return nativeApiError(res, 503, "NATIVE_COMMERCE_ORDER_UNAVAILABLE", "The native Commerce order service is unavailable.");
     if (contextGuard === "commerce-sales-service-products") return nativeApiError(res, 503, "COMMERCE_SALES_SERVICE_PRODUCTS_UNAVAILABLE", "The Sales service product catalogue is unavailable.");
     if (contextGuard === "commerce-posting-setup") return nativeApiError(res, 503, "COMMERCE_POSTING_SETUP_UNAVAILABLE", "The Commerce posting setup is unavailable.");
+    if (contextGuard === "manufacturing-posting-setup") return nativeApiError(res, 503, "MANUFACTURING_POSTING_SETUP_UNAVAILABLE", "The Manufacturing posting setup is unavailable.");
     if (contextGuard === "navigation-command") return nativeApiError(res, 503, "NATIVE_WORK_NAVIGATION_UNAVAILABLE", "The native Work navigation is unavailable.");
     return nativeApiError(res, 503, "PLUGINS_UNAVAILABLE", "The native plugin catalogue is unavailable.");
   };

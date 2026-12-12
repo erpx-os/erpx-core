@@ -640,6 +640,14 @@
       "path": "commerce/sales-goods-posting-setup"
     },
     {
+      "method": "GET",
+      "path": "production/posting-setup"
+    },
+    {
+      "method": "POST",
+      "path": "production/posting-setup"
+    },
+    {
       "method": "POST",
       "path": "commerce/posting-setup/charts"
     },

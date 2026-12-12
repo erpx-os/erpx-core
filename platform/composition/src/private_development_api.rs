@@ -12063,6 +12063,15 @@ async fn assemble_checked(
         }
         #[cfg(feature = "existing-business")]
         if !config.holdings.is_empty() {
+            let mut manufacturing_posting_setup_targets = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let authorizer = Arc::new(HoldingWorkAuthorizer::new(pools[0].clone(), pools[i + 1].clone(), holding.registration.holding_id.clone(), (*config.policy).clone(), clock.clone(), config.holdings_registry.clone()).map_err(|_| "PRIVATE_API_MANUFACTURING_CONFIGURATION_INVALID")?);
+                manufacturing_posting_setup_targets.push(erpx_manufacturing_server::public::native_r3_posting_setup::PostingSetupHttpTarget { host: holding.host.clone(), holding_slug: holding.registration.slug.clone(), origin: format!("https://{}", holding.host), backend: crate::manufacturing_posting_setup::manufacturing_posting_setup_backend(pools[i + 1].clone(), clock.clone(), authorizer, config.policy.clone(), holding.registration.holding_id.clone()) });
+            }
+            router = router.merge(erpx_manufacturing_server::public::native_r3_posting_setup::posting_setup_router(manufacturing_posting_setup_targets).map_err(|_| "PRIVATE_API_MANUFACTURING_POSTING_SETUP_CONFIGURATION_INVALID")?);
+        }
+        #[cfg(feature = "existing-business")]
+        if !config.holdings.is_empty() {
             let push_seal: Option<
                 Arc<dyn erpx_collaboration_server::public::push_session_backend::PushSealPort>,
             > = match std::env::var("ERPX_PUSH_DATA_KEY") {
