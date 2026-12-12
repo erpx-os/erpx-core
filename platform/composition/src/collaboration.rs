@@ -2762,6 +2762,101 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
             )
             .await
     }
+
+    pub async fn write(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        kind: erpx_collaboration_server::public::inbox_post_http::InboxWriteKind,
+        key: String,
+    ) -> Result<erpx_collaboration_server::public::inbox_post_http::InboxWriteReply, Error> {
+        let holding = self.configuration.holding.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                move || {
+                    let mut request = selection;
+                    request.mutation = true;
+                    Ok(request)
+                },
+                WorkAuthorizationRequest {
+                    permission: erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "inbox".into(),
+                    api: true,
+                },
+                CanonicalInboxSources(None),
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let clock = clock.clone();
+                    let kind = kind.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope_error().into());
+                        }
+                        let workspace = current.selection().workspace();
+                        let assignment = current.selection().assignment();
+                        let actor =
+                            erpx_collaboration_server::public::inbox_post_http::InboxActor {
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                user_id: current.user_id().as_str().to_owned(),
+                                role: assignment.role.clone(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                can_broadcast: current.has_permission("inbox.notice.broadcast"),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                            };
+                        let now = clock.now().get();
+                        let mut repository =
+                            erpx_collaboration_server::public::inbox_post_http::PgInboxWriteRepository::new(
+                                Arc::new(InboxAudience),
+                            );
+                        Ok(match kind {
+                            erpx_collaboration_server::public::inbox_post_http::InboxWriteKind::SendNotice(input) => {
+                                erpx_collaboration_server::public::inbox_post_http::InboxWriteReply::Notice(
+                                    erpx_collaboration_server::public::inbox_post_http::send_notice_for_actor(
+                                        Some(connection),
+                                        &mut repository,
+                                        &actor,
+                                        &input,
+                                        &key,
+                                        now,
+                                    )
+                                    .await?,
+                                )
+                            }
+                            erpx_collaboration_server::public::inbox_post_http::InboxWriteKind::ChangeState { id, state } => {
+                                erpx_collaboration_server::public::inbox_post_http::InboxWriteReply::State(
+                                    erpx_collaboration_server::public::inbox_post_http::change_inbox_state(
+                                        Some(connection),
+                                        &mut repository,
+                                        &mut InboxStaffVisibility,
+                                        &mut InboxFieldState,
+                                        &actor,
+                                        &id,
+                                        state,
+                                        &key,
+                                        now,
+                                    )
+                                    .await?,
+                                )
+                            }
+                        })
+                    })
+                },
+            )
+            .await
+    }
 }
 
 pub struct InboxBackend<C> {
@@ -2816,6 +2911,238 @@ impl<C: Clock + Send + Sync + 'static> erpx_collaboration_server::public::inbox:
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .read(request.host, proof, selection, request.kind)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+/// Identity `pc_role_allows_query` (`SQL_ROLE_ALLOWS_QUERY`), `?` renumbered.
+const INBOX_SQL_ROLE_ALLOWS: &str = "SELECT 1 WHERE iam_role_allows($1,$2,$3)";
+/// Organization `AUDIENCE_NODE_SQL` (native_lane_23 postgres), `?` renumbered.
+const INBOX_SQL_AUDIENCE_NODE: &str =
+    "SELECT id,kind,branch_id FROM organization_nodes WHERE id=$1 AND company_id=$2 AND status='active'";
+/// Identity `pc_inbox_audience_recipients` (`SQL_INBOX_AUDIENCE_RECIPIENTS`), `?`
+/// renumbered in bind order: company, now, now, kind, kind, id, id, kind, id, id.
+const INBOX_SQL_AUDIENCE_RECIPIENTS: &str = r#"SELECT DISTINCT a.user_id FROM assignments a
+        LEFT JOIN hr_people p ON p.company_id=a.company_id AND p.user_id=a.user_id AND p.merged_into_id IS NULL
+ LEFT JOIN hr_engagements h ON h.company_id=p.company_id AND h.person_id=p.id AND h.status='active'
+        WHERE a.company_id=$1 AND a.revoked_at IS NULL AND iam_assignment_active(a.id,$2)
+        AND iam_principal_active(a.user_id,a.company_id,$3)
+        AND ($4='company' OR ($5='branch' AND (a.scope_node_id=$6 OR h.branch_id=$7))
+             OR ($8='department' AND (a.scope_node_id=$9 OR h.department_id=$10)))
+        ORDER BY a.user_id LIMIT 10001"#;
+/// Identity `pc_active_recipients_json` (`SQL_ACTIVE_RECIPIENTS_JSON`), `?` renumbered.
+const INBOX_SQL_ACTIVE_RECIPIENTS: &str =
+    "SELECT DISTINCT user_id FROM assignments WHERE company_id=$1 AND user_id IN (SELECT jsonb_array_elements_text($2::jsonb))\n      AND revoked_at IS NULL AND iam_assignment_active(id,$3) AND iam_principal_active(user_id,company_id,$4)";
+
+fn inbox_write_unavailable() -> Error {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "INBOX_WRITE_UNAVAILABLE",
+        "The native Inbox write is unavailable.",
+    )
+    .into()
+}
+
+/// Application-port future (`application::inbox_write::InboxWriteFuture`); the
+/// public `InboxWriteFuture` name is the HTTP-layer alias over `BusinessError`.
+type InboxAppFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = erpx_collaboration_server::public::inbox_post_http::InboxWriteResult<T>> + Send + 'a>>;
+
+/// Composition audience delegate over the Holding unit, mirroring the retained
+/// TS `collaboration-inbox-sources` adapters (identity owner1, organization
+/// owner2) statement for statement on the caller's connection.
+struct InboxAudience;
+
+impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate for InboxAudience {
+    fn broadcast_permission<'a>(
+        &'a self,
+        connection: Option<&'a mut PgConnection>,
+        actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+    ) -> InboxAppFuture<'a, bool> {
+        Box::pin(async move {
+            let connection = connection.ok_or_else(inbox_write_unavailable)?;
+            let found: Option<i32> = sqlx::query_scalar(INBOX_SQL_ROLE_ALLOWS)
+                .bind(&actor.role)
+                .bind(&actor.company_id)
+                .bind("inbox.notice.broadcast")
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| inbox_write_unavailable())?;
+            Ok(found.is_some())
+        })
+    }
+
+    fn audience_node<'a>(
+        &'a self,
+        connection: Option<&'a mut PgConnection>,
+        actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        id: &'a str,
+    ) -> InboxAppFuture<'a, Option<erpx_collaboration_server::public::inbox_post_http::AudienceNode>> {
+        Box::pin(async move {
+            let connection = connection.ok_or_else(inbox_write_unavailable)?;
+            let row = sqlx::query_as::<_, (String, String, Option<String>)>(INBOX_SQL_AUDIENCE_NODE)
+                .bind(id)
+                .bind(&actor.company_id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| inbox_write_unavailable())?;
+            Ok(row.map(|(_node_id, kind, branch_id)| {
+                erpx_collaboration_server::public::inbox_post_http::AudienceNode {
+                    kind,
+                    branch_id,
+                }
+            }))
+        })
+    }
+
+    fn audience_recipients<'a>(
+        &'a self,
+        connection: Option<&'a mut PgConnection>,
+        actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        kind: &'static str,
+        id: &'a str,
+        now: i64,
+    ) -> InboxAppFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let connection = connection.ok_or_else(inbox_write_unavailable)?;
+            sqlx::query_scalar::<_, String>(INBOX_SQL_AUDIENCE_RECIPIENTS)
+                .bind(&actor.company_id)
+                .bind(now)
+                .bind(now)
+                .bind(kind)
+                .bind(kind)
+                .bind(id)
+                .bind(id)
+                .bind(kind)
+                .bind(id)
+                .bind(id)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| inbox_write_unavailable())
+        })
+    }
+
+    fn active_recipients<'a>(
+        &'a self,
+        connection: Option<&'a mut PgConnection>,
+        actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        ids: &'a [String],
+        now: i64,
+    ) -> InboxAppFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let connection = connection.ok_or_else(inbox_write_unavailable)?;
+            let ids_json = serde_json::to_string(ids).map_err(|_| inbox_write_unavailable())?;
+            sqlx::query_scalar::<_, String>(INBOX_SQL_ACTIVE_RECIPIENTS)
+                .bind(&actor.company_id)
+                .bind(ids_json)
+                .bind(now)
+                .bind(now)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| inbox_write_unavailable())
+        })
+    }
+}
+
+/// Staff-source visibility stays fail-closed until composition mirrors the TS
+/// `visibleNotifications` resolver chain. Gateway pins must not land before
+/// this port is faithful (N367 landing gate).
+struct InboxStaffVisibility;
+
+impl erpx_collaboration_server::public::inbox_post_http::InboxVisibilityPort
+    for InboxStaffVisibility
+{
+    fn staff_visible<'a>(
+        &'a mut self,
+        _connection: Option<&'a mut PgConnection>,
+        _actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        _candidate: &'a erpx_collaboration_server::public::inbox_post_http::CandidateFacts,
+    ) -> InboxAppFuture<'a, bool> {
+        Box::pin(async move {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "INBOX_VISIBILITY_PORT_UNAVAILABLE",
+                "The native Inbox visibility port is unavailable.",
+            )
+            .into())
+        })
+    }
+}
+
+/// Field-owned state stays fail-closed until composition delegates to the
+/// field-service native owner (TS `nativeFieldInboxState`). Gateway pins
+/// must not land before this port is faithful (N367 landing gate).
+struct InboxFieldState;
+
+impl erpx_collaboration_server::public::inbox_post_http::InboxFieldStatePort for InboxFieldState {
+    fn change_field_state<'a>(
+        &'a mut self,
+        _connection: Option<&'a mut PgConnection>,
+        _actor: &'a erpx_collaboration_server::public::inbox_post_http::InboxActor,
+        _id: &'a str,
+        _state: erpx_collaboration_server::public::inbox_post_http::InboxStateInput,
+        _key: &'a str,
+    ) -> InboxAppFuture<'a, erpx_collaboration_server::public::inbox_post_http::InboxStateReceipt> {
+        Box::pin(async move {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "NATIVE_FIELD_INBOX_REQUIRED",
+                "This Field Inbox operation requires its native owner.",
+            )
+            .into())
+        })
+    }
+}
+
+pub struct InboxWriteBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<InboxService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> InboxWriteBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<InboxService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        Ok((inbound.into_proof(), captured.resolve()?))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static>
+    erpx_collaboration_server::public::inbox_post_http::InboxWriteBackend
+    for InboxWriteBackend<C>
+{
+    fn write<'a>(
+        &'a self,
+        request: erpx_collaboration_server::public::inbox_post_http::InboxWriteRequest<'a>,
+    ) -> erpx_collaboration_server::public::inbox_post_http::InboxWriteFuture<
+        'a,
+        erpx_collaboration_server::public::inbox_post_http::InboxWriteReply,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .write(request.host, proof, selection, request.kind, request.key)
                 .await
                 .map_err(business)
         })

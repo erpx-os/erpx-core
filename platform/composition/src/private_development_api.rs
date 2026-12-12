@@ -5727,6 +5727,7 @@ async fn assemble_checked(
         let mut messaging_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_inbox_targets = Vec::new();
+        let mut collaboration_inbox_write_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_work_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -7432,6 +7433,7 @@ async fn assemble_checked(
                     } else {
                         inbox
                     };
+                    let inbox_service = Arc::new(inbox);
                     collaboration_inbox_targets.push(
                         erpx_collaboration_server::public::inbox_http::InboxHttpTarget {
                             host: holding.host.clone(),
@@ -7440,7 +7442,19 @@ async fn assemble_checked(
                             backend: Arc::new(crate::collaboration::InboxBackend::new(
                                 config.policy.clone(),
                                 Arc::new(FinanceJournalReadScopeHeaders),
-                                Arc::new(inbox),
+                                inbox_service.clone(),
+                            )),
+                        },
+                    );
+                    collaboration_inbox_write_targets.push(
+                        erpx_collaboration_server::public::inbox_post_http::InboxWriteTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(crate::collaboration::InboxWriteBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                inbox_service,
                             )),
                         },
                     );
@@ -11724,10 +11738,12 @@ async fn assemble_checked(
             );
         }
         #[cfg(feature = "existing-business")]
-        if !collaboration_inbox_targets.is_empty() {
+        if !collaboration_inbox_targets.is_empty() || !collaboration_inbox_write_targets.is_empty()
+        {
             router = router.merge(
-                erpx_collaboration_server::public::inbox_http::inbox_router(
+                erpx_collaboration_server::public::inbox_http::inbox_router_with_write(
                     collaboration_inbox_targets,
+                    collaboration_inbox_write_targets,
                 )
                 .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
             );
