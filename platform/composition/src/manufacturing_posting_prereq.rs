@@ -871,6 +871,24 @@ fn authority_image(session: &PostingPrereqSession) -> String {
     )
 }
 
+/// Full drift compare between the outer session and the re-resolved
+/// `current` session: the TS prerequisites `authorityImage` tuple above
+/// plus the wider Manufacturing image (`posting-profiles.ts:19` in
+/// `modules/manufacturing`: `holdingId` and the whole `iam` object,
+/// carried here as `actor.iam_json`) and the scope/permissions
+/// `requireManufacturingPostingFinanceAuthority` re-checks on every
+/// re-resolve. `authority_image` alone excludes `holdingId`, the iam
+/// permission/person facts and scope, so a revocation between the two
+/// resolves was invisible to drift.
+fn authority_drifted(session: &PostingPrereqSession, current: &PostingPrereqSession) -> bool {
+    authority_image(session) != authority_image(current)
+        || session.holding_id != current.holding_id
+        || session.actor.iam_json != current.actor.iam_json
+        || session.permissions != current.permissions
+        || session.actor.scope_kind != current.actor.scope_kind
+        || session.actor.scope_node_id != current.actor.scope_node_id
+}
+
 /// TS `contextKey` (`:45`): sha256 of
 /// `[holdingId,companyId,userId,assignmentId,role,authority,queued,identity,
 /// roleRevision,hr,image(rows),state]`.
@@ -1026,7 +1044,7 @@ async fn view_unit(
         &refs,
     );
     let current = resolve_drift(sessions, &host, &holding_slug, &headers).await?;
-    if authority_image(&session) != authority_image(&current) {
+    if authority_drifted(&session, &current) {
         return Err(conflict(
             "MANUFACTURING_POSTING_CONTEXT_CHANGED",
             "The selected Finance authority changed during prerequisite discovery.",
@@ -1037,8 +1055,10 @@ async fn view_unit(
         .require()
         .map_err(PgTransactionError::Business)?;
     let active = every_allowed(&accesses, &CAPABILITIES, FinanceCapabilityPurpose::NewWork)?;
-    let can_write = session.has_permission("finance.write");
-    let can_approve = session.has_permission("finance.approve");
+    // TS derives `can*`/`contextKey` from the re-resolved `current`
+    // (`manufacturing-posting-prerequisites.ts:68,71`), never the outer actor.
+    let can_write = current.has_permission("finance.write");
+    let can_approve = current.has_permission("finance.approve");
     let initial = !state.configured && !state.history;
     let base = serde_json::json!({
         "configuration": configuration,
@@ -1056,7 +1076,7 @@ async fn view_unit(
         "companyId": company_id,
         "available": true,
         "configured": state.configured,
-        "contextKey": context_key(&session, &refs.image(), &state),
+        "contextKey": context_key(&current, &refs.image(), &state),
         "canCreateChart": active && can_write && initial,
         "canCreateAccount": active && can_write && !state.unsupported_existing_mapping,
         "canCreatePeriod": active && can_write,
@@ -1255,6 +1275,38 @@ mod tests {
             authority_image(&session()),
             "[\"u1\",\"a1\",\"accountant\",\"c1\",null,null,null,3,5,7,null]"
         );
+    }
+
+    #[test]
+    fn drift_compare_covers_full_ts_authority_image() {
+        // G5: drift must see every field TS compares between its two
+        // `authority()` resolves — the finance `:46` tuple, the
+        // Manufacturing profiles image (`posting-profiles.ts:19`:
+        // holdingId + whole iam) and the re-checked scope/permissions.
+        let session = session();
+        assert!(!authority_drifted(&session, &session.clone()));
+
+        let mut holding = session.clone();
+        holding.holding_id = "h2".into();
+        assert_eq!(authority_image(&session), authority_image(&holding));
+        assert!(authority_drifted(&session, &holding));
+
+        let mut revoked = session.clone();
+        revoked.permissions = vec!["finance.read".into()];
+        assert!(authority_drifted(&session, &revoked));
+        assert!(!revoked.has_permission("finance.write"));
+
+        let mut iam = session.clone();
+        iam.actor.iam_json = "{\"emergencyUntil\":1}".into();
+        assert!(authority_drifted(&session, &iam));
+
+        let mut scoped = session.clone();
+        scoped.actor.scope_kind = "branch".into();
+        assert!(authority_drifted(&session, &scoped));
+
+        let mut reassigned = session.clone();
+        reassigned.actor.company_id = "c2".into();
+        assert!(authority_drifted(&session, &reassigned));
     }
 
     #[test]

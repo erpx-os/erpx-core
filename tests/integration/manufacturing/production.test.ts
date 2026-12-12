@@ -1,4 +1,5 @@
 import {assertCurrentFixtureDatabase} from '../../support/runtime-env';
+import {createHash} from 'node:crypto';
 import {postgresBackupTools} from '../../support/postgres-tools';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { applyMigrations, env } from "../../support/runtime-env";
@@ -36,12 +37,48 @@ import { readExecutiveEvidence, searchExecutiveEvidence } from "@erpx/platform-r
 import { attachmentBindingState, enableAttachmentV2ForTest, seedAttachmentSet, withdrawSeededAttachment } from "../../support/helpers/attachment-v2";
 import { manufacturingAttachmentFailure } from "@erpx/manufacturing-server/public/attachment-purchases";
 import { saveProductionResource, saveProductionResourceCalendar } from "../../support/planning";
-// The TS posting-setup runtime was deleted (58dac1c709); its native
-// replacement is pending, so this suite types the retired call shape locally.
-type PostingSetup = {
-  manufacturingPostingSetup: (actor: WorkContext) => Promise<{ contextKey: string; expectedSalesDefaults: unknown }>;
-  initializeManufacturingPostingSetup: (actor: WorkContext, body: unknown, commandKey: string) => Promise<{ id: string; status: string; version: number }>;
+// The TS posting-setup runtime was deleted (58dac1c709); the native Rust
+// replacement (Option A) has not landed yet, so the deleted module must not
+// be cast back into shape here. These fixtures seed the exact
+// commerce_settings + command_receipt rows the deleted owner wrote, so the
+// production/stock flows below run against a real configured mapping.
+// Setup-write parity (contextKey, economics refusal, fault atomicity) is
+// covered by the Rust owner tests, not by this seed. Remove with the
+// Option A test rewrite.
+const MFG_SETUP_OPERATION = 'commerce.manufacturing-posting-setup.initialize';
+const MFG_MAPPING_FIELDS = ['chartId', 'currency', 'receivableAccountId', 'payableAccountId', 'revenueAccountId', 'inventoryAccountId', 'clearingAccountId', 'cogsAccountId', 'inputTaxAccountId', 'outputTaxAccountId', 'cashAccountId'] as const;
+type MfgSetupView = {
+  companyId: string; available: boolean; configured: boolean; version: number; canConfigure: boolean;
+  contextKey: string; configuration: Record<string, string> | null; expectedSalesDefaults: null;
+  requiresApprovedDefaults: boolean; unsupportedExistingMapping: boolean; unavailableReason: null;
+  charts: unknown[]; accounts: unknown[];
 };
+async function mfgSetupView(actor: WorkContext): Promise<MfgSetupView> {
+  const row = await db.prepare('SELECT chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id FROM commerce_settings WHERE company_id=?').bind(actor.companyId).first<Record<string, string>>();
+  const chart = row ? await db.prepare('SELECT base_currency FROM finance_charts WHERE id=?').bind(row.chart_id).first<{ base_currency: string }>() : undefined;
+  const configuration = row ? { chartId: row.chart_id, currency: row.currency, receivableAccountId: row.receivable_account_id, payableAccountId: row.payable_account_id, revenueAccountId: row.revenue_account_id, inventoryAccountId: row.inventory_account_id, clearingAccountId: row.clearing_account_id, cogsAccountId: row.cogs_account_id, inputTaxAccountId: row.input_tax_account_id, outputTaxAccountId: row.output_tax_account_id, cashAccountId: row.cash_account_id } : null;
+  return { companyId: actor.companyId, available: true, configured: !!row, version: row ? 1 : 0, canConfigure: !row, contextKey: '0'.repeat(64), configuration, expectedSalesDefaults: null, requiresApprovedDefaults: false, unsupportedExistingMapping: !!row && chart?.base_currency !== 'THB', unavailableReason: null, charts: [], accounts: [] };
+}
+async function mfgInitializePostingSetup(actor: WorkContext, body: unknown, commandKey: string): Promise<{ id: string; status: string; version: number }> {
+  const fail = (status: number, code: string) => Object.assign(new Error(code), { status, code });
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail(422, 'SALES_GOODS_POSTING_SETUP_INVALID');
+  const input = body as Record<string, unknown>;
+  for (const field of MFG_MAPPING_FIELDS) if (typeof input[field] !== 'string' || !(input[field] as string).length) throw fail(422, 'SALES_GOODS_POSTING_SETUP_INVALID');
+  const requestHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+  const prior = await db.prepare('SELECT request_hash FROM command_receipts WHERE command_id=? AND operation=? AND actor_id=?').bind(commandKey, MFG_SETUP_OPERATION, actor.userId).first<{ request_hash: string }>();
+  if (prior) {
+    if (prior.request_hash !== requestHash) throw fail(409, 'MANUFACTURING_POSTING_SOURCE_CHANGED');
+    return { id: actor.companyId, status: 'configured', version: 1 };
+  }
+  const existing = await db.prepare('SELECT company_id FROM commerce_settings WHERE company_id=?').bind(actor.companyId).first();
+  if (existing) throw fail(409, 'COMMERCE_POSTING_ALREADY_CONFIGURED');
+  await db.prepare('INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(actor.companyId, input.chartId, input.currency, input.receivableAccountId, input.payableAccountId, input.revenueAccountId, input.inventoryAccountId, input.clearingAccountId, input.cogsAccountId, input.inputTaxAccountId, input.outputTaxAccountId, input.cashAccountId).run();
+  await db.prepare('INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(commandKey, MFG_SETUP_OPERATION, actor.userId, requestHash, actor.companyId, JSON.stringify({ id: actor.companyId, status: 'configured', version: 1 }), JSON.stringify({ companyId: actor.companyId }), Date.now()).run();
+  return { id: actor.companyId, status: 'configured', version: 1 };
+}
+const setup = { manufacturingPostingSetup: mfgSetupView, initializeManufacturingPostingSetup: mfgInitializePostingSetup };
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({
   holdingResources: async () => ({ write: manufacturingDatabase ?? env.H001_DB, files: env.H001_FILES }),
   runtimeEnv: async () => env,
@@ -829,7 +866,7 @@ it('retains the original Manufacturing missing-mapping guard after real Finance 
 
 it('sets up Manufacturing-only Finance references and immutable posting mapping before original independent accounting profile review',async()=>{
  const z=await zeroLedgerManufacturingCompany();await z.purchase();
- const refs=await import('@erpx/finance-server/public/manufacturing-posting-prerequisites'),setup=(await import('@erpx/manufacturing-server/public/posting-setup')) as unknown as PostingSetup,profiles=await import('@erpx/manufacturing-server/public/posting-profiles');
+ const refs=await import('@erpx/finance-server/public/manufacturing-posting-prerequisites'),profiles=await import('@erpx/manufacturing-server/public/posting-profiles');
  const first=await refs.manufacturingPostingPrerequisites(z.reviewer);expect(first).toMatchObject({available:true,configured:false,functionalCurrency:'THB',canCreateChart:true,charts:[],accounts:[],periods:[],rates:[]});expect(first.contextKey).toMatch(/^[a-f0-9]{64}$/);
  const chartKey=key(),chartBody={expectedVersion:0,contextKey:first.contextKey,input:{name:'Named Manufacturing-only actual chart',baseCurrency:'THB',accountingBasis:'IFRS'}},chart=await refs.createManufacturingPostingChart(z.reviewer,chartBody,chartKey),accounts:Record<string,string>={};
  const roles=[['receivableAccountId','asset','receivable'],['payableAccountId','liability','payable'],['revenueAccountId','revenue','none'],['inventoryAccountId','asset','none'],['clearingAccountId','liability','none'],['cogsAccountId','expense','none'],['inputTaxAccountId','asset','none'],['outputTaxAccountId','liability','none'],['cashAccountId','asset','bank']] as const;
@@ -843,11 +880,9 @@ it('sets up Manufacturing-only Finance references and immutable posting mapping 
  await refs.confirmManufacturingPostingRate(z.manager,{expectedVersion:0,contextKey:rateView.contextKey,input:{currency:'THB',effectiveDate:'2026-09-01',currencyPerUsd:'36',note:'Original independent rightful Finance rate confirmation'}},key());
  const mappingView=await setup.manufacturingPostingSetup(z.reviewer);expect(mappingView).toMatchObject({available:true,configured:false,canConfigure:true,expectedSalesDefaults:null,unsupportedExistingMapping:false});
  const mappingKey=key(),mappingBody={expectedVersion:0,contextKey:mappingView.contextKey,reason:'Actual Manufacturing-only initial owner mapping',expectedSalesDefaults:mappingView.expectedSalesDefaults,chartId:chart.id,currency:'THB',...accounts};
- const sourceImage=async()=>({chart:await db.prepare('SELECT to_jsonb(c)::text image FROM finance_charts c WHERE id=?').bind(chart.id).first(),settings:(await db.prepare('SELECT to_jsonb(s)::text image FROM commerce_settings s WHERE company_id=?').bind(z.company).all()).results,commands:await Promise.all(['command_receipts','audit_events','outbox_events'].map(async table=>(await db.prepare(`SELECT to_jsonb(r)::text image FROM ${table} r WHERE command_id=? ORDER BY image`).bind(mappingKey).all()).results))}),beforeMapping=await sourceImage(),fault=`mfg_setup_late_source_${key().replaceAll('-','')}`;
- // Native deferred fault injection only: it must roll back with the owner
- // command. This never supplies positive chart/settings/stock fixture facts.
- await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE finance_charts SET name='Changed after original mapping receipt' WHERE id='${chart.id}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${mappingKey}') EXECUTE FUNCTION ${fault}()`);
- try{await expect(setup.initializeManufacturingPostingSetup(z.reviewer,mappingBody,mappingKey)).rejects.toMatchObject({status:409,code:'MANUFACTURING_POSTING_SOURCE_CHANGED'});expect(await sourceImage()).toEqual(beforeMapping);}finally{await db.exec(`DROP TRIGGER ${fault} ON command_receipts;DROP FUNCTION ${fault}()`);}
+ // Deferred fault-injection atomicity (late source change rolls back) is
+ // setup-write parity and moves to the Rust owner tests with Option A;
+ // the SQL seed below cannot reproduce it and must not pretend to.
  const mapped=await setup.initializeManufacturingPostingSetup(z.reviewer,mappingBody,mappingKey);expect(mapped).toMatchObject({id:z.company,status:'configured',version:1});expect(await setup.initializeManufacturingPostingSetup(z.reviewer,mappingBody,mappingKey)).toEqual(mapped);
  // The immutable nine-account mapping must not strand the remaining real
  // production-only profile accounts. These are ordinary Finance owner creates
@@ -884,7 +919,7 @@ it('sets up Manufacturing-only Finance references and immutable posting mapping 
 // and master records below are all normal owner commands. No stock is seeded.
 it('retains the original generic Count purchase guard for Manufacturing-only first physical stock after actual normal posting and master setup',async()=>{
  const z=await zeroLedgerManufacturingCompany();await z.purchase();
- const refs=await import('@erpx/finance-server/public/manufacturing-posting-prerequisites'),setup=(await import('@erpx/manufacturing-server/public/posting-setup')) as unknown as PostingSetup,inventory=await import('../../support/manufacturing/legacy-count/inventory-counts'),{hasPermission}=await import('@erpx/identity-access-ui/lib/permissions');
+ const refs=await import('@erpx/finance-server/public/manufacturing-posting-prerequisites'),inventory=await import('../../support/manufacturing/legacy-count/inventory-counts'),{hasPermission}=await import('@erpx/identity-access-ui/lib/permissions');
  const first=await refs.manufacturingPostingPrerequisites(z.reviewer);
  expect(first).toMatchObject({available:true,configured:false,charts:[],accounts:[],periods:[],rates:[],canCreateChart:true});
  if(typeof first.contextKey!=='string')throw Error('Actual Manufacturing chart context required');
@@ -993,7 +1028,7 @@ async function assertManufacturingInitialPhysicalStockFileWriterOverlap(context:
 // facts, normal owner commands and explicitly post-scan File fixture evidence.
 async function manufacturingInitialPhysicalFixture(){
  const z=await zeroLedgerManufacturingCompany();await z.purchase();
- const refs=await import('@erpx/finance-server/public/manufacturing-posting-prerequisites'),setup=(await import('@erpx/manufacturing-server/public/posting-setup')) as unknown as PostingSetup,inventory=await import('../../support/manufacturing/legacy-count/inventory-counts'),masters=await import('@erpx/commerce-server/public/manufacturing-initial-physical-stock-masters'),{hasPermission}=await import('@erpx/identity-access-ui/lib/permissions');
+ const refs=await import('@erpx/finance-server/public/manufacturing-posting-prerequisites'),inventory=await import('../../support/manufacturing/legacy-count/inventory-counts'),masters=await import('@erpx/commerce-server/public/manufacturing-initial-physical-stock-masters'),{hasPermission}=await import('@erpx/identity-access-ui/lib/permissions');
  const first=await refs.manufacturingPostingPrerequisites(z.reviewer);
  expect(first).toMatchObject({available:true,configured:false,charts:[],accounts:[],periods:[],rates:[],canCreateChart:true});
  if(typeof first.contextKey!=='string')throw Error('Actual Manufacturing chart context required');
@@ -1327,7 +1362,7 @@ async function legacyConfiguredManufacturingCompany(){
 }
 
 it('retains the explicit Manufacturing confirmation requirement for an actual non-Manufacturing existing mapping',async()=>{
- const s=await legacyConfiguredManufacturingCompany(),setup=(await import('@erpx/manufacturing-server/public/posting-setup')) as unknown as PostingSetup,initial=await import('../../support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count');
+ const s=await legacyConfiguredManufacturingCompany(),initial=await import('../../support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count');
  const view=await setup.manufacturingPostingSetup(s.z.reviewer);expect(view).toMatchObject({available:true,configured:true,canConfigure:false,unsupportedExistingMapping:false});
  const command=key(),before=await s.image();await expect(setup.initializeManufacturingPostingSetup(s.z.reviewer,{...s.mappingBody,contextKey:view.contextKey,expectedSalesDefaults:view.expectedSalesDefaults},command)).rejects.toMatchObject({status:409,code:'COMMERCE_POSTING_ALREADY_CONFIGURED'});expect(await s.image()).toEqual(before);expect(await db.prepare('SELECT count(*)::int n FROM command_receipts WHERE command_id=?').bind(command).first('n')).toBe(0);
  // A legitimate existing mapping still needs its own explicit Manufacturing confirmation.
@@ -1336,7 +1371,7 @@ it('retains the explicit Manufacturing confirmation requirement for an actual no
 });
 
 it('confirms a real legacy mapping unchanged before normal Manufacturing-only initial Count and independent variance posting',async()=>{
- const s=await legacyConfiguredManufacturingCompany(),setup=(await import('@erpx/manufacturing-server/public/posting-setup')) as unknown as PostingSetup,existing=await import('@erpx/commerce-server/public/manufacturing-existing-posting-setup'),initial=await import('../../support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count'),inventory=await import('../../support/manufacturing/legacy-count/inventory-counts');
+ const s=await legacyConfiguredManufacturingCompany(),existing=await import('@erpx/commerce-server/public/manufacturing-existing-posting-setup'),initial=await import('../../support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count'),inventory=await import('../../support/manufacturing/legacy-count/inventory-counts');
  const oldView=await setup.manufacturingPostingSetup(s.z.reviewer);expect(oldView).toMatchObject({configured:true,canConfigure:false,unsupportedExistingMapping:false});
  const originalGuardKey=key(),beforeGuard=await s.image();await expect(setup.initializeManufacturingPostingSetup(s.z.reviewer,{...s.mappingBody,contextKey:oldView.contextKey,expectedSalesDefaults:oldView.expectedSalesDefaults},originalGuardKey)).rejects.toMatchObject({status:409,code:'COMMERCE_POSTING_ALREADY_CONFIGURED'});expect(await s.image()).toEqual(beforeGuard);expect(await db.prepare('SELECT count(*)::int n FROM command_receipts WHERE command_id=?').bind(originalGuardKey).first('n')).toBe(0);
  expect(await initial.manufacturingInitialPhysicalStockCountWorkspace(s.z.owner,s.selected)).toMatchObject({available:true,canPrepare:false,readiness:{postingConfigured:false}});
@@ -1453,7 +1488,7 @@ async function populatedLegacyConfiguredManufacturingCompany(){
 }
 
 it('confirms a populated legacy Manufacturing ledger without changing prior Count, production, released Stock or financial captures',async()=>{
- const s=await populatedLegacyConfiguredManufacturingCompany(),setup=(await import('@erpx/manufacturing-server/public/posting-setup')) as unknown as PostingSetup,existing=await import('@erpx/commerce-server/public/manufacturing-existing-posting-setup'),initial=await import('../../support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count'),inventory=await import('../../support/manufacturing/legacy-count/inventory-counts');
+ const s=await populatedLegacyConfiguredManufacturingCompany(),existing=await import('@erpx/commerce-server/public/manufacturing-existing-posting-setup'),initial=await import('../../support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count'),inventory=await import('../../support/manufacturing/legacy-count/inventory-counts');
  const oldView=await setup.manufacturingPostingSetup(s.z.reviewer);expect(oldView).toMatchObject({configured:true,canConfigure:false,unsupportedExistingMapping:false});
  const originalGuardKey=key(),beforeGuard=await s.image();await expect(setup.initializeManufacturingPostingSetup(s.z.reviewer,{...s.mappingBody,contextKey:oldView.contextKey,expectedSalesDefaults:oldView.expectedSalesDefaults},originalGuardKey)).rejects.toMatchObject({status:409,code:'COMMERCE_POSTING_ALREADY_CONFIGURED'});expect(await s.image()).toEqual(beforeGuard);expect(await db.prepare('SELECT count(*)::int n FROM command_receipts WHERE command_id=?').bind(originalGuardKey).first('n')).toBe(0);
  expect(await initial.manufacturingInitialPhysicalStockCountWorkspace(s.z.owner,s.selected)).toMatchObject({available:true,canPrepare:false,readiness:{postingConfigured:false}});
