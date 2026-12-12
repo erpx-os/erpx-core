@@ -189,6 +189,7 @@ pub mod downstream_reads;
 
 pub mod company_money;
 pub mod company_money_http;
+pub mod expense_settlement;
 pub mod expansion_close_http;
 pub mod period_close;
 

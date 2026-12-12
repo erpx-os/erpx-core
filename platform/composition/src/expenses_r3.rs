@@ -20,17 +20,15 @@
 //!   `prepare_owner_decision_override` /
 //!   `prepare_owner_decision_with_evidence`, `close_owner_approvals`);
 //! * evidence — people-local facts/binding reads are bound inside
-//!   the owner bridge; removal stays fail-closed
-//!   (`NoExpenseEvidenceRemovePort`) because the Files-owned
-//!   `remove_expense_evidence` fn has not landed and the packet does
-//!   not specify an exact detach/supersede contract;
-//! * settlement — composition-only `FinanceExpenseSettlement`,
-//!   fail-closed: no landed finance `post_expense_payable` /
-//!   `confirm_expense_payment` / `reverse_expense_posting` fn exists
-//!   at HEAD (grep-verified), and inventing finance logic here is
-//!   out of scope. Post/Reverse/PaymentSave/PaymentConfirm keep
-//!   failing with `EXPENSE_SETTLEMENT_PORT_UNAVAILABLE` until the
-//!   finance lane lands those fns.
+//!   the owner bridge; removal binds the real Files port
+//!   (`PgExpenseEvidenceRemovePort`: withdraw link, audit event,
+//!   revoke attachment, in retained order);
+//! * settlement — composition-only `FinanceExpenseSettlement`
+//!   forwarding 1:1 to the Finance-owned settlement fns
+//!   (`expense_payable`, `post_expense_payable`,
+//!   `confirm_expense_payment`, `reverse_expense_posting`); no
+//!   finance SQL lives here. A missing caller unit still fails
+//!   closed with `EXPENSE_SETTLEMENT_PORT_UNAVAILABLE`.
 //!
 //! Lead integration line:
 //!
@@ -55,14 +53,20 @@ use erpx_people_payroll_server::public::expense::{
     ExpenseReversalRequest, ExpenseReversalSettlement, ExpenseSettlementPort,
     expense_settlement_port_unavailable,
 };
+use erpx_finance_server::public::expense_settlement::{
+    ConfirmExpensePaymentRequest as FinanceConfirmRequest,
+    PostExpensePayableRequest, ReverseExpensePostingRequest as FinanceReverseRequest,
+    confirm_expense_payment, expense_payable, post_expense_payable, reverse_expense_posting,
+};
 use erpx_people_payroll_server::public::native_r3_expenses::{
     ExpenseActor, ExpenseApprovalOpenStep, ExpenseCommandPort, ExpenseCrossPorts, ExpensePath,
     ExpensePorts, ExpenseTarget,
     ExpenseWorkflowApprovalPort, ExpenseWorkflowCloseRequest, ExpenseWorkflowDecisionOutcome,
     ExpenseWorkflowOpenRequest, ExpenseWorkflowPrepareRequest, NativeExpensePreview,
-    NoExpenseEvidenceRemovePort, OwnerFuture, PgExpenseAiAllowed, PgExpenseAiStatus,
+    OwnerFuture, PgExpenseAiAllowed, PgExpenseAiStatus,
     PgExpenseApproval, PgExpenseApprovalBridge, PgExpenseAttachmentsFlags, PgExpenseCommandPort,
-    PgExpenseDepartment, PgExpenseEvidenceBridge, PgExpenseHeartbeat, PgExpenseOptions,
+    PgExpenseDepartment, PgExpenseEvidenceBridge, PgExpenseEvidenceRemovePort,
+    PgExpenseHeartbeat, PgExpenseOptions,
     PgExpenseOwnerRead, PgExpensePayers, PgExpensePeople, PgExpensePreviewRoute,
     PgExpenseProvider, PgExpensePurchase, PgExpenseStaff, router_with_ports,
 };
@@ -354,46 +358,142 @@ impl ExpenseWorkflowApprovalPort for WorkflowExpenseApprovalPort {
 }
 
 /// Finance settlement seam, composition-only (packet §3): the
-/// application request structs already carry company/actor/command/
-/// now, so no people-local mirror is needed. Fail-closed until the
-/// finance lane lands `post_expense_payable` /
-/// `confirm_expense_payment` / `reverse_expense_posting` (absent at
-/// HEAD, grep-verified); no finance logic is invented here.
+/// application request structs carry company/holding/actor/command/
+/// now, so no people-local mirror is needed. Each method forwards
+/// 1:1 to the Finance-owned settlement fn on the caller's unit and
+/// propagates `BusinessError` unchanged; a missing unit (a caller
+/// without a transaction) fails closed. No finance SQL lives here.
 #[derive(Clone, Copy, Debug, Default)]
 struct FinanceExpenseSettlement;
 
 impl ExpenseSettlementPort for FinanceExpenseSettlement {
     fn payable<'a>(
         &'a mut self,
-        _unit: Option<&'a mut PgConnection>,
-        _company_id: &'a str,
-        _expense_id: &'a str,
+        unit: Option<&'a mut PgConnection>,
+        company_id: &'a str,
+        expense_id: &'a str,
     ) -> ExpenseCommandFuture<'a, Option<ExpensePayable>, BusinessError> {
-        Box::pin(async move { Err(expense_settlement_port_unavailable()) })
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(expense_settlement_port_unavailable());
+            };
+            Ok(expense_payable(connection, company_id, expense_id)
+                .await?
+                .map(|facts| ExpensePayable {
+                    outstanding_minor: facts.outstanding_minor,
+                    total_minor: facts.total_minor,
+                }))
+        })
     }
 
     fn post<'a>(
         &'a mut self,
-        _unit: Option<&'a mut PgConnection>,
-        _request: &'a ExpensePostingRequest<'a>,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a ExpensePostingRequest<'a>,
     ) -> ExpenseCommandFuture<'a, ExpensePostingSettlement, BusinessError> {
-        Box::pin(async move { Err(expense_settlement_port_unavailable()) })
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(expense_settlement_port_unavailable());
+            };
+            let total_minor = request
+                .net_minor
+                .checked_add(request.tax_minor)
+                .ok_or_else(expense_settlement_port_unavailable)?;
+            let (journal_id, invoice_id) = post_expense_payable(
+                connection,
+                &PostExpensePayableRequest {
+                    company_id: request.company_id,
+                    holding_id: request.holding_id,
+                    actor_user_id: request.actor_user_id,
+                    assignment_id: request.assignment_id,
+                    expense_id: request.expense_id,
+                    period_id: request.period_id,
+                    entry_date: request.entry_date,
+                    currency: request.currency,
+                    net_minor: request.net_minor,
+                    tax_minor: request.tax_minor,
+                    total_minor,
+                    category_account_id: request.category_account_id,
+                    person_id: request.person_id,
+                    claimant_name: request.claimant_name,
+                    merchant: request.merchant,
+                    prepared_by: request.prepared_by,
+                    approved_by: request.approved_by,
+                    command_id: request.command_id,
+                    now: request.now,
+                },
+            )
+            .await?;
+            Ok(ExpensePostingSettlement {
+                journal_id,
+                invoice_id,
+            })
+        })
     }
 
     fn confirm_payment<'a>(
         &'a mut self,
-        _unit: Option<&'a mut PgConnection>,
-        _request: &'a ExpensePaymentSettlementRequest<'a>,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a ExpensePaymentSettlementRequest<'a>,
     ) -> ExpenseCommandFuture<'a, ExpensePaymentSettlement, BusinessError> {
-        Box::pin(async move { Err(expense_settlement_port_unavailable()) })
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(expense_settlement_port_unavailable());
+            };
+            let (payment_id, outstanding_minor) = confirm_expense_payment(
+                connection,
+                &FinanceConfirmRequest {
+                    company_id: request.company_id,
+                    holding_id: request.holding_id,
+                    actor_user_id: request.actor_id,
+                    assignment_id: request.assignment_id,
+                    expense_id: request.expense_id,
+                    invoice_id: request.invoice_id,
+                    payment_date: request.payment_date,
+                    amount_minor: request.amount_minor,
+                    reference: request.reference,
+                    command_id: request.command_id,
+                    now: request.now,
+                },
+            )
+            .await?;
+            Ok(ExpensePaymentSettlement {
+                payment_id,
+                outstanding_minor,
+            })
+        })
     }
 
     fn reverse<'a>(
         &'a mut self,
-        _unit: Option<&'a mut PgConnection>,
-        _request: &'a ExpenseReversalRequest<'a>,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a ExpenseReversalRequest<'a>,
     ) -> ExpenseCommandFuture<'a, ExpenseReversalSettlement, BusinessError> {
-        Box::pin(async move { Err(expense_settlement_port_unavailable()) })
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(expense_settlement_port_unavailable());
+            };
+            let reversal_journal_id = reverse_expense_posting(
+                connection,
+                &FinanceReverseRequest {
+                    company_id: request.company_id,
+                    expense_id: request.expense_id,
+                    invoice_id: request.invoice_id,
+                    journal_id: request.journal_id,
+                    period_id: request.period_id,
+                    entry_date: request.entry_date,
+                    total_minor: request.total_minor,
+                    reason: request.reason,
+                    command_id: request.command_id,
+                    actor_id: request.actor_id,
+                    now: request.now,
+                },
+            )
+            .await?;
+            Ok(ExpenseReversalSettlement {
+                reversal_journal_id,
+            })
+        })
     }
 }
 
@@ -418,7 +518,7 @@ struct AuthorizedExpenseCommands {
     inner: Arc<
         PgExpenseCommandPort<
             PgExpenseApprovalBridge<WorkflowExpenseApprovalPort>,
-            PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort>,
+            PgExpenseEvidenceBridge<PgExpenseEvidenceRemovePort>,
             FinanceExpenseSettlement,
         >,
     >,
@@ -606,7 +706,7 @@ pub fn mount(
             // (`execute_on` carries the sealed actor).
             Arc::new(|_, _| Err(unavailable())),
             || PgExpenseApprovalBridge::new(WorkflowExpenseApprovalPort),
-            PgExpenseEvidenceBridge::new,
+            || PgExpenseEvidenceBridge::new_with_remove(PgExpenseEvidenceRemovePort),
             || FinanceExpenseSettlement,
         ));
         let commands = Arc::new(AuthorizedExpenseCommands {

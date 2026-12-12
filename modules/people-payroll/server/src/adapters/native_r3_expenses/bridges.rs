@@ -860,10 +860,9 @@ pub trait ExpenseEvidenceRemovePort: Send + Sync {
 }
 
 /// Fail-loud unbound Files removal port: every removal unavailable,
-/// so an unbound composition can never detach evidence. This is the
-/// current bound state: the Files-owned `remove_expense_evidence`
-/// fn has not landed (its detach/supersede contract is not yet
-/// exact), so `facts`/`binding` are live while removal fails closed.
+/// so an unbound composition can never detach evidence. Composition
+/// binds [`PgExpenseEvidenceRemovePort`] for mounted holdings; this
+/// type stays the fail-loud default for unbound mounts.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoExpenseEvidenceRemovePort;
 
@@ -874,6 +873,91 @@ impl ExpenseEvidenceRemovePort for NoExpenseEvidenceRemovePort {
         _request: &'a ExpenseEvidenceRemoveRequest,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { Err(expense_evidence_port_unavailable().into()) })
+    }
+}
+
+/// Real Files removal port (retained TS `prepareRemoval` effects in
+/// order): withdraw the draft link, insert the `link.withdrawn`
+/// audit event, then revoke the attachment source. The command
+/// core has already lock-checked visibility, editability and the
+/// draft link state on this transaction; this port re-reads the
+/// link to obtain its id/set, then applies exactly those three
+/// writes and no others. Any missing link or short write fails
+/// closed so an unbound or drifted composition can never detach
+/// evidence silently. The event id is deterministic per
+/// (command, attachment): the ledger replay in the command core
+/// makes a retry after rollback re-execute the same unit, and a
+/// committed retry never reaches this port.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgExpenseEvidenceRemovePort;
+
+fn withdraw_event_id(command_id: &str, attachment_id: &str) -> String {
+    format!("attachment-event-{command_id}-{attachment_id}")
+}
+
+impl ExpenseEvidenceRemovePort for PgExpenseEvidenceRemovePort {
+    fn remove_owner<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a ExpenseEvidenceRemoveRequest,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let unavailable = expense_evidence_port_unavailable();
+            let row = sqlx::query(SQL_BINDING)
+                .bind(&request.company_id)
+                .bind(&request.target_type)
+                .bind(&request.target_id)
+                .bind(&request.attachment_id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| unavailable.clone())?;
+            let Some(row) = row else {
+                return Err(unavailable.into());
+            };
+            let link_id: String = row.try_get("link_id").map_err(|_| unavailable.clone())?;
+            let set_id: String = row.try_get("set_id").map_err(|_| unavailable.clone())?;
+            let withdrawn = sqlx::query(
+                "UPDATE attachment_links SET state='withdrawn',withdrawn_at=$1, \
+                 withdrawn_by=$2,withdrawal_reason=$3 WHERE id=$4 AND state='draft'",
+            )
+            .bind(request.now)
+            .bind(&request.actor_id)
+            .bind(&request.reason)
+            .bind(&link_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| unavailable.clone())?;
+            if withdrawn.rows_affected() != 1 {
+                return Err(unavailable.into());
+            }
+            let details = serde_json::json!({ "reason": request.reason }).to_string();
+            sqlx::query(
+                "INSERT INTO attachment_events(id,company_id,attachment_id,link_id,set_id, \
+                 actor_id,action,details_json,created_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,'link.withdrawn',$7,$8)",
+            )
+            .bind(withdraw_event_id(&request.command_id, &request.attachment_id))
+            .bind(&request.company_id)
+            .bind(&request.attachment_id)
+            .bind(&link_id)
+            .bind(&set_id)
+            .bind(&request.actor_id)
+            .bind(details)
+            .bind(request.now)
+            .execute(&mut *connection)
+            .await
+            .map_err(|_| unavailable.clone())?;
+            let revoked = sqlx::query("UPDATE attachments SET revoked_at=$1 WHERE id=$2")
+                .bind(request.now)
+                .bind(&request.attachment_id)
+                .execute(&mut *connection)
+                .await
+                .map_err(|_| unavailable.clone())?;
+            if revoked.rows_affected() != 1 {
+                return Err(unavailable.into());
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1040,6 +1124,18 @@ mod tests {
         assert_eq!(
             owner_target(app::ExpenseEvidenceOwner::Payment("d-1")),
             ("expense_payment", "d-1")
+        );
+    }
+
+    #[test]
+    fn withdraw_event_id_is_deterministic_per_command() {
+        assert_eq!(
+            withdraw_event_id("cmd-1", "att-1"),
+            "attachment-event-cmd-1-att-1"
+        );
+        assert_ne!(
+            withdraw_event_id("cmd-1", "att-1"),
+            withdraw_event_id("cmd-2", "att-1")
         );
     }
 

@@ -41,6 +41,7 @@ pub use bridges::{
     ExpenseWorkflowApprovalPort, ExpenseWorkflowCloseRequest, ExpenseWorkflowDecisionOutcome,
     ExpenseWorkflowOpenRequest, ExpenseWorkflowPrepareRequest, NoExpenseEvidenceRemovePort,
     NoExpenseWorkflowApprovalPort, PgExpenseApprovalBridge, PgExpenseEvidenceBridge,
+    PgExpenseEvidenceRemovePort,
 };
 pub use command::{
     ExpenseActorResolver, PgExpenseCommandPort, PgExpenseCommandPortDefault,

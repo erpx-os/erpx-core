@@ -36,6 +36,7 @@ pub(crate) mod payments_list_http;
 pub(crate) mod finance_report_http;
 pub(crate) mod finance_chart_accounts_backend;
 pub(crate) mod finance_chart_accounts_http;
+pub(crate) mod expense_settlement;
 pub(crate) mod money_snapshot;
 pub(crate) mod postgres_journal;
 pub(crate) mod postgres_journal_facts;
