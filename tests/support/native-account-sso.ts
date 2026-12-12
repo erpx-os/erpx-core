@@ -375,6 +375,17 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
   process.env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG = ownerWrite;
   process.env.ERPX_NATIVE_COMMERCIAL_OWNER_WRITE_CONFIG = ownerWrite;
   process.env.ERPX_NATIVE_MANUFACTURING_OWNER_WRITE_CONFIG = ownerWrite;
+  // Work owner-write transport (native-owner-write.ts): without this
+  // publication the ambient .env.local dev-PDA config (127.0.0.1:3197)
+  // wins, so calendar command receipts land in the dev database while
+  // replay reads the leased test database (layer 11, N418).
+  process.env.ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    holdingSlug: firstSlug,
+    holdingId: first.id,
+    origin: firstOrigin,
+    timeoutMs: 10_000,
+  });
   // Wave-3 Manufacturing accounting-profile transport (native-manufacturing-wave3.ts):
   // baseUrl/host/origin shape, replacing the retired TS accounting-profile client.
   process.env.ERPX_NATIVE_MANUFACTURING_WAVE3_CONFIG = JSON.stringify({

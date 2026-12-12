@@ -66,9 +66,8 @@ export async function POST(request: Request, context: Context) {
         "Use an action for this calendar resource.",
       );
     // Native-served via the gateway (OC754): the announcement,
-    // appointment and shift TS branches are deleted fail-closed
-    // here; task.* stays retained pending the slice-4
-    // enforcement-mode disposition (N110).
+    // appointment, task and shift TS branches are deleted
+    // fail-closed here.
     const action =
       input && typeof input === "object" && "action" in input && typeof input.action === "string"
         ? input.action
@@ -77,6 +76,7 @@ export async function POST(request: Request, context: Context) {
       action &&
       (action.startsWith("appointment.") ||
         action.startsWith("announcement.") ||
+        action.startsWith("task.") ||
         action === "shift.reschedule")
     )
       throw new ApiError(404, "NOT_FOUND", "Calendar resource not found.");

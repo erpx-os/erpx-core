@@ -112,7 +112,7 @@ impl<'c> PgOwnerWrite<'c> {
                 "UPDATE calendar_announcements SET status=$1,version=version+1,updated_at=$2 WHERE id=$3 AND company_id=$4"
             }
             WP_CAL_HISTORY_INSERT => {
-                "INSERT INTO calendar_history(id,company_id,source,record_id,action,actor_id,version,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)"
+                "INSERT INTO calendar_history(id,company_id,source,record_id,action,actor_id,version,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING"
             }
             WP_REMINDER_DELIVERY_UPSERT => {
                 "INSERT INTO calendar_reminder_deliveries(company_id,appointment_id,occurrence_key,user_id,due_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(appointment_id,occurrence_key,user_id) DO UPDATE SET due_at=excluded.due_at,delivered_at=CASE WHEN calendar_reminder_deliveries.due_at=excluded.due_at THEN calendar_reminder_deliveries.delivered_at ELSE NULL END"
@@ -412,7 +412,7 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
         .bind("owner_write")
         .bind(command.company_id)
         .bind(1_i64)
-        .bind(&ledger)
+        .bind(ledger.to_string())
         .bind(command.now)
         .execute(&mut *self.connection)
         .await?;

@@ -17,7 +17,6 @@ import {eligibleClearanceOwner} from '@erpx/people-payroll-server/public/retirem
 import { headers } from 'next/headers';
 import { nativeEffectiveGpoRules,nativeEffectiveGpoRulesSystem } from '@erpx/identity-access-server/public/native-position-gpo';
 import "server-only";
-import { calendarCommand } from "@erpx/work-projection-server/public/calendar/commands";
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -47,6 +46,44 @@ function parseJsonField(row: Record<string, unknown>, key: string) { const value
 function parseDefinition<T>(rows: T[]): T[] { for (const row of rows) parseJsonField(row as Record<string, unknown>, 'definition'); return rows; }
 function parseLifecycleCases<T>(rows: T[]): T[] { for (const row of rows) { parseJsonField(row as Record<string, unknown>, 'definition'); parseJsonField(row as Record<string, unknown>, 'review_snapshot'); } return rows; }
 function parseFirst<T>(row: T | null): T | null { if (row) { parseJsonField(row as Record<string, unknown>, 'definition'); parseJsonField(row as Record<string, unknown>, 'review_snapshot'); } return row; }
+type CalendarTaskResult = { id: string; version: number; status: string; warnings: string[] };
+type CalendarTaskConfig = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings?: ReadonlyArray<Readonly<{ origin: string; holdingSlug: string; holdingId: string }>> }>;
+function calendarTaskConfig(): CalendarTaskConfig {
+    const raw = process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
+    if (!raw) throw new ApiError(503, 'NATIVE_CALENDAR_TASK_UNAVAILABLE', 'The native Calendar task service is unavailable.');
+    try { return JSON.parse(raw) as CalendarTaskConfig; }
+    catch { throw new ApiError(503, 'NATIVE_CALENDAR_TASK_CONFIGURATION_INVALID', 'Calendar task transport is misconfigured.'); }
+}
+/** Preparation-task completion runs on the native Calendar backend
+ * (POST /calendar/tasks, task.complete): the session cookie and the
+ * gateway context company/user are forwarded from the current request,
+ * the body is forwarded verbatim (zod/Rust defaults materialize the
+ * same completion members), and the retained receipt is unwrapped.
+ * Any other action fails closed here; there is no TypeScript fallback. */
+async function nativeCalendarTaskCommand(actor: WorkContext, input: unknown, key: string): Promise<CalendarTaskResult> {
+    if (!input || typeof input !== 'object' || !('action' in input) || input.action !== 'task.complete')
+        throw new ApiError(503, 'NATIVE_CALENDAR_TASK_UNAVAILABLE', 'The native Calendar task service is unavailable.');
+    const config = calendarTaskConfig();
+    const target = config.holdings?.find(holding => holding.holdingSlug === actor.holdingSlug && holding.holdingId === actor.holdingId);
+    if (!target) throw new ApiError(503, 'NATIVE_CALENDAR_TASK_AUTHORITY_INVALID', 'The native Calendar task authority is unavailable.');
+    const source = await headers();
+    const forwarded = new Headers({ host: new URL(target.origin).host, origin: target.origin, accept: 'application/json', 'content-type': 'application/json', 'idempotency-key': key });
+    for (const name of ['cookie', 'x-erpx-context-company', 'x-erpx-context-user']) {
+        const value = source.get(name);
+        if (value) forwarded.set(name, value);
+    }
+    let response: Response;
+    try {
+        response = await fetch(`${config.privateBaseUrl}/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/calendar/tasks`, { method: 'POST', headers: forwarded, body: JSON.stringify(input), cache: 'no-store', signal: AbortSignal.timeout(config.timeoutMs) });
+    } catch { throw new ApiError(503, 'NATIVE_CALENDAR_TASK_UNAVAILABLE', 'The native Calendar task service is unavailable.'); }
+    const payload = await response.json().catch(() => null) as { data?: CalendarTaskResult; error?: { code?: string; message?: string } } | null;
+    if (!response.ok || !payload?.data)
+        throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_CALENDAR_TASK_FAILED', payload?.error?.message ?? 'The native Calendar task request failed.');
+    const data = payload.data;
+    if (typeof data.id !== 'string' || typeof data.version !== 'number' || typeof data.status !== 'string' || !Array.isArray(data.warnings))
+        throw new ApiError(503, 'NATIVE_CALENDAR_TASK_RESPONSE_INVALID', 'The native Calendar task response was invalid.');
+    return data;
+}
 function applicationPorts(raw: SqlDatabase, client?: PoolClient, actor?: WorkContext): PeopleLifecyclePorts<SqlStatement> {
     const database = client ? transactionDatabase(client) : raw;
     // Owner-planned effects run on this caller unit (the iam transaction or
@@ -277,7 +314,7 @@ function applicationPorts(raw: SqlDatabase, client?: PoolClient, actor?: WorkCon
         applyApplyLifecycleReviewEffect8(id: unknown, assignment: unknown) { return ppEffect('people_lifecycle_stmt_24', [id, assignment]); },
         applyApplyLifecycleReviewEffect9(id: unknown) { return lifecycleGrantUnassigned<Record<string, unknown>>(database, id); },
         applyApplyLifecycleReviewEffect10(id: unknown, value: unknown) { return ppEffect('people_lifecycle_stmt_25', [id, value]); } };
-    return { repository, clock: { now: Date.now }, ids: { newId: () => crypto.randomUUID() }, authorize: requirePermission, commands: projectWorkerNativeCommands(database), digest: value => createHash('sha256').update(JSON.stringify(value)).digest('hex'), grantInput, iamCommand: (actor, key, operation, input, permission, run) => fromNative(() => iamCommand(raw as PostgresDatabase, actor, key, operation, input, permission, c => run(applicationPorts(raw, c)),c=>preparePeopleIamCommand(c,actor,key,operation,input))), effectiveGpoRules: actor => fromNative(async () => { if (!actor.holdingId) throw new ApiError(503, 'NATIVE_POSITION_GPO_REQUIRED', 'GPO rules require a Holding context.'); let incoming: Headers | undefined; try { incoming = await headers(); } catch { /* no request scope: jobs/tests have no session cookie to forward, so the Holding route can only fail 401; the caller has already authorized the actor, so read through the loopback Company-keyed system route instead (native-notification-statement pattern) */ } return incoming ? nativeEffectiveGpoRules(incoming, actor.holdingId, actor.companyId) : nativeEffectiveGpoRulesSystem(actor.companyId); }), eligibleClearanceOwner: (...args) => fromNative(() => eligibleClearanceOwner(database, ...args)), iamActorFromWork: (...args) => iamActorFromWork(...args), requireFreshMfa: (...args) => fromNative(() => requireFreshMfa(...args)), validateIamGrant: (...args) => fromNative(() => validateIamGrant(client!, ...args)), insertIamGrant: (...args) => fromNative(() => insertIamGrant(client!, ...args)), proposeIamReview: (...args) => fromNative(() => proposeIamReview(client!, ...args)), organizationGuard: (...args) => fromNative(() => organizationGuard(database, ...args)), validateStaffOrganization: (...args) => fromNative(() => validateStaffOrganization(database, ...args)), calendarCommand: (...args) => fromNative(() => calendarCommand(raw as PostgresDatabase, ...args)) };
+    return { repository, clock: { now: Date.now }, ids: { newId: () => crypto.randomUUID() }, authorize: requirePermission, commands: projectWorkerNativeCommands(database), digest: value => createHash('sha256').update(JSON.stringify(value)).digest('hex'), grantInput, iamCommand: (actor, key, operation, input, permission, run) => fromNative(() => iamCommand(raw as PostgresDatabase, actor, key, operation, input, permission, c => run(applicationPorts(raw, c)),c=>preparePeopleIamCommand(c,actor,key,operation,input))), effectiveGpoRules: actor => fromNative(async () => { if (!actor.holdingId) throw new ApiError(503, 'NATIVE_POSITION_GPO_REQUIRED', 'GPO rules require a Holding context.'); let incoming: Headers | undefined; try { incoming = await headers(); } catch { /* no request scope: jobs/tests have no session cookie to forward, so the Holding route can only fail 401; the caller has already authorized the actor, so read through the loopback Company-keyed system route instead (native-notification-statement pattern) */ } return incoming ? nativeEffectiveGpoRules(incoming, actor.holdingId, actor.companyId) : nativeEffectiveGpoRulesSystem(actor.companyId); }), eligibleClearanceOwner: (...args) => fromNative(() => eligibleClearanceOwner(database, ...args)), iamActorFromWork: (...args) => iamActorFromWork(...args), requireFreshMfa: (...args) => fromNative(() => requireFreshMfa(...args)), validateIamGrant: (...args) => fromNative(() => validateIamGrant(client!, ...args)), insertIamGrant: (...args) => fromNative(() => insertIamGrant(client!, ...args)), proposeIamReview: (...args) => fromNative(() => proposeIamReview(client!, ...args)), organizationGuard: (...args) => fromNative(() => organizationGuard(database, ...args)), validateStaffOrganization: (...args) => fromNative(() => validateStaffOrganization(database, ...args)), calendarCommand: (actor, input, key) => fromNative(() => nativeCalendarTaskCommand(actor, input, key)) };
 }
 async function fromNative<Result>(run: () => Promise<Result> | Result): Promise<Result> { try {
     return await run();
