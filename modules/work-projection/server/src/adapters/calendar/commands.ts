@@ -7,6 +7,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import { replayCommand } from "@erpx/workflow-server/public/commands";
 import { rescheduleRosterShift } from "@erpx/people-payroll-server/public/people-roster";
 import { publishInboxEvent } from "@erpx/collaboration-server/public/inbox";
+import { executeWithNativeEffects } from "@erpx/workflow-server/public/native-workflow-evidence";
 import { prepareAttachmentBinding } from "@erpx/files-server/public/attachments/service";
 import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { Result } from "../../domain/calendar/commands";
@@ -79,14 +80,14 @@ function calendarCommandsUnit(db: SqlDatabase, roster?: {actor: WorkContext; key
         warnings: (...args) => appointmentWarningMessages(db, ...args),
         replay: (...args) => replayCommand<Result>(db, ...args),
         execute: (...args) => nativeWorkCommandCommit(db, ...args),
-        batch: effects => db.batch(effects),
+        batch: effects => executeWithNativeEffects(db, effects, {db, companyId: commandActor?.companyId}),
         bindAttachments: (...args) => prepareAttachmentBinding(db, ...args),
         clearancePlan: (...args) => requireClearancePlan(db, ...args),
         clearanceCompletion: (...args) => requireClearanceCompletion(db, ...args),
         publish: input => publishInboxEvent(db, input),
         transaction: callback => roster
             ? withRosterPurchasedTransaction(db, roster.actor, {key: roster.key, operation: "calendar.shift.reschedule", purpose: "settle-existing"}, tx => callback(calendarCommandsUnit(tx, roster, people, manual)))
-            : people?withPeoplePreparationTransaction(db,people.actor,people.input,people.key,tx=>callback(calendarCommandsUnit(tx))):manual?withCalendarPurchasedTransaction(db,manual.actor,manual.input,manual.key,tx=>callback(calendarCommandsUnit(tx))):(db as PostgresDatabase).transaction(tx => callback(calendarCommandsUnit(tx, roster, people, manual))) };
+            : people?withPeoplePreparationTransaction(db,people.actor,people.input,people.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual))):manual?withCalendarPurchasedTransaction(db,manual.actor,manual.input,manual.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual))):(db as PostgresDatabase).transaction(tx => callback(calendarCommandsUnit(tx, roster, people, manual))) };
 }
 export function localInterval(db: SqlDatabase, start: string, end: string, zone: string) { return service.localInterval(calendarCommandsUnit(db), start, end, zone); }
 export function calendarCommand(database: PostgresDatabase, actor: WorkContext, raw: unknown, key: string) {
