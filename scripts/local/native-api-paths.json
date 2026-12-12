@@ -624,6 +624,14 @@
       "path": "inbox/notices/{id}"
     },
     {
+      "method": "POST",
+      "path": "inbox/notices"
+    },
+    {
+      "method": "POST",
+      "path": "inbox/notifications/{id}/state"
+    },
+    {
       "method": "GET",
       "path": "commerce/reorder-policies"
     },
