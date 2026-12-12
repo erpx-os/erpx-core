@@ -3,7 +3,7 @@ import { Agent, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import type { ManufacturingPostingSetupView } from '@erpx/commerce-server/domain/manufacturing-posting-setup';
+import type { ManufacturingPostingSetupView } from '@erpx/commerce-server/public/manufacturing-posting-setup';
 
 /**
  * Fail-closed loopback transport for the native R3 Manufacturing
