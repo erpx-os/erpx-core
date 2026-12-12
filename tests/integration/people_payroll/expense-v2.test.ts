@@ -15,7 +15,7 @@ import {
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
 import {approvalView,prepareDecision} from '@erpx/workflow-server/public/approval-planning';
 import {rerouteApproval} from '@erpx/workflow-server/public/approvals';
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 import {createExpensePayment,confirmExpensePayment} from '@erpx/people-payroll-server/public/expense-payments';
 import {settleInvoice} from '@erpx/commerce-server/public/commerce';
 import { bindRecordAttachmentSet } from "@erpx/files-server/public/attachments/service";
@@ -209,7 +209,7 @@ it("revalidates department ranks and revoked Accounts roles at commit", async ()
     .bind(`${f.company}-level-1`)
     .run();
   await expect(
-    executeCommand(
+    commitWorkflowCommand(
       db,
       f.head,
       command,
@@ -233,7 +233,7 @@ it("revalidates department ranks and revoked Accounts roles at commit", async ()
     .run();
   const guardKey = key();
   await expect(
-    executeCommand(db, f.owner, guardKey, "test.snapshot", {}, id, 1, {}, [
+    commitWorkflowCommand(db, f.owner, guardKey, "test.snapshot", {}, id, 1, {}, [
       snapshot.guard(guardKey),
     ]),
   ).rejects.toMatchObject({ status: 409 });

@@ -4,7 +4,7 @@ import type { AccountAccessContext, WorkAssignment } from "@erpx/identity-access
 import type { WorkspaceChoice } from "@erpx/work-projection-ui/lib/workspace-choice";
 import { assignmentApplies } from "@erpx/identity-access-server/public/rules/workspace-access";
 import { selectWorkRole, readWorkSelection } from "@erpx/work-projection-server/public/work-role-store";
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import {commitWorkContextCommand} from "../../support/helpers/native-workflow-commit";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { productSsoFixture } from "../../support/product-sso-store-oracle";
 vi.mock('next/headers', () => ({ headers: async () => (globalThis as { __workHeaders?: Headers }).__workHeaders ?? new Headers({ host: 'acme.jesadakorn.com', origin: 'https://acme.jesadakorn.com' }) }));
@@ -221,7 +221,7 @@ it("re-resolves account, Company and role before allowing a command under curren
   } });
 
   const commandId = crypto.randomUUID();
-  await expect(executeCommand(db, {
+  await expect(commitWorkContextCommand(db, {
     userId: userB, companyId: companyB, assignmentId: assignmentsA[0].id, role: assignmentsA[0].role,
     branchId: null, departmentId: null,
     authority: { sessionId: accessB.sessionId, revision: current.revision, assignmentVersion: 1 },

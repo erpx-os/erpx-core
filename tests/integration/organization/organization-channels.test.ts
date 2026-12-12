@@ -4,7 +4,7 @@ import { expenseFixture,expenseDb as db,key } from "../../support/helpers/expens
 import {sendMessagingMessage,messageSchema,messagingGuard,manageMessaging} from '@erpx/collaboration-server/public/messaging';
 import { stageOrganizationChannels } from '@erpx/collaboration-server/public/organization-channels';
 import {messagingRoom} from '@erpx/collaboration-server/public/messaging-read';
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:db,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 let f:Awaited<ReturnType<typeof expenseFixture>>;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);await applyMigrations(env.CONTROL_DB,env.CONTROL_TEST_MIGRATIONS);});
@@ -31,7 +31,7 @@ it("rejects a send after departure even with cached membership and retains messa
   await sendMessagingMessage(db,f.claimant,room,messageSchema.parse({body:"Recorded before departure"}),key());
   const guard=messagingGuard(db,f.claimant,command,room);
   await db.prepare("UPDATE hr_engagements SET status='ended' WHERE person_id=?").bind(`person-${f.claimant.userId}`).run();
-  await expect(executeCommand(db,f.claimant,command,"messaging.test",{},room,1,{id:room},[guard])).rejects.toMatchObject({status:409});
+  await expect(commitWorkflowCommand(db,f.claimant,command,"messaging.test",{},room,1,{id:room},[guard])).rejects.toMatchObject({status:409});
   await expect(messagingRoom(db,f.claimant,room)).rejects.toMatchObject({status:404});
   expect((await messagingRoom(db,f.head,room)).last_seq).toBe(1);
   expect(await db.prepare("SELECT body FROM messaging_messages WHERE room_id=? AND seq=1").bind(room).first("body")).toBe("Recorded before departure");

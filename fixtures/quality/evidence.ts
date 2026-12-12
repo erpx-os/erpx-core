@@ -11,7 +11,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtim
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {createHash} from 'node:crypto';
 import {attachmentPolicy,authorizeAttachmentTarget} from '@erpx/files-server/public/attachments/policy';
-import {executeCommand} from '@erpx/workflow-server/public/commands';
+import {nativeWorkflowCommit} from '@erpx/workflow-server/public/commands';
 
 export type QualityEvidenceSeed = {
   companyId: string;
@@ -118,6 +118,6 @@ export async function seedNativeQualityEvidence(
       "INSERT INTO attachment_events(id,company_id,set_id,actor_id,action,details_json,created_at) VALUES(?,?,?,?,'set.bound',?,?)",
     ).bind(eventId,input.companyId,input.setId,input.actor.userId,JSON.stringify({bindingType,bindingId,manifest}),now));
     const result: QualityEvidenceSeedReceipt = {id:input.holdId,status,version:input.expectedVersion+1,...(inspection?{}:{countId})};
-    return executeCommand(tx,input.actor,input.command,inspection?'quality.hold.inspect':'quality.hold.disposition.scrap',{expectedVersion:input.expectedVersion,setId:input.setId},input.holdId,input.expectedVersion+1,result,effects,{companyId:input.actor.companyId,branchId:hold.branch_id,departmentId:null});
+    return nativeWorkflowCommit(tx,input.actor,input.command,inspection?'quality.hold.inspect':'quality.hold.disposition.scrap',{expectedVersion:input.expectedVersion,setId:input.setId},input.holdId,input.expectedVersion+1,result,effects,{companyId:input.actor.companyId,branchId:hold.branch_id,departmentId:null});
   });
 }

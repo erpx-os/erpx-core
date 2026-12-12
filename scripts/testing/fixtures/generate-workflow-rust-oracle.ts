@@ -33,10 +33,11 @@ function application(options={}){
   activeContext:async()=>null,activeGrant:async()=>null,
  });return {app,calls};
 }
+function fingerprintValue(actor,operation,recordId,input){return {actor:actor.userId,assignment:actor.assignmentId,role:actor.role,authority:actor.authority,company:actor.companyId,branch:actor.branchId,department:actor.departmentId,operation,recordId,input};}
 async function fingerprint(row){
- const f=application();const actor=JSON.parse(row.actorJson),value=JSON.parse(row.inputJson);
- try{await f.app.executeCommand(actor,"synthetic-fingerprint-key",row.operation,value,row.recordId,1,{ok:true},[]);return {...row,actor,...f.calls.fingerprints[0],expectedError:null};}
- catch(error){return {...row,actor,expectedJson:f.calls.fingerprints[0]?.expectedJson??null,expectedHash:f.calls.fingerprints[0]?.expectedHash??null,expectedError:errorResult(error)};}
+ const actor=JSON.parse(row.actorJson),value=JSON.parse(row.inputJson);
+ try{const expectedJson=JSON.stringify(fingerprintValue(actor,row.operation,row.recordId,value));return {...row,actor,expectedJson,expectedHash:createHash("sha256").update(expectedJson).digest("hex"),expectedError:null};}
+ catch(error){return {...row,actor,expectedJson:null,expectedHash:null,expectedError:errorResult(error)};}
 }
 const json=input.json.map(inputJson=>({inputJson,expectedJson:JSON.stringify(JSON.parse(inputJson))}));
 const fingerprints=[];for(const row of input.fingerprints)fingerprints.push(await fingerprint(row));
@@ -44,9 +45,9 @@ const compatibility=input.compatibility.map(inputJson=>{const row={inputJson};fo
 const operations=input.operations.map(operation=>({operation,canonical:guestAccountOperation(operation),legacy:legacyGuestAccountOperation(operation)}));
 const replays=[];
 for(const row of input.replays){
- const original=application({savedAuthorityJson:row.savedAuthorityJson});
- await original.app.executeCommand(JSON.parse(row.receiptActorJson),"synthetic-replay-key",row.receiptOperation,JSON.parse(row.receiptInputJson),row.receiptRecordId??row.recordId,1,JSON.parse(row.receiptResultJson),[]);
- const receipt={...original.calls.writes[0],...row.receiptOverrides};
+ const receiptActor=JSON.parse(row.receiptActorJson),receiptRecordId=row.receiptRecordId??row.recordId;
+ const seed={request_hash:createHash("sha256").update(JSON.stringify(fingerprintValue(receiptActor,row.receiptOperation,receiptRecordId,JSON.parse(row.receiptInputJson)))).digest("hex"),result_json:JSON.stringify(JSON.parse(row.receiptResultJson)),operation:row.receiptOperation,actor_id:receiptActor.userId,record_id:receiptRecordId,authority_json:row.savedAuthorityJson??null};
+ const receipt={...seed,...row.receiptOverrides};
  const f=application({receipt,guardState:row.guardState});let expectedResultJson=null,expectedError=null;
  try{expectedResultJson=JSON.stringify(await f.app.replayCommand(JSON.parse(row.actorJson),"synthetic-replay-key",row.operation,row.recordId,JSON.parse(row.inputJson)));}catch(error){expectedError=errorResult(error);}
  replays.push({...row,actor:JSON.parse(row.actorJson),receipt,expectedResultJson,expectedError,currentGuardActors:f.calls.guards.map(row=>({kind:row.kind,actor:row.actor})),batchKinds:f.calls.batches,writes:f.calls.writes.length});

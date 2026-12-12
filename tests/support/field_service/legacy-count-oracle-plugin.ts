@@ -37,6 +37,7 @@ export function historicalServiceCountOracle():Plugin{return {
   const bytes=readFileSync(resolve('fixtures/inventory/legacy-count-oracle',spec[0]));
   if(createHash('sha256').update(bytes).digest('hex')!==spec[1])throw Error('LEGACY_COUNT_ORACLE_SOURCE_CHANGED');
   let source=bytes.toString('utf8').replaceAll('../../../../platform/runtime/server/src/public/runtime','@erpx/platform-runtime-server/public/runtime');
+  if(name==='inventory'||name==='flow')source=source.replaceAll('@erpx/server-workflow/public/commands','@erpx/workflow-server/public/commands').replaceAll('executeCommand as nativeExecuteCommand','nativeWorkflowCommit as nativeExecuteCommand').replaceAll('{executeCommand,replayCommand}','{nativeWorkflowCommit,replayCommand}').replaceAll('executeCommand(','nativeWorkflowCommit(');
   for(const [alias,target] of Object.entries(aliases))for(const quote of ["'",'"'])source=source.replaceAll(`${quote}${alias}${quote}`,`${quote}${entry}/${target}${quote}`);
   return (await transformWithOxc(source,spec[0].replace(/\.snapshot$/,''),{lang:'ts'})).code;
  },

@@ -20,7 +20,7 @@ import {createLeave,submitLeave,approveLeave,transitionLeave,leaveDraftSchema,le
 import {getLeave} from '@erpx/people-payroll-server/public/leave-read';
 import {saveExpense,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 import { administrationAccess } from "@erpx/platform-runtime-server/public/administration";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { attachmentBindingState, enableAttachmentV2ForTest, seedAttachmentSet } from "../../support/helpers/attachment-v2";
@@ -545,7 +545,7 @@ describe("Staff request routing and approval transactions", () => {
       .bind(Date.now(), hr.assignmentId)
       .run();
     await expect(
-      executeCommand(
+      commitWorkflowCommand(
         db,
         hr,
         command,
@@ -584,7 +584,7 @@ describe("Staff request routing and approval transactions", () => {
     );
     await db.prepare("UPDATE hr_engagements SET manager_person_id=?,version=version+1 WHERE person_id=?").bind(`person-${worker.userId}`,`person-${requester.userId}`).run();
     await expect(
-      executeCommand(
+      commitWorkflowCommand(
         db,
         requester,
         command,

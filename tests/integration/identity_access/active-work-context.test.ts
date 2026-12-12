@@ -1,7 +1,8 @@
 import {beforeAll,expect,it,vi} from 'vitest';
 import {env,applyMigrations} from "../../support/runtime-env";
 import {selectWorkRole,readWorkSelection,restoreWorkSelection} from "@erpx/work-projection-server/public/work-role-store";
-import {executeCommand,replayCommand} from "@erpx/workflow-server/public/commands";
+import {replayCommand} from "@erpx/workflow-server/public/commands";
+import {commitWorkContextCommand} from "../../support/helpers/native-workflow-commit";
 import {productSsoFixture} from "../../support/product-sso-store-oracle";
 vi.mock('next/headers', () => ({ headers: async () => (globalThis as { __workHeaders?: Headers }).__workHeaders ?? new Headers({ host: 'acme.jesadakorn.com', origin: 'https://acme.jesadakorn.com' }) }));
 const db=env.H001_DB;
@@ -36,7 +37,7 @@ async function fixture(){
  let otherCache:Awaited<ReturnType<typeof mintSession>>|undefined;const otherDevice=async()=>otherCache??=await mintSession(userId);
  const choose=async(role:string,revision:number,device?:Awaited<ReturnType<typeof mintSession>>)=>{const s=device??primary;return selectWorkRole(db,{sessionId:s.sessionId,userId,companyId,assignmentId:grants[role],assignmentVersion:1,revision,expiresAt:s.expiresAt},s.headers);};
  const actor=(role:string,revision:number)=>({userId,companyId,assignmentId:grants[role],role,branchId:null,departmentId:null,authority:{sessionId:primary.sessionId,revision,assignmentVersion:1}});
- const write=(role:string,revision:number,key=crypto.randomUUID())=>executeCommand(db,actor(role,revision),key,'context.test.write',{},key,1,{id:key},[db.prepare("INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES(?,?,'Test','2026-01-01','2026-12-31',0)").bind(key,companyId)]);
+ const write=(role:string,revision:number,key=crypto.randomUUID())=>commitWorkContextCommand(db,actor(role,revision),key,'context.test.write',{},key,1,{id:key},[db.prepare("INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES(?,?,'Test','2026-01-01','2026-12-31',0)").bind(key,companyId)]);
  return {companyId,userId,sessionId:primary.sessionId,headers:primary.headers,grants,choose,actor,write,otherDevice,newSession:()=>mintSession(userId)};
 }
 it('requires one explicit assignment and atomically rejects a stale selector',async()=>{
@@ -101,10 +102,10 @@ it('separates identically named branch assignments and inherits only into their 
  const twin=crypto.randomUUID();await db.prepare("INSERT INTO assignments(id,user_id,role,company_id,modules_json,scope_kind,scope_node_id,branch_id,valid_from,valid_until) VALUES(?,?,'employee',?,'[]','branch',?,?,0,9999999999999)").bind(twin,f.userId,f.companyId,otherBranch,otherBranch).run();
  await f.choose('employee',0);
  const childActor={...f.actor('employee',1),branchId:branch,departmentId:department};
- const key=crypto.randomUUID();await executeCommand(db,childActor,key,'context.test.inherit',{},key,1,{id:key},[]);
- await expect(executeCommand(db,{...childActor,branchId:otherBranch,departmentId:null},crypto.randomUUID(),'context.test.crossBranch',{},'none',1,{},[])).rejects.toMatchObject({status:409});
+ const key=crypto.randomUUID();await commitWorkContextCommand(db,childActor,key,'context.test.inherit',{},key,1,{id:key},[]);
+ await expect(commitWorkContextCommand(db,{...childActor,branchId:otherBranch,departmentId:null},crypto.randomUUID(),'context.test.crossBranch',{},'none',1,{},[])).rejects.toMatchObject({status:409});
  await selectWorkRole(db,{sessionId:f.sessionId,userId:f.userId,companyId:f.companyId,assignmentId:twin,assignmentVersion:1,revision:1,expiresAt:Date.now()+60000},f.headers);
- await expect(executeCommand(db,childActor,crypto.randomUUID(),'context.test.oldBranch',{},'none',1,{},[])).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});
+ await expect(commitWorkContextCommand(db,childActor,crypto.randomUUID(),'context.test.oldBranch',{},'none',1,{},[])).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});
 });
 
 it('restores a saved role into a new session without changing an existing session',async()=>{

@@ -10,7 +10,7 @@ import {organizationGuard} from '@erpx/organization-server/public/organization-g
 import { directoryUpdateSchema,saveDirectoryPerson,setDirectoryStatus } from "@erpx/people-payroll-server/public/people-directory";
 import { grantPersonAccess,revokePersonAccess } from "@erpx/identity-access-server/public/account-access";
 import { companyBusinessAcceptance, companyBusinessAcceptanceWork, submitCompanyBusinessAcceptance, decideCompanyBusinessAcceptance, revokeCompanyBusinessAcceptance } from "@erpx/organization-server/public/company-business-acceptance";
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { attachmentBindingState, enableAttachmentV2ForTest, seedAttachmentSet } from "../../support/helpers/attachment-v2";
 import { localSeedLevels } from "../../../fixtures/organization/builders/local-seed-levels";
@@ -27,14 +27,14 @@ vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:
 /** Test-only oracle for the retired `organization.node-change.cancel` writer.
  * The production route is native-only; this keeps the TS behavioral assertions
  * without a reachable production TypeScript writer. */
-type CancelDb = Parameters<typeof executeCommand>[0];
+type CancelDb = Parameters<typeof commitWorkflowCommand>[0];
 async function cancelNodeChangeOracle(db: CancelDb,actor:WorkContext,id:string,expectedVersion:number,key:string){
   const current=await db.prepare('SELECT requested_by,state FROM organization_node_changes WHERE id=? AND company_id=?').bind(id,actor.companyId).first<{requested_by:string;state:string}>();
   if(!current)throw new ApiError(404,'ORGANIZATION_CHANGE_NOT_FOUND','Organization change not found.');
   if(current.requested_by!==actor.userId)throw new ApiError(403,'CHANGE_OWNER_REQUIRED','Only the requester can cancel this organization change.');
   if(!['draft','submitted','rejected'].includes(current.state))throw new ApiError(409,'CHANGE_LOCKED','This organization change can no longer be cancelled.');
   const version=expectedVersion+1,input={expectedVersion},now=Date.now();
-  return executeCommand(db,actor,key,'organization.node-change.cancel',input,id,version,{id,version,state:'cancelled'},[
+  return commitWorkflowCommand(db,actor,key,'organization.node-change.cancel',input,id,version,{id,version,state:'cancelled'},[
     assertion(db,key,'change-version',changeVersionGuardSource("state IN ('draft','submitted','rejected')"),[id,actor.companyId,expectedVersion]),
     await nativeOrgStatement(db,actor.companyId,'change_cancel',[version,now,id,actor.companyId],key,now),
     await nativeOrgStatement(db,actor.companyId,'change_event_insert',[`org-change-event-${key}`,id,actor.companyId,'cancelled',actor.userId,version,JSON.stringify(input),now],key,now),
@@ -129,12 +129,12 @@ it("routes HR grants through fresh MFA and review while preventing self changes 
 it("rejects a stale organization snapshot in the committing transaction",async()=>{
   const command=key(),guard=await organizationGuard(db,f.company,command);
   await db.prepare("UPDATE hr_engagements SET manager_person_id=? WHERE person_id=?").bind(`person-${f.owner.userId}`,`person-${f.claimant.userId}`).run();
-  await expect(executeCommand(db,hr,command,"organization.test",{},f.company,1,{id:f.company},[guard])).rejects.toMatchObject({status:409});
+  await expect(commitWorkflowCommand(db,hr,command,"organization.test",{},f.company,1,{id:f.company},[guard])).rejects.toMatchObject({status:409});
   // The complete People row remains protected on current schemas too; the
   // historical GPO fixture has no work-contact columns to project by name.
   const contactCommand=key(),contactGuard=await organizationGuard(db,f.company,contactCommand);
   await db.prepare("UPDATE hr_people SET work_email=? WHERE company_id=? AND user_id=?").bind(`${key()}@example.test`,f.company,f.claimant.userId).run();
-  await expect(executeCommand(db,hr,contactCommand,"organization.test",{},f.company,1,{id:f.company},[contactGuard])).rejects.toMatchObject({status:409});
+  await expect(commitWorkflowCommand(db,hr,contactCommand,"organization.test",{},f.company,1,{id:f.company},[contactGuard])).rejects.toMatchObject({status:409});
 });
 it("applies independently reviewed branch and department changes with safe suspension and immutable history",async()=>{
   const reviewer=await f.member("organization-reviewer","hr_admin");

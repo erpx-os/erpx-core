@@ -20,7 +20,7 @@ import { recordsPresentationQueries } from "@erpx/records-server/public/presenta
  * signature is preserved; db is unused (native owner reads by actor). */
 const getEmployeeRequest = async (_db: unknown, actor: WorkContext, id: string) => (await recordsPresentationQueries(actor.holdingId)).getEmployeeRequest(actor, id, null);
 const employeeRequestDetail = async (_db: unknown, actor: WorkContext, id: string) => (await recordsPresentationQueries(actor.holdingId)).employeeRequestDetail(actor, id, null);
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 import { serviceAuthoritySnapshot } from "@erpx/support-server/public/service-access";
 import {
   responsibilityContext,
@@ -252,7 +252,7 @@ it("revalidates membership, coverage and rank snapshots in the committing transa
     .bind(`${f.company}-level-1`)
     .run();
   await expect(
-    executeCommand(
+    commitWorkflowCommand(
       db,
       f.owner,
       command,
@@ -271,7 +271,7 @@ it("revalidates membership, coverage and rank snapshots in the committing transa
     .bind(Date.now(), f.owner.assignmentId)
     .run();
   await expect(
-    executeCommand(
+    commitWorkflowCommand(
       db,
       f.owner,
       nextKey,
@@ -401,7 +401,7 @@ it("requires purchasing authority and an approved unchanged request for an atomi
     );
   await act(f.it, r.id, "comment");
   await expect(
-    executeCommand(
+    commitWorkflowCommand(
       db,
       prepared.actor,
       command,
@@ -572,12 +572,12 @@ it('rolls back request draft, event, receipt, audit and outbox after a late fail
  ];
  await db.prepare(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.command_id='${command}' THEN RAISE EXCEPTION 'injected final request outbox failure' USING ERRCODE='23514'; END IF; RETURN NEW; END $$`).run();
  await db.prepare(`CREATE TRIGGER ${trigger} BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION ${fn}()`).run();
- try {await expect(executeCommand(db,f.claimant,command,'employee.request.create',input,id,1,{id,version:1,state:'draft'},effects())).rejects.toMatchObject({code:'23514'});
+ try {await expect(commitWorkflowCommand(db,f.claimant,command,'employee.request.create',input,id,1,{id,version:1,state:'draft'},effects())).rejects.toMatchObject({code:'23514'});
   expect(await db.prepare('SELECT 1 FROM employee_requests WHERE id=?').bind(id).first()).toBeNull();
   expect(await db.prepare('SELECT 1 FROM employee_request_events WHERE request_id=?').bind(id).first()).toBeNull();
   for(const table of ['command_receipts','audit_events','outbox_events'])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();
  } finally {await db.prepare(`DROP TRIGGER ${trigger} ON outbox_events`).run();await db.prepare(`DROP FUNCTION ${fn}()`).run();}
- const retry=await executeCommand(db,f.claimant,command,'employee.request.create',input,id,1,{id,version:1,state:'draft'},effects()),replay=await executeCommand(db,f.claimant,command,'employee.request.create',input,id,1,{id,version:1,state:'draft'},effects());expect(replay).toEqual(retry);expect(retry.id).toBe(id);
+ const retry=await commitWorkflowCommand(db,f.claimant,command,'employee.request.create',input,id,1,{id,version:1,state:'draft'},effects()),replay=await commitWorkflowCommand(db,f.claimant,command,'employee.request.create',input,id,1,{id,version:1,state:'draft'},effects());expect(replay).toEqual(retry);expect(retry.id).toBe(id);
  expect(await db.prepare('SELECT count(*) n FROM employee_request_events WHERE request_id=?').bind(id).first('n')).toBe(1);
  for(const table of ['command_receipts','audit_events','outbox_events'])expect(await db.prepare(`SELECT count(*) n FROM ${table} WHERE command_id=?`).bind(command).first('n')).toBe(1);
 });

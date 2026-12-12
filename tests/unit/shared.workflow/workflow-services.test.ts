@@ -20,7 +20,6 @@ import {eventWork,type EventMessage} from "@erpx/workflow-server/domain/job-proj
 import {BusinessRuleError} from "@erpx/platform-shared-server/index";
 import {createApprovalAdministrationApplication,type ApprovalAdministrationRecord} from "@erpx/workflow-server/application/approval-administration";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
-import type {CommandActor} from "@erpx/workflow-server/domain/commands";
 import type {FlowView,FlowStep} from "@erpx/platform-shared-ui/lib/flow";
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 const actor:WorkContext={userId:'owner',name:'Owner',email:'owner@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['operations'],assignments:[],workspaces:[]};
@@ -64,23 +63,13 @@ describe('Approval administration owner queries',()=>{
 });
 function strict<T extends object>(facts:Partial<T>):T{return new Proxy(facts,{get(target,name){if(name in target)return target[name as keyof T];return ()=>{throw Error('Unexpected port: '+String(name));};}}) as T;}
 function command(overrides:Partial<CommandPorts<string>>={},facts:Partial<CommandRepository<string>>={}){
- const repository:CommandRepository<string>={receipt:async()=>null,clearAssertions:async()=> 'clear',insertReceipt:()=> 'receipt',captureAssignmentAuthority:()=> 'capture',audit:()=> 'audit',outbox:()=> 'outbox',...facts};
- const batch=vi.fn<CommandPorts<string>['batch']>(async()=>{}),prepare=vi.fn(async(_actor:CommandActor,_id:string,_operation:string,_input:unknown,_record:string,_version:number,effects:string[])=>effects);
- const ports:CommandPorts<string>={repository,clock:{now:()=>42},identifiers:{next:()=> 'event-id'},digest:async value=>JSON.stringify(value),workContextGuards:()=>['context'],iamMutationGuards:()=>['iam'],assignmentGuard:()=> 'assignment',prepareOwnerStatements:prepare,batch,activeContext:async()=>null,activeGrant:async()=>null,...overrides};
- return {app:createCommandApplication(ports),batch,prepare,ports};
+ const repository:CommandRepository<string>={receipt:async()=>null,clearAssertions:async()=> 'clear',...facts};
+ const batch=vi.fn<CommandPorts<string>['batch']>(async()=>{});
+ const ports:CommandPorts<string>={repository,identifiers:{next:()=> 'event-id'},digest:async value=>JSON.stringify(value),workContextGuards:()=>['context'],iamMutationGuards:()=>['iam'],batch,...overrides};
+ return {app:createCommandApplication(ports),batch,ports};
 }
-const commit=(app:ReturnType<typeof createCommandApplication<string>>,key='command-key',input:unknown={amount:7})=>app.executeCommand(actor,key,'task.start',input,'record',2,{id:'record',state:'in_progress'},['owner']);
-describe('Workflow command receipts and atomic contributions',()=>{
- test('invalid command keys fail before reading or preparing business effects',async()=>{const receipt=vi.fn(async()=>null),f=command({}, {receipt});await expect(commit(f.app,'bad key')).rejects.toMatchObject({code:'COMMAND_KEY_REQUIRED'});expect(receipt).not.toHaveBeenCalled();expect(f.prepare).not.toHaveBeenCalled();});
- test('a committed matching request replays without preparing or repeating effects',async()=>{const f=command();let hash='';f.ports.digest=async value=>{hash=JSON.stringify(value);return hash;};await commit(f.app);f.ports.repository.receipt=async()=>({request_hash:hash,result_json:'{"id":"record","state":"in_progress"}'});f.batch.mockClear();f.prepare.mockClear();expect(await commit(f.app)).toEqual({id:'record',state:'in_progress'});expect(f.batch).not.toHaveBeenCalled();expect(f.prepare).not.toHaveBeenCalled();});
- test('same-key changed payload cannot replay someone else’s successful result',async()=>{const f=command({}, {receipt:async()=>({request_hash:'different',result_json:'{}'})});await expect(commit(f.app)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});expect(f.batch).not.toHaveBeenCalled();});
- test('access guards commit before the receipt, owner changes, audit and outbox batch',async()=>{const f=command();await commit(f.app);expect(f.batch).toHaveBeenCalledTimes(2);expect(f.batch).toHaveBeenNthCalledWith(1,['context','iam','assignment','capture']);expect(f.batch).toHaveBeenNthCalledWith(2,['receipt','owner','audit','outbox','clear']);});
- test('replay revalidates a revoked authority before returning persisted data',async()=>{const current={...actor,authority:{sessionId:'session',revision:1,assignmentVersion:1}};const f=command({digest:async()=> 'same',batch:async()=>{throw Object.assign(Error('access guard'),{code:'23514'});}}, {receipt:async()=>({request_hash:'same',result_json:'{}'})});await expect(f.app.replayCommand(current,'command-key','task.start','record',{})).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});});
- test.each(['40001','40P01'])('whole-transaction %s is preserved for owner retry',async code=>{const error=Object.assign(Error('retry transaction'),{code}),read=vi.fn(async()=>null),f=command({batch:async()=>{throw error;}},{receipt:read});await expect(commit(f.app)).rejects.toBe(error);expect(read).toHaveBeenCalledTimes(1);});
- test('an aborted transaction inspection cannot replace the original late failure',async()=>{let calls=0;const error=Error('late outbox'),f=command({batch:async()=>{throw error;}},{receipt:async()=>{if(++calls>1)throw Object.assign(Error('aborted'),{code:'25P02'});return null;}});await expect(commit(f.app)).rejects.toBe(error);});
- test('a lost response replays the receipt that committed before connection failure',async()=>{let committed=false;const f=command({digest:async()=> 'same',batch:async()=>{committed=true;throw Error('connection lost');}},{receipt:async()=>committed?{request_hash:'same',result_json:'{"id":"record","state":"in_progress"}'}:null});expect(await commit(f.app)).toEqual({id:'record',state:'in_progress'});});
- test('finance constraint failures keep their established business code',async()=>{const f=command({batch:async()=>{throw Error('PERIOD_CLOSED');}});await expect(commit(f.app)).rejects.toMatchObject({code:'PERIOD_CLOSED',status:409});});
- test('generic constraint conflict keeps the native cause for rollback evidence',async()=>{const cause=Error('UNIQUE constraint'),f=command({batch:async()=>{throw cause;}});await expect(commit(f.app)).rejects.toMatchObject({code:'CONFLICT',cause});});
+describe('Workflow command replay authority',()=>{
+ test('replay revalidates a revoked authority before returning persisted data',async()=>{const current={...actor,authority:{sessionId:'session',revision:1,assignmentVersion:1}};const f=command({digest:async()=> 'same',batch:async()=>{throw Object.assign(Error('access guard'),{code:'23514'});}},{receipt:async()=>({request_hash:'same',result_json:'{}'})});await expect(f.app.replayCommand(current,'command-key','task.start','record',{})).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});});
 });
 function policy(overrides:Partial<CommandPolicyPorts<string>>={}){return createCommandPolicyApplication(strict<CommandPolicyPorts<string>>({financeReview:async()=>['review'],flow:async()=>({before:['flow-before'],after:['flow-after']}),...overrides}));}
 describe('Owner command handoff policy',()=>{

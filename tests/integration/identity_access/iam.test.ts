@@ -20,7 +20,7 @@ import {
   builtInPermissions,
 } from "@erpx/identity-access-ui/lib/permissions";
 import { samePerson } from "@erpx/identity-access-ui/lib/iam";
-import { executeCommand } from "@erpx/workflow-server/public/commands";
+import { nativeWorkflowCommit } from "@erpx/workflow-server/public/commands";
 import { selectWorkRole } from "@erpx/work-projection-server/public/work-role-store";
 import type { IamActor } from "@erpx/identity-access-server/public/iam-context";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
@@ -727,7 +727,7 @@ it("invalidates child assignments and command replay immediately after parent re
   ).toEqual({ active: false });
   const command = key();
   await expect(
-    executeCommand(
+    nativeWorkflowCommit(
       db,
       { ...f.employee, assignmentId: child, authority: undefined },
       command,
@@ -755,7 +755,7 @@ it("rejects stale identity snapshots and stale work contexts before recording mu
   ).rejects.toMatchObject({ code: "IDENTITY_CHANGED" });
   const k = key();
   await expect(
-    executeCommand(db, f.owner, k, "iam.test.stale", {}, k, 1, {}, []),
+    nativeWorkflowCommit(db, f.owner, k, "iam.test.stale", {}, k, 1, {}, []),
   ).rejects.toThrow();
   expect(
     await db
