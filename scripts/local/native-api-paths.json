@@ -885,6 +885,26 @@
     },
     {
       "method": "GET",
+      "path": "money"
+    },
+    {
+      "method": "POST",
+      "path": "money/preference"
+    },
+    {
+      "method": "POST",
+      "path": "money/convert"
+    },
+    {
+      "method": "POST",
+      "path": "money/rates"
+    },
+    {
+      "method": "POST",
+      "path": "money/scales"
+    },
+    {
+      "method": "GET",
       "path": "finance/journals"
     },
     {

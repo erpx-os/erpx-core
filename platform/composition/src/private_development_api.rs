@@ -5370,6 +5370,7 @@ async fn assemble_checked(
         let mut targets = Vec::new();
         let mut revenue_targets = Vec::new();
         let mut finance_report_targets = Vec::new();
+        let mut finance_money_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut brand_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -8669,7 +8670,8 @@ async fn assemble_checked(
                     company.clone(),
                     catalogue.clone(),
                 )
-                .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?;
+                .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?
+                .with_purchase_mode(finance_package_mode);
                 generic_payment_targets.push(
                     crate::finance_generic_payment_http::GenericPaymentTarget {
                         host: holding.host.clone(),
@@ -9757,6 +9759,20 @@ async fn assemble_checked(
                         ),
                     },
                 );
+                finance_money_targets.push(
+                    erpx_finance_server::public::finance_money_http::FinanceMoneyHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            crate::finance_journal_detail_http::FinanceMoneyBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                journal_service.clone(),
+                            ),
+                        ),
+                    },
+                );
                 revenue_targets.push(
                     erpx_finance_server::public::revenue_recognition::RevenueRecognitionHttpTarget {
                         host: holding.host.clone(),
@@ -9923,6 +9939,20 @@ async fn assemble_checked(
                     origin_policy,
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_REPORT_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !finance_money_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::finance_money_http::FinanceMoneyOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::finance_money_http::FinanceMoneyOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::finance_money_http::finance_money_http_router_with_origin_policy(
+                    finance_money_targets,
+                    origin_policy,
+                )
+                .map_err(|_| "PRIVATE_API_FINANCE_MONEY_CONFIGURATION_INVALID")?,
             );
         }
         if !generic_payment_targets.is_empty() {
@@ -16518,6 +16548,22 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 .contains(&(host.to_owned(), (*slug).to_owned())),
             _ => false,
         };
+    let finance_money = request.method() == axum::http::Method::POST
+        && match request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["", "api", "v1", "holdings", slug, "money", "preference"]
+            | ["", "api", "v1", "holdings", slug, "money", "convert"]
+            | ["", "api", "v1", "holdings", slug, "money", "rates"]
+            | ["", "api", "v1", "holdings", slug, "money", "scales"] => state
+                .finance_targets
+                .contains(&(host.to_owned(), (*slug).to_owned())),
+            _ => false,
+        };
     let finance_setup = match *request.method() {
         axum::http::Method::GET => match request
             .uri()
@@ -18752,6 +18798,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || finance_invoice_read
         || finance_opening_balances
         || finance_report
+        || finance_money
         || finance_setup
         || finance_sales_invoice_create
         || finance_sales_invoice_edit
@@ -18824,6 +18871,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             || finance_reverse
             || finance_opening_balances
             || finance_setup
+            || finance_money
             || finance_sales_invoice_create
             || finance_sales_invoice_edit
             || finance_sales_defaults
