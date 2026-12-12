@@ -246,7 +246,7 @@ async function nativePpPlanSystem(
         config.holdings.find((item) => item.holdingId === scoped)?.companyId ??
         (config.holdings.length === 1 ? config.holdings[0]!.companyId : undefined);
   if (!resolved) return unavailable();
-  const holding = config.holdings.find(item => item.companyId === resolved);
+  const holding = config.holdings.find(item => item.companyId === resolved) ?? config.holdings.find(item => item.holdingId === scoped) ?? config.holdings[0];
   if (!holding) return unavailable();
   const headers = target(config, holding);
   headers['x-erpx-context-company'] = resolved;
@@ -332,7 +332,7 @@ async function nativePpCommandSystem(
         config.holdings.find((item) => item.holdingId === scoped)?.companyId ??
         (config.holdings.length === 1 ? config.holdings[0]!.companyId : undefined);
   if (!resolved) return unavailable();
-  const holding = config.holdings.find(item => item.companyId === resolved);
+  const holding = config.holdings.find(item => item.companyId === resolved) ?? config.holdings.find(item => item.holdingId === scoped) ?? config.holdings[0];
   if (!holding) return unavailable();
   const headers = target(config, holding);
   headers['idempotency-key'] = key;
@@ -362,7 +362,7 @@ export async function nativePpLedger(
   const holding = actor
     ? config.holdings.find(item => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId && item.companyId === actor.companyId) ??
       config.holdings.find(item => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId)
-    : config.holdings.find(item => item.companyId === resolved);
+    : config.holdings.find(item => item.companyId === resolved) ?? config.holdings.find(item => item.holdingId === scoped) ?? config.holdings[0];
   if (!holding || !identifier(key)) return unavailable();
   const headers = target(config, holding);
   headers['idempotency-key'] = key;
@@ -414,7 +414,7 @@ export function nativePpGuard(kind: string, key: string, step: string, values: r
     const config = configuration();
     const companyId = context.companyId || config.holdings[0]?.companyId || '';
     if (!identifier(kind) || !/^[A-Za-z0-9:_.-]{8,180}$/.test(key) || !identifier(step)) return unavailable();
-    const holding = config.holdings.find(item => item.companyId === companyId);
+    const holding = config.holdings.find(item => item.companyId === companyId) ?? config.holdings.find(item => item.holdingId === currentHoldingId()) ?? config.holdings[0];
     if (!holding) return unavailable();
     const headers = target(config, holding);
     headers['idempotency-key'] = key;

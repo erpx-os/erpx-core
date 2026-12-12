@@ -586,7 +586,7 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     timeoutMs: 10_000,
     holdings: holdings.map(slot => ({
       origin: `https://${HOLDING_HOSTS[slot.id]}`,
-      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingSlug: slot.id === 'h001' ? 'test' : slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
       holdingId: slot.id,
       companyId: 'acme-co',
     })),
