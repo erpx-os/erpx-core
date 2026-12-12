@@ -149,111 +149,37 @@ describe('native inbox SSR transport', () => {
   });
 });
 
+describe('inbox GET arms gateway-owned (route gone)', () => {
+  const route = readFileSync(
+    resolve(root, 'products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route.ts'), 'utf8',
+  );
+  const http = readFileSync(
+    resolve(root, 'modules/collaboration/server/src/adapters/inbox_http.rs'), 'utf8',
+  );
+  const gateway = readFileSync(resolve(root, 'scripts/local/native-api-paths.json'), 'utf8');
 
-describe('public Inbox Summary native transport', () => {
-  const request = () => new Request('https://acme.example.test/inbox/summary', { headers: {
-    ...Object.fromEntries(incoming.headers), cookie: incoming.cookie,
-  } });
-  const context = () => ({ params: Promise.resolve({ holdingSlug: 'acme', path: ['summary'] }) });
-
-  it('forwards the signed scope and reads the owner directly without looking up Holding resources', async () => {
-    requireWorkContext.mockResolvedValue(actor);
-    nativeRequest.mockResolvedValue(ok(summary));
-    const { GET } = await import('../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route');
-    const response = await GET(request(), context());
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(await response.json()).toEqual({ data: summary });
-    expect(requireWorkContext).toHaveBeenCalledWith('acme');
-    expect(nativeRequest).toHaveBeenCalledOnce();
-    const [url, init] = nativeRequest.mock.calls[0]!;
-    expect(url.pathname).toBe('/api/v1/holdings/acme/inbox/summary');
-    expect(init.headers).toEqual(selectedHeaders);
-    expect(holdingResources).not.toHaveBeenCalled();
+  it('deletes the GET export and native GET dispatch; POST arms stay', () => {
+    expect(route).not.toContain('export async function GET');
+    expect(route).not.toContain('nativeInboxNotices');
+    expect(route).not.toContain('nativeInboxNotice');
+    expect(route).not.toContain('nativeInboxSummary');
+    expect(route).not.toContain('nativeInboxNotifications');
+    expect(route).not.toContain('nativeInboxPeople');
+    expect(route).toContain('export async function POST');
   });
 
-  it('returns a native 503 when configuration is missing without opening Holding resources', async () => {
-    requireWorkContext.mockResolvedValue(actor);
-    delete process.env[ENV];
-    const { GET } = await import('../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route');
-    const response = await GET(request(), context());
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ error: { code: 'NATIVE_COLLABORATION_UNAVAILABLE' } });
-    expect(requireWorkContext).toHaveBeenCalledWith('acme');
-    expect(nativeRequest).not.toHaveBeenCalled();
-    expect(holdingResources).not.toHaveBeenCalled();
+  it('pins all five GETs to the mounted Rust inbox router', () => {
+    for (const path of ['"inbox/summary"', '"inbox/notifications"', '"inbox/people"', '"inbox/notices"', '"inbox/notices/{id}"']) {
+      expect(gateway).toContain(path);
+    }
+    for (const path of [
+      '"/api/v1/holdings/{holding_slug}/inbox/summary"',
+      '"/api/v1/holdings/{holding_slug}/inbox/notifications"',
+      '"/api/v1/holdings/{holding_slug}/inbox/people"',
+      '"/api/v1/holdings/{holding_slug}/inbox/notices"',
+      '"/api/v1/holdings/{holding_slug}/inbox/notices/{notice_id}"',
+    ]) {
+      expect(http).toContain(path);
+    }
   });
-});
-
-describe('public Inbox Notices native transport', () => {
-  const list = [{ id: 'notice-1', title: 'Title', created_at: 5, accepted_count: 3, delivered_count: 2 }];
-  const detail = {
-    id: 'notice-1', title: 'Title', body: 'Body', created_at: 5,
-    recipient_count: 3, acceptedCount: 3, completedCount: 2,
-  };
-  const request = () => new Request('https://acme.example.test/inbox/notices', { headers: {
-    ...Object.fromEntries(incoming.headers), cookie: incoming.cookie,
-  } });
-  const context = (path: string[]) => ({ params: Promise.resolve({ holdingSlug: 'acme', path }) });
-
-  it('reads list and detail from the selected owner without opening legacy SQL or double-reading delivery counts', async () => {
-    requireWorkContext.mockResolvedValue(actor);
-    nativeRequest.mockResolvedValueOnce(ok(list)).mockResolvedValueOnce(ok(detail));
-    const { GET } = await import('../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route');
-    const listings = await GET(request(), context(['notices']));
-    expect(listings.status).toBe(200);
-    expect(listings.headers.get('cache-control')).toBe('private, no-store');
-    expect(await listings.json()).toEqual({ data: list });
-    expect(await (await GET(request(), context(['notices', 'notice-1']))).json()).toEqual({ data: detail });
-    expect(nativeRequest.mock.calls.map(([url, init]) => [url.pathname, init.headers])).toEqual([
-      ['/api/v1/holdings/acme/inbox/notices', selectedHeaders],
-      ['/api/v1/holdings/acme/inbox/notices/notice-1', selectedHeaders],
-    ]);
-    expect(holdingResources).not.toHaveBeenCalled();
-  });
-
-  it('preserves missing notice and stale selection errors and fails closed on malformed replies', async () => {
-    requireWorkContext.mockResolvedValue(actor);
-    nativeRequest.mockResolvedValueOnce(ok(null))
-      .mockResolvedValueOnce(Response.json({ error: { code: 'WORK_CONTEXT_CHANGED' } }, { status: 409 }))
-      .mockResolvedValueOnce(ok({ ...detail, id: 'different-notice' }));
-    const { GET } = await import('../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route');
-    const path = context(['notices', 'notice-1']);
-    const missing = await GET(request(), path);
-    expect(missing.status).toBe(404);
-    expect(await missing.json()).toMatchObject({ error: { code: 'NOTICE_NOT_FOUND', message: 'Notice unavailable.' } });
-    expect((await GET(request(), path)).status).toBe(409);
-    expect((await GET(request(), path)).status).toBe(503);
-    delete process.env[ENV];
-    expect((await GET(request(), context(['notices']))).status).toBe(503);
-    expect(nativeRequest).toHaveBeenCalledTimes(3);
-    expect(holdingResources).not.toHaveBeenCalled();
-  });
-});
-
-it('uses first query values and normalizes legacy filters before forwarding Inbox Notifications', async () => {
-  requireWorkContext.mockResolvedValue(actor);
-  nativeRequest.mockResolvedValue(ok(page));
-  const { GET } = await import('../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route');
-  const params = new URLSearchParams([
-    ['view', 'all'], ['view', 'unread'], ['category', 'unknown'],
-    ['category', 'work'], ['cursor', ''], ['limit', '0'],
-    ['search', `  ${'x'.repeat(99)}😀tail  `],
-  ]);
-  const request = new Request(`https://acme.example.test/inbox/notifications?${params}`, {
-    headers: { ...Object.fromEntries(incoming.headers), cookie: incoming.cookie },
-  });
-  const response = await GET(request, {
-    params: Promise.resolve({ holdingSlug: 'acme', path: ['notifications'] }),
-  });
-
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ data: page });
-  const [url, init] = nativeRequest.mock.calls[0];
-  expect(url.pathname).toBe('/api/v1/holdings/acme/inbox/notifications');
-  expect(Object.fromEntries(url.searchParams)).toEqual({
-    view: 'all', limit: '1', search: `${'x'.repeat(99)}�`,
-  });
-  expect(init.headers).toEqual(selectedHeaders);
-  expect(holdingResources).not.toHaveBeenCalled();
 });

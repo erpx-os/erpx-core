@@ -5,7 +5,6 @@ import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destinatio
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
-import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
 import {salesWorkspace} from '@erpx/finance-server/public/sales';
 type Context = { params: Promise<{ holdingSlug: string; path?: string[] }> };
@@ -70,13 +69,7 @@ export async function GET(request: Request, context: Context) {
     throw new ApiError(404, "NOT_FOUND", "Sales interface not found.");
   } catch (error) { return failure(error); }
 }
-export async function POST(request: Request, context: Context) {
-  try {
-    const origin = request.headers.get("origin"); if (origin && origin !== requestPublicOrigin(request)) throw new ApiError(403, "ORIGIN_FORBIDDEN", "Use the application origin.");
-    const { holdingSlug, path = [] } = await context.params;
-    throw new ApiError(404, "NOT_FOUND", "Sales command not found.");
-  } catch (error) { return failure(error); }
-}
+// POST export deleted (N360): was an unconditional 404 stub; gateway pins own the sales POSTs.
 function failure(error: unknown) {
   if (error instanceof NativeFinanceReadError) {
     if (error.code === "NATIVE_FINANCE_CONTEXT_CHANGED") return errorResponse(new ApiError(409, "WORK_CONTEXT_CHANGED", "Your work role changed. Reload and review before submitting."));

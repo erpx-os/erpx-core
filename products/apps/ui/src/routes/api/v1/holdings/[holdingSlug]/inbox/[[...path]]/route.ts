@@ -5,27 +5,12 @@ import { errorResponse, ApiError } from "@erpx/platform-runtime-server/public/ht
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { sendNotice, changeInboxState } from "@erpx/collaboration-server/public/inbox";
-import {nativeInboxNotice, nativeInboxNotices, nativeInboxNotifications, nativeInboxPeople, nativeInboxSummary} from "@erpx/collaboration-server/public/native-inbox-page";
 
 export const dynamic = "force-dynamic";
 type Context={params:Promise<{holdingSlug:string;path?:string[]}>};
 const response=(data:unknown)=>Response.json(canonicalDestinationLinks({data}),{headers:{"Cache-Control":"private, no-store"}});
 
-export async function GET(request:Request,context:Context){
-  try{
-    const {holdingSlug,path=[]}=await context.params;
-    const actor=await requireWorkContext(holdingSlug);
-    if(path[0]==="notices"&&path.length===1)return response(await nativeInboxNotices(request,actor));
-    if(path[0]==="notices"&&path.length===2)return response(await nativeInboxNotice(request,actor,path[1]));
-    if(path.length===1&&path[0]==="summary")return response(await nativeInboxSummary(request,actor));
-    const q=new URL(request.url).searchParams;
-    if(path.length===1&&path[0]==="notifications")
-      return response(await nativeInboxNotifications(request,actor,q));
-    if(path.length===1&&path[0]==="people")return response(await nativeInboxPeople(request,actor,q.get("q")??""));
-    throw new ApiError(404,"INBOX_RESOURCE_NOT_FOUND","Inbox resource not found.");
-  }catch(error){return errorResponse(error);}
-}
-
+// GET arms deleted (N360): gateway pins own all five inbox GETs (Rust inbox_router, PDA-mounted).
 export async function POST(request:Request,context:Context){
   try{
     const origin=request.headers.get("origin");

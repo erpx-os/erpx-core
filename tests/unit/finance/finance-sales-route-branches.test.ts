@@ -15,7 +15,7 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     for (const app of ['finance', 'sales']) {
       const reExport = `apps/${app}/src/app/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts`;
       expect(existsSync(resolve(root, reExport)), reExport).toBe(true);
-      expect(read(reExport)).toContain('export { GET, POST } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route";');
+      expect(read(reExport)).toContain('export { GET } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route";');
     }
   });
 
