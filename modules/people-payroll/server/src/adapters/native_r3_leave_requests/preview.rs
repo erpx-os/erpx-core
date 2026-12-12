@@ -12,8 +12,8 @@
 //! authority; inert at the default `disabled` mode): capability
 //! `people.workforce` for the Company, resolved from
 //! `ERPX_PEOPLE_PACKAGE_ENFORCEMENT` as composition resolves it for
-//! the summary router. Purchase gating for the other leave commands
-//! stays composition-owned (see `backend.rs`).
+//! the summary router. The shared gate also backs the backend
+//! write/detail purchase checks (see `backend.rs`).
 
 use super::backend::PgLeaveRoutePort;
 use crate::adapters::native_r3_leave_summary::{SQL_CURRENT_AUTHORITY, people_access_changed};
@@ -94,42 +94,47 @@ fn people_mode_for(
     Ok(mode)
 }
 
-fn people_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
+pub(crate) fn people_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
     people_mode_for(
         std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT").ok().as_deref(),
         std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
     )
 }
 
-/// Retained `withWorkforcePurchasedRead` for the preview read:
-/// disabled mode opens the read untouched; otherwise the
-/// `people.workforce` capability (`history` purpose) is required and
-/// the selected assignment must still be the actor's current People
-/// authority (`PEOPLE_ACCESS_CHANGED`). Capability first, authority
-/// second, as retained; shadow mode observes without denying.
-async fn require_purchased_read(
+/// Retained purchase capability + current-authority gate shared by
+/// the preview read and the backend write/detail paths: disabled
+/// mode opens untouched; otherwise the `people.workforce` capability
+/// for `purpose` is required and the selected assignment must still
+/// be the actor's current People authority (`PEOPLE_ACCESS_CHANGED`).
+/// Capability first, authority second, as retained; shadow mode
+/// observes without denying. Persistence failures surface as the
+/// caller's `unavailable_error`.
+pub(crate) async fn require_purchased_capability(
     connection: &mut PgConnection,
     actor: &WorkforceCommandActor,
+    purpose: CapabilityPurpose,
+    now: i64,
+    unavailable_error: &BusinessError,
 ) -> Result<(), BusinessError> {
     let mode = people_enforcement_mode()?;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(());
     }
-    let now = now_ms()?;
-    let company = CompanyId::new(actor.company_id.as_str()).map_err(|_| unavailable())?;
+    let company =
+        CompanyId::new(actor.company_id.as_str()).map_err(|_| unavailable_error.clone())?;
     let catalogue = current_package_catalogue()?;
     let mut decisions = PgCapabilityDecisionReader::new(company, &mut *connection, &catalogue);
     decisions
         .require(
             "people.workforce",
-            CapabilityPurpose::History,
+            purpose,
             mode,
             TimestampMillis::new(now),
         )
         .await
         .map_err(|error| match error {
             PgTransactionError::Business(error) => error,
-            PgTransactionError::Persistence(_) => unavailable(),
+            PgTransactionError::Persistence(_) => unavailable_error.clone(),
         })?;
     let allowed: bool = sqlx::query_scalar(SQL_CURRENT_AUTHORITY)
         .bind(actor.assignment_id.as_str())
@@ -140,14 +145,29 @@ async fn require_purchased_read(
         .bind(actor.department_id.as_ref().map(|id| id.as_str()))
         .fetch_one(&mut *connection)
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|_| unavailable_error.clone())?;
     if !allowed {
         return Err(people_access_changed());
     }
     Ok(())
 }
 
-fn numbered(sql: &str) -> String {
+/// Retained `withWorkforcePurchasedRead` for the preview read.
+async fn require_purchased_read(
+    connection: &mut PgConnection,
+    actor: &WorkforceCommandActor,
+) -> Result<(), BusinessError> {
+    require_purchased_capability(
+        connection,
+        actor,
+        CapabilityPurpose::History,
+        now_ms()?,
+        &unavailable(),
+    )
+    .await
+}
+
+pub(crate) fn numbered(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 8);
     let mut index = 0_usize;
     for ch in sql.chars() {

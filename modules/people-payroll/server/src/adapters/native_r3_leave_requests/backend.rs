@@ -42,7 +42,12 @@
 //! Files-owned leave binder via
 //! [`pg_leave_requests_backend_authorized_with_workflow_and_evidence_bind`];
 //! the convenience constructors bind the fail-closed
-//! [`NoLeaveEvidenceBindPort`].
+//! [`NoLeaveEvidenceBindPort`]. Purchase gating mirrors the retained
+//! `withWorkforcePurchasedCommand` pre-checks owner-locally on the
+//! caller transaction (capability purpose per command, prior-receipt
+//! `history` purpose, current People authority, target source); the
+//! detail read mirrors retained `getLeave` (the `history` gate plus
+//! the `purchase` controls field when enforcement is not disabled).
 
 use super::application::{LeaveActor, LeaveFuture, LeaveRequestsBackend};
 use super::domain::{LeaveCommandKind, invalid, valid_id};
@@ -67,6 +72,9 @@ use crate::adapters::leave_work::{
 use crate::adapters::native_r3_leave_summary::{
     LeaveSummaryQuery, PgLeaveSummaryRead, leave_summary,
 };
+use crate::adapters::native_read_sql::{
+    RD_COMMAND_RECEIPT_PRIOR, RD_WORKFORCE_SOURCE_LEAVE, read_statement,
+};
 use crate::application::leave::{
     LeaveApprovalInstance, LeaveApprovalPort as ApplicationApprovalPort, LeaveApprovalView,
     LeaveDecisionFact, LeaveEvidencePort, LeaveRoute, LeaveRoutePort, LeaveRouteStep,
@@ -74,18 +82,26 @@ use crate::application::leave::{
     get_leave, save_or_submit_leave, transition_leave,
 };
 use crate::domain::leave::{
-    LEAVE_EVIDENCE_PURPOSES, LeaveEvidenceBindRequest, LeaveEvidenceFile,
-    LeaveEvidenceManifest, LeaveEvidenceRequirement, LeaveWriteResult,
+    LEAVE_APPROVE_OPERATION, LEAVE_CANCELLATION_APPROVE_OPERATION, LEAVE_CANCELLATION_OPERATION,
+    LEAVE_CANCELLATION_REJECT_OPERATION, LEAVE_CREATE_OPERATION, LEAVE_EVIDENCE_PURPOSES,
+    LEAVE_REJECT_OPERATION, LEAVE_SAVE_OPERATION, LEAVE_SUBMIT_OPERATION, LeaveEvidenceBindRequest,
+    LeaveEvidenceFile, LeaveEvidenceManifest, LeaveEvidenceRequirement, LeaveWriteResult,
     leave_approval_port_unavailable, leave_attachment_access_error,
     leave_evidence_policy_port_unavailable, leave_route_port_unavailable,
     leave_staff_port_unavailable, purpose_allowed,
 };
 use crate::domain::workforce::WorkforceCommandActor;
+use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::purchases::{
+    CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, CompanyId, FailureKind, TimestampMillis,
+};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use std::collections::{BTreeMap, HashSet};
@@ -1705,6 +1721,180 @@ where
     ))
 }
 
+/// Retained `withWorkforcePurchasedCommand` operation/purpose pair
+/// per command kind (create/edit `new-work`; approve, transition and
+/// cancellation review `settle-existing`), with the exact receipt
+/// operation strings the application layer stores. Body fields are
+/// peeked only; schema validation stays in the application layer.
+fn purchase_operation(kind: LeaveCommandKind, body: &Value) -> (&'static str, CapabilityPurpose) {
+    match kind {
+        LeaveCommandKind::Create => (LEAVE_CREATE_OPERATION, CapabilityPurpose::NewWork),
+        LeaveCommandKind::Edit => {
+            if body.get("saveOnly") == Some(&Value::Bool(true)) {
+                (LEAVE_SAVE_OPERATION, CapabilityPurpose::NewWork)
+            } else {
+                (LEAVE_SUBMIT_OPERATION, CapabilityPurpose::NewWork)
+            }
+        }
+        LeaveCommandKind::Approve => {
+            (LEAVE_APPROVE_OPERATION, CapabilityPurpose::SettleExisting)
+        }
+        LeaveCommandKind::Transition => {
+            if body.get("action").and_then(Value::as_str) == Some("reject") {
+                (LEAVE_REJECT_OPERATION, CapabilityPurpose::SettleExisting)
+            } else {
+                (LEAVE_CANCELLATION_OPERATION, CapabilityPurpose::SettleExisting)
+            }
+        }
+        LeaveCommandKind::CancellationReview => {
+            if body.get("decision").and_then(Value::as_str) == Some("approve") {
+                (
+                    LEAVE_CANCELLATION_APPROVE_OPERATION,
+                    CapabilityPurpose::SettleExisting,
+                )
+            } else {
+                (
+                    LEAVE_CANCELLATION_REJECT_OPERATION,
+                    CapabilityPurpose::SettleExisting,
+                )
+            }
+        }
+        // Preview returns before the write gate; never consulted.
+        LeaveCommandKind::Preview => (LEAVE_CREATE_OPERATION, CapabilityPurpose::History),
+    }
+}
+
+/// Retained `commandReceiptPrior`: whether this exact
+/// key/operation/actor/Company already holds a receipt (a replay then
+/// requires only the `history` purpose, as retained).
+async fn receipt_prior(
+    connection: &mut PgConnection,
+    workforce: &WorkforceCommandActor,
+    key: &str,
+    operation: &str,
+) -> Result<bool, BusinessError> {
+    let statement = read_statement(RD_COMMAND_RECEIPT_PRIOR).ok_or_else(unavailable)?;
+    if statement.bind_count != 4 {
+        return Err(unavailable());
+    }
+    let row: Option<i32> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(preview::numbered(statement.sql)))
+            .bind(key)
+            .bind(operation)
+            .bind(workforce.user_id.as_str())
+            .bind(workforce.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+    Ok(row.is_some())
+}
+
+/// Retained workforce leave source image existence for the target
+/// (`people_payroll_rd_workforce_source_leave`, id + Company only).
+async fn leave_source_exists(
+    connection: &mut PgConnection,
+    workforce: &WorkforceCommandActor,
+    id: &str,
+) -> Result<bool, BusinessError> {
+    let statement = read_statement(RD_WORKFORCE_SOURCE_LEAVE).ok_or_else(unavailable)?;
+    if statement.bind_count != 2 {
+        return Err(unavailable());
+    }
+    let image: Option<String> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(preview::numbered(statement.sql)))
+            .bind(id)
+            .bind(workforce.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+    Ok(image.is_some())
+}
+
+/// Retained `withWorkforcePurchasedCommand` pre-checks on the caller
+/// transaction: disabled mode opens untouched; otherwise the
+/// capability purpose (or `history` for a prior receipt), then current
+/// People authority, then the target source
+/// (`WORKFORCE_SOURCE_NOT_FOUND`).
+#[allow(clippy::too_many_arguments)]
+async fn require_leave_purchase(
+    connection: &mut PgConnection,
+    workforce: &WorkforceCommandActor,
+    kind: LeaveCommandKind,
+    id: Option<&str>,
+    body: &Value,
+    key: &str,
+    timestamp: TimestampMillis,
+) -> Result<(), BusinessError> {
+    let mode = preview::people_enforcement_mode()?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(());
+    }
+    let (operation, purpose) = purchase_operation(kind, body);
+    let purpose = if receipt_prior(connection, workforce, key, operation).await? {
+        CapabilityPurpose::History
+    } else {
+        purpose
+    };
+    preview::require_purchased_capability(
+        connection,
+        workforce,
+        purpose,
+        timestamp.get(),
+        &unavailable(),
+    )
+    .await?;
+    if let Some(id) = id {
+        if !leave_source_exists(connection, workforce, id).await? {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "WORKFORCE_SOURCE_NOT_FOUND",
+                "The original Workforce source was not found in this Company.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Retained `workforcePurchaseControls` value for the detail read.
+fn purchase_value(new_work: bool, settle_existing: bool, history: bool, revision: &str) -> Value {
+    json!({
+        "newWork": new_work,
+        "settleExisting": settle_existing,
+        "history": history,
+        "revision": revision,
+    })
+}
+
+/// Retained `workforcePurchaseControls`: `None` when enforcement is
+/// disabled (the detail payload then carries no `purchase` field);
+/// otherwise the grouped `people.workforce` access fact.
+async fn purchase_controls(
+    connection: &mut PgConnection,
+    workforce: &WorkforceCommandActor,
+    timestamp: TimestampMillis,
+) -> Result<Option<Value>, BusinessError> {
+    let mode = preview::people_enforcement_mode()?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(None);
+    }
+    let company = CompanyId::new(workforce.company_id.as_str()).map_err(|_| unavailable())?;
+    let catalogue = current_package_catalogue()?;
+    let mut decisions = PgCapabilityDecisionReader::new(company, &mut *connection, &catalogue);
+    let access = decisions
+        .access("people.workforce", mode, timestamp)
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => unavailable(),
+        })?;
+    Ok(Some(purchase_value(
+        access.new_work,
+        access.settle_existing,
+        access.history,
+        &access.revision,
+    )))
+}
+
 async fn detail_with<A>(
     approval: &Arc<dyn Fn() -> A + Send + Sync>,
     connection: &mut PgConnection,
@@ -1715,12 +1905,27 @@ async fn detail_with<A>(
 where
     A: ApplicationApprovalPort + 'static,
 {
+    preview::require_purchased_capability(
+        connection,
+        workforce,
+        CapabilityPurpose::History,
+        timestamp.get(),
+        &unavailable(),
+    )
+    .await?;
     let mut guard = approval();
     let mut repository = PgLeaveCommand::new(connection, workforce);
     let view = get_leave(workforce, id, &mut repository, &mut guard, timestamp)
         .await
         .map_err(map_tx)?;
-    detail_json(&view)
+    let mut value = detail_json(&view)?;
+    if let Some(purchase) = purchase_controls(connection, workforce, timestamp).await? {
+        value
+            .as_object_mut()
+            .ok_or_else(unavailable)?
+            .insert("purchase".to_owned(), purchase);
+    }
+    Ok(value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1754,6 +1959,16 @@ where
         LeaveCommandKind::Create | LeaveCommandKind::Preview => None,
         _ => Some(id.ok_or_else(|| invalid("VALIDATION_FAILED", "Leave id is required."))?),
     };
+    require_leave_purchase(
+        connection,
+        workforce,
+        kind,
+        required_id,
+        body,
+        raw_key,
+        timestamp,
+    )
+    .await?;
     let mut staff_g = staff();
     let mut route_g = route();
     let mut approval_g = approval();
@@ -2080,6 +2295,66 @@ mod tests {
         });
         assert_eq!(value["cancellationState"], "approved");
         assert!(value.get("cancellation_state").is_none());
+    }
+
+    #[test]
+    fn purchase_operation_maps_retained_operations_and_purposes() {
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Create, &json!({})),
+            ("leave.create", CapabilityPurpose::NewWork)
+        );
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Edit, &json!({"saveOnly": true})),
+            ("leave.save", CapabilityPurpose::NewWork)
+        );
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Edit, &json!({"saveOnly": false})),
+            ("leave.submit", CapabilityPurpose::NewWork)
+        );
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Edit, &json!({})),
+            ("leave.submit", CapabilityPurpose::NewWork)
+        );
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Approve, &json!({})),
+            ("leave.approve", CapabilityPurpose::SettleExisting)
+        );
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Transition, &json!({"action": "reject"})),
+            ("leave.reject", CapabilityPurpose::SettleExisting)
+        );
+        assert_eq!(
+            purchase_operation(LeaveCommandKind::Transition, &json!({"action": "cancel"})),
+            ("leave.cancellation", CapabilityPurpose::SettleExisting)
+        );
+        assert_eq!(
+            purchase_operation(
+                LeaveCommandKind::CancellationReview,
+                &json!({"decision": "approve"})
+            ),
+            ("leave.cancellation.approve", CapabilityPurpose::SettleExisting)
+        );
+        assert_eq!(
+            purchase_operation(
+                LeaveCommandKind::CancellationReview,
+                &json!({"decision": "reject"})
+            ),
+            ("leave.cancellation.reject", CapabilityPurpose::SettleExisting)
+        );
+    }
+
+    #[test]
+    fn purchase_value_uses_retained_control_keys() {
+        let value = purchase_value(true, false, true, "rev-1");
+        assert_eq!(
+            value,
+            json!({
+                "newWork": true,
+                "settleExisting": false,
+                "history": true,
+                "revision": "rev-1",
+            })
+        );
     }
 
     #[test]
