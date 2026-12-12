@@ -1,18 +1,18 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "787b96c6699cb84ed8e9260f2cd0b5ba34d522e8",
- "generatedAt": "2026-12-12T18:11:12Z",
+ "sourceSha": "ec758618a48afad7de4914d3656fff08d1aebf57",
+ "generatedAt": "2026-12-12T18:59:43Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 89,
-  "remaining": 159,
+  "retired": 94,
+  "remaining": 154,
   "deleteReady": 0,
-  "catchAlls": 40,
-  "R3-ts-read": 135,
-  "R2-native-exec": 5,
-  "R5-provider": 19,
+  "catchAlls": 37,
+  "R3-ts-read": 133,
+  "R2-native-exec": 4,
+  "R5-provider": 17,
   "R4-transport": 0,
   "R1-native": 0
  },
@@ -52,11 +52,11 @@
   },
   {
    "lane": "L05",
-   "handlers": 16,
+   "handlers": 15,
    "readyToDelete": 0,
    "classes": {
     "R3-ts-read": 14,
-    "R5-provider": 2
+    "R5-provider": 1
    }
   },
   {
@@ -103,19 +103,19 @@
   },
   {
    "lane": "L11",
-   "handlers": 4,
+   "handlers": 2,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 4
+    "R3-ts-read": 2
    }
   },
   {
    "lane": "L12",
-   "handlers": 10,
+   "handlers": 9,
    "readyToDelete": 0,
    "classes": {
     "R3-ts-read": 6,
-    "R5-provider": 4
+    "R5-provider": 3
    }
   },
   {
@@ -146,12 +146,11 @@
   },
   {
    "lane": "L16",
-   "handlers": 10,
+   "handlers": 9,
    "readyToDelete": 0,
    "classes": {
     "R3-ts-read": 5,
-    "R5-provider": 4,
-    "R2-native-exec": 1
+    "R5-provider": 4
    }
   }
  ],
@@ -161,8 +160,7 @@
    "path": "/api/v1/holdings/{holdingSlug}/finance/sales/{...path}",
    "handler": "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts",
    "methods": [
-    "GET",
-    "POST"
+    "GET"
    ],
    "class": "R3-ts-read",
    "catchAll": true,
@@ -900,10 +898,15 @@
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/accounting",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/ai",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/approve",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/attachments/{}/revoke",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/cancel",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}/attachments/{}/revoke",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}/cancel",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/post",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/reject",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/reverse",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/submit"
    ],
    "deletionPlan": [
@@ -1873,6 +1876,7 @@
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/sales-posting-setup",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/sales-service-products",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/command-plan",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/fulfillments/{}/invoice",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/lock-plan",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/reservations",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/commerce/orders/{}/transition",
@@ -2134,7 +2138,10 @@
     "Only the Wave 3 accounting-profile branch is native-only",
     "No gateway entry and no route-gone/native-payload test"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup"
+   ],
    "deletionPlan": [
     "Expose all posting-setup subpaths through exact Rust owner routes",
     "Remove TS SQL reads/writes and keep the native profile writer",
@@ -3425,7 +3432,12 @@
     "R3: retained TS Commercial business and SQL paths are still authoritative for those subpaths",
     "Only packages/preview and packages/apply POST are native-tunnelled"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "admin.jesadakorn.com|GET|/api/v1/platform/commercial",
+    "admin.jesadakorn.com|GET|/api/v1/platform/commercial/packages",
+    "admin.jesadakorn.com|POST|/api/v1/platform/commercial/packages/apply",
+    "admin.jesadakorn.com|POST|/api/v1/platform/commercial/packages/preview"
+   ],
    "deletionPlan": [
     "Port remaining Commercial subpaths and GET to native routes",
     "Only then delete the catch-all and re-exports"
@@ -4345,7 +4357,7 @@
     "Implement native Stripe webhook with signature proof and owner SQL execution before retirement"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L06",
@@ -4675,7 +4687,6 @@
    "path": "/api/v1/holdings/{holdingSlug}/inbox/{...path}",
    "handler": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route.ts",
    "methods": [
-    "GET",
     "POST"
    ],
    "class": "R3-ts-read",
@@ -7619,7 +7630,7 @@
     "Delete catch-all handler and both app re-exports"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L11",
@@ -7649,7 +7660,7 @@
     "Rewrite source-asserting tests and delete handler plus both app re-exports"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L11",
@@ -8414,7 +8425,7 @@
     "Switch attachment UI/URLs and delete the catch-all plus app re-exports"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L13",
@@ -11374,7 +11385,13 @@
     "R3 raw SELECT plus R2 nativeFinanceOwnerWriteSystem statements executed from TS",
     "Catch-all GET root and POST preference/convert/rates/scales must all be native to delete the file"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/money",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/convert",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/preference",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/rates",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/money/scales"
+   ],
    "deletionPlan": [
     "keep handler until every blocker is cleared",
     "port remaining TS SQL/calculation to a mounted Rust owner route that executes SQL",
@@ -12437,7 +12454,10 @@
     "No exact Rust GET/POST route for /media-publications.",
     "TS still binds/executes owner effects and SQL; 15 app re-exports and live browser/SSR callers; no gateway entry or parity test."
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/media-publications",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/media-publications"
+   ],
    "deletionPlan": [
     "Own list/create publication SQL and FileStore byte semantics in a Rust route including the 201 envelope and target/fence guards.",
     "Prove the native public content route byte-for-byte with existing PMS/forms consumers.",
@@ -12631,7 +12651,7 @@
     "Add native parity tests for list/detail/save/action/AI and gateway entries, then delete the catch-all, 15 app re-exports and update the browser callers."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12849,16 +12869,16 @@
   }
  ],
  "routeFiles": {
-  "current": 656,
-  "app": 528,
-  "handlers": 128,
+  "current": 642,
+  "app": 519,
+  "handlers": 123,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 538,
-  "retiredApp": 516,
-  "retiredHandlers": 22
+  "retired": 552,
+  "retiredApp": 525,
+  "retiredHandlers": 27
  }
 }
