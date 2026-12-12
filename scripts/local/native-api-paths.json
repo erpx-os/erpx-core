@@ -504,6 +504,14 @@
       "path": "messaging/files/{id}"
     },
     {
+      "method": "GET",
+      "path": "media-publications"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications"
+    },
+    {
       "method": "POST",
       "path": "messaging/teams"
     },
