@@ -6013,10 +6013,10 @@ async fn assemble_checked(
                         use sha2::{Digest, Sha256};
                         hex::encode(Sha256::digest(
                             serde_json::json!([
-                                holding.registration.holding_id.to_string(),
+                                holding.registration.holding_id.as_str(),
                                 holding.registration.slug.to_string(),
                                 holding.host.to_string(),
-                                company.to_string(),
+                                company.as_str(),
                             ])
                             .to_string()
                             .as_bytes(),
