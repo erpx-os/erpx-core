@@ -27,7 +27,7 @@ async function attachmentRuntimeReadiness(environment: AttachmentEnvironment) {
   };
   const preview = {
     ready: previewResult.ready,
-    error: previewResult.error && /^ERPX_(?:HEIF|PDFTOPPM)_/.test(previewResult.error)
+    error: previewResult.error && /^ERPX_(?:HEIF|PDFTOPPM|FILES_PREVIEW)_/.test(previewResult.error)
       ? previewResult.error
       : previewResult.error ? "ATTACHMENT_PREVIEW_TOOLS_UNAVAILABLE" : null,
   };
