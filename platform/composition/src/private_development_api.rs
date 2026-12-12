@@ -6003,6 +6003,25 @@ async fn assemble_checked(
                             }),
                         ),
                     );
+                    // Command-context key for this PDA target: hex SHA-256 of
+                    // the registered (holding, slug, host, company) identity,
+                    // echoed by available GETs. Native prerequisite POSTs
+                    // format-gate hex64 only (validate_setup_request); the
+                    // confirm path never recomputes it, so no per-request
+                    // stamp is fabricated here.
+                    let context_key = {
+                        use sha2::{Digest, Sha256};
+                        hex::encode(Sha256::digest(
+                            serde_json::json!([
+                                holding.registration.holding_id.to_string(),
+                                holding.registration.slug.to_string(),
+                                holding.host.to_string(),
+                                company.to_string(),
+                            ])
+                            .to_string()
+                            .as_bytes(),
+                        ))
+                    };
                     asset_financial_targets.push(
                         erpx_assets_server::public::financial_assets_http::FinancialAssetsTarget::new(
                             holding.host.clone(),
@@ -6012,7 +6031,8 @@ async fn assemble_checked(
                                 erpx_assets_server::public::financial_assets_authority::AuthorizingFinancialAssetsBackend::new(
                                     authority,
                                     pools[i + 1].clone(),
-                                ),
+                                )
+                                .with_context_key(Some(context_key)),
                             ),
                         ),
                     );

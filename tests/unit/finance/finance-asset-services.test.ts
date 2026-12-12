@@ -93,4 +93,10 @@ it('Assets TS accounting controller is retired; native dispatch forwards only or
  expect(readRoute).toContain('RESERVED');
  const schemas=await import('@erpx/finance-server/domain/assets-financial-workflow'),refs=await import('@erpx/finance-server/domain/assets-posting-prerequisites');
  expect(Object.keys(schemas).length).toBeGreaterThan(0);expect(Object.keys(refs).length).toBeGreaterThan(0);
+ const deleted=['assets-financial-workflow','assets-posting-prerequisites','assets-posting-rate','assets-financial-unit','assets-financial-sources'].map(name=>new URL(`../../../modules/finance/server/src/adapters/${name}.ts`,import.meta.url));
+ for(const url of deleted)expect(existsSync(url)).toBe(false);
+ expect(existsSync(new URL('../../../modules/finance/server/src/public/assets-posting-prerequisites.ts',import.meta.url))).toBe(false);
+ const pages=await Promise.all(['page.tsx','[id]/page.tsx'].map(name=>readFile(new URL(`../../../modules/assets/ui/src/routes/holdings/[holdingSlug]/services/assets/accounting/${name}`,import.meta.url),'utf8')));
+ for(const page of pages){expect(page).toContain('nativeFinancialAssetsView');expect(page).not.toContain('assetsFinancialWorkspace');expect(page).not.toContain('assetsPostingPrerequisites');expect(page).not.toContain('@erpx/finance-server/public/assets-financial-workflow');expect(page).not.toContain('@erpx/finance-server/public/assets-posting-prerequisites');}
+ const nullKeyView=financialView();nullKeyView.workspace.contextKey=null;nullKeyView.prerequisites.contextKey=null;expect(validAssetsAccountingView(nullKeyView,'company')).toBe(true);
 });

@@ -107,17 +107,3 @@ function nativeAssets(provided?:SqlDatabase, providedOwned=false) {
         }
     });
 }
-
-import {withAssetsFinancialCommand} from '@erpx/finance-server/adapters/assets-financial-unit';
-import {assetsFinancialCreateSchema,assetsFinancialEditSchema,assetsFinancialRecognitionSchema,assetsFinancialDecisionSchema,assetsFinancialDisposalSchema,assetsFinancialResultSchema} from '@erpx/finance-server/domain/assets-financial-workflow';
-import {nativeFinanceLockEffect} from './native-finance-lock';
-/** Closed Assets continuation, using the original application in this exact
- * owned Holding transaction. There is no public database/policy selector. */
-export async function createAssetsFinancialAsset(actor:WorkContext,raw:unknown,key:string){const input=assetsFinancialCreateSchema.parse(raw);return withAssetsFinancialCommand(actor,{key,operation:'finance.asset.create',assetId:`asset-${key}`},async tx=>assetsFinancialResultSchema.parse(await nativeAssets(tx,true).createAsset(actor,input,key)));}
-export async function editAssetsFinancialAsset(actor:WorkContext,id:string,raw:unknown,key:string){const input=assetsFinancialEditSchema.parse(raw);return withAssetsFinancialCommand(actor,{key,operation:'finance.asset.edit',assetId:id},async tx=>assetsFinancialResultSchema.parse(await nativeAssets(tx,true).editAsset(actor,id,input,key)));}
-export async function cancelAssetsFinancialAsset(actor:WorkContext,id:string,raw:unknown,key:string){const input=assetsFinancialDecisionSchema.parse(raw);return withAssetsFinancialCommand(actor,{key,operation:'finance.asset.cancel',assetId:id},async tx=>assetsFinancialResultSchema.parse(await nativeAssets(tx,true).cancelDraftAsset(actor,id,input,key)));}
-export async function recognizeAssetsFinancialAsset(actor:WorkContext,id:string,raw:unknown,key:string){const input=assetsFinancialRecognitionSchema.parse(raw);return withAssetsFinancialCommand(actor,{key,operation:'finance.asset.activate',assetId:id},async tx=>assetsFinancialResultSchema.parse(await nativeAssets(tx,true).activateAsset(actor,id,input,key)));}
-export async function prepareAssetsFinancialDisposal(actor:WorkContext,id:string,raw:unknown,key:string){const input=assetsFinancialDisposalSchema.parse(raw);return withAssetsFinancialCommand(actor,{key,operation:'finance.asset.disposal.prepare',assetId:id},async tx=>assetsFinancialResultSchema.parse(await nativeAssets(tx,true).prepareAssetDisposal(actor,id,input,key)));}
-export async function decideAssetsFinancialDisposal(actor:WorkContext,id:string,action:'post'|'cancel',raw:unknown,key:string){const input=assetsFinancialDecisionSchema.parse(raw);return withAssetsFinancialCommand(actor,{key,operation:action==='post'?'finance.asset.disposal.post':'finance.asset.disposal.cancel',disposalId:id},async tx=>assetsFinancialResultSchema.parse(await nativeAssets(tx,true).decideAssetDisposal(actor,id,action,input,key)));}
-/** Owner-local read composition only; raw rows never cross the named DTO. */
-export async function readAssetsFinancialInTransaction(database:SqlDatabase,actor:WorkContext,id?:string){const app=nativeAssets(database,true),[assets,detail,options]=await Promise.all([id?Promise.resolve([]):app.assetPage(actor),id?app.assetDetail(actor,id):Promise.resolve(null),app.assetOptions(actor)]);return {assets,detail,options};}
