@@ -794,7 +794,7 @@ describe('workflow canonical replay receipt read tail (native read plan)', () =>
     vi.doMock('@erpx/workflow-server/application/commands', () => ({
       createCommandApplication: (ports: { repository: typeof repository }) => {
         repository = ports.repository;
-        return { replayCommand: async () => null, executeCommand: async () => null };
+        return { replayCommand: async () => null };
       },
     }));
     vi.doMock('@erpx/collaboration-server/adapters/native-command-assertions', () => ({
