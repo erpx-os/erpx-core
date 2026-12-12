@@ -745,6 +745,10 @@
     },
     {
       "method": "POST",
+      "path": "commerce/fulfillments/{id}/invoice"
+    },
+    {
+      "method": "POST",
       "path": "sales/pricing"
     },
     {
