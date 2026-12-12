@@ -2,9 +2,12 @@
 //!
 //! Account session, current work authority and the serializable Holding unit are
 //! resolved here; provider settings and selection rules stay in the Agent owner
-//! crate. Credential sealing and provider transport remain A1-deferred and the
-//! owner adapter fails closed for those ports.
+//! crate. Credential keys are plumbed from deployment env into the owner
+//! adapter, and connection tests / model discovery run over the slice-2
+//! composition transport; without env keys or a pool those ports stay
+//! fail-closed exactly as before.
 use crate::business_http::BusinessScopeSlugs;
+use erpx_agent_server::public::credential::CredentialKeys;
 use erpx_agent_server::public::providers::{
     AiActor, AiProviderHttpBackend, AiProviderHttpCommandRequest, AiProviderHttpFuture,
     AiProviderHttpReadRequest, AiProviderHttpTarget, PgAiProvider, activate_ai_connection,
@@ -21,7 +24,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -92,6 +97,69 @@ impl AiProviderRuntime {
     }
 }
 
+/// Deployment credential ring from the retained env pair
+/// (`AI_CREDENTIAL_KEYS`, optional `AI_CREDENTIAL_KEY_ID` defaulting to
+/// `v1`). An absent or empty ring yields `None`, which keeps every
+/// seal/open fail-closed exactly as the unconfigured adapter did.
+pub fn credential_keys_from(
+    ring: Option<String>,
+    key_id: Option<String>,
+) -> Option<CredentialKeys> {
+    ring.filter(|value| !value.is_empty())
+        .map(|value| CredentialKeys::new(value, key_id.as_deref()))
+}
+
+pub fn credential_keys_from_environment() -> Option<CredentialKeys> {
+    credential_keys_from(
+        std::env::var("AI_CREDENTIAL_KEYS").ok(),
+        std::env::var("AI_CREDENTIAL_KEY_ID").ok(),
+    )
+}
+
+fn pg_provider<'c>(
+    connection: &'c mut PgConnection,
+    actor: &'c AiActor,
+    now: i64,
+    credential_keys: &Option<CredentialKeys>,
+) -> PgAiProvider<'c> {
+    match credential_keys {
+        Some(keys) => PgAiProvider::new_with_credential_keys(connection, actor, now, keys.clone()),
+        None => PgAiProvider::new(connection, actor, now),
+    }
+}
+
+/// Provider-admin ports for one request: the owner adapter with env
+/// credential keys, composed with the slice-2 transport when a pool is
+/// available. Without the pool (or the transport feature) `generate` /
+/// `request_models` stay fail-closed while settings ports work.
+#[cfg(feature = "existing-business")]
+fn composed_ports<'c>(
+    connection: &'c mut PgConnection,
+    actor: &'c AiActor,
+    now: i64,
+    credential_keys: &Option<CredentialKeys>,
+    transport_pool: &Option<DatabasePool>,
+) -> crate::agent_ai_transport::ComposedAiProvider<'c> {
+    let transport = transport_pool
+        .as_ref()
+        .and_then(|pool| crate::agent_ai_transport::AiTransport::new(pool.clone()).ok());
+    crate::agent_ai_transport::ComposedAiProvider::new(
+        pg_provider(connection, actor, now, credential_keys),
+        transport,
+    )
+}
+
+#[cfg(not(feature = "existing-business"))]
+fn composed_ports<'c>(
+    connection: &'c mut PgConnection,
+    actor: &'c AiActor,
+    now: i64,
+    credential_keys: &Option<CredentialKeys>,
+    _transport_pool: &Option<DatabasePool>,
+) -> PgAiProvider<'c> {
+    pg_provider(connection, actor, now, credential_keys)
+}
+
 #[derive(Clone)]
 pub struct AiProviderConfiguration {
     holding: HoldingId,
@@ -121,6 +189,8 @@ pub struct AiProviderService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: AiProviderConfiguration,
     runtime: AiProviderRuntime,
+    credential_keys: Option<CredentialKeys>,
+    transport_pool: Option<DatabasePool>,
     clock: Arc<C>,
 }
 
@@ -129,12 +199,16 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
         authorizer: Arc<HoldingWorkAuthorizer>,
         configuration: AiProviderConfiguration,
         runtime: AiProviderRuntime,
+        credential_keys: Option<CredentialKeys>,
+        transport_pool: Option<DatabasePool>,
         clock: Arc<C>,
     ) -> Self {
         Self {
             authorizer,
             configuration,
             runtime,
+            credential_keys,
+            transport_pool,
             clock,
         }
     }
@@ -184,6 +258,8 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let runtime = self.runtime;
+        let credential_keys = self.credential_keys.clone();
+        let transport_pool = self.transport_pool.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -195,6 +271,8 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let credential_keys = credential_keys.clone();
+                    let transport_pool = transport_pool.clone();
                     let clock = clock.clone();
                     let path = path.clone();
                     Box::pin(async move {
@@ -206,7 +284,13 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
                         current.require_permission("ai.manage")?;
                         let actor = ai_actor(current, &holding)?;
                         let now = clock.now().get();
-                        let mut ports = PgAiProvider::new(connection, &actor, now);
+                        let mut ports = composed_ports(
+                            connection,
+                            &actor,
+                            now,
+                            &credential_keys,
+                            &transport_pool,
+                        );
                         match path.as_slice() {
                             [] => Ok(ai_provider_overview(
                                 &mut ports,
@@ -240,6 +324,8 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
     {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
+        let credential_keys = self.credential_keys.clone();
+        let transport_pool = self.transport_pool.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -251,6 +337,8 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let credential_keys = credential_keys.clone();
+                    let transport_pool = transport_pool.clone();
                     let clock = clock.clone();
                     let path = path.clone();
                     let key = key.clone();
@@ -264,7 +352,13 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
                         current.require_permission("ai.manage")?;
                         let actor = ai_actor(current, &holding)?;
                         let now = clock.now().get();
-                        let mut ports = PgAiProvider::new(connection, &actor, now);
+                        let mut ports = composed_ports(
+                            connection,
+                            &actor,
+                            now,
+                            &credential_keys,
+                            &transport_pool,
+                        );
                         match path.as_slice() {
                             [] => {
                                 let key = key.ok_or_else(key_required)?;
@@ -399,5 +493,23 @@ pub fn ai_provider_target(
         holding_slug,
         origin,
         backend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_keys_from_env_shapes() {
+        assert!(credential_keys_from(None, None).is_none());
+        assert!(credential_keys_from(Some(String::new()), None).is_none());
+        assert!(credential_keys_from(Some(String::new()), Some("v2".into())).is_none());
+        let keys = credential_keys_from(Some("{}".into()), None).expect("ring");
+        assert_eq!(keys.key_id(), "v1");
+        let keys = credential_keys_from(Some("{}".into()), Some(String::new())).expect("ring");
+        assert_eq!(keys.key_id(), "v1");
+        let keys = credential_keys_from(Some("{}".into()), Some("v2".into())).expect("ring");
+        assert_eq!(keys.key_id(), "v2");
     }
 }

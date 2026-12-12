@@ -15,7 +15,9 @@
 //! transaction fences the Holding lock, the retained policy read and
 //! `reservation_allowed`, then the owner `PgCompanyQuota` adapter writes
 //! the reservation row. The loopback quota HTTP route stays only for
-//! remaining TS callers. No drain binds this transport yet (slice 3).
+//! remaining TS callers. No drain binds this transport yet (slice 3);
+//! the provider-admin `ComposedAiProvider` below binds it for
+//! connection tests and model discovery.
 use erpx_agent_server::public::gateway::{
     AiGatewayPorts, PgAiGateway, billing_month, month_bounds, reservation_allowed,
 };
@@ -23,13 +25,20 @@ use erpx_agent_server::public::quota::{
     PgCompanyQuota, QuotaFinish, QuotaOutcome as PortsOutcome, QuotaReservation,
     finish_company_quota, reserve_company_quota,
 };
+use erpx_agent_server::public::providers::{
+    AiActor, AiConnection, AiGeneration, AiProviderError, AiProviderMutation, AiProviderPorts,
+    AiRevision, AiSelection, AiUsage, AuthMode, GenerateKind, PgAiProvider, transport_unavailable,
+};
 use erpx_agent_server::public::transport::{
-    AiGatewayScope, AiTransportPorts, DnsAnswer, DnsKind, WireResponse,
+    AiContentPart, AiEndpoint, AiGatewayScope, AiMessage, AiTransportPorts, DnsAnswer, DnsKind,
+    WirePath, WireResponse, generate_provider_json, provider_request,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_workflow_server::public::commands::CommandJson;
+use sha2::{Digest, Sha256};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -494,9 +503,237 @@ impl AiTransport {
     }
 }
 
+/// Retained synthetic image-test payload (one solid red pixel),
+/// byte-exact from the retired TS connection test.
+const SYNTHETIC_IMAGE_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAFG0lEQVR4nO3bwQ0AIQzEwPTftKmBVx4ZiQKQZXQH2Z1mLAS6qsH+DiwEcgBIgEC+ACRAIL9AJEAgdwASIJBLMAkQyCsQCRDIMygJEMgcgAQIZBBGAgQyCSYBAolCkACBZIFIgEDCcCRAIGlQEiCQODQJEEgfgAQIpBBDAgTSCCMBAqlEkgCBdIJJkEK2UjwJun0M9ndgIZADQAIE8gUgAQL5BSIBArkDkACBXIJJgEBegUiAQJ5BSYBA5gAkQCCDMBIgkEkwCRBIFIIECCQLRAIEEoYjAQJJg5IAgcShSYBA+gAkQCCFGBIgkEYYCRBIJZIECKQTTIIUspXiSdDtY7C/AwuBHAASIJAvAAkQyC8QCRDIHYAECOQSTAIE8gpEAgTyDEoCBDIHIAECGYSRAIFMgkmAQKIQJEAgWSASIJAwHAkQSBqUBAgkDk0CBNIHIAECKcSQAIE0wkiAQCqRJEAgnWASpJCtFE+Cbh+D/R1YCOQAkACBfAFIgEB+gUiAQO4AJEAgl2ASIJBXIBIgkGdQEiCQOQAJEMggjAQIZBJMAgQShSABAskCkQCBhOFIgEDSoCRAIHFoEiCQPgAJEEghhgQIaISRAIFRiSQBAqMTTAIElOJJMNePwf4OLARyAEiAQL4AJEAgv0AkQCB3ABIgkEswCRDIKxAJEMgzKAkQyByABAhkEEYCBDIJJgECiUKQAIFkgUiAQMJwJEAgaVASIJA4NAkQSB+ABAikEEMCBNIIIwECqUSSAIF0gkmQQrZSPAm6fQz2d2AhkANAAgTyBSABAvkFIgECuQOQAIFcgkmAQF6BSIBAnkFJgEDmACRAIIMwEiCQSTAJEEgUggQIJAtEAgQShiMBAkmDkgCBxKFJgED6ACRAIIUYEiCQRhgJEEglkgQIpBNMghSyleJJ0O1jsL8DC4EcABIgkC8ACRDILxAJEMgdgAQI5BJMAgTyCkQCBPIMSgIEMgcgAQIZhJEAgUyCSYBAohAkQCBZIBIgkDAcCRBIGpQECCQOTQIE0gcgAQIpxJAAgTTCSIBAKpEkQCCdYBKkkK0UT4JuH4P9HVgI5ACQAIF8AUiAQH6BSIBA7gAkQCCXYBIgkFcgEiCQZ1ASIJA5AAkQyCCMBAhkEkwCBBKFIAECyQKRAIGE4UiAQNKgJEAgcWgSIJA+AAkQSCGGBAikEUYCBFKJJAEC6QSTIIVspXgSdPsY7O/AQiAHgAQI5AtAAgTyC0QCBHIHIAECuQSTAIG8ApEAgTyDkgCBzAFIgEAGYSRAIJNgEiCQKAQJEEgWiAQIJAxHAgSSBiUBAolDkwCB9AFIgEAKMSRAII0wEiCQSiQJEEgnmAQpZCvFk6Dbx2B/BxYCOQAkQCBfABIgkF8gEiCQOwAJEMglmAQI5BWIBAjkGZQECGQOQAIEMggjAQKZBJMAgUQhSIBAskAkQCBhOBIgIA1KAgRGHJoECIw+AAkQGIUYEiAwGmEkQGBUIkmAwOgEkwABpXgSzPVjsL8DC4EcABIgkC8ACRDILxAJEMgdgAQI5BJMAgTyCkQCBPIMSgIEMgcgAQIZhJEAgUyCSYBAohAkQCBZIBIgkDAcCRBIGpQECCQOTQIE0gcgAQIpxJAAgTTCSIBAKpEkQCCdYBKkkK0UT4JuH4P9HVgI5ACQAIF8AUiAQH6BSIBA7gAkQCCXYBIgkFcgEiCQZ1ASIJA5AAkQyCCMBAhkEkwCBBKFIAECyQKRAIH+j8EDWUwO8hZP+cEAAAAASUVORK5CYII=";
+
+fn sha256_hex(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn test_endpoint(
+    revision: &AiRevision,
+    kind: GenerateKind,
+    api_key: Option<String>,
+) -> AiEndpoint {
+    let (protocol, model) = match kind {
+        GenerateKind::Text => (revision.text_protocol, revision.text_model.clone()),
+        GenerateKind::Image => (
+            revision.image_protocol,
+            revision
+                .image_model
+                .clone()
+                .unwrap_or_else(|| revision.text_model.clone()),
+        ),
+    };
+    let mut endpoint = AiEndpoint::new(revision.base_url.clone(), model);
+    endpoint.protocol = protocol;
+    endpoint.api_key = api_key;
+    endpoint
+}
+
+/// Retained connection-test prompts, byte-exact from the retired TS
+/// `testAiConnection` application (text `{"ok":true}`; image colour
+/// identification over the synthetic red image).
+fn test_messages(kind: GenerateKind) -> Vec<AiMessage> {
+    match kind {
+        GenerateKind::Text => vec![
+            AiMessage::system("Return a JSON object with ok equal to true."),
+            AiMessage::user("Synthetic connection test. Return {\"ok\":true}."),
+        ],
+        GenerateKind::Image => vec![
+            AiMessage::system(
+                "Identify the solid color of the supplied synthetic image. Return JSON with one string field named color. Use only the actual image. Use one lowercase English color name without descriptions or color codes.",
+            ),
+            AiMessage::user_parts(vec![
+                AiContentPart::Text("What color is this image?".to_owned()),
+                AiContentPart::ImageUrl(SYNTHETIC_IMAGE_URL.to_owned()),
+            ]),
+        ],
+    }
+}
+
+fn invalid_model_list() -> AiTransportError {
+    business(
+        FailureKind::Unavailable,
+        "AI_INVALID_RESPONSE",
+        "The provider returned an invalid model list.",
+    )
+}
+
+/// Retained `GET models` projection: `{data:[{id}]}` with each id
+/// trimmed to the retained 1..=200-char bounds; any other shape is
+/// `AI_INVALID_RESPONSE`. The owner application re-trims, sorts and
+/// dedups, so wire order is preserved here.
+fn parse_model_ids(value: &Value) -> Result<Vec<String>, AiTransportError> {
+    let items = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid_model_list)?;
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && id.chars().count() <= 200)
+            .ok_or_else(invalid_model_list)?;
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
+}
+
+/// Provider-admin owner ports: every method delegates to the owner
+/// `PgAiProvider` except `generate` / `request_models`, which run over
+/// the slice-2 [`AiTransport`] — the agent crate cannot depend on
+/// composition, so the transport is composed here (the same shape as
+/// the other composition backends wrapping an owner adapter). Without
+/// a transport both methods fail closed with the retained
+/// transport-unavailable error, exactly as the unwrapped adapter did.
+pub struct ComposedAiProvider<'c> {
+    inner: PgAiProvider<'c>,
+    transport: Option<AiTransport>,
+}
+
+impl<'c> ComposedAiProvider<'c> {
+    pub fn new(inner: PgAiProvider<'c>, transport: Option<AiTransport>) -> Self {
+        Self { inner, transport }
+    }
+}
+
+impl AiProviderPorts for ComposedAiProvider<'_> {
+    type Error = AiProviderError;
+
+    fn actor(&self) -> &AiActor {
+        AiProviderPorts::actor(&self.inner)
+    }
+
+    fn now(&self) -> i64 {
+        AiProviderPorts::now(&self.inner)
+    }
+
+    async fn authorize(&mut self, owner_only: bool) -> Result<(), Self::Error> {
+        AiProviderPorts::authorize(&mut self.inner, owner_only).await
+    }
+
+    async fn replay(
+        &mut self,
+        key: &str,
+        operation: &str,
+        record_id: &str,
+        input: &CommandJson,
+    ) -> Result<Option<Value>, Self::Error> {
+        AiProviderPorts::replay(&mut self.inner, key, operation, record_id, input).await
+    }
+
+    async fn commit(
+        &mut self,
+        mutation: &AiProviderMutation,
+        result: &Value,
+    ) -> Result<(), Self::Error> {
+        AiProviderPorts::commit(&mut self.inner, mutation, result).await
+    }
+
+    async fn connections(&mut self) -> Result<Vec<AiConnection>, Self::Error> {
+        AiProviderPorts::connections(&mut self.inner).await
+    }
+
+    async fn connection(&mut self, id: &str) -> Result<Option<AiConnection>, Self::Error> {
+        AiProviderPorts::connection(&mut self.inner, id).await
+    }
+
+    async fn revision(
+        &mut self,
+        connection: &AiConnection,
+        active: bool,
+    ) -> Result<Option<AiRevision>, Self::Error> {
+        AiProviderPorts::revision(&mut self.inner, connection, active).await
+    }
+
+    async fn selection(&mut self) -> Result<Option<AiSelection>, Self::Error> {
+        AiProviderPorts::selection(&mut self.inner).await
+    }
+
+    async fn usage(&mut self, since: i64) -> Result<Vec<AiUsage>, Self::Error> {
+        AiProviderPorts::usage(&mut self.inner, since).await
+    }
+
+    async fn seal_key(&mut self, connection_id: &str, key: &str) -> Result<String, Self::Error> {
+        AiProviderPorts::seal_key(&mut self.inner, connection_id, key).await
+    }
+
+    async fn open_key(&mut self, connection_id: &str) -> Result<Option<String>, Self::Error> {
+        AiProviderPorts::open_key(&mut self.inner, connection_id).await
+    }
+
+    /// Retained connection test over the composition transport. The
+    /// endpoint carries no gateway scope (provider-admin tests are
+    /// direct calls, as retained), the session id is the retained
+    /// `sha256(ai-test:{company}:{connection}:{revision})`, and the
+    /// Bearer key is opened through the owner adapter (draft revision
+    /// credential, matching the draft revision the test use case
+    /// passes). Active-revision generation for drains goes through
+    /// `resolve_ai_endpoint` instead.
+    async fn generate(
+        &mut self,
+        connection: &AiConnection,
+        revision: &AiRevision,
+        kind: GenerateKind,
+    ) -> Result<AiGeneration, Self::Error> {
+        if self.transport.is_none() {
+            return Err(transport_unavailable().into());
+        }
+        let api_key = match revision.auth_mode {
+            AuthMode::Bearer => {
+                let opened = AiProviderPorts::open_key(&mut self.inner, &connection.id).await?;
+                Some(opened.ok_or_else(|| {
+                    BusinessError::invalid(
+                        "AI_KEY_REQUIRED",
+                        "Enter an API key before testing this Bearer connection.",
+                    )
+                })?)
+            }
+            AuthMode::None => None,
+        };
+        let mut endpoint = test_endpoint(revision, kind, api_key);
+        endpoint.session_id = Some(sha256_hex(&format!(
+            "ai-test:{}:{}:{}",
+            connection.company_id, connection.id, revision.revision
+        )));
+        let messages = test_messages(kind);
+        let transport = self.transport.as_mut().expect("checked above");
+        let generated = generate_provider_json(transport, &endpoint, &messages, 2000).await?;
+        Ok(AiGeneration {
+            result: generated.result,
+            input_tokens: generated.input_tokens,
+            output_tokens: generated.output_tokens,
+        })
+    }
+
+    /// Retained model discovery: `GET {base}/models` through the
+    /// pinned transport at the retained 25 s request timeout, parsed
+    /// by [`parse_model_ids`].
+    async fn request_models(
+        &mut self,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>, Self::Error> {
+        let Some(transport) = self.transport.as_mut() else {
+            return Err(transport_unavailable().into());
+        };
+        let mut endpoint = AiEndpoint::new(base_url.to_owned(), "");
+        endpoint.api_key = api_key.map(str::to_owned);
+        let value =
+            provider_request(transport, &endpoint, WirePath::Models, None, 25_000).await?;
+        parse_model_ids(&value)
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_agent_server::public::transport::AiMessageContent;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use std::sync::{Arc, Mutex, OnceLock};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -892,5 +1129,87 @@ mod tests {
         .await
         .expect_err("dead pin must fail");
         assert_eq!(err_code(error), "AI_CONNECTION_FAILED");
+    }
+
+    fn revision(image_model: Option<&str>) -> AiRevision {
+        use erpx_agent_server::public::providers::{
+            AiProtocol, ProviderPreset,
+        };
+        AiRevision {
+            connection_id: "ai-1".to_owned(),
+            revision: 3,
+            base_url: "https://api.example.com/v1".to_owned(),
+            auth_mode: AuthMode::Bearer,
+            provider_preset: ProviderPreset::Custom,
+            text_protocol: AiProtocol::ChatCompletions,
+            image_protocol: AiProtocol::Messages,
+            text_model: "text-1".to_owned(),
+            image_model: image_model.map(str::to_owned),
+            text_verified: false,
+            image_verified: false,
+            tested_at: None,
+            test_error: None,
+            has_credential: true,
+        }
+    }
+
+    #[test]
+    fn test_endpoint_picks_kind_protocol_and_model() {
+        let text = test_endpoint(&revision(Some("image-1")), GenerateKind::Text, Some("k".into()));
+        assert_eq!(text.model, "text-1");
+        assert_eq!(
+            text.protocol,
+            erpx_agent_server::public::providers::AiProtocol::ChatCompletions
+        );
+        assert_eq!(text.api_key.as_deref(), Some("k"));
+        let image = test_endpoint(&revision(None), GenerateKind::Image, None);
+        assert_eq!(image.model, "text-1");
+        assert_eq!(
+            image.protocol,
+            erpx_agent_server::public::providers::AiProtocol::Messages
+        );
+        assert_eq!(image.api_key, None);
+        assert_eq!(image.gateway, None);
+    }
+
+    #[test]
+    fn test_messages_match_the_retained_synthetic_prompts() {
+        let text = test_messages(GenerateKind::Text);
+        assert_eq!(text.len(), 2);
+        let image = test_messages(GenerateKind::Image);
+        assert_eq!(image.len(), 2);
+        let AiMessageContent::Parts(parts) = &image[1].content else {
+            panic!("image test user message carries parts");
+        };
+        assert!(matches!(&parts[1], AiContentPart::ImageUrl(url) if url == SYNTHETIC_IMAGE_URL));
+        assert_eq!(SYNTHETIC_IMAGE_URL.len(), 1870);
+        assert!(SYNTHETIC_IMAGE_URL.starts_with("data:image/png;base64,iVBORw0KGgo"));
+        assert!(SYNTHETIC_IMAGE_URL.ends_with("CYII="));
+    }
+
+    #[test]
+    fn parse_model_ids_trims_and_enforces_retained_bounds() {
+        let ok = serde_json::json!({"data": [{"id": " model-a "}, {"id": "model-b"}]});
+        assert_eq!(
+            parse_model_ids(&ok).expect("valid"),
+            vec!["model-a".to_owned(), "model-b".to_owned()]
+        );
+        for invalid in [
+            serde_json::json!({"data": [{"id": "  "}]}),
+            serde_json::json!({"data": [{"id": "x".repeat(201)}]}),
+            serde_json::json!({"data": [{"id": 7}]}),
+            serde_json::json!({"data": [{}]}),
+            serde_json::json!({"data": "model-a"}),
+            serde_json::json!([{"id": "model-a"}]),
+            serde_json::json!(null),
+        ] {
+            let error = parse_model_ids(&invalid).unwrap_err();
+            let AiTransportError::Business(error) = error else {
+                panic!("business error expected");
+            };
+            assert_eq!(error.code, "AI_INVALID_RESPONSE", "{invalid}");
+        }
+        let boundary = serde_json::json!({"data": [{"id": "x".repeat(200)}]});
+        assert_eq!(parse_model_ids(&boundary).expect("200 chars").len(), 1);
     }
 }

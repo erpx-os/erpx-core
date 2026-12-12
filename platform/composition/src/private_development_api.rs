@@ -7626,6 +7626,8 @@ async fn assemble_checked(
                                 company.clone(),
                             ),
                             crate::agent_ai_providers::AiProviderRuntime::from_environment(),
+                            crate::agent_ai_providers::credential_keys_from_environment(),
+                            Some(pools[i + 1].clone()),
                             Arc::new(SharedClock(clock.clone())),
                         )),
                     )),

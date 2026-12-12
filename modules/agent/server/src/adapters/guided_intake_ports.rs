@@ -4,6 +4,7 @@
 //! opens no pool, starts no transaction and returns no borrowed row. Guard
 //! helpers render owner-authored statements for the caller's command commit;
 //! write helpers reuse the existing owner-write ledger on the same unit.
+use crate::adapters::credential::{CredentialKeys, open_ai_key};
 use crate::adapters::governance_postgres::{
     active_private_session_for, latest_private_session_for, policy_candidates_for,
 };
@@ -17,6 +18,8 @@ use crate::domain::governance::{
 use crate::domain::owner_write_registry::{
     AG_INVOCATION_EVIDENCE_INSERT, AG_PROVIDER_USAGE_INSERT,
 };
+use crate::domain::providers::{AiProtocol, AuthMode};
+use crate::domain::transport::AiEndpoint;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -671,6 +674,47 @@ fn capability_unavailable() -> BusinessError {
     )
 }
 
+/// Wire facts behind one snapshot, captured atomically with it so
+/// [`resolve_ai_endpoint`] never re-reads settings or revisions. The
+/// BYOK credential stays sealed here; opening happens only in
+/// `byok_endpoint` when the caller supplies the deployment ring.
+#[derive(Clone, Debug)]
+enum EndpointFacts {
+    /// Retained simulation endpoint. Callers branch on the snapshot
+    /// digest and must never send this base URL to a real transport.
+    Simulation,
+    Deployment {
+        base_url: String,
+        model: String,
+        api_key: String,
+    },
+    Byok {
+        base_url: String,
+        auth_mode: AuthMode,
+        credential_json: Option<String>,
+        text_protocol: AiProtocol,
+        image_protocol: AiProtocol,
+        text_model: String,
+        image_model: Option<String>,
+    },
+}
+
+fn parse_auth(value: &str) -> AuthMode {
+    if value == "none" {
+        AuthMode::None
+    } else {
+        AuthMode::Bearer
+    }
+}
+
+fn parse_protocol(value: &str) -> AiProtocol {
+    match value {
+        "responses" => AiProtocol::Responses,
+        "messages" => AiProtocol::Messages,
+        _ => AiProtocol::ChatCompletions,
+    }
+}
+
 /// Resolve the provider snapshot from Company settings and the active BYOK
 /// revision on the caller's connection. No endpoint or credential is returned;
 /// the AI transport is injected separately by the orchestration gate.
@@ -681,6 +725,18 @@ pub async fn resolve_ai_provider(
     kind: AiProviderKind,
     holding_slug: Option<&str>,
 ) -> Result<AiProviderSnapshot, GuidedIntakeError> {
+    Ok(resolve_ai_provider_facts(connection, company_id, env, kind, holding_slug)
+        .await?
+        .0)
+}
+
+async fn resolve_ai_provider_facts(
+    connection: &mut PgConnection,
+    company_id: &str,
+    env: &AiProviderEnv,
+    kind: AiProviderKind,
+    holding_slug: Option<&str>,
+) -> Result<(AiProviderSnapshot, EndpointFacts), GuidedIntakeError> {
     use crate::domain::providers::{ImageMode, SelectionMode};
 
     let row = sqlx::query(
@@ -719,15 +775,18 @@ pub async fn resolve_ai_provider(
         if mode == SelectionMode::Disabled || image_disabled {
             return Err(ai_disabled().into());
         }
-        return Ok(AiProviderSnapshot {
-            company_id: company_id.to_owned(),
-            connection_id: None,
-            revision: 1,
-            settings_version,
-            model: THAI_HOTEL_AI_MOCK_MODEL.to_owned(),
-            kind,
-            deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
-        });
+        return Ok((
+            AiProviderSnapshot {
+                company_id: company_id.to_owned(),
+                connection_id: None,
+                revision: 1,
+                settings_version,
+                model: THAI_HOTEL_AI_MOCK_MODEL.to_owned(),
+                kind,
+                deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
+            },
+            EndpointFacts::Simulation,
+        ));
     }
     if env.production && (!has_settings || mode == SelectionMode::Disabled) {
         return Err(pilot_opt_in_required().into());
@@ -760,15 +819,22 @@ pub async fn resolve_ai_provider(
             .into());
         }
         let digest = sha256_hex(connection, &format!("{base_url}:{model}:{key}")).await?;
-        return Ok(AiProviderSnapshot {
-            company_id: company_id.to_owned(),
-            connection_id: None,
-            revision: 0,
-            settings_version,
-            model: model.to_owned(),
-            kind,
-            deployment_digest: Some(digest),
-        });
+        return Ok((
+            AiProviderSnapshot {
+                company_id: company_id.to_owned(),
+                connection_id: None,
+                revision: 0,
+                settings_version,
+                model: model.to_owned(),
+                kind,
+                deployment_digest: Some(digest),
+            },
+            EndpointFacts::Deployment {
+                base_url: base_url.to_owned(),
+                model: model.to_owned(),
+                api_key: key.to_owned(),
+            },
+        ));
     }
     let id = if kind == AiProviderKind::Image && image_mode == ImageMode::Custom {
         image_id
@@ -804,7 +870,8 @@ pub async fn resolve_ai_provider(
         .into());
     };
     let revision_row = sqlx::query(
-        "SELECT revision,text_model,image_model,text_verified,image_verified \
+        "SELECT revision,base_url,auth_mode,text_protocol,image_protocol,text_model,image_model,\
+         text_verified,image_verified,credential_json \
          FROM ai_connection_revisions WHERE connection_id=$1 AND revision=$2",
     )
     .bind(&id)
@@ -826,19 +893,155 @@ pub async fn resolve_ai_provider(
     let text_model: String = revision_row.try_get("text_model")?;
     let image_model: Option<String> = revision_row.try_get("image_model")?;
     let model = if kind == AiProviderKind::Image {
-        image_model.unwrap_or(text_model)
+        image_model.clone().unwrap_or_else(|| text_model.clone())
     } else {
-        text_model
+        text_model.clone()
     };
-    Ok(AiProviderSnapshot {
-        company_id: company_id.to_owned(),
-        connection_id: Some(id),
-        revision: active_revision,
-        settings_version,
-        model,
-        kind,
-        deployment_digest: None,
-    })
+    let facts = EndpointFacts::Byok {
+        base_url: revision_row.try_get("base_url")?,
+        auth_mode: parse_auth(&revision_row.try_get::<String, _>("auth_mode")?),
+        credential_json: revision_row.try_get("credential_json")?,
+        text_protocol: parse_protocol(&revision_row.try_get::<String, _>("text_protocol")?),
+        image_protocol: parse_protocol(&revision_row.try_get::<String, _>("image_protocol")?),
+        text_model,
+        image_model,
+    };
+    Ok((
+        AiProviderSnapshot {
+            company_id: company_id.to_owned(),
+            connection_id: Some(id),
+            revision: active_revision,
+            settings_version,
+            model,
+            kind,
+            deployment_digest: None,
+        },
+        facts,
+    ))
+}
+
+/// Snapshot and wire endpoint resolved atomically on one connection.
+/// The endpoint carries the opened provider key (for BYOK Bearer) or the
+/// deployment key; neither is ever serialized or logged (`AiEndpoint`
+/// debug redacts the key). No gateway scope is attached: the drain
+/// binds `AiGatewayScope` (feature/request id) at its call site, as the
+/// retained `withAiGatewayScope` did. Simulation snapshots carry the
+/// retained simulation endpoint and must be branched on before any
+/// real transport call.
+#[derive(Clone, Debug)]
+pub struct ResolvedAiEndpoint {
+    pub snapshot: AiProviderSnapshot,
+    pub endpoint: AiEndpoint,
+}
+
+pub async fn resolve_ai_endpoint(
+    connection: &mut PgConnection,
+    company_id: &str,
+    env: &AiProviderEnv,
+    kind: AiProviderKind,
+    holding_slug: Option<&str>,
+    credential_keys: Option<&CredentialKeys>,
+) -> Result<ResolvedAiEndpoint, GuidedIntakeError> {
+    let (snapshot, facts) =
+        resolve_ai_provider_facts(connection, company_id, env, kind, holding_slug).await?;
+    let endpoint = endpoint_for_facts(company_id, &snapshot, &facts, kind, credential_keys)?;
+    Ok(ResolvedAiEndpoint { snapshot, endpoint })
+}
+
+fn endpoint_for_facts(
+    company_id: &str,
+    snapshot: &AiProviderSnapshot,
+    facts: &EndpointFacts,
+    kind: AiProviderKind,
+    credential_keys: Option<&CredentialKeys>,
+) -> Result<AiEndpoint, GuidedIntakeError> {
+    match facts {
+        EndpointFacts::Simulation => Ok(AiEndpoint::new(
+            "simulation://thai-hotel-v1",
+            THAI_HOTEL_AI_MOCK_MODEL,
+        )),
+        EndpointFacts::Deployment {
+            base_url,
+            model,
+            api_key,
+        } => {
+            let mut endpoint = AiEndpoint::new(base_url.clone(), model.clone());
+            endpoint.api_key = Some(api_key.clone());
+            Ok(endpoint)
+        }
+        EndpointFacts::Byok {
+            base_url,
+            auth_mode,
+            credential_json,
+            text_protocol,
+            image_protocol,
+            text_model,
+            image_model,
+        } => {
+            let connection_id = snapshot
+                .connection_id
+                .as_deref()
+                .expect("BYOK snapshot carries its connection id");
+            byok_endpoint(
+                company_id,
+                connection_id,
+                base_url,
+                *auth_mode,
+                credential_json.as_deref(),
+                *text_protocol,
+                *image_protocol,
+                text_model,
+                image_model.as_deref(),
+                kind,
+                credential_keys,
+            )
+        }
+    }
+}
+
+/// Retained BYOK `endpoint()` projection: kind selects protocol and
+/// model (image falls back to the text model); only Bearer with a
+/// sealed credential opens a key, with the retained AAD binding.
+#[allow(clippy::too_many_arguments)]
+fn byok_endpoint(
+    company_id: &str,
+    connection_id: &str,
+    base_url: &str,
+    auth_mode: AuthMode,
+    credential_json: Option<&str>,
+    text_protocol: AiProtocol,
+    image_protocol: AiProtocol,
+    text_model: &str,
+    image_model: Option<&str>,
+    kind: AiProviderKind,
+    credential_keys: Option<&CredentialKeys>,
+) -> Result<AiEndpoint, GuidedIntakeError> {
+    let (protocol, model) = if kind == AiProviderKind::Image {
+        (image_protocol, image_model.unwrap_or(text_model))
+    } else {
+        (text_protocol, text_model)
+    };
+    let api_key = match auth_mode {
+        AuthMode::Bearer => {
+            let sealed = credential_json.ok_or_else(|| {
+                GuidedIntakeError::from(BusinessError::invalid(
+                    "AI_KEY_REQUIRED",
+                    "Enter an API key before testing this Bearer connection.",
+                ))
+            })?;
+            let keys = credential_keys.ok_or_else(|| {
+                GuidedIntakeError::from(crate::domain::providers::credential_unavailable())
+            })?;
+            let opened = open_ai_key(keys, company_id, connection_id, sealed)
+                .map_err(GuidedIntakeError::from)?;
+            Some(opened)
+        }
+        AuthMode::None => None,
+    };
+    let mut endpoint = AiEndpoint::new(base_url.to_owned(), model.to_owned());
+    endpoint.protocol = protocol;
+    endpoint.api_key = api_key;
+    Ok(endpoint)
 }
 
 fn simulation_snapshot(snapshot: &AiProviderSnapshot) -> bool {
@@ -1372,5 +1575,154 @@ mod tests {
                 json!("company"),
             ]
         );
+    }
+
+    fn ring_keys() -> CredentialKeys {
+        // Bytes 0..32, base64: the fixture ring used by credential tests.
+        CredentialKeys::new(
+            "{\"v1\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\"}",
+            None,
+        )
+    }
+
+    fn byok_facts(
+        auth_mode: AuthMode,
+        credential_json: Option<String>,
+        image_model: Option<String>,
+    ) -> EndpointFacts {
+        EndpointFacts::Byok {
+            base_url: "https://api.example.com/v1".to_owned(),
+            auth_mode,
+            credential_json,
+            text_protocol: AiProtocol::ChatCompletions,
+            image_protocol: AiProtocol::Responses,
+            text_model: "text-1".to_owned(),
+            image_model,
+        }
+    }
+
+    fn byok_snapshot(kind: AiProviderKind) -> AiProviderSnapshot {
+        AiProviderSnapshot {
+            company_id: "company".to_owned(),
+            connection_id: Some("ai-1".to_owned()),
+            revision: 2,
+            settings_version: 3,
+            model: "text-1".to_owned(),
+            kind,
+            deployment_digest: None,
+        }
+    }
+
+    fn error_code(error: GuidedIntakeError) -> String {
+        match error {
+            PgTransactionError::Business(error) => error.code.to_owned(),
+            PgTransactionError::Persistence(_) => "PERSISTENCE".to_owned(),
+        }
+    }
+
+    #[test]
+    fn byok_bearer_text_endpoint_opens_the_sealed_key() {
+        use crate::adapters::credential::seal_ai_key_random;
+        let keys = ring_keys();
+        let sealed = seal_ai_key_random(&keys, "company", "ai-1", "sk-test").unwrap();
+        let facts = byok_facts(AuthMode::Bearer, Some(sealed), Some("image-1".to_owned()));
+        let endpoint =
+            endpoint_for_facts("company", &byok_snapshot(AiProviderKind::Text), &facts, AiProviderKind::Text, Some(&keys))
+                .unwrap();
+        assert_eq!(endpoint.base_url, "https://api.example.com/v1");
+        assert_eq!(endpoint.model, "text-1");
+        assert_eq!(endpoint.protocol, AiProtocol::ChatCompletions);
+        assert_eq!(endpoint.api_key.as_deref(), Some("sk-test"));
+        assert!(!format!("{endpoint:?}").contains("sk-test"));
+    }
+
+    #[test]
+    fn byok_image_endpoint_falls_back_to_the_text_model() {
+        use crate::adapters::credential::seal_ai_key_random;
+        let keys = ring_keys();
+        let sealed = seal_ai_key_random(&keys, "company", "ai-1", "sk-test").unwrap();
+        let facts = byok_facts(AuthMode::Bearer, Some(sealed), None);
+        let endpoint =
+            endpoint_for_facts("company", &byok_snapshot(AiProviderKind::Image), &facts, AiProviderKind::Image, Some(&keys))
+                .unwrap();
+        assert_eq!(endpoint.model, "text-1");
+        assert_eq!(endpoint.protocol, AiProtocol::Responses);
+    }
+
+    #[test]
+    fn byok_none_auth_never_opens_a_key() {
+        let facts = byok_facts(AuthMode::None, Some("sealed".to_owned()), None);
+        let endpoint =
+            endpoint_for_facts("company", &byok_snapshot(AiProviderKind::Text), &facts, AiProviderKind::Text, None)
+                .unwrap();
+        assert_eq!(endpoint.api_key, None);
+    }
+
+    #[test]
+    fn byok_bearer_without_credential_fails_key_required() {
+        let facts = byok_facts(AuthMode::Bearer, None, None);
+        let error = endpoint_for_facts(
+            "company",
+            &byok_snapshot(AiProviderKind::Text),
+            &facts,
+            AiProviderKind::Text,
+            Some(&ring_keys()),
+        )
+        .unwrap_err();
+        assert_eq!(error_code(error), "AI_KEY_REQUIRED");
+    }
+
+    #[test]
+    fn byok_bearer_without_key_ring_fails_closed() {
+        let facts = byok_facts(AuthMode::Bearer, Some("sealed".to_owned()), None);
+        let error = endpoint_for_facts(
+            "company",
+            &byok_snapshot(AiProviderKind::Text),
+            &facts,
+            AiProviderKind::Text,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error_code(error), "AI_CREDENTIAL_STORAGE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn deployment_and_simulation_endpoints_match_the_retained_shapes() {
+        let deployment = EndpointFacts::Deployment {
+            base_url: "https://deployment.example.com/v1".to_owned(),
+            model: "deploy-1".to_owned(),
+            api_key: "deploy-key".to_owned(),
+        };
+        let snapshot = AiProviderSnapshot {
+            company_id: "company".to_owned(),
+            connection_id: None,
+            revision: 0,
+            settings_version: 0,
+            model: "deploy-1".to_owned(),
+            kind: AiProviderKind::Text,
+            deployment_digest: Some("digest".to_owned()),
+        };
+        let endpoint =
+            endpoint_for_facts("company", &snapshot, &deployment, AiProviderKind::Text, None)
+                .unwrap();
+        assert_eq!(endpoint.base_url, "https://deployment.example.com/v1");
+        assert_eq!(endpoint.model, "deploy-1");
+        assert_eq!(endpoint.api_key.as_deref(), Some("deploy-key"));
+
+        let snapshot = AiProviderSnapshot {
+            deployment_digest: Some(format!("simulation:{THAI_HOTEL_AI_MOCK_MODEL}")),
+            ..snapshot
+        };
+        let endpoint = endpoint_for_facts(
+            "company",
+            &snapshot,
+            &EndpointFacts::Simulation,
+            AiProviderKind::Text,
+            None,
+        )
+        .unwrap();
+        assert_eq!(endpoint.base_url, "simulation://thai-hotel-v1");
+        assert_eq!(endpoint.model, THAI_HOTEL_AI_MOCK_MODEL);
+        assert_eq!(endpoint.api_key, None);
     }
 }
