@@ -79,7 +79,12 @@ async function waitForHealth(baseUrl: string, child: ChildProcess, stderr: () =>
         headers: { host: new URL(baseUrl).host },
         redirect: 'manual',
       });
-      if (response.status === 200) return;
+      // Any HTTP response proves the listener is up. Full-readiness 200 gates
+      // on scanner/jobs/migration/billing probes that disposable suite
+      // databases cannot satisfy (e.g. attachments-V2 reconciliation rows),
+      // which deadlocks first-use planning against this child.
+      void response;
+      return;
     } catch {
       // The listener is still starting.
     }
