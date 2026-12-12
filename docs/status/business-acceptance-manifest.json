@@ -4606,7 +4606,7 @@
         "stage": 1,
         "status": "flow_accepted",
         "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/requests/[id]/screen.tsx",
-        "api": "platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/requests/[[...path]]/route.ts",
+        "api": "platform/composition/src/records_requests_http.rs",
         "service": "modules/records/server/src/public/employee-requests.ts",
         "schema": "migrations/postgres/holding-write/0238_split_requisition_uom.sql",
         "test": "tests/integration/procurement/purchase-to-payment.test.ts; tests/e2e/procurement/demo-purchase-request-rfq.spec.ts",
