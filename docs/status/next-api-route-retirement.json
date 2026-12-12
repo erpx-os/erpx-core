@@ -1,18 +1,18 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "ec758618a48afad7de4914d3656fff08d1aebf57",
- "generatedAt": "2026-12-12T18:59:43Z",
+ "sourceSha": "fab961b3db216521255769ca86ac532f1a698a96",
+ "generatedAt": "2026-12-12T21:19:10Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 94,
-  "remaining": 154,
+  "retired": 97,
+  "remaining": 151,
   "deleteReady": 0,
   "catchAlls": 37,
   "R3-ts-read": 133,
   "R2-native-exec": 4,
-  "R5-provider": 17,
+  "R5-provider": 14,
   "R4-transport": 0,
   "R1-native": 0
  },
@@ -146,11 +146,11 @@
   },
   {
    "lane": "L16",
-   "handlers": 9,
+   "handlers": 6,
    "readyToDelete": 0,
    "classes": {
     "R3-ts-read": 5,
-    "R5-provider": 4
+    "R5-provider": 1
    }
   }
  ],
@@ -245,6 +245,7 @@
     "No Rust route serves the catch-all root; deleting the file would remove non-native subpaths and there is no test asserting the Next path is gone and every native subpath returns its payload."
    ],
    "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/sales",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/sales/defaults",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/sales/invoices",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/sales/receipts/{}",
@@ -904,6 +905,7 @@
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}/attachments/{}/revoke",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}/cancel",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/payments/{}/confirm",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/post",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/reject",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/expenses/{}/reverse",
@@ -4740,7 +4742,9 @@
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/inbox/notices/{}",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/inbox/notifications",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/inbox/people",
-    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/inbox/summary"
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/inbox/summary",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/inbox/notices",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/inbox/notifications/{}/state"
    ],
    "deletionPlan": [
     "add native inbox state + notices POST routes",
@@ -12405,14 +12409,16 @@
     "TS unit still resolves/executes owner effects and SQL (nativeWrite fragments, db.batch, advisory locks).",
     "15 app re-exports, live attachment-client caller, no gateway entry or parity test."
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/media-publications/order"
+   ],
    "deletionPlan": [
     "Implement and mount an exact native POST /media-publications/order route that owns reorder SQL and version guards, plus the native public content byte route.",
     "Prove public media content/signature/scan semantics with native tests before any TS content path is removed.",
     "Add gateway entry and parity test, then delete the TS handler, its 15 app re-exports and update attachment-client.ts."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12483,14 +12489,16 @@
     "No Rust route for /media-publications/{publicationId}/revoke.",
     "TS still executes owner effects/SQL; 15 app re-exports, live client caller, no gateway entry or parity test."
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/media-publications/{}/revoke"
+   ],
    "deletionPlan": [
     "Implement native POST revoke that owns the revocation SQL and public-content invalidation semantics.",
     "Prove native revocation plus 404/410 content behavior against the public route.",
     "Add gateway entry/parity test, delete TS handler and 15 app re-exports, update attachment-client.ts."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12509,14 +12517,16 @@
     "R2 fragments: Rust plans BRAND_PUB_* SQL and TS binds/executes it.",
     "15 app re-exports, live client caller, no gateway entry or parity test."
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/media-publications/{}/approve"
+   ],
    "deletionPlan": [
     "Own approval SQL and brand/storefront publication effects in an exact native POST route.",
     "Prove native approval -> public content readback with signature/sanitization semantics.",
     "Add gateway entry/parity test, delete TS handler and 15 app re-exports, update attachment-client.ts."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12869,16 +12879,16 @@
   }
  ],
  "routeFiles": {
-  "current": 642,
+  "current": 639,
   "app": 519,
-  "handlers": 123,
+  "handlers": 120,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 552,
+  "retired": 555,
   "retiredApp": 525,
-  "retiredHandlers": 27
+  "retiredHandlers": 30
  }
 }
