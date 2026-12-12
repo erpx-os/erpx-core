@@ -16,7 +16,9 @@
 //! updates and version bumps stay in the people-payroll command
 //! core. Journal persistence goes through the landed
 //! `PgJournalPreparation` + `PgJournalStore` pair; money evidence
-//! through `prepare_money_snapshot`; single owner writes through
+//! through `prepare_money_snapshot`, with every public fn taking
+//! `lock_money_snapshot_sources` before its first snapshot (the
+//! snapshot unit refuses to quote unfenced); single owner writes through
 //! the allow-listed `finance_owner_write` kinds, executed verbatim
 //! on this connection (the composition `exec_finance_kind`
 //! precedent).
@@ -31,7 +33,9 @@
 //! in the report, not silently invented here.
 use super::company_money_read::company_currency_scale;
 use super::finance_owner_write::statement_sql;
-use super::money_snapshot::{MoneySnapshotInput, prepare_money_snapshot};
+use super::money_snapshot::{
+    MoneySnapshotInput, lock_money_snapshot_sources, prepare_money_snapshot,
+};
 use super::postgres_journal::PgJournalStore;
 use super::postgres_journal_facts::{PgJournalPreparation, embedded_currency_rules};
 use crate::application::journal::{
@@ -216,6 +220,18 @@ async fn require_two_scale(
         ));
     }
     Ok(())
+}
+
+/// Take the Finance money fences on the caller's unit before its
+/// first money snapshot (the supplier-batch precedent in this
+/// owner): `prepare_money_snapshot`'s unit requires the scale, rate
+/// and snapshot tables locked, and a NOWAIT conflict surfaces as
+/// unavailable here, like every other persistence failure on this
+/// port. Callers retry the whole unit.
+async fn lock_money(connection: &mut PgConnection) -> Result<()> {
+    lock_money_snapshot_sources(connection)
+        .await
+        .map_err(money_error)
 }
 
 async fn snapshot(
@@ -563,6 +579,8 @@ pub async fn post_expense_payable(
     )
     .await?;
     let invoice_id = format!("expense-invoice-{}", request.expense_id);
+    // Base carrying amounts start at the total (0255 backfill parity);
+    // settlement decrements outstanding and base outstanding together.
     exec_kind(
         connection,
         "expense_payable_invoice",
@@ -576,6 +594,8 @@ pub async fn post_expense_payable(
             text(request.currency),
             Value::Number(request.net_minor.into()),
             Value::Number(request.tax_minor.into()),
+            Value::Number(request.total_minor.into()),
+            Value::Number(request.total_minor.into()),
             Value::Number(request.total_minor.into()),
             Value::Number(request.total_minor.into()),
             text(request.category_account_id),
@@ -595,6 +615,7 @@ pub async fn post_expense_payable(
     )
     .await?;
     require_two_scale(connection, request.company_id, request.currency).await?;
+    lock_money(connection).await?;
     snapshot(
         connection,
         &company,
@@ -780,6 +801,7 @@ pub async fn confirm_expense_payment(
         invalid("PERIOD_NOT_FOUND", "Accounting period not found.")
     })?;
     let payment_id = format!("payment-{}", request.command_id);
+    lock_money(connection).await?;
     snapshot(
         connection,
         &company,
@@ -1099,6 +1121,9 @@ pub async fn reverse_expense_posting(
         ],
     )
     .await?;
+    // Fence the money step: the captured branch writes its snapshot
+    // row directly, the fresh branch quotes through `snapshot`.
+    lock_money(connection).await?;
     reversal_money(connection, &company, request, &reversal_id).await?;
     exec_kind(
         connection,

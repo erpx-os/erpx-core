@@ -127,6 +127,10 @@ name = "money_snapshot_postgres"
 path = "../../../tests/integration/finance/rust-money-snapshot-postgres.test.rs"
 
 [[test]]
+name = "expense_settlement_postgres"
+path = "../../../tests/integration/finance/rust-expense-settlement-postgres.test.rs"
+
+[[test]]
 name = "pms_money_capture"
 path = "../../../tests/unit/finance/rust-pms-money-capture.test.rs"
 
