@@ -853,6 +853,10 @@
     },
     {
       "method": "GET",
+      "path": "finance/sales"
+    },
+    {
+      "method": "GET",
       "path": "finance/sales/invoices"
     },
     {

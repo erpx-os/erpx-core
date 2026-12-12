@@ -1,12 +1,9 @@
 import {nativeServiceCustomerReceiptReadback,requireNativeSalesReceipt,requireNativeSalesReceiptExport,nativeSalesDefaultsWorkspace,NativeFinanceReadError} from '@erpx/finance-ui/public/server';
-import {nativeSalesInvoiceList} from '@erpx/finance-ui/lib/native-sales-invoice-list';
-import {salesQuerySchema} from '@erpx/finance-server/public/sales';
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
-import {salesWorkspace} from '@erpx/finance-server/public/sales';
 type Context = { params: Promise<{ holdingSlug: string; path?: string[] }> };
 type Actor = Awaited<ReturnType<typeof requireWorkContext>>;
 function nativeActor(actor: Actor, holdingSlug: string) {
@@ -51,16 +48,7 @@ export async function GET(request: Request, context: Context) {
       const data=await requireNativeSalesReceipt(actor,holdingSlug,path[1],request.headers);
       return Response.json(canonicalDestinationLinks({data}),{headers});
     }
-    if (!path.length) {
-      const raw = Object.fromEntries(new URL(request.url).searchParams);
-      const query = salesQuerySchema.parse(raw);
-      if (query.tab === "invoices") {
-        const native = await nativeSalesInvoiceList(nativeActor(actor, holdingSlug), holdingSlug, {tab: "invoices", q: query.q || undefined, status: query.status || undefined, startDate: query.startDate, endDate: query.endDate, currency: query.currency, queue: query.queue, cursor: query.cursor});
-        if (!native) throw new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance sales service is unavailable.");
-        return Response.json(canonicalDestinationLinks({ data: native }), { headers });
-      }
-      return Response.json(canonicalDestinationLinks({ data: await salesWorkspace(actor, raw) }), { headers });
-    }
+    // GET root deleted (N368): gateway pin owns GET finance/sales via the Rust sales workspace.
     if (path[0] === "defaults" && path.length === 1) {
       const native = await nativeSalesDefaultsWorkspace(nativeActor(actor, holdingSlug), holdingSlug);
       if (!native) throw new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance sales defaults service is unavailable.");

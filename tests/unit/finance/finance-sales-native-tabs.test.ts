@@ -72,10 +72,20 @@ describe('finance sales native tabs (receipts list + quotations/orders documents
     expect(http).toContain('requireCommercePurchasedRead');
   });
 
-  it('keeps the TS route and live SSR presenters on salesWorkspace until composition wires the handlers', () => {
+  it('keeps the TS route subpath arms and live SSR presenters on salesWorkspace; GET root is Rust-owned', () => {
     const route = read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/sales/[[...path]]/route.ts');
-    expect(route).toContain('salesWorkspace(actor, raw)');
-    expect(route).toContain('query.tab === "invoices"');
+    expect(route).not.toContain('salesWorkspace(actor, raw)');
+    expect(route).not.toContain('nativeSalesInvoiceList');
+    expect(read('modules/finance/server/src/adapters/sales_workspace_http.rs')).toContain('"/api/v1/holdings/{holding_slug}/finance/sales"');
+    expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_sales_workspace_http_router_with_origin_policy(');
+    expect(read('platform/composition/src/finance_journal_detail_http.rs')).toContain('FinanceSalesWorkspaceBackend');
+    // N371: commerce purchase admission wired in the port path (TS requireCommercePurchasedRead parity).
+    const journalDetail = read('platform/composition/src/finance_journal_detail.rs');
+    expect(journalDetail).toContain('package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")');
+    expect(journalDetail).toContain('"sales.quotes"');
+    expect(journalDetail).toContain('"sales.orders"');
+    expect(journalDetail).toContain('CapabilityPurpose::History');
+    expect(journalDetail).toContain('PgCompanyPurchaseReader::new(');
     const presenter = read('platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/sales/screen.tsx');
     expect(presenter).toContain('salesWorkspace(actor, search)');
     for (const tab of ['quote', 'sales', 'receipts']) {

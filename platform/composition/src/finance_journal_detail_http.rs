@@ -3510,3 +3510,73 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_mone
         })
     }
 }
+
+/// Composition backend for the native Finance sales workspace root read.
+pub struct FinanceSalesWorkspaceBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<FinanceJournalDetailService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> FinanceSalesWorkspaceBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<FinanceJournalDetailService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
+        match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => BusinessError::new(
+                FailureKind::Unavailable,
+                "FINANCE_SALES_WORKSPACE_UNAVAILABLE",
+                "The Finance sales workspace service is unavailable.",
+            ),
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static>
+    erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpBackend
+    for FinanceSalesWorkspaceBackend<C>
+{
+    fn sales_workspace<'a>(
+        &'a self,
+        request: erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpRequest<'a>,
+    ) -> erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpFuture<
+        'a,
+        erpx_finance_server::public::sales_workspace::SalesWorkspace,
+    > {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(missing());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: self.service.company_id().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            };
+            let query = request.query.clone();
+            self.service
+                .sales_workspace(
+                    request.host,
+                    inbound.into_proof(),
+                    move || Ok(selection),
+                    query,
+                )
+                .await
+                .map_err(Self::business)
+        })
+    }
+}

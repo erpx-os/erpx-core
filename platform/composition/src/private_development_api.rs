@@ -5370,6 +5370,7 @@ async fn assemble_checked(
         let mut targets = Vec::new();
         let mut revenue_targets = Vec::new();
         let mut finance_report_targets = Vec::new();
+        let mut sales_workspace_targets = Vec::new();
         let mut finance_money_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut brand_targets = Vec::new();
@@ -9773,6 +9774,20 @@ async fn assemble_checked(
                         ),
                     },
                 );
+                sales_workspace_targets.push(
+                    erpx_finance_server::public::sales_workspace_http::FinanceSalesWorkspaceHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            crate::finance_journal_detail_http::FinanceSalesWorkspaceBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                journal_service.clone(),
+                            ),
+                        ),
+                    },
+                );
                 revenue_targets.push(
                     erpx_finance_server::public::revenue_recognition::RevenueRecognitionHttpTarget {
                         host: holding.host.clone(),
@@ -9939,6 +9954,20 @@ async fn assemble_checked(
                     origin_policy,
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_REPORT_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !sales_workspace_targets.is_empty() {
+            let origin_policy = if config.environment == "development" {
+                erpx_finance_server::public::sales_workspace_http::FinanceSalesOriginPolicy::NonProduction
+            } else {
+                erpx_finance_server::public::sales_workspace_http::FinanceSalesOriginPolicy::Production
+            };
+            router = router.merge(
+                erpx_finance_server::public::sales_workspace_http::finance_sales_workspace_http_router_with_origin_policy(
+                    sales_workspace_targets,
+                    origin_policy,
+                )
+                .map_err(|_| "PRIVATE_API_FINANCE_SALES_WORKSPACE_CONFIGURATION_INVALID")?,
             );
         }
         if !finance_money_targets.is_empty() {

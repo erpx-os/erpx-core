@@ -25,6 +25,10 @@ use erpx_finance_server::public::{
     sales_invoice_edit::*,
     sales_invoice_list::*,
     sales_receipts::*,
+    sales_workspace::{
+        lock_sales_workspace_sources, read_sales_workspace, SalesWorkspace,
+        SalesWorkspaceCommercePort, SalesWorkspaceQuery,
+    },
     supplier_bill::*,
 };
 use erpx_finance_server::public::{
@@ -1281,6 +1285,109 @@ impl HoldingWorkSourcePreparation for SalesInvoiceListSources {
         Box::pin(async move {
             lock_sales_invoice_list_sources(c).await?;
             Ok(())
+        })
+    }
+}
+
+#[derive(Clone)]
+struct SalesWorkspaceSources;
+impl HoldingWorkSourcePreparation for SalesWorkspaceSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_commercial_authority_sources(c).await?;
+            lock_sales_workspace_sources(c).await?;
+            Ok(())
+        })
+    }
+}
+
+/// Commerce-owned quotations/orders page for the sales workspace, read
+/// on the caller's serializable unit (TS `commerceSalesDocuments`).
+struct SalesWorkspaceCommerce {
+    holding: HoldingId,
+    company: CompanyId,
+    branch: Option<String>,
+    department: Option<String>,
+    purchases: Arc<CommercialCatalogue>,
+    now: TimestampMillis,
+}
+
+impl SalesWorkspaceCommercePort for SalesWorkspaceCommerce {
+    fn sales_documents_page<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        view: &'a str,
+        q: &'a str,
+        status: &'a str,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+        cursor: Option<&'a str>,
+    ) -> erpx_finance_server::public::sales_workspace::SalesWorkspaceCommerceFuture<'a> {
+        Box::pin(async move {
+            // TS `requireCommercePurchasedRead` (purchase-boundary.ts:88):
+            // the commerce env mode gates a history-purpose purchase
+            // check (quote -> sales.quotes, sales -> sales.orders);
+            // disabled passes without touching purchase facts. Reached
+            // only on quotations/orders with `commerce.read` held: the
+            // owner workspace returns permissionRequired before invoking
+            // this port otherwise. The authorizer unit has already
+            // established current authority (TS requireCurrent re-check).
+            let mode =
+                crate::work_probe::package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+            if mode != PackageEnforcementMode::Disabled {
+                let capability = match view {
+                    "quote" => "sales.quotes",
+                    "sales" => "sales.orders",
+                    _ => {
+                        return Err(BusinessError::new(
+                            FailureKind::Unavailable,
+                            "FINANCE_SALES_WORKSPACE_UNAVAILABLE",
+                            "The sales workspace is unavailable.",
+                        )
+                        .into())
+                    }
+                };
+                PgCompanyPurchaseReader::new(
+                    self.holding.clone(),
+                    self.company.clone(),
+                    &mut *connection,
+                    &self.purchases,
+                )
+                .inspect(
+                    &PurchaseRequest {
+                        capabilities: vec![capability.into()],
+                        purpose: CapabilityPurpose::History,
+                        mode,
+                    },
+                    self.now,
+                )
+                .await?
+                .require_allowed()?;
+            }
+            let value =
+                erpx_commerce_server::public::sales_documents::read_sales_documents(
+                    connection,
+                    self.company.as_str(),
+                    self.branch.as_deref(),
+                    self.department.as_deref(),
+                    &erpx_commerce_server::public::sales_documents::SalesDocumentsQuery {
+                        view: view.to_owned(),
+                        q: q.to_owned(),
+                        status: status.to_owned(),
+                        start_date: start_date.map(str::to_owned),
+                        end_date: end_date.map(str::to_owned),
+                        cursor: cursor.map(str::to_owned),
+                    },
+                )
+                .await?;
+            serde_json::from_value(value).map_err(|_| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "FINANCE_SALES_WORKSPACE_UNAVAILABLE",
+                    "The sales workspace is unavailable.",
+                )
+                .into()
+            })
         })
     }
 }
@@ -5685,6 +5792,76 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             data,
                             context: rendered(current)?,
                         })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn sales_workspace<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        query: SalesWorkspaceQuery,
+    ) -> Result<SalesWorkspace, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "finance.read".into(),
+                    module: Some("finance".into()),
+                    destination: "finance/sales".into(),
+                    api: true,
+                },
+                SalesWorkspaceSources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let query = query.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.read")?;
+                        current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        let commerce = SalesWorkspaceCommerce {
+                            holding: configuration.holding.clone(),
+                            company: configuration.company.clone(),
+                            branch: workspace.branch_id.as_ref().map(|value| value.as_str().to_owned()),
+                            department: workspace.department_id.as_ref().map(|value| value.as_str().to_owned()),
+                            purchases: configuration.purchases.clone(),
+                            now: clock.now(),
+                        };
+                        read_sales_workspace(
+                            c,
+                            configuration.company.as_str(),
+                            workspace.branch_id.as_ref().map(|value| value.as_str()),
+                            workspace.department_id.as_ref().map(|value| value.as_str()),
+                            &query,
+                            current.has_permission("commerce.read"),
+                            Some(&commerce),
+                        )
+                        .await
                     })
                 },
             )

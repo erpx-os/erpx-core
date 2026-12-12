@@ -20,9 +20,9 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
   });
 
   it('routes GET invoices list to the native sales invoice list and fails closed with 503', () => {
-    expect(route()).toContain('query.tab === "invoices"');
-    expect(route()).toContain('nativeSalesInvoiceList(nativeActor(actor, holdingSlug), holdingSlug, {tab: "invoices"');
-    expect(route()).toContain('throw new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance sales service is unavailable.");');
+    // GET root (incl. tab=invoices) is gateway-owned by the Rust sales workspace (N368).
+    expect(route()).not.toContain('query.tab === "invoices"');
+    expect(route()).not.toContain('nativeSalesInvoiceList(nativeActor(actor, holdingSlug), holdingSlug, {tab: "invoices"');
     expect(http()).toContain('"/api/v1/holdings/{holding_slug}/finance/sales/invoices"');
     expect(http()).toContain('get(sales_invoice_list::<C>).post(create_sales_invoice::<C>)');
     expect(read('modules/finance/server/src/adapters/sales_invoice_list.rs')).toContain('pub async fn read_sales_invoice_list');
@@ -80,8 +80,10 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     expect(composition()).toContain('let finance_sales_invoice_create =');
   });
 
-  it('pins the TS-only workspace tabs quotations, orders, and receipts list to salesWorkspace', () => {
-    expect(route()).toContain('salesWorkspace(actor, raw)');
+  it('routes the workspace root tabs quotations, orders, and receipts list to the Rust sales workspace', () => {
+    expect(route()).not.toContain('salesWorkspace(actor, raw)');
+    expect(read('modules/finance/server/src/adapters/sales_workspace_http.rs')).toContain('"/api/v1/holdings/{holding_slug}/finance/sales"');
+    expect(composition()).toContain('finance_sales_workspace_http_router_with_origin_policy(');
     const sales = read('modules/finance/server/src/adapters/sales.ts');
     expect(sales).toContain('export async function salesWorkspace(actor: WorkContext, raw: z.input<typeof salesQuerySchema>)');
     expect(sales).toContain('query.tab === "quotations" || query.tab === "orders"');
@@ -101,9 +103,10 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     }
   });
 
-  it('pins gateway entries for the eight finance sales subpaths but not the bare root', () => {
+  it('pins gateway entries for the nine finance sales paths including the bare root', () => {
     const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as unknown;
     for (const path of [
+      'finance/sales',
       'finance/sales/invoices',
       'finance/sales/defaults',
       'finance/sales/defaults/{id}/decide',
@@ -113,8 +116,8 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     ]) {
       expect(JSON.stringify(gateway), path).toContain(path);
     }
-    // The bare root path stays TS: GET finance/sales serves salesWorkspace tabs.
-    expect(JSON.stringify(gateway)).not.toContain('"finance/sales"');
-    expect(http()).not.toContain('"/api/v1/holdings/{holding_slug}/finance/sales"');
+    // The bare root is gateway-owned: GET finance/sales serves the Rust sales workspace (N368).
+    expect(JSON.stringify(gateway)).toContain('"finance/sales"');
+    expect(read('modules/finance/server/src/adapters/sales_workspace_http.rs')).toContain('"/api/v1/holdings/{holding_slug}/finance/sales"');
   });
 });
