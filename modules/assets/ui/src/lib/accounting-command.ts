@@ -3,8 +3,8 @@ import {captureWorkCommandContext} from '@erpx/work-projection-ui/lib/command-co
 import {retainWorkCommandCompletion} from '@erpx/work-projection-ui/lib/command-completion';
 import {announceWorkChange} from '@erpx/work-projection-ui/lib/work-refresh';
 import {decimalToMinor} from '@erpx/finance-ui/lib/finance-money';
-import type {AssetsFinancialWorkspace,AssetsFinancialCreateInput,AssetsFinancialEditInput,AssetsFinancialRecognitionInput,AssetsFinancialDecisionInput,AssetsFinancialDisposalInput} from '@erpx/finance-server/domain/assets-financial-workflow';
-import type {AssetsPostingPrerequisitesView,AssetsPostingChartInput,AssetsPostingAccountInput,AssetsPostingPeriodInput,AssetsPostingRateInput} from '@erpx/finance-server/domain/assets-posting-prerequisites';
+import type {AssetsFinancialWorkspace,AssetsFinancialCreateInput,AssetsFinancialEditInput,AssetsFinancialRecognitionInput,AssetsFinancialDecisionInput,AssetsFinancialDisposalInput} from '@erpx/finance-server/public/assets-financial-workflow';
+import type {AssetsPostingPrerequisitesView,AssetsPostingChartInput,AssetsPostingAccountInput,AssetsPostingPeriodInput,AssetsPostingRateInput} from '@erpx/finance-server/public/assets-posting-prerequisites';
 export type AssetsAccountingView={workspace:AssetsFinancialWorkspace;prerequisites:AssetsPostingPrerequisitesView};
 export type AssetsAccountingRequest={kind:'charts';body:AssetsPostingChartInput}|{kind:'accounts';body:AssetsPostingAccountInput}|{kind:'periods';body:AssetsPostingPeriodInput}|{kind:'rates';body:AssetsPostingRateInput}|{kind:'create';body:AssetsFinancialCreateInput}|{kind:'edit';id:string;body:AssetsFinancialEditInput}|{kind:'cancel'|'recognize';id:string;body:AssetsFinancialDecisionInput|AssetsFinancialRecognitionInput}|{kind:'disposals';id:string;body:AssetsFinancialDisposalInput}|{kind:'disposal-post'|'disposal-cancel';id:string;assetId:string;assetVersion:number;body:AssetsFinancialDecisionInput};
 export type AssetsAccountingKind=AssetsAccountingRequest['kind'];

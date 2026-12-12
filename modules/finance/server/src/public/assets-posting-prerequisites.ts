@@ -1,0 +1,1 @@
+export type {AssetsPostingPrerequisitesView,AssetsPostingChartInput,AssetsPostingAccountInput,AssetsPostingPeriodInput,AssetsPostingRateInput} from '@erpx/finance-server/domain/assets-posting-prerequisites';

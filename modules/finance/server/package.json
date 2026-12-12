@@ -516,7 +516,8 @@
     "./domain/finance-group-editions": "./src/domain/finance-group-editions.ts",
     "./domain/withholding": "./src/domain/withholding.ts",
     "./public/field-outbox-predicate": "./src/public/field-outbox-predicate.generated.ts",
-    "./public/native-field-work": "./src/public/native-field-work.ts"
+    "./public/native-field-work": "./src/public/native-field-work.ts",
+    "./public/assets-posting-prerequisites": "./src/public/assets-posting-prerequisites.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
