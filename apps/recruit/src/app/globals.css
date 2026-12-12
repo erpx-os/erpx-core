@@ -717,9 +717,6 @@
 @source "../../../../modules/finance/server/src/adapters/accounting-profiles.ts";
 @source "../../../../modules/finance/server/src/adapters/approved-sales-posting-defaults.ts";
 @source "../../../../modules/finance/server/src/adapters/assets-financial-entry.ts";
-@source "../../../../modules/finance/server/src/adapters/assets-financial-unit.ts";
-@source "../../../../modules/finance/server/src/adapters/assets-financial-workflow.ts";
-@source "../../../../modules/finance/server/src/adapters/assets-posting-prerequisites.ts";
 @source "../../../../modules/finance/server/src/adapters/assets-settlement-sources.ts";
 @source "../../../../modules/finance/server/src/adapters/attachment-purchases.ts";
 @source "../../../../modules/finance/server/src/adapters/attachment-read-sources.ts";
@@ -955,8 +952,6 @@
 @source "../../../../modules/finance/server/src/domain/ai.ts";
 @source "../../../../modules/finance/server/src/domain/asset-policies.ts";
 @source "../../../../modules/finance/server/src/domain/assets-financial-entry.ts";
-@source "../../../../modules/finance/server/src/domain/assets-financial-workflow.ts";
-@source "../../../../modules/finance/server/src/domain/assets-posting-prerequisites.ts";
 @source "../../../../modules/finance/server/src/domain/assets.ts";
 @source "../../../../modules/finance/server/src/domain/bank-automation.ts";
 @source "../../../../modules/finance/server/src/domain/books.ts";
@@ -1008,7 +1003,6 @@
 @source "../../../../modules/finance/server/src/domain/withholding-month.ts";
 @source "../../../../modules/finance/server/src/domain/withholding.ts";
 @source "../../../../modules/finance/server/src/public/accounting-profiles.ts";
-@source "../../../../modules/finance/server/src/public/assets-financial-workflow.ts";
 @source "../../../../modules/finance/server/src/public/assets-settlement-sources.ts";
 @source "../../../../modules/finance/server/src/public/attachment-purchases.ts";
 @source "../../../../modules/finance/server/src/public/attachment-read-sources.ts";
