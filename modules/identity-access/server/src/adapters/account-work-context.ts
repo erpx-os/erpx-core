@@ -6,5 +6,5 @@ import { initializeWorkSelection } from '@erpx/work-projection-server/public/wor
 import { workspaceChoices, workspaceChoicesForAssignment } from '@erpx/organization-server/public/workspace-choices';
 import { createAccountWorkContext } from '@erpx/identity-access-server/application/account-work-context';
 export const accountWorkContext = createAccountWorkContext({ session: currentSession, choices: workspaceChoices, manage: canEnterManageErpx, platform: requirePlatformContext, access: requireAccountAccess,
-    selection: async (access, input, assignments, eligible) => { const { write } = await holdingResources(access.scope.holdingId); return initializeWorkSelection(write, input, assignments, eligible); },
+    selection: async (access, input, assignments, eligible) => { const { write } = await holdingResources(access.scope.holdingId); return initializeWorkSelection(write, input, assignments, eligible, access.requestHeaders); },
     assignmentChoices: async (holdingId, assignmentId) => workspaceChoicesForAssignment(holdingId as Parameters<typeof workspaceChoicesForAssignment>[0], assignmentId), now: Date.now, error: (...args) => new ApiError(...args), apiError: (error): error is ApiError => error instanceof ApiError });

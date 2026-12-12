@@ -6,6 +6,8 @@ import { assignmentApplies } from "@erpx/identity-access-server/public/rules/wor
 import { selectWorkRole, readWorkSelection } from "@erpx/work-projection-server/public/work-role-store";
 import { executeCommand } from "@erpx/workflow-server/public/commands";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
+import { productSsoFixture } from "../../support/product-sso-store-oracle";
+vi.mock('next/headers', () => ({ headers: async () => (globalThis as { __workHeaders?: Headers }).__workHeaders ?? new Headers({ host: 'acme.jesadakorn.com', origin: 'https://acme.jesadakorn.com' }) }));
 
 const dependencies = vi.hoisted(() => ({
   session: vi.fn(), access: vi.fn(), choices: vi.fn(), narrowChoices: vi.fn(), manage: vi.fn(), platform: vi.fn(),
@@ -18,6 +20,29 @@ vi.mock("@erpx/identity-access-server/public/authorization", () => ({
 vi.mock("@erpx/organization-server/public/workspace-choices", () => ({ workspaceChoices: dependencies.choices, workspaceChoicesForAssignment: dependencies.narrowChoices }));
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ holdingResources: async () => ({ write: env.H001_DB }) }));
 import { accountWorkContext } from "@erpx/identity-access-server/public/account-work-context";
+
+
+const WORK_HOST = 'acme.jesadakorn.com';
+const WORK_AUDIENCE = `holding:development:h001:${WORK_HOST}`;
+// Native work-role selection verifies a real Account proof; mint a central
+// session + product-SSO child token per fixture user (inventory-transit pattern).
+async function mintSession(userId: string) {
+  const control = env.CONTROL_DB, now = Date.now(), createdAt = new Date(now - 1000), expiresAt = new Date(now + 3600000);
+  await control.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').bind(userId, 'Work context fixture', `${userId}@example.test`, 1, now, now).run();
+  const parentId = crypto.randomUUID();
+  await control.prepare('INSERT INTO session(id,token,"userId","createdAt","updatedAt","expiresAt") VALUES(?,?,?,?,?,?)').bind(parentId, crypto.randomUUID(), userId, createdAt.toISOString(), createdAt.toISOString(), expiresAt.toISOString()).run();
+  const deviceBrowser = crypto.randomUUID();
+  await control.prepare('INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES(?,?,1,?)').bind(deviceBrowser, parentId, createdAt.getTime()).run();
+  await control.prepare('INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES(?,?,?)').bind(parentId, deviceBrowser, crypto.randomUUID()).run();
+  const store = productSsoFixture(control, 'development', { [WORK_AUDIENCE]: `https://${WORK_HOST}` });
+  await store.registerCentral({ id: parentId, createdAt, expiresAt });
+  const browser = await store.start(WORK_AUDIENCE);
+  const grant = await store.authorize({ transactionId: browser.id, state: browser.state, challenge: browser.challenge, parentSessionId: parentId });
+  const child = await store.consume({ audience: WORK_AUDIENCE, code: grant.code, state: browser.state, browserCookie: browser.browserCookie });
+  const headers = new Headers({ host: WORK_HOST, origin: `https://${WORK_HOST}`, cookie: `__Host-erpx-product=${child.token}` });
+  (globalThis as { __workHeaders?: Headers }).__workHeaders = headers;
+  return { sessionId: child.sessionId, headers, expiresAt: typeof child.expiresAt === 'number' ? child.expiresAt : (child.expiresAt as unknown as Date).getTime() };
+}
 
 beforeAll(() => applyMigrations(env.H001_DB, env.STAFF_TEST_MIGRATIONS));
 beforeEach(() => {
@@ -36,10 +61,11 @@ async function fixture(roles: ("holding_owner" | "employee")[]) {
       .bind(id, userId, role, companyId).run();
     assignments.push({ id, role, companyId, branchId: null, modules: [], scopeKind: "holding", scopeNodeId: null, version: 1 });
   }
+  const minted = await mintSession(userId);
   const access: AccountAccessContext = {
-    sessionId, userId, expiresAt: Date.now() + 60_000, name: "New account", email: "context@example.test",
+    sessionId: minted.sessionId, userId, expiresAt: minted.expiresAt, name: "New account", email: "context@example.test",
     scope: { kind: "holding", holdingId: "h001", holdingSlug: "acme", holdingName: "Acme", companyId },
-    assignments, requestHeaders: new Headers(),
+    assignments, requestHeaders: minted.headers,
   };
   const choices: WorkspaceChoice[] = [{ kind: "holding", holdingSlug: "acme", label: "Acme", companies: [
     { id: companyId, label: "Context company", destination: "/holdings/acme/home", branches: [], departments: [] },
@@ -49,8 +75,8 @@ async function fixture(roles: ("holding_owner" | "employee")[]) {
   dependencies.choices.mockResolvedValue(choices);
   dependencies.narrowChoices.mockResolvedValue(choices);
   const choose = (assignment: WorkAssignment) => selectWorkRole(env.H001_DB, {
-    sessionId, userId, companyId, assignmentId: assignment.id, assignmentVersion: 1, revision: 0, expiresAt: access.expiresAt,
-  });
+    sessionId: minted.sessionId, userId, companyId, assignmentId: assignment.id, assignmentVersion: 1, revision: 0, expiresAt: access.expiresAt,
+  }, minted.headers);
   return { access, assignments, choices, choose };
 }
 
@@ -62,14 +88,14 @@ it("inspects the original company and returns the same full page with new author
   expect(dependencies.access).toHaveBeenCalledWith({ kind: "holding", holdingSlug: "acme" }, { companyId: f.access.scope.companyId });
   expect(state).toMatchObject({ from, status: "ready", canUseWorkspace: true, requiresWorkspaceSelection: false,
     user: { id: f.access.userId }, context: { userId: f.access.userId, companyId: f.access.scope.companyId, assignmentId: f.assignments[1].id, revision: 1 } });
-  expect((await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId))?.revision).toBe(1);
+  expect((await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId, f.access.requestHeaders))?.revision).toBe(1);
 });
 
 it("asks for a role in the same workspace without choosing one among multiple grants", async () => {
   const f = await fixture(["holding_owner", "employee"]);
   const state = await accountWorkContext({ from: "/holdings/acme/people", companyId: f.access.scope.companyId });
   expect(state).toMatchObject({ status: "role-required", canUseWorkspace: false, requiresWorkspaceSelection: false, assignmentId: null });
-  expect(await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId)).toBeNull();
+  expect(await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId, f.access.requestHeaders)).toBeNull();
 });
 
 it("offers workspace selection when the saved role belongs to another scope, preserving its revision", async () => {
@@ -89,7 +115,7 @@ it("offers workspace selection when the saved role belongs to another scope, pre
   expect(state.current).toMatchObject({ kind: "holding", companyId: f.access.scope.companyId });
   expect(state.choices[0]).toMatchObject({ companies: [{ id: f.access.scope.companyId, branches: [{ id: branchId }] }, otherCompany] });
   expect(state.choices[0].kind === "holding" && state.choices[0].companies[0].destination).toBeUndefined();
-  expect((await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId))?.assignment_id).toBe(f.assignments[0].id);
+  expect((await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId, f.access.requestHeaders))?.assignment_id).toBe(f.assignments[0].id);
 });
 
 it("offers the new account's workspaces without selecting a company it cannot use at the original URL", async () => {
@@ -97,7 +123,7 @@ it("offers the new account's workspaces without selecting a company it cannot us
   const state = await accountWorkContext({ from: "/holdings/acme/people", companyId: f.access.scope.companyId });
   expect(state).toMatchObject({ status: "workspace-required", requiresWorkspaceSelection: true, canUseWorkspace: false, context: null });
   expect(state.choices).toEqual(f.choices);
-  expect(await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId)).toBeNull();
+  expect(await readWorkSelection(env.H001_DB, f.access.sessionId, f.access.userId, f.access.scope.companyId, f.access.requestHeaders)).toBeNull();
 });
 
 it("keeps a recovery context when no work role is assigned", async () => {
@@ -137,12 +163,12 @@ it("re-resolves account, Company and role before allowing a command under curren
   }
   const assignmentsA = await assignmentsFor(userA, companyA);
   const assignmentsB = await assignmentsFor(userB, companyB);
-  const accessFor = (userId: string, sessionId: string, companyId: string, assignments: WorkAssignment[]): AccountAccessContext => ({
-    sessionId, userId, expiresAt, name: `Fictional ${userId}`, email: `${userId}@example.test`, requestHeaders: new Headers(),
+  const accessFor = async (userId: string, _sessionId: string, companyId: string, assignments: WorkAssignment[]): Promise<AccountAccessContext> => { const minted = await mintSession(userId); return {
+    sessionId: minted.sessionId, userId, expiresAt: minted.expiresAt, name: `Fictional ${userId}`, email: `${userId}@example.test`, requestHeaders: minted.headers,
     scope: { kind: "holding", holdingId: "h001", holdingSlug: "acme", holdingName: "Acme", companyId }, assignments,
-  });
-  const accessA = accessFor(userA, sessionA, companyA, assignmentsA);
-  const accessB = accessFor(userB, sessionB, companyB, assignmentsB);
+  }; };
+  const accessA = await accessFor(userA, sessionA, companyA, assignmentsA);
+  const accessB = await accessFor(userB, sessionB, companyB, assignmentsB);
   const choicesFor = (companyId: string): WorkspaceChoice[] => [{ kind: "holding", holdingSlug: "acme", label: "Acme", companies: [
     { id: companyId, label: `Company ${companyId}`, destination: "/holdings/acme/home", branches: [], departments: [] },
   ] }];
@@ -157,8 +183,8 @@ it("re-resolves account, Company and role before allowing a command under curren
   });
   dependencies.choices.mockImplementation(async () => choicesFor(currentAccess.scope.companyId));
 
-  await selectWorkRole(db, { sessionId: sessionA, userId: userA, companyId: companyA,
-    assignmentId: assignmentsA[0].id, assignmentVersion: 1, revision: 0, expiresAt });
+  await selectWorkRole(db, { sessionId: accessA.sessionId, userId: userA, companyId: companyA,
+    assignmentId: assignmentsA[0].id, assignmentVersion: 1, revision: 0, expiresAt: accessA.expiresAt }, accessA.requestHeaders);
   const originalPage = "/holdings/acme/people?search=Mali&tab=organization#person-42";
   const first = await accountWorkContext({ from: originalPage, companyId: companyA });
   expect(first).toMatchObject({ from: originalPage, status: "ready", context: {
@@ -174,8 +200,8 @@ it("re-resolves account, Company and role before allowing a command under curren
   expect(switchedAccount).toMatchObject({ from: originalPage, user: { id: userB }, status: "workspace-required",
     canUseWorkspace: false, context: null, assignmentId: null, current: { kind: "holding", companyId: companyA } });
   expect(switchedAccount.choices).toEqual(choicesFor(companyB));
-  expect(await readWorkSelection(db, sessionB, userB, companyA)).toBeNull();
-  expect(await readWorkSelection(db, sessionA, userA, companyA)).toMatchObject({ assignment_id: assignmentsA[0].id, revision: 1 });
+  expect(await readWorkSelection(db, accessB.sessionId, userB, companyA, accessB.requestHeaders)).toBeNull();
+  expect(await readWorkSelection(db, accessA.sessionId, userA, companyA, accessA.requestHeaders)).toMatchObject({ assignment_id: assignmentsA[0].id, revision: 1 });
 
   // Selecting B's Company is a separate explicit context. Multiple eligible
   // roles require a deliberate choice; the native test does not simulate the
@@ -184,11 +210,11 @@ it("re-resolves account, Company and role before allowing a command under curren
   const companySelected = await accountWorkContext({ from: companyPage, companyId: companyB });
   expect(companySelected).toMatchObject({ from: companyPage, user: { id: userB }, status: "role-required",
     canUseWorkspace: false, context: null, assignmentId: null, current: { kind: "holding", companyId: companyB } });
-  expect(await readWorkSelection(db, sessionB, userB, companyB)).toBeNull();
+  expect(await readWorkSelection(db, accessB.sessionId, userB, companyB, accessB.requestHeaders)).toBeNull();
 
   const roleB = assignmentsB[1];
-  await selectWorkRole(db, { sessionId: sessionB, userId: userB, companyId: companyB,
-    assignmentId: roleB.id, assignmentVersion: roleB.version!, revision: companySelected.revision, expiresAt });
+  await selectWorkRole(db, { sessionId: accessB.sessionId, userId: userB, companyId: companyB,
+    assignmentId: roleB.id, assignmentVersion: roleB.version!, revision: companySelected.revision, expiresAt: accessB.expiresAt }, accessB.requestHeaders);
   const current = await accountWorkContext({ from: companyPage, companyId: companyB });
   expect(current).toMatchObject({ from: companyPage, status: "ready", context: {
     userId: userB, companyId: companyB, assignmentId: roleB.id, revision: 1,
@@ -198,14 +224,14 @@ it("re-resolves account, Company and role before allowing a command under curren
   await expect(executeCommand(db, {
     userId: userB, companyId: companyB, assignmentId: assignmentsA[0].id, role: assignmentsA[0].role,
     branchId: null, departmentId: null,
-    authority: { sessionId: sessionB, revision: current.revision, assignmentVersion: 1 },
+    authority: { sessionId: accessB.sessionId, revision: current.revision, assignmentVersion: 1 },
   }, commandId, "context.test.account-company-role-switch", {}, commandId, 1, { id: commandId }, [
     db.prepare("INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES(?,?,'Test','2026-01-01','2026-12-31',0)")
       .bind(commandId, companyB),
   ])).rejects.toMatchObject({ code: "WORK_CONTEXT_CHANGED" });
   expect(await db.prepare("SELECT 1 FROM finance_periods WHERE id=?").bind(commandId).first()).toBeNull();
-  expect(await readWorkSelection(db, sessionB, userB, companyB)).toMatchObject({ assignment_id: roleB.id, revision: 1 });
-  expect(await readWorkSelection(db, sessionA, userA, companyA)).toMatchObject({ assignment_id: assignmentsA[0].id, revision: 1 });
+  expect(await readWorkSelection(db, accessB.sessionId, userB, companyB, accessB.requestHeaders)).toMatchObject({ assignment_id: roleB.id, revision: 1 });
+  expect(await readWorkSelection(db, accessA.sessionId, userA, companyA, accessA.requestHeaders)).toMatchObject({ assignment_id: assignmentsA[0].id, revision: 1 });
 });
 
 it("uses the login error for an expired session", async () => {
