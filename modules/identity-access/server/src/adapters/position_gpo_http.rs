@@ -27,6 +27,12 @@ pub type PositionGpoHttpFuture<'a, T> =
 #[derive(Clone, Debug)]
 pub enum PositionGpoHttpCommand {
     Overview,
+    /// Loopback-only Company-keyed system read (jobs/tests with no browser
+    /// session). Only the composition backend's `SystemOverview` arm may
+    /// serve it, and it must never reach the write commands below.
+    SystemOverview {
+        company_id: String,
+    },
     Preview {
         input: PositionGpoInput,
     },
@@ -293,6 +299,66 @@ pub fn position_gpo_http_router(
             post(retry_config),
         )
         .with_state(Arc::new(PositionGpoHttpState {
+            targets: configured,
+        })))
+}
+
+struct PositionGpoSystemState {
+    targets: BTreeMap<String, Arc<dyn PositionGpoHttpBackend>>,
+}
+
+fn system_configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "POSITION_GPO_SYSTEM_CONFIGURATION_INVALID",
+        "Use exact distinct registered Companies.",
+    )
+}
+
+async fn system_overview(
+    State(state): State<Arc<PositionGpoSystemState>>,
+    Path(company_id): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        ensure_no_query(&request)?;
+        let target = state.targets.get(&company_id).ok_or_else(missing)?;
+        let headers = request.headers().clone();
+        target
+            .execute(PositionGpoHttpRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: PositionGpoHttpCommand::SystemOverview { company_id },
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(serde_json::json!({ "data": reply.data })),
+        Err(error) => error_response(error),
+    }
+}
+
+/// Company-keyed system overview route. No browser Origin/Host/cookie checks:
+/// this is reachable only on the private native API (the PDA boundary admits
+/// the path only on the loopback listener) and is used by system workers that
+/// hold a Company id but no browser session. The backend re-checks the exact
+/// Company target and `x-erpx-context-company` header before reading.
+pub fn system_position_gpo_http_router(
+    pairs: Vec<(String, Arc<dyn PositionGpoHttpBackend>)>,
+) -> Result<Router, BusinessError> {
+    let mut configured: BTreeMap<String, Arc<dyn PositionGpoHttpBackend>> = BTreeMap::new();
+    for (company, backend) in pairs {
+        if company.is_empty() || configured.insert(company, backend).is_some() {
+            return Err(system_configuration_invalid());
+        }
+    }
+    Ok(Router::new()
+        .route(
+            "/api/v1/companies/{company_id}/technology/position-gpo",
+            get(system_overview),
+        )
+        .with_state(Arc::new(PositionGpoSystemState {
             targets: configured,
         })))
 }

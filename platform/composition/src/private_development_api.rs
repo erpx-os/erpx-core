@@ -5431,6 +5431,12 @@ async fn assemble_checked(
         let mut directory_operation_targets = Vec::new();
         let mut iam_roles_targets = Vec::new();
         let mut position_gpo_targets = Vec::new();
+        let mut position_gpo_system_targets: Vec<(
+            String,
+            std::sync::Arc<
+                dyn erpx_identity_access_server::public::position_gpo_http::PositionGpoHttpBackend,
+            >,
+        )> = Vec::new();
         let mut billing_targets = Vec::new();
         let mut billing_forecast_targets = Vec::new();
         let mut billing_holding_target_targets = Vec::new();
@@ -7854,7 +7860,12 @@ async fn assemble_checked(
                             )
                             .with_control_pool(pools[0].clone()),
                         ),
-                    ));
+                    )
+                    .with_holding_pool(pools[i + 1].clone()));
+                position_gpo_system_targets.push((
+                    company.as_str().to_owned(),
+                    position_gpo_backend.clone(),
+                ));
                 position_gpo_targets.push(
                     erpx_identity_access_server::public::position_gpo_http::PositionGpoHttpTarget {
                         host: holding.host.clone(),
@@ -10238,6 +10249,28 @@ async fn assemble_checked(
                     position_gpo_targets,
                 )
                 .map_err(|_| "PRIVATE_API_POSITION_GPO_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !position_gpo_system_targets.is_empty() {
+            // One Company may be registered under several Holdings; the
+            // Company-keyed system route admits each Company exactly once,
+            // so the first registered target wins (system-notification
+            // precedent). The backend re-checks its configured Company.
+            let mut by_company: BTreeMap<
+                String,
+                std::sync::Arc<
+                    dyn erpx_identity_access_server::public::position_gpo_http::PositionGpoHttpBackend,
+                >,
+            > = BTreeMap::new();
+            for (company, backend) in position_gpo_system_targets {
+                by_company.entry(company).or_insert(backend);
+            }
+            let pairs = by_company.into_iter().collect::<Vec<_>>();
+            router = router.merge(
+                erpx_identity_access_server::public::position_gpo_http::system_position_gpo_http_router(
+                    pairs,
+                )
+                .map_err(|_| "PRIVATE_API_SYSTEM_POSITION_GPO_CONFIGURATION_INVALID")?,
             );
         }
         if !people_relationship_targets.is_empty() {
@@ -15019,6 +15052,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 || path.ends_with("/workflow/wave3-command")
                 || path.ends_with("/customer-authority/wave3-command")
                 || path.ends_with("/collaboration/notification-statement")
+                || path.ends_with("/technology/position-gpo")
                 || finance_expansion
                 || path.ends_with("/finance/owner-write")
                 || path.contains("/finance/company-money/"))

@@ -211,6 +211,40 @@ export function nativePositionGpoOverview(
   return requestHolding(request.headers, holdingFor(request.headers, holdingSlug, config), '', 'GET');
 }
 
+async function requestSystemOverview(companyId: string): Promise<unknown> {
+  const config = configuration();
+  let response: Response;
+  try {
+    response = await fetch(
+      `${config.base.origin}/api/v1/companies/${encodeURIComponent(companyId)}/technology/position-gpo`,
+      {
+        method: 'GET',
+        headers: {
+          accept: 'application/json',
+          'x-erpx-context-company': companyId,
+        },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(config.timeout),
+      },
+    );
+  } catch {
+    throw unavailable();
+  }
+  return payload(response);
+}
+
+/**
+ * System overview read for programmatic callers outside a Next request scope
+ * (jobs drain, direct server calls): there is no session cookie to forward,
+ * so the Holding route can only fail 401. The caller has already authorized
+ * the actor; read through the loopback-only Company-keyed system route
+ * instead (the native-notification-statement fallback pattern). The native
+ * side returns `canManage: false` on this route.
+ */
+export async function nativePositionGpoOverviewSystem(companyId: string): Promise<unknown> {
+  return requestSystemOverview(companyId);
+}
+
 /** Server-side transport by the selected Holding identity (no browser slug). */
 export function nativePositionGpoOverviewForHolding(
   source: Headers,
@@ -248,6 +282,20 @@ export async function nativeGpoRules(
 ): Promise<GpoRuleRow[]> {
   const data = (await nativePositionGpoOverviewForHolding(source, holdingId)) as GpoRulesOverview;
   return data.rules.map(rule => projectRule(rule, companyId));
+}
+
+/** System-route variant of `nativeGpoRules` (no browser session). */
+export async function nativeGpoRulesSystem(companyId: string): Promise<GpoRuleRow[]> {
+  const data = (await requestSystemOverview(companyId)) as GpoRulesOverview;
+  return data.rules.map(rule => projectRule(rule, companyId));
+}
+
+/** System-route variant of `nativeEffectiveGpoRules` (no browser session). */
+export async function nativeEffectiveGpoRulesSystem(companyId: string): Promise<EffectiveRuleRow[]> {
+  const data = (await requestSystemOverview(companyId)) as GpoRulesOverview;
+  return Object.entries(data.effectiveByPosition).flatMap(([positionId, rules]) =>
+    rules.map(rule => ({ ...projectRule(rule, companyId), position_id: positionId })),
+  );
 }
 
 /** Project the native effective view into the owner's read ports. */

@@ -41,9 +41,9 @@ use erpx_identity_access_server::public::permission_catalog::permission_catalog;
 use erpx_identity_access_server::public::position_gpo::{
     FreshMfa, PgPositionGpo, PgPositionGpoDirectory, PositionGpoHttpBackend,
     PositionGpoHttpCommand, PositionGpoHttpFuture, PositionGpoHttpRequest, PositionGpoHttpResponse,
-    ReqwestConnector, mark_position_gpo_not_required, position_gpo_overview, preview_position_gpo,
-    preview_unmap_position_gpo, publish_position_gpo, retry_position_gpo, retry_position_gpo_config,
-    unmap_position_gpo,
+    PositionGpoRepository, ReqwestConnector, mark_position_gpo_not_required, position_gpo_overview,
+    preview_position_gpo, preview_unmap_position_gpo, publish_position_gpo, retry_position_gpo,
+    retry_position_gpo_config, unmap_position_gpo,
 };
 use erpx_identity_access_server::public::user_management::{
     UserManagementActor, UserManagementHttpBackend, UserManagementHttpCommand,
@@ -53,7 +53,7 @@ use erpx_identity_access_server::public::user_management::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{parse_inbound_account_request, unique_request_header},
     account_security::MFA_FRESH_MS,
     assignment::{
         AssignmentActor, AssignmentRevocation, PgIdentityAssignments, assignment_workspace,
@@ -70,7 +70,9 @@ use erpx_identity_access_server::public::{
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, UserId,
 };
@@ -1295,6 +1297,10 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                         let mut directory = PgPositionGpoDirectory::new(profile, ReqwestConnector);
                         let mut repository = PgPositionGpo::new(connection);
                         let data = match command {
+                            // Intercepted in `execute` before the cookie
+                            // authorizer; reaching it here means a caller
+                            // misrouted the system read onto the browser path.
+                            PositionGpoHttpCommand::SystemOverview { .. } => Err(scope().into()),
                             PositionGpoHttpCommand::Overview => {
                                 position_gpo_overview(&mut repository, &actor, now).await
                             }
@@ -1435,6 +1441,52 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
         self.control = Some(control);
         self.holding_database = Some(holding);
         self
+    }
+
+    /// Supply the Holding pool for the loopback Company-keyed system overview
+    /// read. Without it the system route fails closed unavailable.
+    pub fn with_holding_pool(mut self, holding: DatabasePool) -> Self {
+        self.holding_database = Some(holding);
+        self
+    }
+
+    /// System overview read for programmatic callers (workers/tests) that
+    /// hold the already-authorized actor's Company but no browser cookie.
+    /// Proof is the loopback boundary plus this exact registered Company
+    /// target and the matching `x-erpx-context-company` header (the N394
+    /// system-notification pattern); no DeviceProof is minted and the write
+    /// commands stay on the cookie route above. `canManage` is false.
+    async fn system_overview(
+        &self,
+        company_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<PositionGpoHttpResponse, Error> {
+        if self.service.company().as_str() != company_id {
+            return Err(scope().into());
+        }
+        let header_company = unique_request_header(headers, "x-erpx-context-company")
+            .map_err(PgTransactionError::Business)?;
+        if header_company != Some(company_id) {
+            return Err(scope().into());
+        }
+        let pool = self
+            .holding_database
+            .clone()
+            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+        let company = company_id.to_owned();
+        PgUnitOfWork::new(pool)
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                Box::pin(async move {
+                    let mut repository = PgPositionGpo::new(connection);
+                    let mut data = repository.overview(&company, None, None).await?;
+                    if let Some(object) = data.as_object_mut() {
+                        object.insert("canManage".into(), Value::Bool(false));
+                    }
+                    Ok(PositionGpoHttpResponse { data })
+                })
+            })
+            .await
     }
 
     async fn stage_direct_invitation(
@@ -1627,6 +1679,13 @@ impl<C: Clock + Send + Sync + 'static> PositionGpoHttpBackend for IdentityAccess
         request: PositionGpoHttpRequest<'a>,
     ) -> PositionGpoHttpFuture<'a, PositionGpoHttpResponse> {
         Box::pin(async move {
+            if let PositionGpoHttpCommand::SystemOverview { company_id } = &request.command {
+                let company_id = company_id.clone();
+                return self
+                    .system_overview(&company_id, request.headers)
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .position_gpo_command(request.host, proof, move || Ok(selection), request.command)

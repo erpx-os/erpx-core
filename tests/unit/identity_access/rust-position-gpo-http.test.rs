@@ -2,6 +2,7 @@
 use erpx_identity_access_server::public::position_gpo_http::{
     PositionGpoHttpBackend, PositionGpoHttpCommand, PositionGpoHttpFuture, PositionGpoHttpRequest,
     PositionGpoHttpResponse, PositionGpoHttpTarget, position_gpo_http_router,
+    system_position_gpo_http_router,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -25,6 +26,9 @@ impl PositionGpoHttpBackend for Probe {
                         "overview|{}|{}|{cookie:?}",
                         request.host, request.holding_slug
                     )
+                }
+                PositionGpoHttpCommand::SystemOverview { company_id } => {
+                    format!("system-overview|{company_id}|{cookie:?}")
                 }
                 PositionGpoHttpCommand::Preview { input } => format!(
                     "preview|{}|{}|{}|{}|{cookie:?}",
@@ -57,10 +61,7 @@ impl PositionGpoHttpBackend for Probe {
                     idempotency_key,
                 } => format!(
                     "not-required|{}|{}|{}|{}|{cookie:?}",
-                    request.host,
-                    request.holding_slug,
-                    input.position_id,
-                    idempotency_key
+                    request.host, request.holding_slug, input.position_id, idempotency_key
                 ),
                 PositionGpoHttpCommand::Retry {
                     input,
@@ -86,7 +87,8 @@ impl PositionGpoHttpBackend for Probe {
                 ));
             }
             let data = match &request.command {
-                PositionGpoHttpCommand::Overview => serde_json::json!({
+                PositionGpoHttpCommand::Overview
+                | PositionGpoHttpCommand::SystemOverview { .. } => serde_json::json!({
                     "policies": [], "jobs": [], "positions": []
                 }),
                 PositionGpoHttpCommand::Preview { input } => serde_json::json!({
@@ -407,4 +409,44 @@ async fn actual_router_maps_owner_conflicts() {
     .await;
     assert_eq!(status, 409);
     assert_eq!(value["error"]["code"], "VERSION_CONFLICT");
+}
+
+#[tokio::test]
+async fn system_router_is_company_keyed_without_browser_headers() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let backend: Arc<dyn PositionGpoHttpBackend> = Arc::new(Probe {
+        seen: seen.clone(),
+        fail: false,
+    });
+    assert!(
+        system_position_gpo_http_router(vec![
+            ("acme".into(), backend.clone()),
+            ("acme".into(), backend.clone()),
+        ])
+        .is_err()
+    );
+    let router = system_position_gpo_http_router(vec![("acme".into(), backend)]).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
+
+    let (status, value) = http(
+        addr,
+        "GET /api/v1/companies/acme/technology/position-gpo HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Erpx-Context-Company: acme\r\nConnection: close\r\n\r\n".to_owned(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(value["data"]["policies"], serde_json::json!([]));
+
+    let (status, _) = http(
+        addr,
+        "GET /api/v1/companies/other/technology/position-gpo HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".to_owned(),
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().any(|line| line == "system-overview|acme|None"));
 }
