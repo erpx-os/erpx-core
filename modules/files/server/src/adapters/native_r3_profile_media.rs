@@ -9,7 +9,12 @@
 //! they still compose workflow command assertions, an organization owner write
 //! and the object-store mutation in TypeScript.
 
-use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+};
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -263,10 +268,14 @@ pub struct ProfileMediaTarget {
 }
 
 struct ProfileMediaState {
-    targets: BTreeSet<(String, String)>,
+    targets: BTreeMap<
+        (String, String),
+        (
+            Arc<dyn ProfileMediaRowStore>,
+            Arc<dyn ProfileMediaFileStore>,
+        ),
+    >,
     authority: Arc<dyn ProfileMediaAuthority>,
-    rows: Arc<dyn ProfileMediaRowStore>,
-    files: Arc<dyn ProfileMediaFileStore>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -325,15 +334,39 @@ pub fn router(
     rows: Arc<dyn ProfileMediaRowStore>,
     files: Arc<dyn ProfileMediaFileStore>,
 ) -> Result<Router, BusinessError> {
-    let mut configured = BTreeSet::new();
-    for target in targets {
+    router_per_target(
+        targets
+            .into_iter()
+            .map(|target| (target, rows.clone(), files.clone()))
+            .collect(),
+        authority,
+    )
+}
+
+/// Per-Holding constructor: each target owns its own row/file stores while
+/// the single route serves every Holding slug. Composition must use this
+/// (never merge per-Holding `router()` copies: identical method+path
+/// registrations panic in Axum).
+pub fn router_per_target(
+    targets: Vec<(
+        ProfileMediaTarget,
+        Arc<dyn ProfileMediaRowStore>,
+        Arc<dyn ProfileMediaFileStore>,
+    )>,
+    authority: Arc<dyn ProfileMediaAuthority>,
+) -> Result<Router, BusinessError> {
+    let mut configured = BTreeMap::new();
+    for (target, rows, files) in targets {
         if target.host.is_empty() || !valid_slug(&target.holding_slug) {
             return Err(BusinessError::invalid(
                 "FILES_PROFILE_MEDIA_ROUTE_CONFIG_INVALID",
                 "Use exact distinct registered Holding targets.",
             ));
         }
-        if !configured.insert((target.host, target.holding_slug)) {
+        if configured
+            .insert((target.host, target.holding_slug), (rows, files))
+            .is_some()
+        {
             return Err(BusinessError::invalid(
                 "FILES_PROFILE_MEDIA_ROUTE_CONFIG_INVALID",
                 "Use exact distinct registered Holding targets.",
@@ -354,8 +387,6 @@ pub fn router(
         .with_state(Arc::new(ProfileMediaState {
             targets: configured,
             authority,
-            rows,
-            files,
         })))
 }
 
@@ -369,12 +400,12 @@ async fn media(
         let host = unique_header(&headers, header::HOST)?
             .filter(|value| !value.is_empty())
             .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
-        if !state.targets.contains(&(host.to_owned(), slug.clone())) {
+        let Some((rows, files)) = state.targets.get(&(host.to_owned(), slug.clone())) else {
             return Err(BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."));
-        }
+        };
         let kind = MediaKind::parse(&kind).ok_or_else(not_found)?;
         let context = state.authority.context(host, &slug, &headers).await?;
-        handle(state.rows.as_ref(), state.files.as_ref(), &context, &user_id, kind).await
+        handle(rows.as_ref(), files.as_ref(), &context, &user_id, kind).await
     }
     .await;
     match result {

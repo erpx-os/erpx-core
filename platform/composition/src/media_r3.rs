@@ -31,7 +31,7 @@ use erpx_agent_server::public::{
 };
 use erpx_files_server::public::native_media_publications::{
     MediaPublicationsTarget, MinioPublicationFileStore, PgPublicationStore, PublicationEnvironment,
-    PublicationFileStore, PublicationManagePort, PublicationStore, media_publications_router,
+    PublicationFileStore, PublicationManagePort, PublicationStore, media_publications_router_bundle,
 };
 use erpx_files_server::public::native_r3_media_commands::{
     CommandTarget, media_commands_router_for_holdings,
@@ -226,7 +226,7 @@ pub fn mount(
     // Profile-media byte read: mount per Holding only when every Holding's
     // MinIO store constructs from env; otherwise leave unmounted so boot
     // never fails on this slice (TS route keeps serving until its rewire).
-    let mut profile_media = Router::new();
+    let mut profile_targets = Vec::new();
     let mut profile_media_ready = true;
     for (index, spec) in specs.iter().enumerate() {
         let holding = &config.holdings[index];
@@ -240,23 +240,26 @@ pub fn mount(
             break;
         };
         let files: Arc<dyn ProfileMediaFileStore> = Arc::new(files);
-        let Ok(holding_router) = erpx_files_server::public::native_r3_profile_media::router(
-            vec![ProfileMediaTarget {
+        profile_targets.push((
+            ProfileMediaTarget {
                 host: spec.host.clone(),
                 holding_slug: spec.slug.clone(),
-            }],
-            Arc::new(HeaderProfileMediaAuthority),
+            },
             Arc::new(PgProfileMediaRowStore::new(pools[index + 1].clone())),
             files,
-        ) else {
-            profile_media_ready = false;
-            break;
-        };
-        profile_media = profile_media.merge(holding_router);
+        ));
     }
-    if !profile_media_ready {
-        profile_media = Router::new();
-    }
+    // Single registration for every Holding slug: merging per-Holding
+    // routers with the same {holding_slug} path panics in Axum.
+    let profile_media = if profile_media_ready {
+        erpx_files_server::public::native_r3_profile_media::router_per_target(
+            profile_targets,
+            Arc::new(HeaderProfileMediaAuthority),
+        )
+        .unwrap_or_default()
+    } else {
+        Router::new()
+    };
 
     let registered = registered_assistant_specs();
     if registered.is_empty() {
@@ -306,7 +309,7 @@ pub fn mount_publications(
     let specs = holdings(config);
     validate_holdings(&specs)?;
     let environment: PublicationEnvironment = Arc::new(|k: &str| std::env::var(k).ok());
-    let mut publications = Router::new();
+    let mut bundles = Vec::new();
     let mut ready = true;
     for (index, spec) in specs.iter().enumerate() {
         let holding = &config.holdings[index];
@@ -334,25 +337,24 @@ pub fn mount_publications(
         );
         let store: Arc<dyn PublicationStore> =
             Arc::new(PgPublicationStore::new(pools[index + 1].clone()));
-        let Ok(holding_router) = media_publications_router(
+        bundles.push((
+            MediaPublicationsTarget {
+                host: spec.host.clone(),
+                holding_slug: spec.slug.clone(),
+                origin: format!("https://{}", spec.host),
+            },
             store,
             files,
             manage,
             environment.clone(),
-            vec![MediaPublicationsTarget {
-                host: spec.host.clone(),
-                holding_slug: spec.slug.clone(),
-                origin: format!("https://{}", spec.host),
-            }],
-        ) else {
-            ready = false;
-            break;
-        };
-        publications = publications.merge(holding_router);
+        ));
     }
-    if !ready {
-        publications = Router::new();
-    }
+    // Single registration for every Holding slug (see profile-media above).
+    let publications = if ready {
+        media_publications_router_bundle(bundles).unwrap_or_default()
+    } else {
+        Router::new()
+    };
     Ok(router.merge(publications))
 }
 

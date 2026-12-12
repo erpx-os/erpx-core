@@ -354,20 +354,42 @@ pub fn media_publications_router(
     environment: PublicationEnvironment,
     targets: Vec<MediaPublicationsTarget>,
 ) -> Result<Router, BusinessError> {
+    media_publications_router_bundle(
+        targets
+            .into_iter()
+            .map(|target| {
+                (
+                    target,
+                    store.clone(),
+                    files.clone(),
+                    manage.clone(),
+                    environment.clone(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Per-Holding bundle constructor: each target owns its own store, files,
+/// manage port and environment while the single route serves every Holding
+/// slug. Composition must use this (never merge per-Holding
+/// `media_publications_router` copies: identical method+path registrations
+/// panic in Axum).
+pub fn media_publications_router_bundle(
+    entries: Vec<(
+        MediaPublicationsTarget,
+        Arc<dyn PublicationStore>,
+        Arc<dyn PublicationFileStore>,
+        Arc<dyn PublicationManagePort>,
+        PublicationEnvironment,
+    )>,
+) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/media-publications",
             get(list).post(create),
         )
-        .with_state(from_state(targets.into_iter().map(|target| {
-            (
-                target,
-                store.clone(),
-                files.clone(),
-                manage.clone(),
-                environment.clone(),
-            )
-        }))?))
+        .with_state(from_state(entries.into_iter()))?)
 }
 
 /// Per-holding constructor: each `(target, pool)` pair owns its own store while
@@ -381,17 +403,15 @@ pub fn media_publications_router_for_holdings(
     files: Arc<dyn PublicationFileStore>,
     environment: PublicationEnvironment,
 ) -> Result<Router, BusinessError> {
-    Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_slug}/media-publications",
-            get(list).post(create),
-        )
-        .with_state(from_state(targets.into_iter().map(
-            |(target, pool, manage)| {
+    media_publications_router_bundle(
+        targets
+            .into_iter()
+            .map(|(target, pool, manage)| {
                 let store: Arc<dyn PublicationStore> = Arc::new(PgPublicationStore::new(pool));
                 (target, store, files.clone(), manage, environment.clone())
-            },
-        ))?))
+            })
+            .collect(),
+    )
 }
 
 async fn list(
