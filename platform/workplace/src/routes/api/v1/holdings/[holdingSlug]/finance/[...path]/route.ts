@@ -1,5 +1,4 @@
 import {nativeFieldJournalWorkspaceReadback} from '@erpx/finance-ui/public/server';
-import {nativeJournalList} from '@erpx/finance-ui/lib/native-journal-list';
 import {nativeServicePaymentReadback,nativeServiceInvoiceReadback} from '@erpx/finance-ui/public/server';
 import {nativeFinanceBankCommand} from '@erpx/finance-ui/lib/native-finance-bank';
 import {nativeFinanceBankHttpGet} from '@erpx/finance-ui/lib/native-finance-bank-read';
@@ -224,13 +223,7 @@ export async function GET(request: Request, context: FinanceRouteContext) {
     }
     if (parts[0] === "periods") return Response.json(canonicalDestinationLinks({ data: await listPeriods(actor) }));
     if (parts[0] === "journals") {
-      const native = await nativeJournalList(actor, holdingSlug, {
-        chart: search.get("chart") ?? undefined,
-        status: search.get("status") ?? undefined,
-        cursor: search.get("cursor") ?? undefined,
-      });
-      if (native) return Response.json(canonicalDestinationLinks({ data: native.journals }));
-      throw new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance journal-list service is unavailable.");
+      // List arm deleted (N354): gateway pin owns GET finance/journals (Rust finance_journal_read_router list).
     }
     if (parts[0] === "project-cost-allocations") {
       const projectId = search.get("projectId");

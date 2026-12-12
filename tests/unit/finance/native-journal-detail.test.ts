@@ -210,7 +210,7 @@ describe('native finance journal-list cutover',()=>{
   ]);
   expect(adapter+bridge+reads).not.toMatch(/listJournals|SELECT \* FROM finance_journals WHERE \$\{clauses/);
   expect(adapter).toMatch(/financeOverviewCounts: async/);
-  expect(workplace).toMatch(/nativeJournalList/);
+  expect(workplace).not.toMatch(/nativeJournalList/);
   expect(workplace).not.toMatch(/listJournals/);
   expect(workplace).toMatch(/NATIVE_FINANCE_UNAVAILABLE/);
   expect(root).toContain('read_journal_list(');
