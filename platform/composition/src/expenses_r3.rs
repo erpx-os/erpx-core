@@ -48,11 +48,13 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_people_payroll_server::public::expense::{
-    ExpenseCommandFuture, ExpensePayable, ExpensePaymentSettlement,
-    ExpensePaymentSettlementRequest, ExpensePostingRequest, ExpensePostingSettlement,
-    ExpenseReversalRequest, ExpenseReversalSettlement, ExpenseSettlementPort,
+    ExpenseCommandFuture, ExpensePayable, ExpensePaymentNotice, ExpensePaymentNotifyPort,
+    ExpensePaymentSettlement, ExpensePaymentSettlementRequest, ExpensePostingRequest,
+    ExpensePostingSettlement, ExpenseReversalRequest, ExpenseReversalSettlement,
+    ExpenseSettlementPort, expense_payment_notify_port_unavailable,
     expense_settlement_port_unavailable,
 };
+use erpx_operations_server::public::staff_tasks::notify_staff_record;
 use erpx_finance_server::public::expense_settlement::{
     ConfirmExpensePaymentRequest as FinanceConfirmRequest,
     PostExpensePayableRequest, ReverseExpensePostingRequest as FinanceReverseRequest,
@@ -65,7 +67,8 @@ use erpx_people_payroll_server::public::native_r3_expenses::{
     ExpenseWorkflowOpenRequest, ExpenseWorkflowPrepareRequest, NativeExpensePreview,
     OwnerFuture, PgExpenseAiAllowed, PgExpenseAiStatus,
     PgExpenseApproval, PgExpenseApprovalBridge, PgExpenseAttachmentsFlags, PgExpenseCommandPort,
-    PgExpenseDepartment, PgExpenseEvidenceBridge, PgExpenseEvidenceRemovePort,
+    PgExpenseDepartment, PgExpenseEvidenceBridge, PgExpenseEvidencePromotePort,
+    PgExpenseEvidenceRemovePort,
     PgExpenseHeartbeat, PgExpenseOptions,
     PgExpenseOwnerRead, PgExpensePayers, PgExpensePeople, PgExpensePreviewRoute,
     PgExpenseProvider, PgExpensePurchase, PgExpenseStaff, router_with_ports,
@@ -497,6 +500,37 @@ impl ExpenseSettlementPort for FinanceExpenseSettlement {
     }
 }
 
+/// Operations claimant notifier for payment confirm: forwards 1:1
+/// to the Operations owner writer (deterministic per-command id,
+/// TS `notification(...)` retained messages selected by the caller).
+struct ExpenseClaimantNotifier;
+
+impl ExpensePaymentNotifyPort for ExpenseClaimantNotifier {
+    fn notify_payment<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        request: &'a ExpensePaymentNotice<'a>,
+    ) -> ExpenseCommandFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(expense_payment_notify_port_unavailable());
+            };
+            notify_staff_record(
+                connection,
+                request.command_id,
+                request.company_id,
+                request.claimant_user_id,
+                "expense",
+                request.expense_id,
+                request.version,
+                request.message,
+                request.now,
+            )
+            .await
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ExpenseSources;
 
@@ -518,8 +552,9 @@ struct AuthorizedExpenseCommands {
     inner: Arc<
         PgExpenseCommandPort<
             PgExpenseApprovalBridge<WorkflowExpenseApprovalPort>,
-            PgExpenseEvidenceBridge<PgExpenseEvidenceRemovePort>,
+            PgExpenseEvidenceBridge<PgExpenseEvidenceRemovePort, PgExpenseEvidencePromotePort>,
             FinanceExpenseSettlement,
+            ExpenseClaimantNotifier,
         >,
     >,
 }
@@ -706,8 +741,12 @@ pub fn mount(
             // (`execute_on` carries the sealed actor).
             Arc::new(|_, _| Err(unavailable())),
             || PgExpenseApprovalBridge::new(WorkflowExpenseApprovalPort),
-            || PgExpenseEvidenceBridge::new_with_remove(PgExpenseEvidenceRemovePort),
+            || PgExpenseEvidenceBridge::new_with_ports(
+                PgExpenseEvidenceRemovePort,
+                PgExpenseEvidencePromotePort,
+            ),
             || FinanceExpenseSettlement,
+            || ExpenseClaimantNotifier,
         ));
         let commands = Arc::new(AuthorizedExpenseCommands {
             authorizer,
