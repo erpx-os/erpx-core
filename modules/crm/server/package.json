@@ -41,7 +41,12 @@
     "./application/identities": "./src/application/identities.ts",
     "./domain/analytics": "./src/domain/analytics.ts",
     "./domain/leads": "./src/domain/leads.ts",
-    "./domain/identities": "./src/domain/identities.ts"
+    "./domain/identities": "./src/domain/identities.ts",
+    "./public/native-crm-attachment-policy": "./src/public/native-crm-attachment-policy.ts",
+    "./public/native-crm-calendar-lead-facts": "./src/public/native-crm-calendar-lead-facts.ts",
+    "./public/native-crm-collaboration-lead": "./src/public/native-crm-collaboration-lead.ts",
+    "./public/native-crm-read": "./src/public/native-crm-read.ts",
+    "./public/native-crm-sales-projection": "./src/public/native-crm-sales-projection.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

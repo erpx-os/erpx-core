@@ -31,7 +31,7 @@ import { nativeCommerceOrderPage, nativeSalesEditorOptions, type NativeCommerceO
 import { nativeSalesDocuments } from "@erpx/sales-ui/public/native-sales-documents-page";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { workProjectionPresentationQueries } from "@erpx/work-projection-server/public/presentation-queries";
-import { nativeResolveWorkspaceBrand } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
+import { nativeResolveWorkspaceBrand } from "@erpx/brand-ui/public/server/native-brand-presentation";
 import {getOrder} from '@erpx/commerce-server/public/commerce-order-read';
 import {salesEditorOptions,type SalesEditorOptions} from "@erpx/commerce-server/public/sales-editor";
 

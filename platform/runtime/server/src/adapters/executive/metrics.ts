@@ -31,15 +31,15 @@ import { readExecutiveMetricProjection as owner8, pmsMetricHistoryAccess } from 
 import { readExecutiveMetricProjection as owner9, projectMetricHistoryAccess } from '@erpx/projects-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner10 } from '@erpx/collaboration-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner11 } from '@erpx/customer-authority-server/public/executive-metric-projections';
-import { nativeSupportRuntime } from "@erpx/support-server/adapters/command-runtime";
-import { nativeSupportReadPlan } from "@erpx/support-server/adapters/native-support-read";
-import { supportTicketSourceIdSets } from "@erpx/support-server/adapters/ticket-source-read-policy";
+import { nativeSupportRuntime } from "@erpx/support-server/public/command-runtime";
+import { nativeSupportReadPlan } from "@erpx/support-server/public/native-support-read";
+import { supportTicketSourceIdSets } from "@erpx/support-server/public/ticket-source-read-policy";
 import { nativeMetricSources } from './native-reads';
 import { readExecutiveMetricProjection as owner13 } from '@erpx/assets-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner15 } from '@erpx/quality-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner16 } from '@erpx/crm-server/public/executive-metric-projections';
-import { executeBrandMetric } from "@erpx/brand-server/adapters/native-brand-read-ports";
+import { executeBrandMetric } from "@erpx/brand-server/public/native-brand-read-ports";
 import { readExecutiveMetricProjection as owner18 } from '@erpx/identity-access-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner19 } from '@erpx/organization-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner20 } from '@erpx/marketing-server/public/executive-metric-projections';
@@ -57,7 +57,7 @@ import type { MetricSourceRow } from '@erpx/platform-runtime-server/domain/execu
 import { readExecutiveMetricProjection as owner28 } from '@erpx/agent-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner29 } from '@erpx/legal-server/public/executive-metric-projections';
 import { executiveBillingWatermarks } from '@erpx/billing-server/public/executive-metric-watermarks';
-import { nativeWorkAll, WP_RD_WORK_CACHE_REVISIONS_FILTERED } from '@erpx/work-projection-server/adapters/native-work-plan';
+import { nativeWorkAll, WP_RD_WORK_CACHE_REVISIONS_FILTERED } from '@erpx/work-projection-server/public/native-work-plan';
 /** Metric-source drilldown via the native Executive endpoint (Rust
  * `read_metric_sources`, mounted at `executive/metric-sources`): the former
  * `adapters/executive/metric-sources` facade contract is kept local — coded

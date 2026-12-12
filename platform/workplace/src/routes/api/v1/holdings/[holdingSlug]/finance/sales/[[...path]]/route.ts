@@ -1,6 +1,6 @@
 import {nativeServiceCustomerReceiptReadback,requireNativeSalesReceipt,requireNativeSalesReceiptExport,nativeSalesDefaultsWorkspace,NativeFinanceReadError} from '@erpx/finance-ui/public/server';
 import {nativeSalesInvoiceList} from '@erpx/finance-ui/lib/native-sales-invoice-list';
-import {salesQuerySchema} from '@erpx/finance-server/domain/sales';
+import {salesQuerySchema} from '@erpx/finance-server/public/sales';
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";

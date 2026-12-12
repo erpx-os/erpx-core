@@ -7,7 +7,7 @@ import { getWorkCapabilities } from "@erpx/work-projection-server/public/work-ca
 import { executiveVisible } from "@erpx/platform-runtime-server/public/executive/access";
 import { activeCompanyName } from "@erpx/organization-server/public/people-app-entrypoint-facts";
 import {nativeEmployeeRequestDetailVariant} from '@erpx/records-server/public/native-employee-requests';
-import type {EmployeeRequest} from '@erpx/records-server/domain/employee-requests';
+import type {EmployeeRequest} from '@erpx/records-server/public/employee-requests';
 import { requestPageOptions } from "@erpx/records-server/public/request-page";
 import {messagingPeople} from '@erpx/collaboration-server/public/messaging';
 

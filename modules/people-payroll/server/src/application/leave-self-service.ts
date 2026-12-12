@@ -286,7 +286,7 @@ export function createLeaveSelfServiceApplication<Effect>(ports: LeaveSelfServic
         startDate: string;
         days: number;
         handoverNote: string;
-    }, recordId: string | undefined, summary: Awaited<ReturnType<typeof import('../adapters/native-leave-summary').nativeLeaveSummary>>) {
+    }, recordId: string | undefined, summary: Awaited<ReturnType<typeof import('@erpx/people-payroll-server/public/native-leave-summary').nativeLeaveSummary>>) {
         await ports.prepare(context.holdingId);
         const existing = recordId ? await repository.readNormalizeLegacyLeaveExisting(recordId, context.companyId, context.userId) : null;
         const type = summary.balances.find(b => b.type.id === existing?.leave_type_id) ?? summary.balances.find(b => b.type.code === 'annual' || b.type.code === 'legacy-annual') ?? summary.balances[0];
@@ -310,7 +310,7 @@ export function createLeaveSelfServiceApplication<Effect>(ports: LeaveSelfServic
         }
         throw new BusinessRuleError(422, 'LEAVE_DATE_RANGE', 'Choose an explicit date range for this request.');
     }
-    async function listOwnLeave(context: WorkContext, state: string | undefined, summary: Awaited<ReturnType<typeof import('../adapters/native-leave-summary').nativeLeaveSummary>>) {
+    async function listOwnLeave(context: WorkContext, state: string | undefined, summary: Awaited<ReturnType<typeof import('@erpx/people-payroll-server/public/native-leave-summary').nativeLeaveSummary>>) {
         return state ? summary.history.filter((row) => row.state === state) : summary.history;
     }
     async function administerLeave(context: WorkContext, raw: z.infer<typeof leaveAdminSchema>, key: string) {

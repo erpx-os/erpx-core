@@ -4,13 +4,13 @@ import {benefitSourceReadScope,requireBenefitWorkspaceRecordRead} from "@erpx/be
 import {workforceSourceReadScope,requireWorkforceWorkspaceRecordRead} from "@erpx/people-payroll-server/public/workforce-record-purchases";
 import {followupSourceReadScope,requireFollowupWorkspaceRecordRead} from "@erpx/sales-server/public/followup-purchases";
 import {crmSourceReadScope} from "@erpx/crm-server/public/record-purchases";
-import {requireCRMPurchasedRead,crmReferenceHistory,type CRMPurchaseTarget} from "@erpx/crm-server/adapters/purchases";
-import {nativeCrmReadFirst} from "../../../../crm/server/src/adapters/native-crm-read";
+import {requireCRMPurchasedRead,crmReferenceHistory,type CRMPurchaseTarget} from "@erpx/crm-server/public/purchases";
+import {nativeCrmReadFirst} from "@erpx/crm-server/public/native-crm-read";
 import {marketingSourceReadScope,requireMarketingWorkspaceRecordRead} from "@erpx/marketing-server/public/record-purchases";
 import {legalSourceReadScope,requireLegalWorkspaceRecordRead} from "@erpx/legal-server/public/record-purchases";
 import {talentPackageEnforcementMode,readPurchasedAccesses,checkPurchasedCapability,manufacturingPackageEnforcementMode,readPurchasedAccess,commercePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
-import {nativeManufacturingReadFirst} from "@erpx/manufacturing-server/adapters/native-manufacturing-read";
-import {requireManufacturingPurchasedRead,type ManufacturingPurchaseTarget} from "@erpx/manufacturing-server/adapters/purchases";
+import {nativeManufacturingReadFirst} from "@erpx/manufacturing-server/public/native-manufacturing-read";
+import {requireManufacturingPurchasedRead,type ManufacturingPurchaseTarget} from "@erpx/manufacturing-server/public/purchases";
 import {landedCostSourceReadScope,requireLandedCostWorkspaceRecordRead} from "@erpx/inventory-server/public/landed-cost-record-purchases";
 import {assetSourceReadScope,requireAssetWorkspaceRecordRead} from "@erpx/assets-server/public/record-purchases";
 import {learningSourceReadScope,requireLearningWorkspaceRecordRead} from "@erpx/learning-server/public/record-purchases";

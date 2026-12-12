@@ -5,7 +5,7 @@ import type {Row} from '@erpx/people-payroll-server/public/people-evaluation-con
 import {nativeOperationsLock,OPERATIONS_LOCK_EVALUATION_TASK_SOURCES} from './native-operations-plan';
 import {nativeOperationsReadAll,nativeOperationsReadFirst,nativeOperationsFragmentReadAll,nativeOperationsFragmentReadFirst} from './native-operations-read';
 import {engineeringVerificationContext} from '@erpx/platform-administration-server/public/engineering-verification';
-import {units} from '@erpx/collaboration-server/adapters/work-social-unit-state';
+import {units} from '@erpx/collaboration-server/public/work-social-unit-state';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 async function scope(database:SqlDatabase,actor:WorkContext){const ordinary=await (await import('@erpx/operations-server/public/evaluation-source-policy')).evaluationOrdinaryTaskReadScope(database,actor),project=await (await import('@erpx/projects-server/public/people-evaluation-facts')).peopleEvaluationProjectTaskReadScope(database,actor);return {where:`CASE WHEN evaluation_task.project_id IS NULL THEN (${ordinary.where}) ELSE (${project.where}) END`,args:[...ordinary.args,...project.args],ordinary:ordinary.where,project:project.where,ordinaryArgs:ordinary.args.length,projectArgs:project.args.length};}
 const IMAGE_KINDS=new Map<string,string>([

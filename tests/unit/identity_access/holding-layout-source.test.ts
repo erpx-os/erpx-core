@@ -26,7 +26,7 @@ vi.mock("@erpx/work-projection-server/public/home-cache",()=>({homeContextKey:()
 vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
 vi.mock("@erpx/platform-runtime-server/public/runtime/read-metrics",()=>({measureReadPhase:async<Result>(_name:string,read:()=>Promise<Result>)=>read()}));
 vi.mock("@erpx/identity-access-server/public/account-preference-snapshot",()=>({preferredAccountLanguage:async()=>state.language,preferredAccountAppearance:async()=> 'system'}));
-vi.mock("@erpx/brand-ui/adapters/server/native-brand-presentation",async(importOriginal)=>({...(await importOriginal<Record<string,unknown>>()),nativeResolveWorkspaceBrand:reads.brand}));
+vi.mock("@erpx/brand-ui/public/server/native-brand-presentation",async(importOriginal)=>({...(await importOriginal<Record<string,unknown>>()),nativeResolveWorkspaceBrand:reads.brand}));
 vi.mock("@erpx/platform-runtime-ui/lib/product-hosts",()=>({productHostForHost:(host:string)=>host.startsWith('finance-')?'finance':host.startsWith('apps-')?'apps':host.startsWith('sales-')?'sales':host.startsWith('admin-')?'admin':null,requestProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`,configuredProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`,configuredProductHandoff:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com/`,configuredDevelopmentProductOrigin:(key:string)=>`https://${key}-dev-erpx.jesadakorn.com`}));
 
 import WorkplaceLayout from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/layout';

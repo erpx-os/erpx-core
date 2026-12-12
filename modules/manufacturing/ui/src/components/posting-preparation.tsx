@@ -8,7 +8,7 @@ import {registerUnsavedWork} from '@erpx/work-projection-ui/lib/context-switch';
 import {createManufacturingPreparationCommands,type ManufacturingPreparationInputs,type ManufacturingPreparationKind,type ManufacturingPreparationRequest} from '@erpx/manufacturing-ui/lib/posting-preparation-command';
 import type {ManufacturingPostingPrerequisitesView} from '@erpx/finance-server/public/manufacturing-posting-prerequisites';
 import type {ManufacturingPostingProfilesView} from '@erpx/manufacturing-server/public/posting-profiles';
-import type {ManufacturingPostingSetupView} from '@erpx/commerce-server/domain/manufacturing-posting-setup';
+import type {ManufacturingPostingSetupView} from '@erpx/commerce-server/public/manufacturing-posting-setup';
 const categories=['asset','liability','equity','revenue','expense','other_income','other_expense'] as const,controls=['none','receivable','payable','bank'] as const;
 const titles={charts:['สร้างผังบัญชี THB','Create an actual THB chart'],accounts:['เพิ่มบัญชีจริง','Add an actual account'],periods:['เปิดงวดบัญชี','Create an open period'],rates:['ยืนยันอัตราแลกเปลี่ยน','Confirm a manual rate'],profiles:['เตรียมบัญชีการผลิต','Prepare production account profile'],decision:['ตรวจสอบบัญชีการผลิตโดยคนละคน','Independently review production accounts']} as const;
 const owner=(source:{base:string;companyId:string})=>JSON.stringify([source.base,source.companyId]),scope=(source:{base:string;companyId:string;contextKey:string|null})=>JSON.stringify([source.base,source.companyId,source.contextKey]);

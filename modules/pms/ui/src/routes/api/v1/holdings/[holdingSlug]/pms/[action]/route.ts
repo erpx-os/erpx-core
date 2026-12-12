@@ -4,7 +4,7 @@ import {requireWorkContext} from "@erpx/identity-access-server/public/authorizat
 import {requestPublicOrigin} from "@erpx/manage-erpx-server/public/public-origin";
 import {ApiError,errorResponse} from "@erpx/platform-runtime-server/public/http";
 import {nativeRequest} from "@erpx/platform-runtime-server/public/native-http";
-import {REFUND_CONTEXT_CONFIG_KEY} from "@erpx/pms-server/adapters/native-refund-command";
+import {REFUND_CONTEXT_CONFIG_KEY} from "@erpx/pms-server/public/native-refund-command";
 export const dynamic="force-dynamic";
 
 /**

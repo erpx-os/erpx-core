@@ -14,7 +14,7 @@ export async function requireFlowAccess(actor:WorkContext,kind:FlowKind,id:strin
    case 'leave':await (await import("@erpx/people-payroll-server/public/leave-read")).getLeave(actor.holdingId,id,actor,write);break;
    case 'staff_task':await (await import('@erpx/operations-server/public/staff-tasks')).taskDetail(write,actor,id);break;
    case 'request':await nativeEmployeeRequestDetailVariant(actor,id,cookie,{includeEvidence:false});break;
-   case 'stock_count':await (await import('@erpx/inventory-server/adapters/inventory-counts')).readScopedCount(write,actor,id);break;
+   case 'stock_count':await (await import('@erpx/inventory-server/public/inventory-counts')).readScopedCount(write,actor,id);break;
    case 'transfer':await (await import('@erpx/inventory-server/public/inventory-transfer-read')).getTransfer(actor,id);break;
    case 'order':await (await import('@erpx/commerce-server/public/commerce')).getOrder(actor,id,write);break;
    case 'invoice':await (await import('@erpx/finance-server/public/finance-invoice-read')).getInvoice(actor,id,write);break;

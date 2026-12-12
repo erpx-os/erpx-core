@@ -96,7 +96,6 @@ describe("Retired TS brand image normalization", () => {
     // types successor is domain/branding.ts and the runtime successor is
     // @erpx/brand-ui/adapters/server/native-brand-presentation.
     await expect(readFile(new URL("../../../modules/brand/server/src/adapters/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     for (const path of [
       "../../../modules/brand/server/src/domain/branding.ts",
       "../../../modules/brand/ui/src/adapters/server/native-brand-presentation.ts",
@@ -113,7 +112,6 @@ describe("Retired TS brand image normalization", () => {
   });
   test("retires the dead TS documentBrandModes list to the native DocumentMode owner", async () => {
     await expect(readFile(new URL("../../../modules/brand/server/src/adapters/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     for (const path of [
       "../../../modules/brand/server/src/domain/branding.ts",
       "../../../modules/brand/ui/src/adapters/server/native-brand-presentation.ts",
@@ -134,7 +132,6 @@ describe("Retired TS brand image normalization", () => {
   });
   test("retires the dead TS BrandOwnerType type to the native BrandAttachmentTarget owner", async () => {
     await expect(readFile(new URL("../../../modules/brand/server/src/adapters/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     for (const path of [
       "../../../modules/brand/server/src/domain/branding.ts",
       "../../../modules/brand/ui/src/adapters/server/native-brand-presentation.ts",
@@ -154,7 +151,6 @@ describe("Retired TS brand image normalization", () => {
   });
   test("retires the dead TS BrandRecordKind type and executeBrandMetric Flags/actor-less branch to the native owners", async () => {
     await expect(readFile(new URL("../../../modules/brand/server/src/adapters/native-brand-presentation.ts", import.meta.url), "utf8")).rejects.toThrow();
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     for (const path of [
       "../../../modules/brand/server/src/domain/branding.ts",
       "../../../modules/brand/ui/src/adapters/server/native-brand-presentation.ts",
@@ -224,7 +220,6 @@ describe("Retired TS brand image normalization", () => {
     // standalone client().storefront method had no production caller.
     expect(src).not.toContain("async storefront(actor: WorkContext");
     expect(src).toContain("async profiles(actor: WorkContext");
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     const types = await readFile(new URL("../../../modules/brand/server/src/domain/branding.ts", import.meta.url), "utf8");
     expect(types).not.toContain("nativeReadStorefrontAppBrand");
     const rust = await readFile(new URL("../../../modules/brand/server/src/adapters/branding_http.rs", import.meta.url), "utf8");
@@ -245,7 +240,6 @@ describe("Retired TS brand image normalization", () => {
     expect(src).toContain("return createNativeBrandPresentationClient(raw)");
     // W98: the public/branding.ts barrel is retired; the runtime surface is
     // the brand-ui presentation successor itself (types from domain/branding).
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     expect(src).not.toContain("nativeBrandPresentationConfigured");
     // nativeListBrandProfiles, nativeBrandProfileEvidence and the native
     // workspace/document/record-branch reads remain exported for their
@@ -278,16 +272,14 @@ describe("Retired TS brand image normalization", () => {
     const domain = await readFile(new URL("../../../modules/brand/server/src/domain/branding.ts", import.meta.url), "utf8");
     expect(domain).not.toContain("export type { DocumentBrandMode,WorkspaceBrand,StorefrontAppBrand,DocumentBrand }");
     expect(domain).not.toMatch(/export type \{[^}]*StorefrontAppBrand/);
-    // Successor: domain/branding.ts (@erpx/brand-server/domain/branding)
-    // owns the retained TS contract types directly (no adapter or public
-    // barrel hop, both retired in W98); the runtime successor imports them
-    // from there. The native owner is domain/branding.rs, re-exported via
-    // public/branding.rs. No consumer imported these types via the adapter.
+    // Successor: domain/branding.ts owns the retained TS contract types
+    // directly; public/branding.ts is the typed facade other workspaces
+    // import (architecture boundaries require a public entry). The native
+    // owner is domain/branding.rs, re-exported via public/branding.rs.
     for (const name of ["DocumentBrandMode", "WorkspaceBrand", "StorefrontAppBrand", "DocumentBrand"])
       expect(domain).toContain(`export type ${name}`);
-    await expect(readFile(new URL("../../../modules/brand/server/src/public/branding.ts", import.meta.url), "utf8")).rejects.toThrow();
     const pres = await readFile(new URL("../../../modules/brand/ui/src/adapters/server/native-brand-presentation.ts", import.meta.url), "utf8");
-    expect(pres).toContain('from "@erpx/brand-server/domain/branding";');
+    expect(pres).toContain('from "@erpx/brand-server/public/branding";');
     const rust = await readFile(new URL("../../../modules/brand/server/src/domain/branding.rs", import.meta.url), "utf8");
     expect(rust).toContain("pub struct WorkspaceBrand");
     expect(rust).toContain("pub struct StorefrontAppBrand");

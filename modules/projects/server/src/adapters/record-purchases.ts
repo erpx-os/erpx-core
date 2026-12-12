@@ -1,6 +1,6 @@
 import{nativeSources}from '@erpx/projects-server/adapters/evaluation-source-policy';
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {nativeOperationsReadSql} from '@erpx/operations-server/adapters/native-operations-read';
+import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
 import "server-only";
 
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";

@@ -714,7 +714,8 @@
     "./components/apps-workspace-memory": "./src/components/apps-workspace-memory.tsx",
     "./components/topic-navigation": "./src/components/topic-navigation.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/people/relationships-page": "./src/routes/holdings/[holdingSlug]/_presenters/people/relationships-page.tsx",
-    "./components/ui-navigation": "./src/components/ui-navigation.tsx"
+    "./components/ui-navigation": "./src/components/ui-navigation.tsx",
+    "./lib/holding-write": "./src/lib/holding-write.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

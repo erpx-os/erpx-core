@@ -13,8 +13,8 @@ import { requireWorkContext, publicScope } from "@erpx/identity-access-server/pu
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { QualityCancellationHistory } from "@erpx/quality-ui/components/quality-cancellation-history";
 import { nativeQualityAlerts, nativeQualityCancellationHistory, nativeQualityDetailCore, type NativeQualityDetailCore, type NativeQualityQueueAlert } from "@erpx/quality-ui/public/native-quality";
-import { nativeFilesReadAll } from "@erpx/files-server/adapters/native-files-command";
-import { holdingResources } from "@erpx/platform-runtime-server/public/native/runtime";
+import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-command";
+import { holdingWrite } from "@erpx/platform-workplace/lib/holding-write";
 import { accessPage } from "@erpx/work-projection-server/public/page-error";
 import styles from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/quality/[id]/quality-detail.module.css";
 
@@ -67,7 +67,7 @@ export default async function Page({
       await nativeFilesReadAll<Record<string, string | number | null>>(
         "RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS",
         [id],
-        (await holdingResources(actor.holdingId)).write,
+        await holdingWrite(actor.holdingId),
         actor.companyId,
       )
     ).results;

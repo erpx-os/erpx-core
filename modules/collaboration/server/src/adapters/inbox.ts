@@ -32,7 +32,7 @@ import { replayCommand } from '@erpx/workflow-server/public/commands';
 import { nativeCollaborationCommit } from '@erpx/collaboration-server/adapters/native-command-commit';
 import { visibleNotifications } from '@erpx/collaboration-server/public/staff-notifications';
 import { createInboxApplication, createInboxNoticeApplication, type InboxFailedScope, type InboxRepository } from '@erpx/collaboration-server/application/inbox';
-import { nativeWorkFirst, WP_RD_COLLABORATION_CALENDAR_APPOINTMENT, WP_RD_COLLABORATION_CALENDAR_RECIPIENT } from '@erpx/work-projection-server/adapters/native-work-plan';
+import { nativeWorkFirst, WP_RD_COLLABORATION_CALENDAR_APPOINTMENT, WP_RD_COLLABORATION_CALENDAR_RECIPIENT } from '@erpx/work-projection-server/public/native-work-plan';
 import { collaborationInboxSources as owner1 } from '@erpx/identity-access-server/public/collaboration-inbox-sources';
 import { collaborationInboxSources as owner2 } from '@erpx/organization-server/public/collaboration-inbox-sources';
 import { collaborationInboxSources as owner3 } from '@erpx/workflow-server/public/collaboration-inbox-sources';

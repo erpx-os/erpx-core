@@ -1,5 +1,5 @@
 import {learningMetricSource} from "@erpx/learning-server/adapters/metric-purchases";
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import "server-only";

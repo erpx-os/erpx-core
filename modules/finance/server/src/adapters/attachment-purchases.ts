@@ -1,5 +1,5 @@
 import {nativeFinanceReadFirst,nativeFinanceGuard,nativeFinanceReadStatement} from './native-finance-read';
-import {nativeManufacturingLock} from "@erpx/manufacturing-server/adapters/native-manufacturing-read";
+import {nativeManufacturingLock} from "@erpx/manufacturing-server/public/native-manufacturing-read";
 import {nativeFinanceLock,nativeFinanceLockEffect} from './native-finance-lock';
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";

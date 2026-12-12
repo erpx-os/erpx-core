@@ -72,7 +72,7 @@ describe("Brand private attachment retirement", () => {
     for (const kind of ["BRAND_PUB_71P", "BRAND_PUB_71I", "BRAND_PUB_72", "BRAND_PUB_73P", "BRAND_PUB_73I", "BRAND_PUB_74"])
       expect(service).toContain(kind);
     const policy = read("modules/files/server/src/adapters/attachments/policy.ts");
-    expect(policy).toContain('requireBrandManagement: async (actor, type, id) => await (await import("@erpx/brand-server/adapters/native-brand-management")).requireBrandManagement(db, actor, type, id)');
+    expect(policy).toContain('requireBrandManagement: async (actor, type, id) => await (await import("@erpx/brand-server/public/native-brand-management")).requireBrandManagement(db, actor, type, id)');
   });
 });
 

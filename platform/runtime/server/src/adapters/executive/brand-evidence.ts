@@ -2,8 +2,8 @@ import { recordExecutiveEvidenceAccess } from '@erpx/platform-runtime-ui/public/
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { nativeBrandProfileEvidence } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
-import { nativeBrandEvidence } from "@erpx/brand-server/adapters/native-lane-39/evidence-client";
+import { nativeBrandProfileEvidence } from "@erpx/brand-ui/public/server/native-brand-presentation";
+import { nativeBrandEvidence } from "@erpx/brand-server/public/native-lane-39/evidence-client";
 import { inputSchema, parseCursor, timeRange, type BrandProfileRow } from "@erpx/platform-runtime-server/public/executive/brand-evidence-contract";
 import type { z } from "zod";
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";

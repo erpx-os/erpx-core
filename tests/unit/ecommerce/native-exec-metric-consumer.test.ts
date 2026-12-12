@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("../../../modules/ecommerce/server/src/adapters/native-exec-metric/client", () => ({
   nativeExecutiveMetric: (...args: unknown[]) => m.native(...args),
 }));
-vi.mock("@erpx/platform-runtime-server/adapters/executive/native-reads", () => ({
+vi.mock("@erpx/platform-runtime-server/public/executive/native-reads", () => ({
   nativeMetricSources: (...args: unknown[]) => m.sources(...args),
 }));
 

@@ -10,7 +10,11 @@
     "./adapters/native-lane-39/evidence-client": "./src/adapters/native-lane-39/evidence-client.ts",
     "./adapters/workspace-choice-brand": "./src/adapters/workspace-choice-brand.ts",
     "./public/workspace-choice-brand": "./src/public/workspace-choice-brand.ts",
-    "./domain/branding": "./src/domain/branding.ts"
+    "./domain/branding": "./src/domain/branding.ts",
+    "./public/native-brand-management": "./src/public/native-brand-management.ts",
+    "./public/native-brand-read-ports": "./src/public/native-brand-read-ports.ts",
+    "./public/native-lane-39/evidence-client": "./src/public/native-lane-39/evidence-client.ts",
+    "./public/branding": "./src/public/branding.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

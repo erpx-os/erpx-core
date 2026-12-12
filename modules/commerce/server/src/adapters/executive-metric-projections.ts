@@ -1,9 +1,9 @@
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import "server-only";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
-import { nativeC360TimelineMetricStatement } from "../../../../customer-360/server/src/adapters/native-customer-360-read";
+import { nativeC360TimelineMetricStatement } from "@erpx/customer-360-server/public/native-customer-360-read";
 import { specs } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';

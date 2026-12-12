@@ -4,7 +4,7 @@ import type { OrganizationSelection } from "@erpx/people-payroll-ui/components/o
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import type { DepartmentAuthorityWorkspace } from "@erpx/organization-ui/components/department-authority-workspace";
 import { administrationAccess } from "@erpx/platform-runtime-server/public/administration";
-import { nativeListBrandProfiles } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
+import { nativeListBrandProfiles } from "@erpx/brand-ui/public/server/native-brand-presentation";
 import {appointmentOverview} from '@erpx/organization-server/public/department-authority-reads';
 import { holdingDirectorySelection } from "@erpx/organization-server/public/holding-people-directory";
 import {organizationOverview} from '@erpx/organization-server/public/organization';

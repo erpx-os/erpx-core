@@ -2,7 +2,7 @@ import "server-only";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { commerceEntrypointFinanceFacts } from "@erpx/finance-server/public/commerce-entrypoint-facts";
 import {nativeEmployeeRequestDetailVariant,type NativeEmployeeRequestDetail} from '@erpx/records-server/public/native-employee-requests';
-import type {EmployeeRequest} from '@erpx/records-server/domain/employee-requests';
+import type {EmployeeRequest} from '@erpx/records-server/public/employee-requests';
 import { commerceEntrypointInventoryFacts } from "@erpx/inventory-server/public/commerce-entrypoint-facts";
 import { commerceEntrypointRecordFacts } from "@erpx/records-server/public/commerce-entrypoint-facts";
 

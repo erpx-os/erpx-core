@@ -1,6 +1,6 @@
 import {requireFinanceMetricPurchase} from "@erpx/finance-server/adapters/source-purchases";
 export {financeMetricHistoryAccess} from "@erpx/finance-server/adapters/source-purchases";
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
 import "server-only";
 import { nativeFinanceReadStatement } from "./native-finance-read";

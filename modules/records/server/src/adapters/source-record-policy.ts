@@ -18,7 +18,7 @@ import { sourceRecordInput, type AuthorizedSourceRecord } from '@erpx/records-se
 export { sourceRecordInput, type AuthorizedSourceRecord } from '@erpx/records-server/domain/source-record-policy';
 import { ownedRecordSource as commerceSource } from '@erpx/commerce-server/public/records-source-facts';
 import { posPackageEnforcementMode, readPurchasedAccess } from '@erpx/commercial-server/public/purchase-command-boundary';
-import { nativePosRecordSourceSaleGuard, nativePosRecordSourceSaleLock, nativePosRecordSourceSaleReadStatement } from '../../../../pos/server/src/adapters/native-pos-core-statement';
+import { nativePosRecordSourceSaleGuard, nativePosRecordSourceSaleLock, nativePosRecordSourceSaleReadStatement } from '@erpx/pos-server/public/native-pos-core-statement';
 import { headers } from 'next/headers';
 import { createHash } from 'node:crypto';
 import type { SourceRow } from '@erpx/records-server/public/source-record-contract';

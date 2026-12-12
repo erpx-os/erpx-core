@@ -6,7 +6,7 @@ import {serviceInitialStockJournalCapabilities,serviceInitialStockJournalMarked,
 import {posInitialStockJournalCapabilities,posInitialStockJournalMarked,posInitialStockJournalMarkedPredicate,posInitialStockJournalPredicate,posInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/pos-initial-stock-journal-sources';
 import {manufacturingInitialStockJournalCapabilities,manufacturingInitialStockJournalMarked,manufacturingInitialStockJournalMarkedPredicate,manufacturingInitialStockJournalPredicate,manufacturingInitialStockJournalReadPredicate} from '@erpx/finance-server/adapters/manufacturing-initial-stock-journal-sources';
 import {manufacturingFinanceJournalSourceStatement} from "@erpx/manufacturing-server/public/finance-record-sources";
-import {nativeManufacturingLock,nativeManufacturingLockEffect} from "@erpx/manufacturing-server/adapters/native-manufacturing-read";
+import {nativeManufacturingLock,nativeManufacturingLockEffect} from "@erpx/manufacturing-server/public/native-manufacturing-read";
 import "server-only";
 import {nativeFinanceLockEffect} from './native-finance-read';
 import {nativeFinanceLock} from './native-finance-lock';

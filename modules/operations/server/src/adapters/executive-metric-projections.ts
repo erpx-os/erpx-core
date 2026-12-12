@@ -2,7 +2,7 @@ import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/re
 import {workTaskProjectionReadScope,workMetricHistoryAccess} from "@erpx/operations-server/adapters/record-purchases";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {executeNativeAll} from '@erpx/platform-runtime-server/public/native-plan';
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import {nativeOperationsReadSql,nativeOperationsFragmentReadSql} from './native-operations-read';
 import {engineeringVerificationContext} from '@erpx/platform-administration-server/public/engineering-verification';
 import { appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode } from '@erpx/commercial-server/public/purchase-command-boundary';

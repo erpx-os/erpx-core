@@ -3,7 +3,7 @@ import { Button, Field, Select, TextInput } from "@erpx/platform-ui/components/f
 
 import { useState } from "react";
 import Image from "next/image";
-import type { DocumentBrandMode, StorefrontAppBrand, WorkspaceBrand } from "@erpx/brand-server/domain/branding";
+import type { DocumentBrandMode, StorefrontAppBrand, WorkspaceBrand } from "@erpx/brand-server/public/branding";
 import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";
 import { WorkspaceBrandMark } from "@erpx/brand-ui/components/workspace-brand";
 import { MediaPublicationPanel } from "@erpx/files-ui/components/media-publication-panel";

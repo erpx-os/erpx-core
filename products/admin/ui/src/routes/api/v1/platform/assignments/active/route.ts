@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireManageErpxContext, requirePlatformContext } from "@erpx/identity-access-server/public/authorization";
 import { sessionFromRequest } from "@erpx/identity-access-server/public/account-session";
-import { nativeProviderContextRead, nativeProviderContextSelect } from "@erpx/identity-access-server/adapters/provider-context-native";
+import { nativeProviderContextRead, nativeProviderContextSelect } from "@erpx/identity-access-server/public/provider-context-native";
 import { requestProductOrigin, ssoAudienceForHost } from "@erpx/platform-runtime-ui/lib/product-hosts";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
 

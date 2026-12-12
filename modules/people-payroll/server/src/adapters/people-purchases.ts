@@ -17,7 +17,7 @@ import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-t
 import {peoplePackageEnforcementMode,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure,companyPurchaseReadLocks,holdingPurchaseReadLocks,readPurchasedAccesses,type PackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
-import {runPpEffects} from "./native-people-payroll-commit";
+import {runPpEffects} from "./native-people-payroll-effects";
 import {withPpCallerUnit} from "./native-people-payroll-command";
 import {nativePeoplePayrollReadAll} from "./native-people-payroll-read";
 

@@ -316,7 +316,8 @@
     "./public/native/native-worker-startup": "./src/public/native/native-worker-startup.ts",
     "./public/native/native-release-events": "./src/public/native/native-release-events.ts",
     "./public/native/native-workflow-notification": "./src/public/native/native-workflow-notification.ts",
-    "./public/native/native-workflow-invoicing-notification": "./src/public/native/native-workflow-invoicing-notification.ts"
+    "./public/native/native-workflow-invoicing-notification": "./src/public/native/native-workflow-invoicing-notification.ts",
+    "./public/work-social-unit-state": "./src/public/work-social-unit-state.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

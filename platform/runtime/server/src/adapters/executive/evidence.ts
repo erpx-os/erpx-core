@@ -37,9 +37,9 @@ import { executiveMainEvidenceSources as qualitySources } from '@erpx/quality-se
 import { executiveMainEvidenceSources as manufacturingSources } from '@erpx/manufacturing-server/public/executive-main-evidence-sources';
 import { executiveMainEvidenceSources as customer_360Sources } from '@erpx/customer-360-server/public/executive-main-evidence-sources';
 import { executiveMainEvidenceSources as collaborationSources } from '@erpx/collaboration-server/public/executive-main-evidence-sources';
-import { nativeSupportRuntime } from "@erpx/support-server/adapters/command-runtime";
-import { supportTicketSourceIdSets } from "@erpx/support-server/adapters/ticket-source-read-policy";
-import { nativeSupportReadAll } from "@erpx/support-server/adapters/native-support-read";
+import { nativeSupportRuntime } from "@erpx/support-server/public/command-runtime";
+import { supportTicketSourceIdSets } from "@erpx/support-server/public/ticket-source-read-policy";
+import { nativeSupportReadAll } from "@erpx/support-server/public/native-support-read";
 import type { SupportIncidentEvidenceRow, SupportTicketEvidenceRow } from '@erpx/platform-runtime-server/public/executive/evidence-contract';
 import { executiveMainEvidenceSources as customer_authoritySources } from '@erpx/customer-authority-server/public/executive-main-evidence-sources';
 import { executiveMainEvidenceSources as organizationSources } from '@erpx/organization-server/public/executive-main-evidence-sources';

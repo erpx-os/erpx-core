@@ -51,7 +51,8 @@
     "./domain/production": "./src/domain/production.ts",
     "./domain/posting-profiles": "./src/domain/posting-profiles.ts",
     "./domain/posting-setup-entry": "./src/domain/posting-setup-entry.ts",
-    "./domain/accounting": "./src/domain/accounting.ts"
+    "./domain/accounting": "./src/domain/accounting.ts",
+    "./public/native-manufacturing-read": "./src/public/native-manufacturing-read.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

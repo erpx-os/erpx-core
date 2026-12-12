@@ -4,7 +4,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 
 import {projectsPackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
-import {nativeOperationsReadSql} from '@erpx/operations-server/adapters/native-operations-read';
+import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
 import contract from './evaluation-read-sources.json' with {type:'json'};
 
 /** Native-owned source identity UNION. The exact bytes live in the Rust-owned

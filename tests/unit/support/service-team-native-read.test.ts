@@ -18,7 +18,7 @@ const metricSourceMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => (
 vi.mock('@erpx/support-server/adapters/ticket-source-read-policy', () => ({
   supportTicketSourceIdSets: async () => ({ posSale: ['pos-1'], asset: ['asset-1'], pmsRecord: [] }),
 }));
-vi.mock('@erpx/platform-runtime-server/adapters/executive/native-reads', () => ({
+vi.mock('@erpx/platform-runtime-server/public/executive/native-reads', () => ({
   nativeMetricSources: (...args: unknown[]) => metricSourceMock(...args),
 }));
 vi.mock('@erpx/commerce-server/public/support-attachment-sources', () => ({

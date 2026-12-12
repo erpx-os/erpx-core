@@ -381,7 +381,10 @@
     "./adapters/directory-operation-preview": "./src/adapters/directory-operation-preview.ts",
     "./public/native-session-list": "./src/public/native-session-list.ts",
     "./public/native-quick-access": "./src/public/native-quick-access.ts",
-    "./adapters/native-quick-access": "./src/adapters/native-quick-access.ts"
+    "./adapters/native-quick-access": "./src/adapters/native-quick-access.ts",
+    "./public/native-account-security": "./src/public/native-account-security.ts",
+    "./public/native-recovery": "./src/public/native-recovery.ts",
+    "./public/provider-context-native": "./src/public/provider-context-native.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

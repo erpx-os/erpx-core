@@ -4,7 +4,7 @@ import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {currentAssignmentReadScope} from "@erpx/identity-access-server/public/record-source-authority";
 import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
 import "server-only";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";

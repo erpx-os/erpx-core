@@ -84,7 +84,9 @@
     "./domain/front-quick-access": "./src/domain/front-quick-access.ts",
     "./domain/work-cards": "./src/domain/work-cards.ts",
     "./domain/work-cache": "./src/domain/work-cache.ts",
-    "./public/native/staff-api": "./src/public/native/staff-api.ts"
+    "./public/native/staff-api": "./src/public/native/staff-api.ts",
+    "./public/native-work-plan": "./src/public/native-work-plan.ts",
+    "./public/quick-access-preferences": "./src/public/quick-access-preferences.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

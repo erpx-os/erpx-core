@@ -10,7 +10,7 @@ import type {
   DocumentBrandMode,
   StorefrontAppBrand,
   WorkspaceBrand,
-} from "@erpx/brand-server/domain/branding";
+} from "@erpx/brand-server/public/branding";
 
 /**
  * Strict private-loopback client for the native Brand presentation reads.

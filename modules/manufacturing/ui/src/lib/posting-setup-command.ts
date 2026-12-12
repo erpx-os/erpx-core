@@ -3,7 +3,7 @@ import {captureWorkCommandContext} from '@erpx/work-projection-ui/lib/command-co
 import {retainWorkCommandCompletion} from '@erpx/work-projection-ui/lib/command-completion';
 import {announceWorkChange} from '@erpx/work-projection-ui/lib/work-refresh';
 import {manufacturingCommandContext,manufacturingFormUnchanged} from '@erpx/manufacturing-ui/lib/command-fetch';
-import type {ManufacturingPostingSetupInput,ManufacturingPostingSetupView} from '@erpx/commerce-server/domain/manufacturing-posting-setup';
+import type {ManufacturingPostingSetupInput,ManufacturingPostingSetupView} from '@erpx/commerce-server/public/manufacturing-posting-setup';
 
 export type ManufacturingPostingSource={base:string;companyId:string;contextKey:string|null};
 export const manufacturingPostingAccountFields=['receivableAccountId','payableAccountId','revenueAccountId','inventoryAccountId','clearingAccountId','cogsAccountId','inputTaxAccountId','outputTaxAccountId','cashAccountId'] as const;

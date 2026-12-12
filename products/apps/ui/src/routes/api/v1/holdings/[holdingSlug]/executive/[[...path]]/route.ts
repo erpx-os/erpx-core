@@ -2,7 +2,7 @@ import { Agent, request as nativeRequest } from "node:http";
 import { headers as incomingHeaders } from "next/headers";
 import { nativeHoldingConfiguration } from "@erpx/platform-native-sdk/benefits";
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
-import {nativeWorkAll,WP_RD_WORK_CACHE_REVISIONS} from "@erpx/work-projection-server/adapters/native-work-plan";
+import {nativeWorkAll,WP_RD_WORK_CACHE_REVISIONS} from "@erpx/work-projection-server/public/native-work-plan";
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { holdingResources } from "../../../../../../../../../../../platform/runtime/server/src/public/runtime";

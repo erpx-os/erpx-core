@@ -1,5 +1,5 @@
-import { nativeEmergencyAccess } from "@erpx/identity-access-server/adapters/native-recovery";
-import { nativeAccountSecurityRead } from "@erpx/identity-access-server/adapters/native-account-security";
+import { nativeEmergencyAccess } from "@erpx/identity-access-server/public/native-recovery";
+import { nativeAccountSecurityRead } from "@erpx/identity-access-server/public/native-account-security";
 import { currentSession } from "@erpx/identity-access-server/public/authorization";
 import { nativeAccountHttp } from "@erpx/identity-access-server/public/native-account-http";
 import { nativeSessionList } from "@erpx/identity-access-server/public/native-session-list";

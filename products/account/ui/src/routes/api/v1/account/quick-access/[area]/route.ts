@@ -2,7 +2,7 @@ import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destinatio
 import type { AccountQuickAccessArea } from "@erpx/identity-access-server/public/account-quick-access";
 import {accountQuickAccessRequest} from '@erpx/identity-access-server/public/account-quick-access-request';
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
-import { quickAccessPreferenceSchema } from "@erpx/work-projection-server/domain/quick-access-preferences";
+import { quickAccessPreferenceSchema } from "@erpx/work-projection-server/public/quick-access-preferences";
 import { serviceCommandBody } from "@erpx/support-server/public/service-http";
 
 export const dynamic = "force-dynamic";

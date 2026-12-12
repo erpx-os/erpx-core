@@ -2,7 +2,7 @@ import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-regist
 import { parseGuestAccountJson } from "@erpx/identity-access-ui/lib/guest-account-compat";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import { pmsPresentationQueries } from "@erpx/pms-server/public/presentation-queries";
-import { nativeResolveDocumentBrand } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
+import { nativeResolveDocumentBrand } from "@erpx/brand-ui/public/server/native-brand-presentation";
 import {recordCanonicalHref} from "@erpx/records-ui/lib/record-drawer";
 import {ActionLink,Card,Table,TableFrame} from "@erpx/platform-ui/components/foundation";
 import {PageHeader} from "@erpx/platform-ui/components/primitives";

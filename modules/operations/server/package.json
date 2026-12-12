@@ -106,7 +106,8 @@
     "./domain/staff-tasks": "./src/domain/staff-tasks.ts",
     "./domain/handover-time": "./src/domain/handover-time.ts",
     "./domain/handover": "./src/domain/handover.ts",
-    "./public/field-outbox-predicate": "./src/public/field-outbox-predicate.generated.ts"
+    "./public/field-outbox-predicate": "./src/public/field-outbox-predicate.generated.ts",
+    "./public/native-operations-read": "./src/public/native-operations-read.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

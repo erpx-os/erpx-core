@@ -1,4 +1,4 @@
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import "server-only";
 import { requirePmsMetricPurchase } from "@erpx/pms-server/adapters/metric-purchases";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";

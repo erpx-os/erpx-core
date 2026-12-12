@@ -2,7 +2,7 @@
 
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { handoverSourcesReadableSql } from '@erpx/operations-server/public/handover-policy';
-import { nativeOperationsReadSql } from '@erpx/operations-server/adapters/native-operations-read';
+import { nativeOperationsReadSql } from '@erpx/operations-server/public/native-operations-read';
 import { pmsSourcesSql, pmsSourceReadableSql } from '@erpx/pms-server/public/pms/source-policy';
 
 import { socialScopeKind } from '@erpx/collaboration-server/domain/social-source';

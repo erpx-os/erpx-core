@@ -2,7 +2,7 @@ import 'server-only';
 import {nativeFilesRead,nativeFilesReadAll} from './native-files-command';
 import type {FileMetadata,FileStore,SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {isTransactionalSqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {assertNativeLegalRuntimeMutation} from '@erpx/platform-runtime-server/adapters/runtime/native-legal-mutation';
+import {assertNativeLegalRuntimeMutation} from '@erpx/platform-runtime-server/public/runtime/native-legal-mutation';
 
 /** The caller supplies only normal reserve results. Keys eligible for rollback
  * are observed successful create-only puts, never an HTTP supplied object key.

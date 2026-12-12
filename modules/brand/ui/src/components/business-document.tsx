@@ -1,5 +1,5 @@
 /* eslint-disable @next/next/no-img-element -- Private brand assets use authenticated routes and must print without optimizer indirection. */
-import type { DocumentBrand } from "@erpx/brand-server/domain/branding";
+import type { DocumentBrand } from "@erpx/brand-server/public/branding";
 import { PrintControls } from "@erpx/brand-ui/components/print-controls";
 import styles from "@erpx/brand-ui/components/business-document.module.css";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";

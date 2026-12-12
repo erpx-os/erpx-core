@@ -1,7 +1,7 @@
 import{authority}from '@erpx/operations-server/adapters/evaluation-source-policy';
 import {nativeWorkforceActorScopeExists,OPERATIONS_TASK_SCOPE_SQL,operationsActorScopeInput,operationsPurchasedActorScopeClockExists} from './workforce-actor-scope-source';
 import {nativeOperationsReadFirst,nativeOperationsFragmentReadFirst,nativeOperationsReadSql} from './native-operations-read';
-import {units} from '@erpx/collaboration-server/adapters/work-social-unit-state';
+import {units} from '@erpx/collaboration-server/public/work-social-unit-state';
 import {engineeringVerificationContext} from '@erpx/platform-administration-server/public/engineering-verification';
 import 'server-only';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';

@@ -1,5 +1,5 @@
 /* eslint-disable @next/next/no-img-element -- Private workspace logos are served through authenticated attachment routes. */
-import type { WorkspaceBrand } from "@erpx/brand-server/domain/branding";
+import type { WorkspaceBrand } from "@erpx/brand-server/public/branding";
 import styles from "@erpx/brand-ui/components/workspace-brand.module.css";
 import { type UiAppearance } from "@erpx/platform-ui/components/foundation";
 

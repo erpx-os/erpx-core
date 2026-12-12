@@ -165,7 +165,9 @@
     "./public/runtime/holding-scope": "./src/public/runtime/holding-scope.ts",
     "./public/native/runtime": "./src/public/native/runtime.ts",
     "./public/native/owner-write": "./src/public/native/owner-write.ts",
-    "./public/executive/quality-evidence-client": "./src/public/executive/quality-evidence-client.ts"
+    "./public/executive/quality-evidence-client": "./src/public/executive/quality-evidence-client.ts",
+    "./public/executive/native-reads": "./src/public/executive/native-reads.ts",
+    "./public/runtime/native-legal-mutation": "./src/public/runtime/native-legal-mutation.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

@@ -3,7 +3,7 @@ import { holdingResources, runtimeEnv } from "../../../../../platform/runtime/se
 import { staffSettings } from "@erpx/operations-server/public/staff-settings";
 import { scopedBranchNames } from "@erpx/organization-server/public/people-app-entrypoint-facts";
 import { aiProviderOverview } from "@erpx/agent-server/public/ai-providers";
-import { nativeListBrandProfiles } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
+import { nativeListBrandProfiles } from "@erpx/brand-ui/public/server/native-brand-presentation";
 import { serviceTeamOptions } from "@erpx/support-server/public/service-team-options";
 
 type ReadArguments<F extends (...args: never[]) => unknown> = Parameters<F> extends [unknown, ...infer Rest] ? Rest : never;

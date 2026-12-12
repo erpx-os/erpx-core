@@ -148,7 +148,9 @@
     "./domain/pms-error": "./src/domain/pms-error.ts",
     "./domain/home": "./src/domain/home.ts",
     "./domain/pms-model": "./src/domain/pms-model.ts",
-    "./domain/pms": "./src/domain/pms.ts"
+    "./domain/pms": "./src/domain/pms.ts",
+    "./public/native-public-booking-command": "./src/public/native-public-booking-command.ts",
+    "./public/native-refund-command": "./src/public/native-refund-command.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

@@ -5,7 +5,7 @@ import {holdingFetch} from '@erpx/platform-contracts/holding-fetch';
 import {useEffect,useState} from "react";
 import {FrontLocalizedTree} from "@erpx/platform-front/components/front-language";
 import {ActionAnchor,InlineNotice} from "@erpx/platform-ui/components/foundation";
-import type {BookingPaymentPresentationStatus} from "@erpx/pms-server/adapters/presentation-context-queries";
+import type {BookingPaymentPresentationStatus} from "@erpx/pms-server/public/presentation-context-queries";
 import styles from "@erpx/pms-ui/components/booking.module.css";
 
 type PaymentStatus=BookingPaymentPresentationStatus;

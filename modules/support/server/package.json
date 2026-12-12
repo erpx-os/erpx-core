@@ -81,7 +81,10 @@
     "./public/support-ticket-read": "./src/public/support-ticket-read.ts",
     "./public/ticket-portal": "./src/public/ticket-portal.ts",
     "./public/work-team-coverage-facts": "./src/public/work-team-coverage-facts.ts",
-    "./public/workflow-flow-routing-facts": "./src/public/workflow-flow-routing-facts.ts"
+    "./public/workflow-flow-routing-facts": "./src/public/workflow-flow-routing-facts.ts",
+    "./public/command-runtime": "./src/public/command-runtime.ts",
+    "./public/native-support-read": "./src/public/native-support-read.ts",
+    "./public/ticket-source-read-policy": "./src/public/ticket-source-read-policy.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

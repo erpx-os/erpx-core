@@ -2,7 +2,7 @@ import 'server-only';
 import {Agent,request} from 'node:http';
 import {Readable} from 'node:stream';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import type {SupportTicketPortalWorkspace} from '@erpx/support-server/domain/ticket-portal';
+import type {SupportTicketPortalWorkspace} from '@erpx/support-server/public/ticket-portal';
 
 export type NativeSupportTicketPortalWorkspace = SupportTicketPortalWorkspace;
 export type NativeSupportTicketPortalPrepare = {id:string;status:'draft';version:1};

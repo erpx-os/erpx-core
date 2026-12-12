@@ -18,7 +18,8 @@
     "./adapters/server/native-brand-identity": "./src/adapters/server/native-brand-identity.ts",
     "./adapters/server/native-brand-presentation": "./src/adapters/server/native-brand-presentation.ts",
     "./adapters/server/native-brand-identity-page": "./src/adapters/server/native-brand-identity-page.ts",
-    "./lib/native-brand-identity": "./src/lib/native-brand-identity.ts"
+    "./lib/native-brand-identity": "./src/lib/native-brand-identity.ts",
+    "./public/server/native-brand-presentation": "./src/public/server/native-brand-presentation.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

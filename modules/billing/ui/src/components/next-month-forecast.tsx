@@ -5,7 +5,7 @@ import { Button, TextInput } from "@erpx/platform-ui/components/foundation";
 
 import { betaFetch } from "@erpx/platform-shared-ui/lib/beta-client";
 import { calculateSeatForecast, parseForecastBaht, parseForecastGb } from "@erpx/billing-ui/lib/billing-forecast";
-import type { SeatForecastBaseline } from "@erpx/billing-server/domain/forecast";
+import type { SeatForecastBaseline } from "@erpx/billing-server/public/forecast";
 import { useEffect, useState } from "react";
 import { TimeText } from "@erpx/people-payroll-ui/components/time/time-preference-context";
 import styles from "@erpx/billing-ui/components/next-month-forecast.module.css";

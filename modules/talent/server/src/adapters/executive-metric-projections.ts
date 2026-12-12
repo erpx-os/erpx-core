@@ -1,5 +1,5 @@
 import { talentMetricHistoryAccessFromNative } from "./native-metric-gate";
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import "server-only";
 import { nativeTalentMetricRows } from "./native-talent-exec";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";

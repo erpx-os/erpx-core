@@ -113,7 +113,8 @@
     "./routes/holdings/[holdingSlug]/people-organization/people/external/teams/page": "./src/routes/holdings/[holdingSlug]/people-organization/people/external/teams/page.tsx",
     "./routes/holdings/[holdingSlug]/people-organization/people/unclassified/page": "./src/routes/holdings/[holdingSlug]/people-organization/people/unclassified/page.tsx",
     "./routes/api/v1/holdings/[holdingSlug]/people/relationships/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/relationships/[[...path]]/route.ts",
-    "./routes/holdings/[holdingSlug]/people-organization/people/external/page": "./src/routes/holdings/[holdingSlug]/people-organization/people/external/page.tsx"
+    "./routes/holdings/[holdingSlug]/people-organization/people/external/page": "./src/routes/holdings/[holdingSlug]/people-organization/people/external/page.tsx",
+    "./lib/holding-write": "./src/lib/holding-write.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

@@ -1,5 +1,5 @@
 import {legalMetricReadScope} from "@erpx/legal-server/adapters/metric-purchases";
-import { nativeMetricSources } from '@erpx/platform-runtime-server/adapters/executive/native-reads';
+import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
 import { visibility as legalVisibility } from "@erpx/legal-server/public/legal/access";
 import "server-only";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";

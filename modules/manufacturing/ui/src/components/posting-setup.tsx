@@ -13,7 +13,7 @@ import {registerUnsavedWork} from '@erpx/work-projection-ui/lib/context-switch';
 import WorkspaceLink from '@erpx/platform-workplace/components/workspace-link';
 import {useAccountPreferences} from '@erpx/identity-access-ui/components/account-preferences-context';
 import {createManufacturingPostingCommands,readManufacturingPostingSetup,manufacturingPostingAccountFields,type ManufacturingPostingSource} from '@erpx/manufacturing-ui/lib/posting-setup-command';
-import type {ManufacturingPostingSetupInput,ManufacturingPostingSetupView} from '@erpx/commerce-server/domain/manufacturing-posting-setup';
+import type {ManufacturingPostingSetupInput,ManufacturingPostingSetupView} from '@erpx/commerce-server/public/manufacturing-posting-setup';
 
 type Draft=Omit<ManufacturingPostingSetupInput,'expectedVersion'|'contextKey'|'expectedSalesDefaults'>;
 const empty=():Draft=>({chartId:'',currency:'',reason:'',receivableAccountId:'',payableAccountId:'',revenueAccountId:'',inventoryAccountId:'',clearingAccountId:'',cogsAccountId:'',inputTaxAccountId:'',outputTaxAccountId:'',cashAccountId:''});

@@ -461,7 +461,8 @@
     "./expense": "./src/expense.ts",
     "./adapters/native-leave-policies": "./src/adapters/native-leave-policies.ts",
     "./public/native/native-leave-policies": "./src/public/native/native-leave-policies.ts",
-    "./public/native/people-payroll": "./src/public/native/people-payroll.ts"
+    "./public/native/people-payroll": "./src/public/native/people-payroll.ts",
+    "./public/native-leave-summary": "./src/public/native-leave-summary.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

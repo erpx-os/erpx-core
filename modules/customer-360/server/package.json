@@ -16,7 +16,9 @@
     "./public/portal-source-locks": "./src/public/portal-source-locks.ts",
     "./application/portal-session": "./src/application/portal-session.ts",
     "./domain/timeline": "./src/domain/timeline.ts",
-    "./public/customer-notes": "./src/public/customer-notes.ts"
+    "./public/customer-notes": "./src/public/customer-notes.ts",
+    "./public/native-customer-360-read": "./src/public/native-customer-360-read.ts",
+    "./public/portal-session": "./src/public/portal-session.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

@@ -2,7 +2,7 @@
 import { Button, Field, Select } from "@erpx/platform-ui/components/foundation";
 
 import { useState } from "react";
-import type { DocumentBrandMode } from "@erpx/brand-server/domain/branding";
+import type { DocumentBrandMode } from "@erpx/brand-server/public/branding";
 import styles from "@erpx/brand-ui/components/business-document.module.css";
 
 export function PrintControls({

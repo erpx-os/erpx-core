@@ -172,7 +172,7 @@ export async function billingWork(env: JobEnv) {
       .filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
     const hosts=new Map<string,string>();
     for(const host of activeHoldingHosts()) hosts.set(host.holdingSlug,host.hostname);
-    const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/adapters/billing-attachments");
+    const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/public/billing-attachments");
     for(const binding of bindings){
       const host=hosts.get(binding.slug); if(!host) continue;
       const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
@@ -247,7 +247,7 @@ export async function pmsWork(env: JobEnv) {
   await isolate('pms_holding_failed',slot.id,async()=>{const holdingOrigins=holdingRoutingEnabled(process.env)?{holdingOrigins:Object.fromEntries(activeHoldingHosts().map(host=>[host.holdingSlug,`https://${host.hostname}`]))}:{};await withHolding(slot.id, async () => {
    const db=registeredResources(env,slot.id).write as PostgresDatabase;
    await isolate('pms_failed',slot.id,async()=>{await (await import("../../../../../../modules/pms/server/src/public/pms")).drainPms(db);});
-   await isolate('pms_booking_payments_failed',slot.id,async()=>{await (await import("@erpx/pms-server/adapters/native-public-booking-command")).nativeDrainBookingPaymentsCommand(new Headers(),slot.id);});
+   await isolate('pms_booking_payments_failed',slot.id,async()=>{await (await import("@erpx/pms-server/public/native-public-booking-command")).nativeDrainBookingPaymentsCommand(new Headers(),slot.id);});
    await isolate('pms_stripe_payments_failed',slot.id,async()=>{await (await import("@erpx/pms-server/public/pms-stripe")).drainPmsStripePayments(db);});
    await isolate('pms_booking_emails_failed',slot.id,async()=>{
      const booking=await import("@erpx/pms-server/public/pms-booking");

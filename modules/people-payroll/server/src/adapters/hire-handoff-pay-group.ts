@@ -20,7 +20,7 @@ import {financialConstraintError} from '@erpx/workflow-server/public/command-gua
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {nativePpLock} from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
-import {runPpEffects} from './native-people-payroll-commit';
+import {runPpEffects} from './native-people-payroll-effects';
 import {PP_LOCK_HIRE_COMMAND_RECEIPTS_SRE} from './pp-lock-tail-r68-native';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import type {HireHandoffPayGroupInput} from '@erpx/people-payroll-server/domain/hire-handoff-pay-group';

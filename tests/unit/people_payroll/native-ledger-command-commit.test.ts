@@ -96,7 +96,7 @@ vi.mock('@erpx/people-payroll-server/adapters/native-people-payroll-command', ()
   nativePpWriteOf: () => null,
   withPpCallerUnit: (_db: unknown, _ledger: boolean, run: () => Promise<unknown>) => run(),
 }));
-import { runPpEffects } from '../../../modules/people-payroll/server/src/adapters/native-people-payroll-commit';
+import { runPpEffects } from '../../../modules/people-payroll/server/src/adapters/native-people-payroll-effects';
 
 const src = (relative: string): string =>
   readFileSync(new URL(relative, import.meta.url), 'utf8');
@@ -105,6 +105,7 @@ const adapter = (name: string): string =>
   src(`../../../modules/people-payroll/server/src/adapters/${name}.ts`);
 
 const commit = adapter('native-people-payroll-commit');
+const effectsRunner = adapter('native-people-payroll-effects');
 const transport = adapter('native-people-payroll-command');
 const sql = src('../../../modules/people-payroll/server/src/adapters/native_command_sql.rs');
 const domain = src('../../../modules/people-payroll/server/src/domain/native_command.rs');
@@ -182,14 +183,14 @@ describe('native people-payroll caller ledger commit', () => {
     // `b1073fd7f` replaced the Workflow `resolveNativeEffects` pass with the
     // owner-local `__nativeWrite` descriptor, so the ordering oracle now pins
     // that descriptor instead of the removed helper.
-    expect(commit).toContain('async function runPpEffects');
-    expect(commit).toMatch(/candidate\.__nativeWrite === true && typeof candidate\.withContext === 'function'/);
-    expect(commit).toMatch(/companyId: actor\.companyId/);
-    expect(commit).toMatch(/await candidate\.withContext\(\{ now: Date\.now\(\), db: database, companyId: actor\.companyId \}\)\.run\(\)/);
-    expect(commit).toMatch(/typeof candidate\.run === 'function' && typeof candidate\.sql !== 'string'/);
-    expect(commit).toMatch(/const batch = pending\.splice\(0\);/);
-    expect(commit).toMatch(/await database\.batch\(batch\)/);
-    expect(commit).not.toMatch(/Promise\.all/);
+    expect(effectsRunner).toContain('async function runPpEffects');
+    expect(effectsRunner).toMatch(/candidate\.__nativeWrite === true && typeof candidate\.withContext === 'function'/);
+    expect(effectsRunner).toMatch(/companyId: actor\.companyId/);
+    expect(effectsRunner).toMatch(/await candidate\.withContext\(\{ now: Date\.now\(\), db: database, companyId: actor\.companyId \}\)\.run\(\)/);
+    expect(effectsRunner).toMatch(/typeof candidate\.run === 'function' && typeof candidate\.sql !== 'string'/);
+    expect(effectsRunner).toMatch(/const batch = pending\.splice\(0\);/);
+    expect(effectsRunner).toMatch(/await database\.batch\(batch\)/);
+    expect(effectsRunner).not.toMatch(/Promise\.all/);
   });
 
   it('posts only the bounded caller envelope and fails closed without config', () => {
@@ -306,7 +307,7 @@ describe('runPpEffects descriptor flush (workforce lock sites)', () => {
 
   it('hire-handoff pay-group leases resolve native descriptors through runPpEffects, not database.batch', () => {
     const handoff = adapter('hire-handoff-pay-group');
-    expect(handoff).toContain("import {runPpEffects} from './native-people-payroll-commit';");
+    expect(handoff).toContain("import {runPpEffects} from './native-people-payroll-effects';");
     expect(handoff).toContain('runPpEffects(database,{companyId},[nativePpLock(PP_LOCK_HIRE_COMMAND_RECEIPTS_SRE,[]),...hireHandoffPayGroupSourceLocks(database)])');
     expect(handoff).toContain('runPpEffects(database,{companyId},purchase.slice(1))');
     expect(handoff).not.toContain('database.batch([nativePpLock');

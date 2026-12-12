@@ -16,7 +16,7 @@ import {peoplePackageEnforcementMode,checkPurchasedCapability,readPurchasedAcces
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/adapters/people-purchases";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
-import {runPpEffects} from "./native-people-payroll-commit";
+import {runPpEffects} from "./native-people-payroll-effects";
 import {withPpCallerUnit} from "./native-people-payroll-command";
 type WorkforceTarget={kind:"time"|"leave"|"overtime"|"configuration";id:string};
 type Command={key:string;operation:string;purpose:CapabilityPurpose;target?:WorkforceTarget;resultKind?:Exclude<WorkforceTarget["kind"],"configuration">;permission?:string};

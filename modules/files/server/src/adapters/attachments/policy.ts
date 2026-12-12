@@ -49,7 +49,7 @@ import { policyMaintenanceFacts } from "@erpx/maintenance-server/public/attachme
 import { policyAssetsFacts } from "@erpx/assets-server/public/attachments-policy-facts";
 import { policyManufacturingFacts } from "@erpx/manufacturing-server/public/attachments-policy-facts";
 import { policyInventoryFacts } from "@erpx/inventory-server/public/attachments-policy-facts";
-import { nativeCrmAttachmentAccountPolicy, nativeCrmAttachmentOpportunityPolicy } from '../../../../../crm/server/src/adapters/native-crm-attachment-policy';
+import { nativeCrmAttachmentAccountPolicy, nativeCrmAttachmentOpportunityPolicy } from '@erpx/crm-server/public/native-crm-attachment-policy';
 import { policyMarketingFacts } from "@erpx/marketing-server/public/attachments-policy-facts";
 import { policyPosFacts } from "@erpx/pos-server/public/attachments-policy-facts";
 import { policyIdentityAccessFacts } from "@erpx/identity-access-server/public/attachments-policy-facts";
@@ -117,7 +117,7 @@ function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): Attac
         invoicePaymentOwner: async (actor, id, editable) => await (await import("@erpx/finance-server/public/invoice-payment-evidence")).invoicePaymentOwner(db, actor, id, editable),
         taskOwner: async (actor, id) => { const service = await import("@erpx/operations-server/public/staff-task-read"), row = await (await import("@erpx/operations-server/public/staff-task-read")).getTask(db, actor, id); return { row, canAttach: service.canAttachTask(actor, row) }; },
         socialUploadOwner: async (actor, id, editable) => await (await import("@erpx/collaboration-server/public/social-home-read")).socialUploadOwner(db, actor, id, editable),
-        requireBrandManagement: async (actor, type, id) => await (await import("@erpx/brand-server/adapters/native-brand-management")).requireBrandManagement(db, actor, type, id) };
+        requireBrandManagement: async (actor, type, id) => await (await import("@erpx/brand-server/public/native-brand-management")).requireBrandManagement(db, actor, type, id) };
 }
 const service = createAttachmentPolicy({ clock: { now: () => Date.now() }, error: (status, code, message) => new ApiError(status, code, message) });
 export const attachmentPolicyRegistry = service.attachmentPolicyRegistry;

@@ -5,7 +5,7 @@ import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { brandEvidenceMetrics, type BrandEvidenceMetric, providerId, fields, inputSchema, type BrandProfileRow, parseCursor, encodeCursor, safeRevision, notFound, timeRange } from '@erpx/platform-runtime-server/domain/executive/brand-evidence';
 import { BusinessRuleError, type Clock } from '@erpx/platform-shared-server/index';
-import type { nativeBrandProfileEvidence } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
+import type { nativeBrandProfileEvidence } from "@erpx/brand-ui/public/server/native-brand-presentation";
 import type { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import type { companyAuthority } from "@erpx/operations-server/public/staff-policy";
 import type { currentAuthority } from "@erpx/platform-runtime-server/public/executive/access";

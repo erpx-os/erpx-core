@@ -47,7 +47,8 @@
     "./adapters/native-billing": "./src/adapters/native-billing.ts",
     "./adapters/native-billing-owner-write": "./src/adapters/native-billing-owner-write.ts",
     "./public/native-billing-page": "./src/public/native-billing-page.ts",
-    "./public/native-billing-evidence-page": "./src/public/native-billing-evidence-page.ts"
+    "./public/native-billing-evidence-page": "./src/public/native-billing-evidence-page.ts",
+    "./public/forecast": "./src/public/forecast.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

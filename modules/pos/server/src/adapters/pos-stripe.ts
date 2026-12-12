@@ -22,7 +22,7 @@ import { PosStripeApiError, type StripeOptions } from "@erpx/pos-server/domain/s
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { reconcilePmsStripePayment, processPmsStripeRefund } from "@erpx/pms-server/public/pms-stripe";
 import { processBookingRefund } from "@erpx/pms-server/public/pms-booking";
-import { nativeReconcileBookingCommand } from "@erpx/pms-server/adapters/native-public-booking-command";
+import { nativeReconcileBookingCommand } from "@erpx/pms-server/public/native-public-booking-command";
 import { requirePosProviderPurchase, withPosProviderPurchasedTransaction } from "@erpx/pos-server/adapters/purchase-boundary";
 import { adminCompanyHandoff, applicationOrigin } from "@erpx/platform-runtime-ui/lib/application-origins";
 export { PosStripeApiError };

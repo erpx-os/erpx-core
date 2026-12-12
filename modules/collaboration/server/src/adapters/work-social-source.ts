@@ -1,5 +1,5 @@
 import 'server-only';
-import {nativeOperationsReadSql} from '@erpx/operations-server/adapters/native-operations-read';
+import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
 import {socialPmsSourceFacts} from '@erpx/pms-server/public/social-source-facts';
 import {workOperationsSettlementSources} from '@erpx/operations-server/public/work-package-obligation-sources';
 import {nativeInboxSqlFragment} from './native-inbox-statements';

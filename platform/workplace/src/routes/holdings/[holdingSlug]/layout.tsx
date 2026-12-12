@@ -14,7 +14,7 @@ import {collaborationPresentationQueries} from "@erpx/collaboration-server/publi
 import { homeContextKey } from "@erpx/work-projection-server/public/home-cache";
 import { workspaceNavigation, restrictedWorkspaceNavigation } from "@erpx/work-projection-server/public/navigation-snapshot";
 import { workProjectionPresentationQueries } from "@erpx/work-projection-server/public/presentation-queries";
-import { nativeResolveWorkspaceBrand } from "@erpx/brand-ui/adapters/server/native-brand-presentation";
+import { nativeResolveWorkspaceBrand } from "@erpx/brand-ui/public/server/native-brand-presentation";
 
 import { RecordWorkspaceProvider } from "@erpx/records-ui/components/record-workspace";
 import { RecordScopeProvider } from "@erpx/records-ui/public/client";

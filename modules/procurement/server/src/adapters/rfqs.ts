@@ -9,7 +9,7 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {replayCommand} from "@erpx/workflow-server/public/commands";
 import {nativeProcurementCommit} from "./native-procurement-commit";
-import {requestQuotationSource,requestVersionGuard} from '@erpx/records-server/adapters/employee-requests';
+import {requestQuotationSource,requestVersionGuard} from '@erpx/records-server/public/employee-requests';
 import {serviceAuthoritySnapshot} from "@erpx/support-server/public/service-access";
 import {prepareAttachmentBinding} from "@erpx/files-server/public/attachments/service";
 import {nativeRfqNotification} from "./native-rfq-notification";

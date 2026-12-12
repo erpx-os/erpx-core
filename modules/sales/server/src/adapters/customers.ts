@@ -27,7 +27,7 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {BusinessRuleError} from '@erpx/platform-shared-server/index';
 import {createSalesCustomerApplication,type SalesCustomerRepository} from '@erpx/sales-server/application/customers';
 import {salesOrderWorkItems} from '@erpx/sales-server/application/order-work';
-import {nativeCrmSalesOpportunityCounts,nativeCrmSalesOpenOpportunities} from "../../../../crm/server/src/adapters/native-crm-sales-projection";
+import {nativeCrmSalesOpportunityCounts,nativeCrmSalesOpenOpportunities} from "@erpx/crm-server/public/native-crm-sales-projection";
 import {salesSupportCounts,salesOpenSupportCases} from '@erpx/support-server/public/sales-projection';
 import {nativeSalesCustomerReviewCounts} from '@erpx/customer-authority-ui/lib/sales-review-counts';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';

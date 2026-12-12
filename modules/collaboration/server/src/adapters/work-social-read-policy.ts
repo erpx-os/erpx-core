@@ -5,7 +5,7 @@ import type {SqlDatabase,SqlValue} from '@erpx/platform-runtime-server/public/ru
 
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
-import {nativeOperationsReadSql} from '@erpx/operations-server/adapters/native-operations-read';
+import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
 import { socialProjectAudienceReadPredicate } from '@erpx/projects-server/public/collaboration-home-sources';
 import { socialPmsSourceFacts } from '@erpx/pms-server/public/social-source-facts';
 import { pmsSocialSourcePurchasePredicate } from '@erpx/pms-server/public/social-source-purchases';

@@ -5,7 +5,7 @@ import {
   type SqlDatabase,
 } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { isOwnedTransactionDatabase } from '@erpx/platform-runtime-server/adapters/runtime/postgres';
+import { isOwnedTransactionDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
 import { nativePortalReadFirst } from './native-owner-read';
 
 /** Stable owner scope a Customer Authority proof grants for one Files withdraw.
