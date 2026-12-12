@@ -95,6 +95,7 @@ export async function nativeWorkflowCommit<Result>(
       ...guards,
       ...writes.map(write => write.withContext(context)),
       ledger('wf_command_receipt', [key, operation, actor.userId, requestHash, recordId, JSON.stringify(result), now, JSON.stringify(authority)]),
+      ledger('wf_command_authority', [actor.assignmentId, key]),
       ledger('wf_command_audit', [`wf-native-audit-${key}`, key, actor.userId, actor.assignmentId, operation, recordType, recordId, Math.max(version, 1), operation, now, key]),
       ledger('wf_command_outbox', [`wf-native-outbox-${key}`, key, operation, recordType, recordId, Math.max(version, 1), JSON.stringify({ ok: true, rows: 0, result }), now]),
     ], context);
