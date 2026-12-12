@@ -2,8 +2,9 @@ import {spawn,execFile} from 'node:child_process';
 import {request as httpRequest} from 'node:http';
 import {promisify} from 'node:util';
 import {mkdtemp,readFile,rm,stat,writeFile,rename} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {delimiter,join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {Pool} from 'pg';
 import {expect} from 'vitest';
@@ -30,9 +31,14 @@ export async function withNativeFieldFixture<T>(run:(fixture:NativeFieldFixture)
  const allowed=['PATH','HOME','NODE_ENV','TMPDIR','LANG','LC_ALL','LC_CTYPE','TZ','CARGO_HOME','RUSTUP_HOME','RUSTUP_TOOLCHAIN','CARGO_TARGET_DIR','CARGO_BUILD_TARGET','CARGO_INCREMENTAL','CARGO_PROFILE_DEV_DEBUG','CARGO_PROFILE_TEST_DEBUG','CARGO_ENCODED_RUSTFLAGS','CC','CXX','AR','CFLAGS','CXXFLAGS','LDFLAGS','PKG_CONFIG_PATH','LD_LIBRARY_PATH','PKG_CONFIG_PATH_aarch64_unknown_linux_gnu','PKG_CONFIG_PATH','ERPX_NATIVE_VIPS_PREFIX','ERPX_NATIVE_VIPS_LIBDIR','ERPX_TEST_ADMIN_URL','ERPX_FILES_PREVIEW_BIN','ERPX_HEIF_CONVERT','ERPX_PDFTOPPM_BIN','ERPX_CLAMD_SOCKET','ERPX_CLAMAV_DATABASE_DIR'];
  const environment=Object.fromEntries(allowed.flatMap(name=>process.env[name]===undefined?[]:[[name,process.env[name]]])) as NodeJS.ProcessEnv;
  Object.assign(environment,attachmentToolEnvironment(process.cwd()),{ERPX_FIELD_FILES_FIXTURE_OUTPUT:output,ERPX_FIELD_FILES_FIXTURE_NONCE:nonce,...(prepareMixed?{ERPX_FIELD_FILES_MIXED_PROFILE:'1'}:{}),...((profile&&profile!=='files-history')?{ERPX_FIELD_PARTS_MIXED_PROFILE:'1'}:{}),...((profile==='agreement'||profile==='service'||profile==='service-finance')?{ERPX_FIELD_AGREEMENT_MIXED_PROFILE:'1'}:{}),...((profile==='service'||profile==='service-finance')?{ERPX_FIELD_SERVICE_MIXED_PROFILE:'1'}:{}),...(profile==='service-finance'?{ERPX_FIELD_FINANCE_MIXED_PROFILE:'1'}:{}),...(profile==='files-history'?{ERPX_FIELD_FILES_UNPURCHASED_HISTORY:'1'}:{})});
- build??=promisify(execFile)('cargo',['build','--locked','-p','erpx-service','--example','field_files_vitest_held_provider','--no-default-features','--features','private-field-api,files-scan-worker,field-push-worker,existing-business'],{cwd:process.cwd(),env:environment,maxBuffer:10*1024*1024});
- try{await build;}catch{await rm(directory,{recursive:true,force:true});throw new Error('Native Field fixture build failed');}
- const binary=join(process.env.CARGO_TARGET_DIR??join(process.cwd(),'target'),'debug/examples/field_files_vitest_held_provider');
+ const targetRoot=join(environment.CARGO_TARGET_DIR??join(process.cwd(),'target'),...(environment.CARGO_BUILD_TARGET?[environment.CARGO_BUILD_TARGET]:[]));
+ const previewBinary=join(targetRoot,'debug','erpx-render-preview');
+ if(!environment.ERPX_FILES_PREVIEW_BIN||!existsSync(environment.ERPX_FILES_PREVIEW_BIN))environment.ERPX_FILES_PREVIEW_BIN=previewBinary;
+ if(environment.ERPX_NATIVE_VIPS_PREFIX){const qualified=join(environment.ERPX_NATIVE_VIPS_PREFIX,'lib','pkgconfig');environment.PKG_CONFIG_PATH=[qualified,...(environment.PKG_CONFIG_PATH?environment.PKG_CONFIG_PATH.split(delimiter):[])].filter((value,index,list)=>value&&list.indexOf(value)===index).join(delimiter);}
+ else if(!environment.PKG_CONFIG_PATH&&process.platform==='darwin'){const dirs=['/opt/homebrew/opt/vips/lib/pkgconfig','/opt/homebrew/opt/libarchive/lib/pkgconfig','/opt/homebrew/lib/pkgconfig'].filter(path=>existsSync(path));if(dirs.length)environment.PKG_CONFIG_PATH=dirs.join(delimiter);}
+ build??=(async()=>{if(environment.ERPX_FILES_PREVIEW_BIN===previewBinary)await promisify(execFile)('cargo',['build','--locked','-p','erpx-files-server','--features','preview-provider','--bin','erpx-render-preview'],{cwd:process.cwd(),env:environment,maxBuffer:10*1024*1024});await promisify(execFile)('cargo',['build','--locked','-p','erpx-platform-composition','--example','field_files_vitest_held_provider','--no-default-features','--features','private-field-api,files-scan-worker,field-push-worker,existing-business'],{cwd:process.cwd(),env:environment,maxBuffer:10*1024*1024});})();
+ try{await build;}catch(error){await rm(directory,{recursive:true,force:true});throw new Error('Native Field fixture build failed: '+String((error as {stderr?:unknown})?.stderr??error).slice(-3000));}
+ const binary=join(targetRoot,'debug/examples/field_files_vitest_held_provider');
  const child=spawn(binary,[],{cwd:process.cwd(),env:environment,stdio:['pipe','ignore','pipe']});
  let diagnostics='',fixturePanicked=false;child.stderr.on('data',(chunk:Buffer)=>{if(diagnostics.length<16384)diagnostics+=chunk.toString().slice(0,16384-diagnostics.length);fixturePanicked=diagnostics.includes('panicked at ');});
  let spawnFailed=false,finished=false,failed=true;child.once('error',()=>{spawnFailed=true;});child.stdin.on('error',()=>{});

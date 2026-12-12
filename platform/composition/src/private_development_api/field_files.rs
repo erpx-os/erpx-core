@@ -153,7 +153,10 @@ pub(super) async fn assemble(
     let clock = Arc::new(SharedClock(clock));
     let mut workers = assemble_field_files_scan_workers(scan_targets, clock.clone())
         .await
-        .map_err(|_| "FIELD_FILES_WORKER_UNAVAILABLE")?;
+        .map_err(|e| {
+            eprintln!("FFA_WORKER_ASSEMBLE {e:?}");
+            "FIELD_FILES_WORKER_UNAVAILABLE"
+        })?;
     for target in project_scan_targets {
         match assemble_native_project_files_scan(target.databases, target.providers, clock.clone())
             .await

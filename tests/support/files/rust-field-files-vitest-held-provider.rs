@@ -398,6 +398,10 @@ async fn run_fixture(
     if doc.get("fieldServiceReads").is_none() {
         doc["fieldServiceReads"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
     }
+    if doc.get("financeJournalReads").is_none() {
+        doc["financeJournalReads"] =
+            serde_json::json!([{"holdingId":"h001","companyId":read_company}]);
+    }
     doc["fieldAttachmentLinks"] = serde_json::json!([{"holdingId":"h001","mode":"enabled"}]);
     doc["fieldAttachmentBinds"] = serde_json::json!([{"holdingId":"h001","mode":"enabled"}]);
     doc["fieldFilesPolicy"] = serde_json::json!({"mode":"enabled","uploadsFrozen":false});
