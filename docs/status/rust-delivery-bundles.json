@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37123,
+    "revision": 37125,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261212-muse-lead-r4",
       "agentId": "muse-lead",
       "startedAt": "2026-12-12T14:55:35.394Z",
-      "heartbeatAt": "2026-12-12T19:32:45.423Z",
-      "expiresAt": "2026-12-12T20:02:45.423Z",
+      "heartbeatAt": "2026-12-12T19:33:13.349Z",
+      "expiresAt": "2026-12-12T20:03:13.349Z",
       "generation": 352,
       "tokenHash": "dd975ebd9fd017591439a0e6aad22614938475c5b3af509955ad1a61b4f6a6c2"
     },
@@ -363624,6 +363624,57 @@
         "handoff": null,
         "scopeRefinementRequired": false,
         "procedureRef": "executionPlan.sliceProcedure"
+      },
+      {
+        "id": "retire.workflow.execute-command",
+        "goalId": "G4",
+        "owner": "workflow",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "Retire workflow TS executeCommand sites",
+        "scope": "Delete the TS workflow executeCommand orchestrator (application executeCommand body, CommandBoundary, execute-only ports and repository methods; adapters executeCommand export and boundary plumbing; public re-export) leaving createCommandApplication replay-only. Migrate every consumer in allowedPaths to nativeWorkflowCommit or the new tests/support/helpers/native-workflow-commit wrappers (commitWorkflowCommand, commitWorkContextCommand): quality evidence fixture, 12 integration suites, field-service legacy-oracle snapshot plugin rewrite, workflow-services unit prune, and direct fingerprint/receipt-seed computation in generate-workflow-rust-oracle. Production callers already route through nativeWorkflowCommit. Landing is gated on the DB suites and the audit-authority decision recorded in .scratch/dev/lanes/N386/REPORT.md; the oracle sourceCommit pin bump stays a separate lead decision.",
+        "dependsOn": [
+          "migrate.workflow"
+        ],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "fixtures/quality/evidence.ts",
+          "modules/workflow/server/src/adapters/commands.ts",
+          "modules/workflow/server/src/application/commands.ts",
+          "modules/workflow/server/src/public/commands.ts",
+          "scripts/testing/fixtures/generate-workflow-rust-oracle.ts",
+          "tests/integration/finance/company-money-service.test.ts",
+          "tests/integration/identity_access/account-work-context.test.ts",
+          "tests/integration/identity_access/active-work-context.test.ts",
+          "tests/integration/identity_access/iam.test.ts",
+          "tests/integration/operations/staff-work.test.ts",
+          "tests/integration/organization/organization-channels.test.ts",
+          "tests/integration/organization/organization.test.ts",
+          "tests/integration/people_payroll/employee-services.test.ts",
+          "tests/integration/people_payroll/expense-v2.test.ts",
+          "tests/integration/shared.commands/business-commands.test.ts",
+          "tests/integration/shared.commands/command-composition.test.ts",
+          "tests/integration/shared.evidence/engineering-recovery.test.ts",
+          "tests/support/field_service/legacy-count-oracle-plugin.ts",
+          "tests/support/helpers/native-workflow-commit.ts",
+          "tests/unit/shared.workflow/workflow-services.test.ts"
+        ],
+        "resources": [
+          "owner:workflow"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Apply 02-gated-cluster.patch (N378) under this claim on a clean tree, run bun run typecheck, then DB suites in risk order (identity_access.active-work-context.integration first, then field_service.field-service.integration, people_payroll.employee-services.integration, shared.commands.command-composition.integration, shared.commands.business-commands.integration, remaining suites in N386 REPORT), resolve the audit-authority capture decision and the pre-existing work-role-store headers() red before landing, then update with retirement:ts-writes evidence at the implemented commit.",
+        "handoff": null,
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "procedureRef": "executionPlan.sliceProcedure",
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -363632,10 +363683,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3355,
+      "totalPackets": 3356,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 10,
+        "pending": 11,
         "in_progress": 0,
         "ready_for_integration": 13,
         "integrating": 0,
@@ -363646,7 +363697,7 @@
       }
     },
     "lastCoordinatorGeneration": 352,
-    "updatedAt": "2026-12-12T19:32:45.432Z",
+    "updatedAt": "2026-12-12T19:33:13.357Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
