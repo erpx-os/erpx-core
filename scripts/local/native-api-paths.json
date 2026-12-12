@@ -413,6 +413,26 @@
     },
     {
       "method": "POST",
+      "path": "expenses/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/reverse"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/attachments/{attachmentId}/revoke"
+    },
+    {
+      "method": "POST",
+      "path": "expenses/{id}/payments/{paymentId}/attachments/{attachmentId}/revoke"
+    },
+    {
+      "method": "POST",
       "path": "supplier-promises/{id}"
     },
     {
