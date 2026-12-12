@@ -88,6 +88,7 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_commercial_current_authority']: ['text', 'text', 'text', 'int'],
   ['pc_transaction_directory_identity']: ['text', 'text', 'text'],
   ['pc_transaction_receipt']: ['text'],
+  ['pc_transaction_receipt_record']: ['text', 'text', 'text', 'text', 'text', 'int'],
   ['pc_iam_migrations_page']: ['text'],
   ['pc_iam_recent_audit']: ['text'],
   ['pc_lifecycle_gpo_accounts']: ['text'],
@@ -476,6 +477,7 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_commercial_current_authority']: '1f9d08d8ebb43e81c29d5a7bc65709337de9eff09653409f6469da3b832ce482',
   ['pc_transaction_directory_identity']: '50ff3d4b889e639000ea25b9b525a3a5a9ac3fa4c522198ed5e636e038ddb773',
   ['pc_transaction_receipt']: '1baf3e0883ffca6dce3248b96406f3d0d2431690add6c76926881e568ff22503',
+  ['pc_transaction_receipt_record']: '8929666f376ee46b8a7952515eb7083a97ab6d3d1eaf63bbdbe8e3c723d8f30e',
   ['pc_iam_migrations_page']: '5291eb2e9a9673c139b511b406be1aab4f82c27fb12837ebbcd916da0a9700b6',
   ['pc_iam_recent_audit']: '6f92344ae58bd5b874d1dce6e114ac1b7d00f2730c634ee1ec1a039d13ad85c0',
   ['pc_lifecycle_gpo_accounts']: '89060f826ab83d55156db18f14d1a0f491b74828ff599ab65c55c0967d708d93',
@@ -889,7 +891,7 @@ function verified(plan: unknown, kind: string): ControlReadPlan {
   // the single pinned guard-fragment kind pc_beta_reviewed_parent_guard
   // (live via beta-invitation-sources -> planIdentityGuard); other
   // function-call prefixes remain rejected.
-  if (!/^\s*(?:SELECT\s|WITH\s+(?:RECURSIVE\s+)?|UPDATE\s|SET\s+LOCAL\s|LOCK\s+TABLE\s|EXISTS\(|\(SELECT\s|NOT |BEGIN\s|SAVEPOINT\s|RELEASE\s+SAVEPOINT\s|COMMIT$|ROLLBACK(?:\s+TO\s+SAVEPOINT\s|$)|iam_assignment_active\(|\?::text\s+IS\s+NULL\s+OR\s+EXISTS\()/.test(plan.sql) || sha256(plan.sql) !== PLAN_SHAS[kind])
+  if (!/^\s*(?:SELECT\s|WITH\s+(?:RECURSIVE\s+)?|INSERT\s|UPDATE\s|SET\s+LOCAL\s|LOCK\s+TABLE\s|EXISTS\(|\(SELECT\s|NOT |BEGIN\s|SAVEPOINT\s|RELEASE\s+SAVEPOINT\s|COMMIT$|ROLLBACK(?:\s+TO\s+SAVEPOINT\s|$)|iam_assignment_active\(|\?::text\s+IS\s+NULL\s+OR\s+EXISTS\()/.test(plan.sql) || sha256(plan.sql) !== PLAN_SHAS[kind])
     return unavailable('IDENTITY_CONTROL_READ_RESPONSE_INVALID');
   const binds = BINDS[kind];
   if (!binds || !validBinds(binds, plan.values))

@@ -234,6 +234,7 @@ pub const PC_TECHNOLOGY_DIRECTORY_CHILDREN: &str = "pc_technology_directory_chil
 pub const PC_COMMERCIAL_CURRENT_AUTHORITY: &str = "pc_commercial_current_authority";
 pub const PC_TRANSACTION_DIRECTORY_IDENTITY: &str = "pc_transaction_directory_identity";
 pub const PC_TRANSACTION_RECEIPT: &str = "pc_transaction_receipt";
+pub const PC_TRANSACTION_RECEIPT_RECORD: &str = "pc_transaction_receipt_record";
 pub const PC_IAM_MIGRATIONS_PAGE: &str = "pc_iam_migrations_page";
 pub const PC_IAM_RECENT_AUDIT: &str = "pc_iam_recent_audit";
 pub const PC_LIFECYCLE_GPO_ACCOUNTS: &str = "pc_lifecycle_gpo_accounts";
@@ -1584,6 +1585,8 @@ pub const SQL_TRANSACTION_DIRECTORY_IDENTITY: &str =
     "SELECT i.enabled,i.observed_at,c.status FROM iam_identities i JOIN iam_connections c ON c.id=i.connection_id WHERE i.id=$1 AND i.user_id=$2 AND i.company_id=$3";
 pub const SQL_TRANSACTION_RECEIPT: &str =
     "SELECT * FROM iam_receipts WHERE id=$1";
+pub const SQL_TRANSACTION_RECEIPT_RECORD: &str =
+    "INSERT INTO iam_receipts VALUES($1,$2,$3,$4,$5::jsonb,$6)";
 pub const SQL_IAM_MIGRATIONS_PAGE: &str =
     "SELECT * FROM iam_migrations WHERE company_id=? ORDER BY created_at DESC LIMIT 100";
 pub const SQL_IAM_RECENT_AUDIT: &str =
@@ -2525,6 +2528,17 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
             &[Bind::Text, Bind::Text, Bind::Text],
         ),
         PC_TRANSACTION_RECEIPT => (SQL_TRANSACTION_RECEIPT, &[Bind::Text]),
+        PC_TRANSACTION_RECEIPT_RECORD => (
+            SQL_TRANSACTION_RECEIPT_RECORD,
+            &[
+                Bind::Text,
+                Bind::Text,
+                Bind::Text,
+                Bind::Text,
+                Bind::Text,
+                Bind::Int,
+            ],
+        ),
         PC_IAM_MIGRATIONS_PAGE => (SQL_IAM_MIGRATIONS_PAGE, &[Bind::Text]),
         PC_IAM_RECENT_AUDIT => (SQL_IAM_RECENT_AUDIT, &[Bind::Text]),
         PC_LIFECYCLE_GPO_ACCOUNTS => (SQL_LIFECYCLE_GPO_ACCOUNTS, &[Bind::Text]),
@@ -3911,6 +3925,20 @@ mod tests {
                 "1baf3e0883ffca6dce3248b96406f3d0d2431690add6c76926881e568ff22503",
                 38,
                 vec![Value::from("key-1")],
+            ),
+            (
+                PC_TRANSACTION_RECEIPT_RECORD,
+                SQL_TRANSACTION_RECEIPT_RECORD,
+                "8929666f376ee46b8a7952515eb7083a97ab6d3d1eaf63bbdbe8e3c723d8f30e",
+                57,
+                vec![
+                    Value::from("key-1"),
+                    Value::from("company-1"),
+                    Value::from("user-1"),
+                    Value::from("hash-1"),
+                    Value::from("{}"),
+                    Value::from(1),
+                ],
             ),
             (
                 PC_IAM_MIGRATIONS_PAGE,
