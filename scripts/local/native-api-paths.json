@@ -533,6 +533,18 @@
     },
     {
       "method": "POST",
+      "path": "media-publications/order"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "media-publications/{id}/revoke"
+    },
+    {
+      "method": "POST",
       "path": "messaging/teams"
     },
     {
