@@ -32,6 +32,10 @@ name = "agent_gateway"
 path = "../../../tests/unit/agent/rust-agent-gateway.test.rs"
 
 [[test]]
+name = "agent_transport"
+path = "../../../tests/unit/agent/rust-agent-transport.test.rs"
+
+[[test]]
 name = "agent_providers"
 path = "../../../tests/unit/agent/rust-agent-providers.test.rs"
 
