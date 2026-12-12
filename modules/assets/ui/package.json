@@ -19,8 +19,6 @@
     "./lib/command": "./src/lib/command.ts",
     "./lib/maintenance-view": "./src/lib/maintenance-view.ts",
     "./lib/native-assets": "./src/lib/native-assets.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/[...path]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/route": "./src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/route.ts",
     "./routes/holdings/[holdingSlug]/@record/services/assets/accounting/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/services/assets/accounting/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/services/assets/accounting/page": "./src/routes/holdings/[holdingSlug]/@record/services/assets/accounting/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/services/assets/maintenance/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/services/assets/maintenance/[id]/[recordSection]/page.tsx",

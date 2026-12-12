@@ -114,20 +114,26 @@ describe('native Assets transport',()=>{
 
  });
 
- it('keeps the financial-assets accounting seam Finance-owned and outside the asset-register API',async()=>{
+ it('keeps the financial-assets accounting seam native and outside the asset-register API',async()=>{
   const routeUrl=new URL('../../../modules/assets/ui/src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/route.ts',import.meta.url);
   const pathUrl=new URL('../../../modules/assets/ui/src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/[...path]/route.ts',import.meta.url);
   const assetUrl=new URL('../../../modules/assets/server/src/adapters/asset_http.rs',import.meta.url);
-  const [route,pathRoute,assetRoute]=await Promise.all([routeUrl,pathUrl,assetUrl].map(url=>readFile(url,'utf8')));
+  const readUrl=new URL('../../../modules/assets/server/src/adapters/financial_assets_http.rs',import.meta.url);
+  const postUrl=new URL('../../../modules/assets/server/src/adapters/asset_accounting_http.rs',import.meta.url);
+  const pinsUrl=new URL('../../../scripts/local/native-api-paths.json',import.meta.url);
+  const [assetRoute,readRoute,postRoute,pins]=await Promise.all([assetUrl,readUrl,postUrl,pinsUrl].map(url=>readFile(url,'utf8')));
   expect(capabilityDelivery('assets','asset-register')?.api).toBe('modules/assets/server/src/adapters/asset_http.rs');
   expect(assetRoute).toContain('"/api/v1/holdings/{holding_slug}/assets"');
   expect(assetRoute).not.toContain('financial-assets');
-  expect(route).toContain('Finance-owned Assets accounting seam');
-  expect(route).toContain('@erpx/finance-server/public/assets-financial-workflow');
-  expect(route).not.toContain('@erpx/assets-server/');
-  expect(pathRoute).toContain('Finance-owned Assets accounting seam');
-  expect(pathRoute).toContain('@erpx/finance-server/public/assets-financial-workflow');
-  expect(pathRoute).not.toContain('@erpx/assets-server/');
+  expect(existsSync(routeUrl)).toBe(false);
+  expect(existsSync(pathUrl)).toBe(false);
+  expect(readRoute).toContain('"/api/v1/holdings/{holding_slug}/assets/financial-assets/{*path}"');
+  expect(readRoute).toContain('[one] if *one == "prerequisites"');
+  expect(postRoute).toContain('["charts"]');
+  expect(postRoute).toContain('"recognize"');
+  expect(postRoute).toContain('["disposals", id, decision]');
+  expect(pins).toContain('"path": "assets/financial-assets/charts"');
+  expect(pins).toContain('"path": "assets/financial-assets/disposals/{id}/post"');
  });
 
 

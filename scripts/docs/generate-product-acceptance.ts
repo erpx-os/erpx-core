@@ -256,14 +256,14 @@ const currentProductWorkflowSources: Record<string, Partial<Record<"pages"|"apis
   },
   "assets/asset-register": {
     pages: ["modules/assets/ui/src/routes/holdings/[holdingSlug]/services/assets/accounting/page.tsx", "modules/assets/ui/src/routes/holdings/[holdingSlug]/services/assets/accounting/[id]/page.tsx", "modules/assets/ui/src/components/asset-accounting.tsx", "modules/assets/ui/src/components/asset-maintenance-console.tsx", "modules/records/ui/src/components/record-drawer.tsx"],
-    apis: ["modules/assets/ui/src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/route.ts", "modules/assets/ui/src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/[...path]/route.ts"],
+    apis: ["modules/assets/server/src/adapters/financial_assets_http.rs", "modules/assets/server/src/adapters/asset_accounting_http.rs"],
     services: ["modules/finance/server/src/adapters/assets-financial-workflow.ts", "modules/finance/server/src/adapters/assets-financial-unit.ts", "modules/finance/server/src/adapters/assets-posting-prerequisites.ts", "modules/finance/server/src/adapters/finance-assets.ts"],
     schema: ["modules/finance/server/src/domain/assets-financial-workflow.ts", "modules/finance/server/src/domain/assets-posting-prerequisites.ts"],
     tests: ["tests/integration/assets/asset-maintenance.test.ts", "tests/integration/finance/finance-assets.test.ts", "tests/unit/finance/finance-asset-services.test.ts", "tests/unit/shared.business-contracts/asset-maintenance-applications.test.ts"],
   },
   "assets/feature-retirement": {
     pages: ["modules/assets/ui/src/components/asset-accounting.tsx", "modules/assets/ui/src/components/asset-maintenance-console.tsx", "modules/assets/ui/src/components/asset-editor.tsx"],
-    apis: ["modules/assets/ui/src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/route.ts", "modules/assets/ui/src/routes/api/v1/holdings/[holdingSlug]/assets/financial-assets/[...path]/route.ts"],
+    apis: ["modules/assets/server/src/adapters/financial_assets_http.rs", "modules/assets/server/src/adapters/asset_accounting_http.rs"],
     services: ["modules/finance/server/src/adapters/finance-assets.ts", "modules/finance/server/src/adapters/assets-financial-sources.ts", "modules/assets/server/src/adapters/financial-workflow-sources.ts"],
     tests: ["tests/integration/assets/asset-maintenance.test.ts", "tests/unit/shared.business-contracts/asset-maintenance-applications.test.ts"],
   },
