@@ -263,6 +263,76 @@ async fn gateway_scope_gates_direct_request_and_reserves_generation() {
 }
 
 #[test]
+fn credential_seal_open_roundtrip_binds_company_and_provider() {
+    use erpx_agent_server::public::credential::{CredentialKeys, open_ai_key, seal_ai_key};
+    // 32 zero bytes, standard base64 — the same ring shape as retained tests.
+    let keys = CredentialKeys::new(
+        "{\"v1\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}",
+        None,
+    );
+    let sealed = seal_ai_key(&keys, "company-1", "conn-1", "private-test-key", [7_u8; 12])
+        .expect("seal");
+    assert!(!sealed.contains("private-test-key"));
+    assert!(sealed.contains("\"keyId\":\"v1\""));
+    assert_eq!(
+        open_ai_key(&keys, "company-1", "conn-1", &sealed).expect("open"),
+        "private-test-key"
+    );
+    // AAD binds company and provider identity.
+    for (company, provider) in [("other", "conn-1"), ("company-1", "other")] {
+        let error = open_ai_key(&keys, company, provider, &sealed).expect_err("aad");
+        assert_eq!(error.code, "AI_KEY_STORAGE_UNAVAILABLE");
+        assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Unavailable);
+    }
+}
+
+#[test]
+fn credential_open_fails_closed_on_ring_nonce_and_tamper_errors() {
+    use erpx_agent_server::public::credential::{CredentialKeys, open_ai_key, seal_ai_key};
+    let ring = "{\"v1\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}";
+    let keys = CredentialKeys::new(ring, Some("v1"));
+    let sealed = seal_ai_key(&keys, "c1", "p1", "secret", [1_u8; 12]).expect("seal");
+
+    // Wrong ring key.
+    let wrong = CredentialKeys::new(
+        "{\"v1\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\"}",
+        Some("v1"),
+    );
+    assert_eq!(
+        open_ai_key(&wrong, "c1", "p1", &sealed).expect_err("wrong key").code,
+        "AI_KEY_STORAGE_UNAVAILABLE"
+    );
+    // Unknown key id, malformed JSON, and a 5-byte nonce all fail closed.
+    for bad in [
+        sealed.replace("\"v1\"", "\"v9\""),
+        "not-json".to_owned(),
+        "{\"keyId\":\"v1\",\"nonce\":\"AQIDBAU=\",\"ciphertext\":\"AAAA\"}".to_owned(),
+    ] {
+        assert_eq!(
+            open_ai_key(&keys, "c1", "p1", &bad).expect_err("bad sealed").code,
+            "AI_KEY_STORAGE_UNAVAILABLE"
+        );
+    }
+    // Short ring key and missing ring fail closed on both directions.
+    let short = CredentialKeys::new("{\"v1\":\"AQID\"}", Some("v1"));
+    assert_eq!(
+        seal_ai_key(&short, "c1", "p1", "secret", [0_u8; 12]).expect_err("short ring").code,
+        "AI_KEY_STORAGE_UNAVAILABLE"
+    );
+    let none = CredentialKeys::unconfigured();
+    assert_eq!(
+        open_ai_key(&none, "c1", "p1", &sealed).expect_err("no ring").code,
+        "AI_KEY_STORAGE_UNAVAILABLE"
+    );
+    // Random-nonce seals differ and still roundtrip.
+    use erpx_agent_server::public::credential::seal_ai_key_random;
+    let a = seal_ai_key_random(&keys, "c1", "p1", "secret").expect("random a");
+    let b = seal_ai_key_random(&keys, "c1", "p1", "secret").expect("random b");
+    assert_ne!(a, b);
+    assert_eq!(open_ai_key(&keys, "c1", "p1", &a).expect("open a"), "secret");
+}
+
+#[test]
 fn public_address_matches_retained_exclusions() {
     assert!(public_address("8.8.8.8"));
     assert!(!public_address("127.0.0.1"));

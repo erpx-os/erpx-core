@@ -1,7 +1,9 @@
 //! PostgreSQL AI provider settings. Settings and receipts are native; key
-//! sealing, key opening and provider HTTP transport fail closed until the A1
-//! credential/provider service is enabled. No plaintext credential is ever
-//! written or returned by this adapter.
+//! sealing/opening use the deployment AES-GCM ring when configured via
+//! [`PgAiProvider::new_with_credential_keys`] and fail closed otherwise.
+//! Provider HTTP transport still fails closed until the composition
+//! transport is bound. No plaintext credential is ever written.
+use crate::adapters::credential::{CredentialKeys, open_ai_key, seal_ai_key_random};
 use crate::application::providers::{
     AiActor, AiProviderMutation, AiProviderMutationAction, AiProviderPorts, AiUsage, GenerateKind,
     SealedCredential,
@@ -73,6 +75,7 @@ pub struct PgAiProvider<'c> {
     connection: &'c mut PgConnection,
     actor: &'c AiActor,
     now: i64,
+    credential_keys: Option<CredentialKeys>,
 }
 
 impl<'c> PgAiProvider<'c> {
@@ -81,6 +84,23 @@ impl<'c> PgAiProvider<'c> {
             connection,
             actor,
             now,
+            credential_keys: None,
+        }
+    }
+
+    /// Credential-capable constructor: seal/open use the deployment ring
+    /// with AAD `{companyId}:{connectionId}`, as retained.
+    pub fn new_with_credential_keys(
+        connection: &'c mut PgConnection,
+        actor: &'c AiActor,
+        now: i64,
+        credential_keys: CredentialKeys,
+    ) -> Self {
+        Self {
+            connection,
+            actor,
+            now,
+            credential_keys: Some(credential_keys),
         }
     }
 
@@ -357,12 +377,34 @@ impl AiProviderPorts for PgAiProvider<'_> {
             .collect()
     }
 
-    async fn seal_key(&mut self, _connection_id: &str, _key: &str) -> Result<String, Self::Error> {
-        Err(credential_unavailable().into())
+    async fn seal_key(&mut self, connection_id: &str, key: &str) -> Result<String, Self::Error> {
+        let Some(keys) = self.credential_keys.as_ref() else {
+            return Err(credential_unavailable().into());
+        };
+        seal_ai_key_random(keys, self.actor.company_id(), connection_id, key)
+            .map_err(Into::into)
     }
 
-    async fn open_key(&mut self, _connection_id: &str) -> Result<Option<String>, Self::Error> {
-        Err(credential_unavailable().into())
+    async fn open_key(&mut self, connection_id: &str) -> Result<Option<String>, Self::Error> {
+        let Some(keys) = self.credential_keys.clone() else {
+            return Err(credential_unavailable().into());
+        };
+        let sealed: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT r.credential_json FROM ai_connections c \
+             JOIN ai_connection_revisions r ON r.connection_id=c.id AND r.revision=c.draft_revision \
+             WHERE c.id=$1 AND c.company_id=$2 AND c.deleted_at IS NULL",
+        )
+        .bind(connection_id)
+        .bind(self.actor.company_id())
+        .fetch_optional(&mut *self.connection)
+        .await
+        .map_err(statement_error)?;
+        let Some(Some(sealed)) = sealed else {
+            return Ok(None);
+        };
+        open_ai_key(&keys, self.actor.company_id(), connection_id, &sealed)
+            .map(Some)
+            .map_err(Into::into)
     }
 
     async fn generate(

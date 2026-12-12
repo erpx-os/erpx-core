@@ -21,3 +21,4 @@ pub mod native_read_sql;
 pub mod native_lock_sql;
 pub mod assistant_ask_http;
 pub mod assistant_ask_postgres;
+pub mod credential;

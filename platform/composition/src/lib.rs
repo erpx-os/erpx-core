@@ -305,6 +305,8 @@ pub mod crm_wave2_native;
 pub mod inventory_wave2;
 pub mod commerce_wave2;
 pub mod agent_wave2;
+#[cfg(feature = "existing-business")]
+pub mod agent_ai_transport;
 pub mod commercial_wave2;
 pub mod manage_erpx_wave2;
 pub mod platform_administration_wave2;

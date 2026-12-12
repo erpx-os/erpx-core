@@ -27,6 +27,41 @@ impl<'c> PgAiGateway<'c> {
         }
         Ok(())
     }
+
+    /// Retained Holding reservation fence (`ai-gateway:{holdingId}`,
+    /// `hashtext` advisory lock, as in `native_lock_sql`).
+    pub async fn lock_holding(&mut self, holding_id: &str) -> Result<(), AiGatewayError> {
+        Self::require_transaction(&mut *self.connection).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("ai-gateway:{holding_id}"))
+            .execute(&mut *self.connection)
+            .await?;
+        Ok(())
+    }
+
+    /// Retained reservation facts: bootstrap/company scope validity and
+    /// whether this request id is already reserved. Same binds and
+    /// predicate as `ag_rd_gateway_reservation_facts`.
+    pub async fn reservation_facts(
+        &mut self,
+        holding_id: &str,
+        company_id: &str,
+        request_id: &str,
+    ) -> Result<(bool, bool), AiGatewayError> {
+        Self::require_transaction(&mut *self.connection).await?;
+        let row = sqlx::query(
+            "SELECT (EXISTS(SELECT 1 FROM beta_bootstrap h WHERE h.singleton=1 AND h.holding_id=$1) \
+             OR EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=$2 AND n.kind='company' AND n.company_id=$3 AND n.status='active')) scope_valid,\
+             EXISTS(SELECT 1 FROM ai_gateway_requests r WHERE r.id=$4) already_reserved",
+        )
+        .bind(holding_id)
+        .bind(company_id)
+        .bind(company_id)
+        .bind(request_id)
+        .fetch_one(&mut *self.connection)
+        .await?;
+        Ok((row.try_get("scope_valid")?, row.try_get("already_reserved")?))
+    }
 }
 
 impl AiGatewayPorts for PgAiGateway<'_> {
