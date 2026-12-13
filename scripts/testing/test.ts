@@ -231,7 +231,22 @@ for (const kind of ["unit", "integration", "provider"] as const) {
       || suite.id === "people_payroll.employee-services.integration"
       || suite.id === "shared.business-attachments.engineering-business-attachments.integration"
       || suite.id === "finance.company-money-service.integration"
-      || suite.id === "shared.evidence.engineering-recovery.integration");
+      || suite.id === "shared.evidence.engineering-recovery.integration"
+      || suite.id === "collaboration.social-beta.integration"
+      || suite.id === "commercial.usage-projection.integration"
+      || suite.id === "finance.assets.integration"
+      || suite.id === "identity_access.account-invitation-delivery.integration"
+      || suite.id === "identity_access.holding-addresses.integration"
+      || suite.id === "identity_access.iam.integration"
+      || suite.id === "identity_access.product-workspace.integration"
+      || suite.id === "identity_access.workspace-context-resolution.integration"
+      || suite.id === "learning.learning.integration"
+      || suite.id === "manufacturing.production.integration"
+      || suite.id === "projects.project-structure.integration"
+      || suite.id === "sales.commerce-foreign-goods.integration"
+      || suite.id === "shared.evidence.engineering-migration-upgrade.integration"
+      || suite.id === "shared.evidence.engineering-platform-access.integration"
+      || suite.id === "support.evidence.integration");
     const integrationEnvironment = kind === "integration" ? { ...env, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
     const childEnv = vitestChildEnvironment({ ...integrationEnvironment, ERPX_SELECTED_TEST_FILES: JSON.stringify(selectedFiles), ERPX_SELECTED_PROVIDER: kind === "provider" ? "1" : "0", ERPX_TEST_NAME_PATTERN: namePattern }, postgres);
     const exactPatternArgs = registeredCase?.runner === "vitest" ? ["--testNamePattern", exactNativeCasePattern(registeredCase.title)] : [];
