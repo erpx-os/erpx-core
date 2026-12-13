@@ -43,6 +43,8 @@
 #[cfg(feature = "existing-business")]
 use crate::media_publication_manage::PublicationDispatchActorPort;
 #[cfg(feature = "existing-business")]
+use crate::staff_task_files_owner_bind::StaffTaskFilesOwnerBind;
+#[cfg(feature = "existing-business")]
 use erpx_brand_server::public::native_lane_40::{BRANCH_GUARD_SQL, COMPANY_GUARD_SQL};
 #[cfg(feature = "existing-business")]
 use erpx_commerce_server::public::native_commerce_read_sql::read_statement as commerce_read;
@@ -527,6 +529,7 @@ pub struct StaffAttachmentDispatcherPorts {
     remaining_ecommerce: StaffRemainingEcommerceFacts,
     remaining_marketing: StaffRemainingMarketingFacts,
     finance_pms: StaffFinancePmsFacts,
+    staff_task: StaffTaskFilesOwnerBind,
 }
 
 #[cfg(feature = "existing-business")]
@@ -542,6 +545,7 @@ impl StaffAttachmentDispatcherPorts {
             remaining_ecommerce: StaffRemainingEcommerceFacts,
             remaining_marketing: StaffRemainingMarketingFacts,
             finance_pms: StaffFinancePmsFacts,
+            staff_task: StaffTaskFilesOwnerBind,
         }
     }
 }
@@ -636,7 +640,10 @@ impl AttachmentDispatcherPorts for StaffAttachmentDispatcherPorts {
     unavailable_port!(ExpenseClaim, expense_claim);
     unavailable_port!(ExpensePayment, expense_payment);
     unavailable_port!(InvoicePayment, invoice_payment);
-    unavailable_port!(StaffTask, staff_task);
+    type StaffTask = StaffTaskFilesOwnerBind;
+    fn staff_task(&self) -> &Self::StaffTask {
+        &self.staff_task
+    }
     unavailable_port!(Social, social);
     type Brand = StaffBrandFacts;
     fn brand(&self) -> &Self::Brand {
@@ -1028,7 +1035,9 @@ mod tests {
             ports.portal_social(),
             ports.sensitive_talent()
         ));
-        assert!(std::ptr::eq(ports.remaining_commerce(), ports.staff_task()));
+        // staff_task is now the distinct real bind (R7T8W31 draft);
+        // remaining_commerce stays on the shared fail-closed stub.
+        assert!(std::ptr::eq(ports.remaining_commerce(), ports.records()));
         let _default = StaffAttachmentDispatcherPorts::default();
     }
 
