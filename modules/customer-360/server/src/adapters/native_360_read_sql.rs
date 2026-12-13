@@ -4,8 +4,9 @@
 //! replace. A caller asks the mounted owner route for a plan and executes the
 //! returned statement on its own already-open unit; no TypeScript SQL mirror
 //! remains. Read kinds cover the persisted portal action lookups, the whole
-//! portal package-obligation fact UNION, the portal release scope and the order
-//! timeline branch; the lock kind covers the portal action source lease.
+//! portal package-obligation fact UNION, the portal release scope, and the
+//! timeline directory, visible-customer and events reads; the lock kind
+//! covers the portal action source lease.
 //! Cross-owner projections and the native timeline/directory/activity ports are
 //! unchanged.
 use erpx_platform_shared_server::public::BusinessError;
@@ -18,10 +19,6 @@ pub const RD_PORTAL_ACTION_BY_KEY: &str = "c360_rd_portal_action_by_key";
 pub const RD_PORTAL_ACTION_BY_BINDING: &str = "c360_rd_portal_action_by_binding";
 /// Allow-listed native Customer 360 read kind: the whole portal package-obligation fact UNION.
 pub const RD_PORTAL_PACKAGE_OBLIGATIONS: &str = "c360_rd_portal_package_obligations";
-/// Allow-listed native Customer 360 read kind: one-value Company scope source aliased for the portal release probe.
-pub const RD_COMPANY_SCOPE_PORTAL_RELEASE: &str = "c360_rd_company_scope_portal_release";
-/// Allow-listed native Customer 360 read kind: order branch of the federated timeline events UNION.
-pub const RD_TIMELINE_ORDER_EVENT: &str = "c360_rd_timeline_order_event";
 /// Allow-listed native Customer 360 read kind: customer directory read, standard actor; service=false finance=false legal=false; variant 1 of 16; 23 binds.
 pub const RD_TIMELINE_DIRECTORY_1: &str = "c360_rd_timeline_directory_1";
 /// Allow-listed native Customer 360 read kind: customer directory read, standard actor; service=false finance=false legal=true; variant 2 of 16; 23 binds.
@@ -157,15 +154,9 @@ pub const RD_PORTAL_RELEASE_TRUE: &str = "c360_rd_portal_release_true";
 /// Allow-listed native Customer 360 read kind: portal release probe, production shape without an engineering context (scheduled predicate FALSE for this module).
 pub const RD_PORTAL_RELEASE_FALSE: &str = "c360_rd_portal_release_false";
 
-/// Exact zero-bind order event branch retired from `timeline.ts`.
-const SQL_TIMELINE_ORDER_EVENT: &str = "SELECT 'order:'||o.id id,o.id source_id,'order' source_type,o.kind||' · '||o.number title,o.state status,o.version,o.updated_at at,'/commerce/orders/'||o.id href,o.party_id customer_id,p.name customer_name FROM scoped_orders o JOIN customers p ON p.id=o.party_id";
-
-/// Exact zero-bind aliased Company scope source retired from `customer-read-sources.ts`.
-const SQL_COMPANY_SCOPE_PORTAL_RELEASE: &str = "(SELECT ?::text company_id) portal_release";
-
-/// Exact portal release probe, non-production revision (composes the retired scope source).
+/// Exact portal release probe, non-production revision.
 const SQL_PORTAL_RELEASE_TRUE: &str = "SELECT TRUE allowed FROM (SELECT ?::text company_id) portal_release";
-/// Exact portal release probe, production no-engineering revision (composes the retired scope source).
+/// Exact portal release probe, production no-engineering revision.
 const SQL_PORTAL_RELEASE_FALSE: &str = "SELECT FALSE allowed FROM (SELECT ?::text company_id) portal_release";
 
 /// Exact one-bind portal package-obligation fact UNION retired from
@@ -377,11 +368,6 @@ pub fn plan_for(kind: &str, binds: usize) -> Result<NativeReadStatement, Busines
             sql: SQL_PORTAL_PACKAGE_OBLIGATIONS,
             bind_count: 1,
         },
-        RD_COMPANY_SCOPE_PORTAL_RELEASE => NativeReadStatement {
-            kind: RD_COMPANY_SCOPE_PORTAL_RELEASE,
-            sql: SQL_COMPANY_SCOPE_PORTAL_RELEASE,
-            bind_count: 0,
-        },
         RD_PORTAL_RELEASE_TRUE => NativeReadStatement {
             kind: RD_PORTAL_RELEASE_TRUE,
             sql: SQL_PORTAL_RELEASE_TRUE,
@@ -391,11 +377,6 @@ pub fn plan_for(kind: &str, binds: usize) -> Result<NativeReadStatement, Busines
             kind: RD_PORTAL_RELEASE_FALSE,
             sql: SQL_PORTAL_RELEASE_FALSE,
             bind_count: 1,
-        },
-        RD_TIMELINE_ORDER_EVENT => NativeReadStatement {
-            kind: RD_TIMELINE_ORDER_EVENT,
-            sql: SQL_TIMELINE_ORDER_EVENT,
-            bind_count: 0,
         },
         RD_TIMELINE_DIRECTORY_1 => NativeReadStatement {
             kind: RD_TIMELINE_DIRECTORY_1,
@@ -1103,24 +1084,6 @@ mod tests {
     }
 
     #[test]
-    fn company_scope_portal_release_is_byte_identical_to_the_deleted_helper() {
-        // Verbatim pre-cut rendering from customer-read-sources.ts.
-        const TS_RELEASE: &str = "(SELECT ?::text company_id) portal_release";
-        let release = plan_for(RD_COMPANY_SCOPE_PORTAL_RELEASE, 0).expect("registered kind");
-        assert_eq!(release.sql, TS_RELEASE);
-        assert_eq!(release.bind_count, 0);
-    }
-
-    #[test]
-    fn timeline_order_event_is_byte_identical_to_the_retired_typescript_branch() {
-        // Verbatim pre-cut branch from timelineEvents().
-        const TS_ORDER: &str = "SELECT 'order:'||o.id id,o.id source_id,'order' source_type,o.kind||' · '||o.number title,o.state status,o.version,o.updated_at at,'/commerce/orders/'||o.id href,o.party_id customer_id,p.name customer_name FROM scoped_orders o JOIN customers p ON p.id=o.party_id";
-        let planned = plan_for(RD_TIMELINE_ORDER_EVENT, 0).expect("registered kind");
-        assert_eq!(planned.sql, TS_ORDER);
-        assert_eq!(planned.bind_count, 0);
-    }
-
-    #[test]
     fn timeline_directory_and_visible_customer_variants_are_byte_identical_to_the_census() {
         // (kind, binds, len, fnv1a) from the r20 census renders; variant index
         // n-1 = legal_requester*8 + service*4 + finance*2 + legal.
@@ -1226,8 +1189,10 @@ mod tests {
         assert!(plan_for(RD_PORTAL_ACTION_BY_BINDING, 1).is_err());
         assert!(plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 0).is_err());
         assert!(plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 2).is_err());
-        assert!(plan_for(RD_COMPANY_SCOPE_PORTAL_RELEASE, 1).is_err());
-        assert!(plan_for(RD_TIMELINE_ORDER_EVENT, 1).is_err());
+        // Retired fragment kinds fail closed; their text survives only inside
+        // the portal-release and timeline-events statements that replaced them.
+        assert!(plan_for("c360_rd_company_scope_portal_release", 0).is_err());
+        assert!(plan_for("c360_rd_timeline_order_event", 0).is_err());
         assert!(plan_for(LK_PORTAL_ACTIONS_SOURCE, 0).is_err());
         assert!(lock_for("c360_lk_unknown", 0).is_err());
         assert!(lock_for(LK_PORTAL_ACTIONS_SOURCE, 1).is_err());

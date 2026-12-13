@@ -287,6 +287,11 @@ describe('Customer 360 package-obligation native plan', () => {
       }), { status: 200, headers: { 'content-type': 'application/json' } });
       await expect(nativeC360ReadStatement('c360_rd_company_scope_portal_release', [], send)).rejects.toThrow();
       expect(c360Src('native-customer-360-read.ts')).not.toContain('c360_rd_company_scope_portal_release');
+      // Retired fragment kind: no Rust registration remains; the scope text
+      // survives only inside the portal-release statements that replaced it.
+      const rustSql = c360Src('native_360_read_sql.rs');
+      expect(rustSql).not.toContain('pub const RD_COMPANY_SCOPE_PORTAL_RELEASE');
+      expect(rustSql).not.toContain('const SQL_COMPANY_SCOPE_PORTAL_RELEASE');
       const reads = c360Src('customer-read-sources.ts');
       expect(reads).not.toContain('companyScopeSource');
       expect(c360Src('package-obligations.ts')).not.toContain('WITH scope AS${scope.sql}');

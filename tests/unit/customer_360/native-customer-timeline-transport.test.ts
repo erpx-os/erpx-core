@@ -418,6 +418,11 @@ describe('native Customer 360 timeline transport',()=>{
       const bridge=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/native-customer-360-read.ts',import.meta.url),'utf8');
       expect(bridge).not.toContain('RD_TIMELINE_ORDER_EVENT');
       expect(bridge).not.toContain("SELECT 'order:'||o.id");
+      // Retired fragment kind: no Rust registration remains; the order arm
+      // survives only inside the timeline-events statements that replaced it.
+      const rust=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs',import.meta.url),'utf8');
+      expect(rust).not.toContain('pub const RD_TIMELINE_ORDER_EVENT');
+      expect(rust).not.toContain('const SQL_TIMELINE_ORDER_EVENT');
       expect(bridge).not.toContain('export const RD_TIMELINE_EVENTS'); // retired export; Rust owns the kind family
     }finally{
       if(previous===undefined)delete process.env[key];else process.env[key]=previous;
