@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37946,
+    "revision": 37949,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -33775,14 +33775,21 @@
         "resources": [
           "owner:workflow"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:45:57.311Z",
+          "heartbeatAt": "2026-12-13T07:45:57.311Z",
+          "expiresAt": "2026-12-13T08:15:57.311Z",
+          "generation": 354
+        },
         "baseSha": "a8722f1b39d6b0811e2dcb33752e8a82b724c947",
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "Recovery: Coordinator r15 heartbeat expired (30-min window lapsed, heartbeat stopped 2026-12-10T18:25:56Z). Lead reviewed working-tree WIP (refs/takeover/wip-20261211-r3 = 773c99c) and proceeds with partitioned fresh claims; in-flight slices finish and are re-claimed at completion. Prior coordinator activity already idle (no fresh heartbeat for >30min until re-claim).",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED: native port incomplete (only task branch in staff_approval.rs); live TS callers remain in operations/legal/records/people_payroll. Lead: dispatch cross-owner caller switches + build native approval-planning vertical for expense/leave/overtime/legal kinds before re-claim.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r15",
@@ -364019,6 +364026,44 @@
           "reason": "released with work preserved",
           "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         }
+      },
+      {
+        "id": "retire.organization.pos-facts-json",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "organization pos/hospitality json-renderer sites retire",
+        "scope": "Bounded retire slice from hardened audit (TS_SQL_EXECUTION_AUDIT:5). The two organization-owner json-renderer sites (pms-hospitality-setup-facts.ts:12 branchOptionalId, pos-daily-facts.ts:6 nodeKindByIdCompany) convert to native Rust kinds with byte parity; delete TS literals only with zero-caller proof. Preserve Holding/Company isolation, auth, precision.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/organization/server/src/adapters/pms-hospitality-setup-facts.ts",
+          "modules/organization/server/src/adapters/pos-daily-facts.ts",
+          "tests/unit/organization/**"
+        ],
+        "resources": [
+          "owner:organization-sqlvalues"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:46:09.441Z",
+          "heartbeatAt": "2026-12-13T07:46:09.441Z",
+          "expiresAt": "2026-12-13T08:16:09.441Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, read call sites, convert to native kinds, run owner suites + audit delta, freeze uncommitted for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -364027,21 +364072,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3361,
+      "totalPackets": 3362,
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 6,
-        "in_progress": 3,
+        "in_progress": 5,
         "ready_for_integration": 117,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 366,
+        "blocked": 365,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:45:40.438Z",
+    "updatedAt": "2026-12-13T07:46:09.449Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
