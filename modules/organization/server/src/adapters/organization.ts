@@ -30,7 +30,7 @@ import { nativeOrgAll, nativeOrgGuard, nativeOrgOne, nativeOrgSql, nativeOrgStat
 import { organizationChannelMemberIds } from '@erpx/people-payroll-server/public/organization-authority-people';
 import {canSeeDefaultPay,defaultCatalog} from '@erpx/organization-server/adapters/staff-defaults';
 import {createOrganizationApplication,type OrganizationPorts,type RelocationAuthority} from '@erpx/organization-server/application/organization';
-import type {ChangeFilters,NodeChangeInput} from '@erpx/organization-server/domain/organization';
+import type {ChangeFilters,NodeChangeInput,NodeDecisionInput} from '@erpx/organization-server/domain/organization';
 export {positionSchema,organizationNodeChangeSchema} from '@erpx/organization-server/domain/organization';
 import {organizationGuard}from '@erpx/organization-server/public/organization-graph-guard';
 import {organizationRoster}from '@erpx/organization-server/public/organization-roster-read';
@@ -118,4 +118,5 @@ const application=(db:SqlDatabase)=>createOrganizationApplication(portsFor(db));
 export const organizationOverview=(db:SqlDatabase,actor:WorkContext,query:Record<string,unknown>={})=>invoke(()=>application(db).overview(actor,query));
 export const saveOrganizationNodeChange=(db:SqlDatabase,actor:WorkContext,id:string|null,input:NodeChangeInput,key:string,submit:boolean)=>invoke(()=>application(db).saveChange(actor,id,input,key,submit));
 export const previewOrganizationNodeChange=(db:SqlDatabase,actor:WorkContext,input:NodeChangeInput)=>invoke(()=>application(db).previewChange(actor,input));
+export const decideOrganizationNodeChange=(db:SqlDatabase,actor:WorkContext,id:string,input:NodeDecisionInput,key:string)=>invoke(()=>application(db).reviewChange(actor,id,input,key));
 export const validateStaffOrganization=(db:SqlDatabase,companyId:string,person:Pick<OrganizationPerson,'person_id'|'branch_id'|'department_id'|'position_id'|'level_id'|'manager_person_id'>,required:boolean)=>invoke(()=>application(db).validateStaff(companyId,person,required));
