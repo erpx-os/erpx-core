@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39638,
+    "revision": 39644,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:17:13.200Z",
-      "expiresAt": "2026-12-13T21:47:13.200Z",
+      "heartbeatAt": "2026-12-13T21:17:32.152Z",
+      "expiresAt": "2026-12-13T21:47:32.152Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19047,8 +19047,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:33.761Z",
-          "heartbeatAt": "2026-12-13T21:17:13.200Z",
-          "expiresAt": "2026-12-13T21:47:13.200Z",
+          "heartbeatAt": "2026-12-13T21:17:32.152Z",
+          "expiresAt": "2026-12-13T21:47:32.152Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19209,15 +19209,8 @@
         "resources": [
           "surface:legal-portal"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:16:34.462Z",
-          "heartbeatAt": "2026-12-13T21:17:13.200Z",
-          "expiresAt": "2026-12-13T21:47:13.200Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
         "lastPushedSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
@@ -19254,15 +19247,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Restored to blocked: R8W131 alternate evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner legal-portal yet). Bulk-scan re-claim in error.",
+        "blocker": "handoff",
+        "nextAction": "Restored blocked: verified-landed evidence stands (R8W131/R8W130); migrated gate KPI flat 0/0 needs sibling migrated after=0. Bulk re-claim in error.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:04:13.830Z",
+          "at": "2026-12-13T21:17:34.954Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Restored to blocked: R8W131 alternate evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner legal-portal yet). Bulk-scan re-claim in error."
+          "nextAction": "Restored blocked: verified-landed evidence stands (R8W131/R8W130); migrated gate KPI flat 0/0 needs sibling migrated after=0. Bulk re-claim in error."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -19325,15 +19318,8 @@
         "resources": [
           "surface:forms"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:16:35.091Z",
-          "heartbeatAt": "2026-12-13T21:17:13.200Z",
-          "expiresAt": "2026-12-13T21:47:13.200Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "bbfd4d03d2cf6f8f57f298c01d6c3adcd3e30edb",
         "lastPushedSha": "bbfd4d03d2cf6f8f57f298c01d6c3adcd3e30edb",
@@ -19370,15 +19356,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Restored to blocked: R8W130 verified-landed evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner forms yet). Bulk-scan re-claim in error.",
+        "blocker": "handoff",
+        "nextAction": "Restored blocked: verified-landed evidence stands (R8W131/R8W130); migrated gate KPI flat 0/0 needs sibling migrated after=0. Bulk re-claim in error.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:04:13.205Z",
+          "at": "2026-12-13T21:17:35.584Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Restored to blocked: R8W130 verified-landed evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner forms yet). Bulk-scan re-claim in error."
+          "nextAction": "Restored blocked: verified-landed evidence stands (R8W131/R8W130); migrated gate KPI flat 0/0 needs sibling migrated after=0. Bulk re-claim in error."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -50706,8 +50692,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:17:13.200Z",
-          "expiresAt": "2026-12-13T21:47:13.200Z",
+          "heartbeatAt": "2026-12-13T21:17:32.152Z",
+          "expiresAt": "2026-12-13T21:47:32.152Z",
           "generation": 356
         },
         "baseSha": null,
@@ -267685,8 +267671,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:17:13.200Z",
-          "expiresAt": "2026-12-13T21:47:13.200Z",
+          "heartbeatAt": "2026-12-13T21:17:32.152Z",
+          "expiresAt": "2026-12-13T21:47:32.152Z",
           "generation": 356
         },
         "baseSha": null,
@@ -331648,7 +331634,7 @@
         "owner": "work_projection",
         "kind": "migration",
         "title": "Repoint the front and portal quick-access callers on the native session-preferences command and retire the TypeScript seam",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -331667,17 +331653,10 @@
         "resources": [
           "owner:work_projection"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:17:13.200Z",
-          "expiresAt": "2026-12-13T21:47:13.200Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "208dfbccd2ed4192d0e9f0cbb5c6700716e54efd",
-        "lastPushedSha": "208dfbccd2ed4192d0e9f0cbb5c6700716e54efd",
+        "implementedCommit": "e07208f18002a2bfe6a017f35d8730e627cdc3ad",
+        "lastPushedSha": "e07208f18002a2bfe6a017f35d8730e627cdc3ad",
         "checks": [
           {
             "command": "cargo test -p erpx-identity-access-server --lib",
@@ -331882,20 +331861,50 @@
             "before": 1020,
             "after": 1020,
             "note": "Zero delta; no route file deleted."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/work_projection/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [],
+            "note": "R8W158: seam native-verified; test imports fixed (5->0 residue); r14 6/6 boundary 6/6 route-gone 1/1."
+          },
+          {
+            "command": "unit r14-dedupe 6/6; boundary 6/6; route-gone 1/1",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W158 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/work_projection/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [],
+            "note": "R8W158: seam native-verified; test imports fixed (5->0 residue); r14 6/6 boundary 6/6 route-gone 1/1."
+          },
+          {
+            "command": "unit r14-dedupe 6/6; boundary 6/6; route-gone 1/1",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W158 worker."
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261203-g5e",
-          "agentId": "worker-fqa",
-          "at": "2026-12-03T05:47:15.479Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "Caller repoint verified and pushed at 208dfbccd: 13 more integration tests fixed (27 to 14 failures), withCurrentSelfAccountPreferences removed and its scoped consumers down from 3 to 0, and the account-quick-access oracle regression repaired in the integration commit. Blocked from the migrated transition because no statement was retired (identity_access 370 and repo-wide 4367 unchanged) and identity_access.product-sso.integration still reports 14 failures in the identity_access MFA and provider-context callers. Next: miggrate.surface.legal-portal deletes the retained TypeScript unit, its public re-export, account-preference-session.ts and the PC_PREF_* kinds, which is the actual retirement delta (identity_access 370 to 360, repo-wide 4367 to 4357)."
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T21:17:34.307Z",
+          "previousStatus": "integrating",
+          "reason": "handoff",
+          "nextAction": "R8W158 evidence stands (imports fixed, seam native); gate rejected migrated — needs KPI sibling ruling."
         },
         "scopeRefinementRequired": false,
-        "nextAction": "Census at c4a2b6721: the quick-access seam is native - front/portal/legal callers and 22 SSR sites use the native session-preferences command, and 894275499/4e7f6a65f deleted the TS private-session unit and switched SSR (audit 4367 -> 4358, reader 3 -> 0, entrypoints 0). However identity_access.product-sso.integration is still red at HEAD (75 failed / 1 passed of 76), so the task stays open; do not close on the retirement delta alone. Resolve the product-sso suite (or define a scoped quick-access parity gate) first, then close with a retirement check attributing the 9-statement drop."
+        "nextAction": "R8W158 evidence stands (imports fixed, seam native); gate rejected migrated — needs KPI sibling ruling."
       },
       {
         "id": "cutover.identity_access.legal-portal-quick-access",
@@ -388910,17 +388919,17 @@
       "migratedPackets": 3080,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 6,
+        "in_progress": 3,
         "ready_for_integration": 4,
         "integrating": 0,
         "migrated": 3080,
-        "blocked": 292,
+        "blocked": 295,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:17:17.153Z",
+    "updatedAt": "2026-12-13T21:17:35.592Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
