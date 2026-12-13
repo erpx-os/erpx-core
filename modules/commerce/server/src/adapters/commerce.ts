@@ -765,7 +765,7 @@ function unit(db: SqlDatabase, actor?:WorkContext, cookie: string | null = null)
             priceListId?: string | undefined;
             discountReason?: string | undefined;
             expectedVersion?: number | undefined;
-        }) => resolveSalesPricing(db, arg0, arg1),
+        }) => resolveSalesPricing(arg0, arg1),
         prepareRfqOrderHandoff: (arg0: WorkContext, arg1: {
             kind: "sales" | "purchase" | "quote";
             partyId: string;
