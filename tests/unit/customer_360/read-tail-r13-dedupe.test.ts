@@ -17,7 +17,8 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(reads).toContain('...legal.values');
 
     // The TS timeline transport is deleted; the retained bridge imports only
-    // the scope binds and Rust owns every events statement.
+    // the scope binds for the live metric planner. Events-page kinds are
+    // retired family-2 (native timeline port executes owner-side).
     expect(existsSync(resolve(srcRoot, 'adapters/timeline.ts'))).toBe(false);
     const bridge = src('native-customer-360-read.ts');
     expect(bridge).not.toContain('scopedProjection');
@@ -26,7 +27,8 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(bridge).not.toContain('customerTimelineEvents');
     expect(bridge).toContain("import { timelinePurchasedSupport, timelineScope, timelineSupportVisible } from './customer-read-sources';");
     expect(bridge).not.toContain('export const RD_TIMELINE_EVENTS'); // retired export; Rust owns the kind family
-    expect(src('native_360_read_sql.rs')).toContain('pub const RD_TIMELINE_EVENTS_32: &str = "c360_rd_timeline_events_32";');
+    expect(src('native_360_read_sql.rs')).not.toContain('pub const RD_TIMELINE_EVENTS_32'); // family-2 retired
+    expect(src('native_360_read_sql.rs')).toContain('"c360_rd_timeline_events_32"'); // tombstone pin
   });
 
   it('r3-r12 helpers, locks, native reads and cross-owner pins stay untouched', () => {
@@ -42,11 +44,13 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(obligations).not.toContain('LOCK TABLE customer_portal_actions');
     expect(obligations).not.toContain('${actionHead.sql}');
     expect(obligations).not.toContain('${ackHead.sql}');
-    // The TS portal transport is deleted; its action reads are Rust-owned
-    // native-plan kinds and the retained bridge plans them without caller SQL.
+    // The TS portal transport is deleted; its action reads execute in the
+    // native portal port (portal.rs). The by-key plan kind is retired
+    // family-2 (zero production executors); only a tombstone remains.
     expect(existsSync(resolve(srcRoot, 'adapters/portal.ts'))).toBe(false);
     const rustPortal = src('native_360_read_sql.rs');
-    expect(rustPortal).toContain('const SQL_PORTAL_ACTION_BY_KEY: &str = "SELECT id,binding_id,order_id,action,status,created_at,request_hash,user_id FROM customer_portal_actions WHERE request_key=?"'); // r15: planned natively
+    expect(rustPortal).not.toContain('const SQL_PORTAL_ACTION_BY_KEY'); // family-2 retired
+    expect(rustPortal).toContain('"c360_rd_portal_action_by_key"'); // tombstone pin
     expect(src('native-customer-360-read.ts')).toContain('export function nativeC360ReadStatement(');
     const native: string[] = [];
     const walk = (dir: string) => {
@@ -132,6 +136,50 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(bridge).not.toContain('c360_rd_portal_release_true');
     expect(bridge).not.toContain('c360_rd_portal_release_false');
     expect(bridge).not.toContain('c360_rd_portal_release_eng');
+  });
+
+  it('family-2 dead plan kinds deleted: timeline trio + portal-action registrations gone, tombstones pinned', () => {
+    const rust = src('native_360_read_sql.rs');
+    for (const gone of [
+      'pub const RD_PORTAL_ACTION_BY_KEY',
+      'pub const RD_PORTAL_ACTION_BY_BINDING',
+      'pub const RD_TIMELINE_DIRECTORY_1',
+      'pub const RD_TIMELINE_VISIBLE_CUSTOMER_1',
+      'pub const RD_TIMELINE_EVENTS_1',
+      'pub const RD_TIMELINE_EVENTS_32',
+      'const SQL_PORTAL_ACTION_BY_KEY',
+      'const SQL_PORTAL_ACTION_BY_BINDING',
+      'const SQL_TIMELINE_DIRECTORY_1',
+      'const SQL_TIMELINE_VISIBLE_CUSTOMER_1',
+      'const SQL_TIMELINE_EVENTS_32',
+    ]) expect(rust).not.toContain(gone);
+    // Fail-closed tombstones stay pinned in the Rust registry tests.
+    expect(rust).toContain('"c360_rd_portal_action_by_key"');
+    expect(rust).toContain('"c360_rd_portal_action_by_binding"');
+    expect(rust).toContain('"c360_rd_timeline_directory_1"');
+    expect(rust).toContain('"c360_rd_timeline_events_32"');
+    // Live kinds retained: obligations UNION, metric planners, source lock.
+    expect(rust).toContain('pub const RD_PORTAL_PACKAGE_OBLIGATIONS');
+    expect(rust).toContain('pub const RD_TIMELINE_METRIC_MONTH');
+    expect(rust).toContain('pub const LK_PORTAL_ACTIONS_SOURCE');
+
+    const pub = readFileSync(resolve(srcRoot, 'public/native_360_read.rs'), 'utf8');
+    expect(pub).not.toContain('RD_PORTAL_ACTION');
+    expect(pub).not.toContain('RD_TIMELINE_DIRECTORY');
+    expect(pub).not.toContain('RD_TIMELINE_EVENTS');
+    expect(pub).toContain('RD_PORTAL_PACKAGE_OBLIGATIONS');
+
+    const http = src('native_360_read_http.rs');
+    expect(http).not.toContain('RD_TIMELINE_EVENTS_32');
+    expect(http).toContain('body("c360_rd_timeline_events_32"'); // HTTP tombstone pin
+
+    const bridge = src('native-customer-360-read.ts');
+    expect(bridge).not.toContain('c360_rd_timeline_directory');
+    expect(bridge).not.toContain('c360_rd_timeline_visible_customer');
+    expect(bridge).not.toContain('c360_rd_timeline_events');
+    expect(bridge).not.toContain('c360_rd_portal_action');
+    expect(bridge).not.toContain('rdSeq(');
+    expect(bridge).toContain("const RD_PORTAL_PACKAGE_OBLIGATIONS = 'c360_rd_portal_package_obligations';");
   });
 
   it('retirement:ts-statements is 0 (was BEFORE=7, expected 4, now 0)', () => {

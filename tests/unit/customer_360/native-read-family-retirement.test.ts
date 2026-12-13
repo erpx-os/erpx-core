@@ -4,10 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-// Route-gone + pair lock for retire.customer_360.next-read-family.
-// HTTP-executing Rust owns the deleted Next handlers; the 69-kind
-// read-plan family stays plan-only (TS executes on the caller unit)
-// until a read-execute pool kind set lands in the owner crate.
+// Route-gone + pair lock for retire.customer_360.next-read-family(-2).
+// HTTP-executing Rust owns the deleted Next handlers. Of the 69 plan
+// kinds, 66 retired family-2 (zero production executors; native ports
+// execute owner-side); the 3 live kinds + 1 lock stay plan-only (TS
+// executes on the caller unit) until read-execute/whole-command ports land.
 const repoRoot = resolve(__dirname, '../../..');
 const salesRoutes = resolve(repoRoot, 'modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]');
 const retiredHandlers = ['customers', 'customer-duplicates', 'customer-notes', 'customer-identity', 'customer-access'];
@@ -28,8 +29,14 @@ describe('Customer 360 next-read-family retirement lock', () => {
       resolve(repoRoot, 'modules/customer-360/server/src/adapters/native_360_read_sql.rs'),
       'utf8',
     );
-    expect(registry.match(/pub const RD_/g)?.length).toBe(69);
+    // Family-2: 66 dead kinds deleted; 3 live RD kinds + 1 lock remain.
+    expect(registry.match(/pub const RD_/g)?.length).toBe(3);
     expect(registry.match(/pub const LK_/g)?.length).toBe(1);
+    expect(registry).not.toContain('pub const RD_TIMELINE_EVENTS_32');
+    expect(registry).not.toContain('pub const RD_TIMELINE_DIRECTORY_1');
+    expect(registry).not.toContain('pub const RD_PORTAL_ACTION_BY_KEY');
+    expect(registry).not.toContain('const SQL_TIMELINE_DIRECTORY_1');
+    expect(registry).toContain('"c360_rd_timeline_events_32"'); // tombstone pin
     const bridge = readFileSync(
       resolve(repoRoot, 'modules/customer-360/server/src/adapters/native-customer-360-read.ts'),
       'utf8',
@@ -37,12 +44,22 @@ describe('Customer 360 next-read-family retirement lock', () => {
     expect(bridge).toContain('ERPX_NATIVE_CUSTOMER_360_READ_CONFIG');
     expect(bridge).toContain('/customer-360/read-plan');
     expect(bridge).not.toContain('executeNativeAll');
+    expect(bridge).not.toContain('c360_rd_timeline_directory');
+    expect(bridge).not.toContain('c360_rd_portal_action');
+    expect(bridge).not.toContain('rdSeq(');
     const obligations = readFileSync(
       resolve(repoRoot, 'modules/customer-360/server/src/adapters/package-obligations.ts'),
       'utf8',
     );
     // Plan-only hold: the caller unit still executes the planned statement.
     expect(obligations).toContain('executeNativeAll');
+    const commerce = readFileSync(
+      resolve(repoRoot, 'modules/commerce/server/src/adapters/executive-metric-projections.ts'),
+      'utf8',
+    );
+    // Plan-only hold: the commerce caller unit still executes the metric plan.
+    expect(commerce).toContain('nativeC360TimelineMetricStatement');
+    expect(commerce).toContain('executeNativeAll');
   });
 
   it('pins public gateway entries for the retired HTTP reads', () => {

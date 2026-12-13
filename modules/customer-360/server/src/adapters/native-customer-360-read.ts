@@ -15,27 +15,16 @@ import { timelinePurchasedSupport, timelineScope, timelineSupportVisible } from 
  * fallback.
  */
 
-const RD_PORTAL_ACTION_BY_KEY = 'c360_rd_portal_action_by_key';
-const RD_PORTAL_ACTION_BY_BINDING = 'c360_rd_portal_action_by_binding';
 const RD_PORTAL_PACKAGE_OBLIGATIONS = 'c360_rd_portal_package_obligations';
 const RD_TIMELINE_METRIC_MONTH = 'c360_rd_timeline_metric_month';
 const RD_TIMELINE_METRIC_SOURCE = 'c360_rd_timeline_metric_source';
-const rdSeq = (name: string, count: number): readonly string[] =>
-  Array.from({ length: count }, (_, i) => `c360_rd_${name}_${i + 1}`);
-/** r20/r21 kind families; index = legal_requester*8+service*4+finance*2+legal (17th/33rd are unregistered). */
-const RD_TIMELINE_DIRECTORY = rdSeq('timeline_directory', 16);
-const RD_TIMELINE_VISIBLE_CUSTOMER = rdSeq('timeline_visible_customer', 16);
-const RD_TIMELINE_EVENTS = rdSeq('timeline_events', 32);
 export { LK_PORTAL_ACTIONS_SOURCE } from './native-customer-360-lock';
 
+// Family-2: portal-action, timeline directory/visible-customer/events kinds
+// retired (zero production executors; native ports execute owner-side).
 const KINDS = new Set<string>([
   RD_TIMELINE_METRIC_MONTH,
   RD_TIMELINE_METRIC_SOURCE,
-  ...RD_TIMELINE_DIRECTORY,
-  ...RD_TIMELINE_VISIBLE_CUSTOMER,
-  ...RD_TIMELINE_EVENTS,
-  RD_PORTAL_ACTION_BY_KEY,
-  RD_PORTAL_ACTION_BY_BINDING,
   RD_PORTAL_PACKAGE_OBLIGATIONS,
 ]);
 const LOCKS = new Set<string>([LK_PORTAL_ACTIONS_SOURCE]);

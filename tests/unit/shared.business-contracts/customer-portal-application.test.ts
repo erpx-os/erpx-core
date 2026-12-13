@@ -16,7 +16,7 @@ it("the deleted TypeScript portal application stays absent; the native Customer 
   for (const retired of ["adapters/portal.ts", "application/portal.ts", "public/customer-portal.ts", "adapters/portal-attachments.ts", "adapters/shared-preview-read.ts", "application/portal-attachments.ts", "public/customer-portal-attachments.ts"])
     expect(existsSync(new URL(retired, root)), retired).toBe(false);
   const bridge = readFileSync(new URL("adapters/native-customer-360-read.ts", root), "utf8");
-  expect(bridge).toContain("const RD_PORTAL_ACTION_BY_KEY = 'c360_rd_portal_action_by_key';");
+  expect(bridge).not.toContain('c360_rd_portal_action_by_key'); // family-2: by-key kind retired; native portal port executes it
   expect(bridge).not.toContain("export const RD_PORTAL_PACKAGE_OBLIGATIONS");
   expect(bridge).toContain("const RD_PORTAL_PACKAGE_OBLIGATIONS = 'c360_rd_portal_package_obligations';");
   expect(bridge).toContain("export function nativeC360ReadStatement(");

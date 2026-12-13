@@ -32,12 +32,13 @@ it("the public customer-timeline surface is type-only with no runtime directory 
 
 it("the native read bridge registers the directory, visible-customer and events kind families", () => {
   const bridge = readFileSync(new URL("adapters/native-customer-360-read.ts", src), "utf8");
-  expect(bridge).toContain("const RD_TIMELINE_DIRECTORY = rdSeq('timeline_directory', 16);");
-  expect(bridge).toContain("const RD_TIMELINE_VISIBLE_CUSTOMER = rdSeq('timeline_visible_customer', 16);");
-  expect(bridge).toContain("const RD_TIMELINE_EVENTS = rdSeq('timeline_events', 32);");
+  expect(bridge).not.toContain('rdSeq('); // family-2 retired; live bridge/registry residue pinned instead
   expect(bridge).toContain("export function nativeC360ReadStatement(");
+  expect(bridge).toContain("const RD_PORTAL_PACKAGE_OBLIGATIONS = 'c360_rd_portal_package_obligations';");
   const rust = readFileSync(new URL("adapters/native_360_read_sql.rs", src), "utf8");
-  expect(rust).toContain('pub const RD_TIMELINE_DIRECTORY_1: &str = "c360_rd_timeline_directory_1";');
-  expect(rust).toContain('pub const RD_TIMELINE_EVENTS_32: &str = "c360_rd_timeline_events_32";');
+  expect(rust).not.toContain('pub const RD_TIMELINE_DIRECTORY_1'); // family-2 retired
+  expect(rust).not.toContain('pub const RD_TIMELINE_EVENTS_32'); // family-2 retired
+  expect(rust).toContain('"c360_rd_timeline_events_32"'); // tombstone pin
+  expect(rust).toContain('pub const RD_PORTAL_PACKAGE_OBLIGATIONS');
   expect(existsSync(new URL("public/customer_timeline_http.rs", src))).toBe(true);
 });

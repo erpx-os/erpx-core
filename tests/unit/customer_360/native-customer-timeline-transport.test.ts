@@ -283,32 +283,34 @@ describe('native Customer 360 timeline transport',()=>{
   expect(nativeCustomerTimelineFailure(new Error('other'))).toBeUndefined();
  });
 
- it('retires the TS customer-visibility predicate; directory and visible-customer reads dispatch to native kinds',async()=>{
+ it('retires the TS customer-visibility predicate; directory and visible-customer plan kinds are retired family-2',async()=>{
   const reads=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/customer-read-sources.ts',import.meta.url),'utf8');
   expect(reads).not.toContain('customerVisiblePredicate(');
   expect(reads).not.toContain('const scopedRow =');
-  // The TS timeline transport is deleted; directory/visible-customer reads
-  // dispatch to native kinds registered by the retained bridge.
+  // The TS timeline transport is deleted; directory/visible-customer plan
+  // kinds are retired family-2 (native directory port executes owner-side).
   const {existsSync}=await import('node:fs');
   expect(existsSync(new URL('../../../modules/customer-360/server/src/adapters/timeline.ts',import.meta.url))).toBe(false);
   const bridge=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/native-customer-360-read.ts',import.meta.url),'utf8');
   expect(bridge).not.toContain('export const RD_TIMELINE_DIRECTORY'); // retired export; Rust owns the kind family
   expect(bridge).not.toContain('export const RD_TIMELINE_VISIBLE_CUSTOMER'); // retired export; Rust owns the kind family
   const rust=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs',import.meta.url),'utf8');
-  expect(rust).toContain('pub const RD_TIMELINE_DIRECTORY_1: &str = "c360_rd_timeline_directory_1";');
-  expect(rust).toContain('pub const RD_TIMELINE_VISIBLE_CUSTOMER_1: &str = "c360_rd_timeline_visible_customer_1";');
+  expect(rust).not.toContain('pub const RD_TIMELINE_DIRECTORY_1'); // family-2 retired
+  expect(rust).not.toContain('pub const RD_TIMELINE_VISIBLE_CUSTOMER_1'); // family-2 retired
+  expect(rust).toContain('"c360_rd_timeline_directory_1"'); // tombstone pin
  });
 
- it('timeline events dispatch to native RD_TIMELINE_EVENTS kinds with no TS SQL helpers',async()=>{
+ it('timeline events plan kinds are retired family-2 with no TS SQL helpers',async()=>{
   const read=async(path:string)=> (await import('node:fs/promises')).readFile(new URL(path,import.meta.url),'utf8');
-  // The TS timeline transport is deleted; Rust owns every events statement
-  // and the retained bridge only registers the RD_TIMELINE_EVENTS kinds.
+  // The TS timeline transport is deleted; events-page plan kinds are
+  // retired family-2 and the retained bridge registers only live kinds.
   const {existsSync}=await import('node:fs');
   expect(existsSync(new URL('../../../modules/customer-360/server/src/adapters/timeline.ts',import.meta.url))).toBe(false);
   const bridge=await read('../../../modules/customer-360/server/src/adapters/native-customer-360-read.ts');
   expect(bridge).not.toContain('export const RD_TIMELINE_EVENTS'); // retired export; Rust owns the kind family
   const rust=await read('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs');
-  expect(rust).toContain('pub const RD_TIMELINE_EVENTS_32: &str = "c360_rd_timeline_events_32";');
+  expect(rust).not.toContain('pub const RD_TIMELINE_EVENTS_32'); // family-2 retired
+  expect(rust).toContain('"c360_rd_timeline_events_32"'); // tombstone pin
   const scoped=await read('../../../modules/customer-360/server/src/adapters/customer-read-sources.ts');
   expect(scoped.match(/const scopedRow = \(/g) ?? []).toHaveLength(0);
  });
@@ -390,12 +392,12 @@ describe('native Customer 360 timeline transport',()=>{
    expect(facts).not.toContain('LOCK TABLE customer_portal_actions');
    expect(facts).toContain("nativeC360ReadStatement('c360_rd_portal_package_obligations',[input.companyId])");
    expect(facts).not.toContain('RD_PORTAL_PACKAGE_OBLIGATIONS');
-   // The TS portal transport is deleted; its action reads are Rust-owned
-   // native-plan kinds and the retained bridge contains no portal SQL text.
+   // The TS portal transport is deleted; its action reads execute in the
+   // native portal port and the retained bridge contains no portal SQL text.
    expect(existsSync(new URL('../../../modules/customer-360/server/src/adapters/portal.ts',import.meta.url))).toBe(false);
    const rustPortal=await read('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs');
    expect(rustPortal).not.toContain('pub const RD_PORTAL_RELEASE_ENG'); // family-4: ENG planner deleted
-   expect(rustPortal).toContain('const SQL_PORTAL_ACTION_BY_KEY: &str = "SELECT id,binding_id,order_id,action,status,created_at,request_hash,user_id FROM customer_portal_actions WHERE request_key=?"');
+   expect(rustPortal).not.toContain('const SQL_PORTAL_ACTION_BY_KEY'); // family-2 retired
    expect(bridge).toContain('export function nativeC360ReadStatement(');
    expect(bridge).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK\s+TABLE/i);
   });
@@ -447,7 +449,7 @@ describe('native Customer 360 timeline transport',()=>{
    expect(total).toBeLessThan(7);
   });
 
-   it('r20 native directory/visible-customer plans are admitted and dispatched',async()=>{
+   it('r20 directory/visible-customer plan kinds retired family-2: bridge rejects them',async()=>{
     const key='ERPX_NATIVE_CUSTOMER_360_READ_CONFIG';
     const previous=process.env[key];
     process.env[key]=config({
@@ -456,31 +458,34 @@ describe('native Customer 360 timeline transport',()=>{
     });
     try{
       const send=async()=>new Response(JSON.stringify({data:{statement:{sql:'SELECT 1',values:[]}}}),{status:200,headers:{'content-type':'application/json'}});
+      // Family-2: no production executor remained; the bridge allow-list
+      // rejects every directory/visible-customer kind before any send.
       for(const kind of ['c360_rd_timeline_directory_1','c360_rd_timeline_directory_16','c360_rd_timeline_visible_customer_9','c360_rd_timeline_visible_customer_16']){
-        const planned=await nativeC360ReadStatement(kind,[],send);
-        expect(planned.sql).toBe('SELECT 1');
+        await expect(nativeC360ReadStatement(kind,[],send)).rejects.toThrow();
       }
       await expect(nativeC360ReadStatement('c360_rd_timeline_directory_17',[],send)).rejects.toThrow();
-      // The TS timeline transport is deleted; the bridge registers the
-      // directory/visible-customer/events families and Rust owns their SQL.
+      // The TS timeline transport is deleted; the native directory port
+      // executes owner-side and neither bridge nor registry registers them.
       const {existsSync}=await import('node:fs');
       expect(existsSync(new URL('../../../modules/customer-360/server/src/adapters/timeline.ts',import.meta.url))).toBe(false);
       const bridge=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/native-customer-360-read.ts',import.meta.url),'utf8');
-      expect(bridge).not.toContain('export const RD_TIMELINE_DIRECTORY'); // retired export; Rust owns the kind family
-      expect(bridge).not.toContain('export const RD_TIMELINE_VISIBLE_CUSTOMER'); // retired export; Rust owns the kind family
-      expect(bridge).not.toContain('export const RD_TIMELINE_EVENTS'); // retired export; Rust owns the kind family
+      expect(bridge).not.toContain('export const RD_TIMELINE_DIRECTORY'); // retired export
+      expect(bridge).not.toContain('export const RD_TIMELINE_VISIBLE_CUSTOMER'); // retired export
+      expect(bridge).not.toContain('export const RD_TIMELINE_EVENTS'); // retired export
+      expect(bridge).not.toContain('rdSeq(');
       expect(bridge).not.toContain('ORDER BY p.name,p.id LIMIT 201');
       expect(bridge).not.toContain('customerVisiblePredicate(');
       const rust=await (await import('node:fs/promises')).readFile(new URL('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs',import.meta.url),'utf8');
-      expect(rust).toContain('pub const RD_TIMELINE_DIRECTORY_1: &str = "c360_rd_timeline_directory_1";');
-      expect(rust).toContain('pub const RD_TIMELINE_VISIBLE_CUSTOMER_1: &str = "c360_rd_timeline_visible_customer_1";');
-      expect(rust).toContain('pub const RD_TIMELINE_EVENTS_32: &str = "c360_rd_timeline_events_32";');
+      expect(rust).not.toContain('pub const RD_TIMELINE_DIRECTORY_1'); // family-2 retired
+      expect(rust).not.toContain('pub const RD_TIMELINE_VISIBLE_CUSTOMER_1'); // family-2 retired
+      expect(rust).not.toContain('pub const RD_TIMELINE_EVENTS_32'); // family-2 retired
+      expect(rust).toContain('"c360_rd_timeline_directory_1"'); // tombstone pin
     }finally{
       if(previous===undefined)delete process.env[key];else process.env[key]=previous;
     }
    });
 
-   it('r21 native events-page plans admit 33 binds under the raised cap',async()=>{
+   it('r21 events-page plan kinds retired family-2: bridge rejects all events binds',async()=>{
     const key='ERPX_NATIVE_CUSTOMER_360_READ_CONFIG';
     const previous=process.env[key];
     process.env[key]=config({
@@ -489,11 +494,10 @@ describe('native Customer 360 timeline transport',()=>{
     });
     try{
       const send=async()=>new Response(JSON.stringify({data:{statement:{sql:'SELECT 1',values:[]}}}),{status:200,headers:{'content-type':'application/json'}});
-      const wide=await nativeC360ReadStatement('c360_rd_timeline_events_32',Array.from({length:33},()=> 'v'),send);
-      expect(wide.sql).toBe('SELECT 1');
-      const narrow=await nativeC360ReadStatement('c360_rd_timeline_events_1',Array.from({length:29},()=> 'v'),send);
-      expect(narrow.sql).toBe('SELECT 1');
-      await expect(nativeC360ReadStatement('c360_rd_timeline_events_32',Array.from({length:65},()=> 'v'))).rejects.toThrow();
+      // Family-2: events-page kinds deleted; no bind count is admitted.
+      await expect(nativeC360ReadStatement('c360_rd_timeline_events_32',Array.from({length:33},()=> 'v'),send)).rejects.toThrow();
+      await expect(nativeC360ReadStatement('c360_rd_timeline_events_1',Array.from({length:29},()=> 'v'),send)).rejects.toThrow();
+      await expect(nativeC360ReadStatement('c360_rd_timeline_events_32',Array.from({length:65},()=> 'v'),send)).rejects.toThrow();
       await expect(nativeC360ReadStatement('c360_rd_timeline_events_33',[],send)).rejects.toThrow();
     }finally{
       if(previous===undefined)delete process.env[key];else process.env[key]=previous;

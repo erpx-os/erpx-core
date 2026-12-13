@@ -282,15 +282,13 @@ pub fn router_for_holdings(
 mod tests {
     use super::*;
     use crate::adapters::native_360_read_sql::{
-        LK_PORTAL_ACTIONS_SOURCE, RD_PORTAL_ACTION_BY_BINDING, RD_PORTAL_ACTION_BY_KEY,
-        RD_TIMELINE_EVENTS_32, RD_TIMELINE_METRIC_MONTH,
+        LK_PORTAL_ACTIONS_SOURCE, RD_PORTAL_PACKAGE_OBLIGATIONS, RD_TIMELINE_METRIC_MONTH,
     };
 
     const HOST: &str = "acme.example.test";
     const SLUG: &str = "acme";
     const ORIGIN: &str = "https://acme.example.test";
     const COMPANY: &str = "company";
-    const KEY_SQL: &str = "SELECT id,binding_id,order_id,action,status,created_at,request_hash,user_id FROM customer_portal_actions WHERE request_key=?";
 
     fn target() -> Customer360ReadPlanTarget {
         Customer360ReadPlanTarget {
@@ -334,21 +332,30 @@ mod tests {
             &headers(HOST, Some(ORIGIN), Some(COMPANY)),
             SLUG,
             None,
-            &body(RD_PORTAL_ACTION_BY_KEY, "[\"request-key\"]"),
+            &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"company\"]"),
         )
         .expect("planned");
-        assert_eq!(reply["data"]["statement"]["sql"], KEY_SQL);
-        assert_eq!(reply["data"]["statement"]["values"][0], "request-key");
-        let binding = plan_request(
+        let sql = reply["data"]["statement"]["sql"].as_str().expect("sql");
+        assert!(sql.starts_with("WITH scope AS(SELECT ?::text company_id)"), "{sql:.60}");
+        assert!(sql.ends_with("ORDER BY kind,id"), "{sql:.60}");
+        assert_eq!(reply["data"]["statement"]["values"][0], "company");
+        // Family-2: portal-action kinds retired (native portal port executes).
+        assert!(plan_request(
             &state,
             &headers(HOST, Some(ORIGIN), Some(COMPANY)),
             SLUG,
             None,
-            &body(RD_PORTAL_ACTION_BY_BINDING, "[\"binding\",\"acknowledge_delivery\"]"),
+            &body("c360_rd_portal_action_by_key", "[\"request-key\"]"),
         )
-        .expect("planned");
-        assert_eq!(binding["data"]["statement"]["values"].as_array().map(Vec::len), Some(2));
-        assert!(binding["data"]["statement"]["sql"].as_str().is_some_and(|sql| sql.ends_with("binding_id=? AND action=?")));
+        .is_err());
+        assert!(plan_request(
+            &state,
+            &headers(HOST, Some(ORIGIN), Some(COMPANY)),
+            SLUG,
+            None,
+            &body("c360_rd_portal_action_by_binding", "[\"binding\",\"acknowledge_delivery\"]"),
+        )
+        .is_err());
         let lock = plan_request(
             &state,
             &headers(HOST, Some(ORIGIN), Some(COMPANY)),
@@ -366,21 +373,21 @@ mod tests {
     #[test]
     fn exact_target_facts_and_closed_plan_kinds_are_enforced() {
         let state = state();
-        assert!(plan_request(&state, &headers("other.example.test", Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), "other", None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some("https://evil.example.test"), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some("other")), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, None, None), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers("other.example.test", Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), "other", None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some("https://evil.example.test"), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some("other")), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, None, None), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
         // Absent Origin fails closed even with the exact Company (mandatory
         // exact Origin, unlike the optional-match GET routers).
-        assert!(plan_request(&state, &headers(HOST, None, Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, Some("x=1"), &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, None, Some(COMPANY)), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, Some("x=1"), &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_unknown", "[]")).is_err());
         // Retired family-4 ENG planner kind fails closed at the HTTP ingress.
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_portal_release_eng", "[\"company\",\"fragment\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\",\"extra\"]")).is_err());
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[{\"sql\":\"x\"}]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[\"k\",\"extra\"]")).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_PACKAGE_OBLIGATIONS, "[{\"sql\":\"x\"}]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, b"not json").is_err());
     }
 
@@ -389,15 +396,15 @@ mod tests {
         let state = state();
         let ok = headers(HOST, Some(ORIGIN), Some(COMPANY));
         // `now` is optional (package-obligations parity); kind+values alone plans.
-        let no_now = format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"]}}");
+        let no_now = format!("{{\"kind\":\"{RD_PORTAL_PACKAGE_OBLIGATIONS}\",\"values\":[\"k\"]}}");
         assert!(plan_request(&state, &ok, SLUG, None, no_now.as_bytes()).is_ok());
         // Unknown keys (including any caller-supplied SQL) fail closed.
         for extra in [
-            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":1,\"sql\":\"SELECT 1\"}}"),
-            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":1,\"extra\":true}}"),
-            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":-1}}"),
-            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":\"now\"}}"),
-            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":1.5}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_PACKAGE_OBLIGATIONS}\",\"values\":[\"k\"],\"now\":1,\"sql\":\"SELECT 1\"}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_PACKAGE_OBLIGATIONS}\",\"values\":[\"k\"],\"now\":1,\"extra\":true}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_PACKAGE_OBLIGATIONS}\",\"values\":[\"k\"],\"now\":-1}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_PACKAGE_OBLIGATIONS}\",\"values\":[\"k\"],\"now\":\"now\"}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_PACKAGE_OBLIGATIONS}\",\"values\":[\"k\"],\"now\":1.5}}"),
             "[\"not-an-object\"]".to_owned(),
         ] {
             assert!(
@@ -408,25 +415,16 @@ mod tests {
     }
 
     #[test]
-    fn events_page_33_bind_kind_plans_within_the_raised_cap() {
-        // r21: the widest timeline events-page kind carries 33 binds (cap raised 32 -> 64).
+    fn retired_family2_kinds_fail_closed_at_http_ingress() {
+        // Family-2: events-page, directory, visible-customer and
+        // portal-action kinds had zero production executors (the native
+        // timeline/directory/portal ports execute on the owner connection).
         let state = state();
         let values33 = format!("[{}]", vec!["\"v\""; 33].join(","));
-        let reply = plan_request(
-            &state,
-            &headers(HOST, Some(ORIGIN), Some(COMPANY)),
-            SLUG,
-            None,
-            &body(RD_TIMELINE_EVENTS_32, &values33),
-        )
-        .expect("33-bind events page kind plans");
-        let sql = reply["data"]["statement"]["sql"].as_str().expect("sql");
-        assert!(sql.starts_with("WITH scoped_orders AS ("), "{sql:.80}");
-        assert!(sql.ends_with("ORDER BY e.at DESC,e.id DESC LIMIT ?"), "{sql:.80}");
-        assert_eq!(reply["data"]["statement"]["values"].as_array().map(Vec::len), Some(33));
-        // Above the raised cap (and above the kind's bind count) still fails closed.
-        let values65 = format!("[{}]", vec!["\"v\""; 65].join(","));
-        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_TIMELINE_EVENTS_32, &values65)).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_timeline_events_32", &values33)).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_timeline_directory_1", &values33)).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_timeline_visible_customer_1", &values33)).is_err());
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_portal_action_by_key", "[\"k\"]")).is_err());
     }
 
     #[test]
@@ -448,7 +446,7 @@ mod tests {
         let _server = tokio::spawn(async move {
             let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
-        let payload = format!("{{\"kind\":\"{}\",\"values\":[\"request-key\"],\"now\":1800000000000}}", RD_PORTAL_ACTION_BY_KEY);
+        let payload = format!("{{\"kind\":\"{}\",\"values\":[\"company\"],\"now\":1800000000000}}", RD_PORTAL_PACKAGE_OBLIGATIONS);
         let raw = format!(
             "POST /api/v1/holdings/{SLUG}/customer-360/read-plan HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nx-erpx-context-company: {COMPANY}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{payload}",
             payload.len()
@@ -462,8 +460,8 @@ mod tests {
         assert!(text.contains("cache-control: private, no-store"));
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         let reply: Value = serde_json::from_str(body).expect("json reply");
-        assert_eq!(reply["data"]["statement"]["sql"], KEY_SQL);
-        assert_eq!(reply["data"]["statement"]["values"][0], "request-key");
+        assert!(reply["data"]["statement"]["sql"].as_str().is_some_and(|sql| sql.starts_with("WITH scope AS(SELECT ?::text company_id)")), "obligations sql head");
+        assert_eq!(reply["data"]["statement"]["values"][0], "company");
     }
     #[test]
     fn timeline_metric_dynamic_kind_plans_with_flags_stripped() {

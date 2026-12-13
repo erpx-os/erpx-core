@@ -132,7 +132,7 @@ describe('Customer 360 package-obligation native plan', () => {
     expect(bridge).not.toContain("export const RD_TIMELINE_EVENTS"); // retired export; Rust owns the kind family
     expect(bridge).toContain("import { timelinePurchasedSupport, timelineScope, timelineSupportVisible } from './customer-read-sources';");
     const rust = readFileSync(resolve(c360SrcRoot, 'adapters/native_360_read_sql.rs'), 'utf8');
-    expect(rust).toContain('pub const RD_TIMELINE_EVENTS_32: &str = "c360_rd_timeline_events_32";');
+    expect(rust).not.toContain('pub const RD_TIMELINE_EVENTS_32'); // family-2 retired
     expect(reads).not.toContain('scopedProjection'); // r13 head retired: timelineScope binds only
     expect(reads).toContain('export function timelineScope');
     const obligations = c360Src('package-obligations.ts');
@@ -191,7 +191,7 @@ describe('Customer 360 package-obligation native plan', () => {
     const send = async () => new Response(JSON.stringify({
       data: { statement: { sql: 'SELECT 1', values: [] } },
     }), { status: 200, headers: { 'content-type': 'application/json' } });
-    const plan = () => nativeC360ReadStatement('c360_rd_portal_action_by_key', ['request-key'], send);
+    const plan = () => nativeC360ReadStatement('c360_rd_portal_package_obligations', ['company'], send);
     try {
       delete process.env[key];
       await expect(plan()).rejects.toThrow();
@@ -230,23 +230,26 @@ describe('Customer 360 package-obligation native plan', () => {
     const send = (payload: unknown, status = 200) => async () =>
       new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
     try {
-      const head = 'SELECT id,binding_id,order_id,action,status,created_at,request_hash,user_id FROM customer_portal_actions WHERE ';
-      const byKey = await nativeC360ReadStatement('c360_rd_portal_action_by_key', ['request-key'], send({ data: { statement: { sql: head + 'request_key=?', values: ['request-key'] } } }));
-      expect(byKey.sql).toBe(head + 'request_key=?');
-      expect(byKey.values).toEqual(['request-key']);
-      await expect(nativeC360ReadStatement('c360_rd_portal_action_by_binding', ['binding', 'acknowledge_delivery'],
-        send({ data: { statement: { sql: head + 'binding_id=? AND action=?', values: ['binding', 'acknowledge_delivery'] } } }))).resolves.toMatchObject({
-        sql: head + 'binding_id=? AND action=?',
-      });
-      await expect(nativeC360ReadStatement('c360_rd_unknown', [], send({}))).rejects.toThrow();
+      const head = 'WITH scope AS(SELECT ?::text company_id)';
+      const obligations = await nativeC360ReadStatement('c360_rd_portal_package_obligations', ['company'], send({ data: { statement: { sql: head + ' SELECT 1', values: ['company'] } } }));
+      expect(obligations.sql).toBe(head + ' SELECT 1');
+      expect(obligations.values).toEqual(['company']);
+      // Family-2: portal-action kinds retired; the bridge rejects them
+      // before any send (the native portal port executes those reads).
       await expect(nativeC360ReadStatement('c360_rd_portal_action_by_key', ['request-key'],
+        send({ data: { statement: { sql: 'SELECT 1', values: ['request-key'] } } }))).rejects.toThrow();
+      await expect(nativeC360ReadStatement('c360_rd_portal_action_by_binding', ['binding', 'acknowledge_delivery'],
+        send({ data: { statement: { sql: 'SELECT 1', values: [] } } }))).rejects.toThrow();
+      await expect(nativeC360ReadStatement('c360_rd_unknown', [], send({}))).rejects.toThrow();
+      await expect(nativeC360ReadStatement('c360_rd_portal_package_obligations', ['company'],
         send({ data: { statement: { sql: 'INSERT INTO customer_portal_actions VALUES (?)', values: ['x'] } } }))).rejects.toThrow();
-      await expect(nativeC360ReadStatement('c360_rd_portal_action_by_key', ['request-key'], send({}, 503))).rejects.toThrow();
-      // The TS portal transport is deleted; the by-key statement is Rust-owned
-      // and the retained bridge plans it without caller SQL.
+      await expect(nativeC360ReadStatement('c360_rd_portal_package_obligations', ['company'], send({}, 503))).rejects.toThrow();
+      // The TS portal transport is deleted; the by-key statement executes in
+      // the native portal port and no registry SQL remains for it.
       expect(existsSync(resolve(c360SrcRoot, 'adapters/portal.ts'))).toBe(false);
       const rustSql = readFileSync(resolve(c360SrcRoot, 'adapters/native_360_read_sql.rs'), 'utf8');
-      expect(rustSql).toContain('const SQL_PORTAL_ACTION_BY_KEY: &str = "SELECT id,binding_id,order_id,action,status,created_at,request_hash,user_id FROM customer_portal_actions WHERE request_key=?"');
+      expect(rustSql).not.toContain('const SQL_PORTAL_ACTION_BY_KEY'); // family-2 retired
+      expect(rustSql).toContain('"c360_rd_portal_action_by_key"'); // tombstone pin
       expect(c360Src('native-customer-360-read.ts')).toContain('export function nativeC360ReadStatement(');
     } finally {
       if (previous === undefined) delete process.env[key];
