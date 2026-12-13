@@ -272,35 +272,6 @@ export function bookingQuote(s: Snapshot, raw: unknown, blockId = "", existingSt
   };
 }
 export type BookingQuote = ReturnType<typeof bookingQuote>;
-export function bookingOffers(
-  s: Snapshot,
-  raw: unknown,
-  publicOnly = false,
-  blockId = "",
-) {
-  const search = searchSchema.parse(raw),
-    out: BookingQuote[] = [];
-  for (const r of records(s, "rate")) {
-    if (
-      publicOnly &&
-      (r.data.market !== "public" ||
-        !s.property.config.booking?.rateIds.includes(r.id))
-    )
-      continue;
-    try {
-      out.push(
-        bookingQuote(
-          s,
-          [{ ...search, typeId: r.data.typeId, rateId: r.id }],
-          blockId,
-        ),
-      );
-    } catch (error) {
-      if (!(error instanceof PmsError)) throw error;
-    }
-  }
-  return out.sort((a, b) => a.total - b.total);
-}
 export function cancellationEligibility(
   s: Snapshot,
   reservationId: string,
