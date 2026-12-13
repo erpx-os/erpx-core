@@ -15,12 +15,12 @@ const consumer = src('adapters/service-team-reads.ts');
 const bridge = src('adapters/native-support-read.ts');
 const registry = src('adapters/native_support_read_sql.rs');
 const projectionSource = readFileSync(
-    resolve(__dirname, '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r18-sources.ts'),
+    resolve(__dirname, '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r18-sources.json'),
     'utf8',
 );
 
 const kind = 'support_rd_service_team_members_named';
-const projection = JSON.parse(projectionSource.match(/PP_RD18_HR_PEOPLE_PROJ_SQL = ("(?:[^"\\]|\\.)*")/)![1]) as string;
+const projection = (JSON.parse(projectionSource) as { ppRd18HrPeopleProj: string }).ppRd18HrPeopleProj;
 const retiredSelect = `SELECT m.user_id,m.responsibility,COALESCE(p.legal_name,m.user_id) name FROM service_team_members m JOIN service_teams t ON t.id=m.team_id AND t.company_id=m.company_id LEFT JOIN (${projection}) p ON p.company_id=m.company_id AND p.user_id=m.user_id AND p.merged_into_id IS NULL WHERE t.id=? AND t.company_id=? AND t.active=1 ORDER BY m.user_id`;
 const rustLiteral = retiredSelect.replaceAll('"', '\\"');
 const orgSource = readFileSync(
