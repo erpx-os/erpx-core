@@ -156,22 +156,32 @@ describe('inbox GET arms gateway-owned (route gone)', () => {
   const http = readFileSync(
     resolve(root, 'modules/collaboration/server/src/adapters/inbox_http.rs'), 'utf8',
   );
+  const postHttp = readFileSync(
+    resolve(root, 'modules/collaboration/server/src/adapters/inbox_post_http.rs'), 'utf8',
+  );
   const gateway = readFileSync(resolve(root, 'scripts/local/native-api-paths.json'), 'utf8');
 
-  it('deletes the GET export and native GET dispatch; POST arms stay', () => {
+  it('deletes the GET export and native GET dispatch; POST notices arm deleted, catch-all shell stays', () => {
     expect(route).not.toContain('export async function GET');
     expect(route).not.toContain('nativeInboxNotices');
     expect(route).not.toContain('nativeInboxNotice');
     expect(route).not.toContain('nativeInboxSummary');
     expect(route).not.toContain('nativeInboxNotifications');
     expect(route).not.toContain('nativeInboxPeople');
+    // POST notices -> sendNotice deleted (OCW618): gateway pin owns it natively.
+    expect(route).not.toContain('sendNotice');
+    expect(route).not.toContain('path[0]==="notices"');
     expect(route).toContain('export async function POST');
+    expect(route).toContain('"INBOX_RESOURCE_NOT_FOUND"');
   });
 
-  it('pins all five GETs to the mounted Rust inbox router', () => {
-    for (const path of ['"inbox/summary"', '"inbox/notifications"', '"inbox/people"', '"inbox/notices"', '"inbox/notices/{id}"']) {
+  it('pins all five GETs and both POSTs to the mounted Rust inbox routers', () => {
+    for (const path of ['"inbox/summary"', '"inbox/notifications"', '"inbox/people"', '"inbox/notices"', '"inbox/notices/{id}"', '"inbox/notifications/{id}/state"']) {
       expect(gateway).toContain(path);
     }
+    expect(postHttp).toContain('"/api/v1/holdings/{holding_slug}/inbox/notices"');
+    expect(postHttp).toContain('"/api/v1/holdings/{holding_slug}/inbox/notifications/{notification_id}/state"');
+    expect(postHttp).toContain('post(send_notice)');
     for (const path of [
       '"/api/v1/holdings/{holding_slug}/inbox/summary"',
       '"/api/v1/holdings/{holding_slug}/inbox/notifications"',
