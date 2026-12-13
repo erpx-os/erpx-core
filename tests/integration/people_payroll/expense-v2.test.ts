@@ -30,11 +30,30 @@ vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({
   runtimeEnv: async () => env,
 }));
 let f: Awaited<ReturnType<typeof expenseFixture>>;
+// Retained workflow helpers resolve person identities through lane-11's
+// legacy company path, which requires exactly one registered Holding
+// declaring the company (native-lane-11/client.ts selectTarget). Fixture
+// companies are ephemeral per test and the canonical runner never
+// publishes the lane-11 config, so the ambient config wins; register
+// each fixture company on the h001 entry (env is re-read per call).
+// Mirrors inventory-transit.test.ts registerLane11Company.
+function registerLane11Company(companyId: string) {
+  const raw = process.env.ERPX_NATIVE_IDENTITY_ACCESS_LANE_11_CONFIG;
+  if (!raw) return;
+  const config = JSON.parse(raw) as { holdings: Array<Record<string, unknown>> };
+  const holding = config.holdings.find(h => h.holdingId === 'h001');
+  if (!holding) return;
+  const pins = Array.isArray(holding.companyId) ? [...holding.companyId as string[]] : holding.companyId ? [holding.companyId as string] : [];
+  if (!pins.includes(companyId)) pins.push(companyId);
+  holding.companyId = pins;
+  process.env.ERPX_NATIVE_IDENTITY_ACCESS_LANE_11_CONFIG = JSON.stringify(config);
+}
 beforeAll(async () => {
   await applyMigrations(db, env.STAFF_TEST_MIGRATIONS as TestMigration[]);
 });
 beforeEach(async () => {
   f = await expenseFixture();
+  registerLane11Company(f.company);
 });
 it("matches the original Expense list across roles, draft requirements and revoked assignments with fewer workflow queries",async()=>{
   const submitted=await f.claim();await f.attach(submitted);await f.action(f.claimant,submitted,"submit");
