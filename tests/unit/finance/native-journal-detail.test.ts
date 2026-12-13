@@ -216,6 +216,23 @@ describe('native finance journal-list cutover',()=>{
   expect(root).toContain('read_journal_list(');
   await expect(source('modules/finance/ui/src/routes/api/v1/holdings/[holdingSlug]/finance/route.ts')).rejects.toMatchObject({code:'ENOENT'});
  });
+ it('owns GET finance/journals at the gateway pin and the single mounted Rust transport',async()=>{
+  const source=(path:string)=>readFile(new URL('../../../'+path,import.meta.url),'utf8');
+  const [workplace,pins,http,adapterMod,publicMod]=await Promise.all([
+   source('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts'),
+   source('scripts/local/native-api-paths.json'),
+   source('platform/composition/src/finance_journal_detail_http.rs'),
+   source('modules/finance/server/src/adapters/mod.rs'),
+   source('modules/finance/server/src/public/mod.rs'),
+  ]);
+  expect(workplace).not.toMatch(/if \(parts\[0\] === "journals"\)/);
+  expect(JSON.parse(pins).holdingPaths).toContainEqual({method:'GET',path:'finance/journals'});
+  expect(http).toContain('"/api/v1/holdings/{holding_slug}/finance/journals"');
+  expect(http).toContain('get(list::<C>)');
+  expect(adapterMod+publicMod).not.toContain('journal_list_http');
+  await expect(source('modules/finance/server/src/adapters/journal_list_http.rs')).rejects.toMatchObject({code:'ENOENT'});
+  await expect(source('modules/finance/server/src/public/journal_list_http.rs')).rejects.toMatchObject({code:'ENOENT'});
+ });
 });
 
 describe('finance flow-routing posted_by read dedupe',()=>{

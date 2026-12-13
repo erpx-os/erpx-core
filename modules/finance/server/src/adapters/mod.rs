@@ -29,7 +29,6 @@ pub(crate) mod native_r3_posting_prereq_http;
 pub(crate) mod native_r3_posting_prereq_pg;
 pub(crate) mod initial_history_marker_roots;
 pub(crate) mod journal_list;
-pub(crate) mod journal_list_http;
 pub(crate) mod periods_list;
 pub(crate) mod periods_list_http;
 pub(crate) mod payments_list_http;

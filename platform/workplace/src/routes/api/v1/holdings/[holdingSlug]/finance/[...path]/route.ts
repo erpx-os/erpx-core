@@ -222,9 +222,6 @@ export async function GET(request: Request, context: FinanceRouteContext) {
       throw new ApiError(503,"NATIVE_FINANCE_UNAVAILABLE","The native Finance period-close workspace service is unavailable.");
     }
     if (parts[0] === "periods") return Response.json(canonicalDestinationLinks({ data: await listPeriods(actor) }));
-    if (parts[0] === "journals") {
-      // List arm deleted (N354): gateway pin owns GET finance/journals (Rust finance_journal_read_router list).
-    }
     if (parts[0] === "project-cost-allocations") {
       const projectId = search.get("projectId");
       if (!projectId) throw new ApiError(422, "PROJECT_ID_REQUIRED", "Select a project for project cost allocations.");

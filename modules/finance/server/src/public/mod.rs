@@ -118,8 +118,6 @@ pub mod service_package_settlement;
 
 pub mod journal_list;
 
-pub mod journal_list_http;
-
 pub mod periods_list;
 
 pub mod periods_list_http;
