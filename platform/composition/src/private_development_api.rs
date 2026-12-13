@@ -8218,15 +8218,17 @@ async fn assemble_checked(
                         && configured.holding_slug == holding.registration.slug
                         && configured.holding == holding.registration.holding_id
                         && configured.company == *company
-                }) {
+                }) && let holding_id = holding.registration.holding_id.clone() {
                     marketing_public_targets.push(
                         erpx_marketing_server::public::public_submission::Target {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
                             backend: Arc::new(
-                                erpx_marketing_server::public::public_submission::PgBackend::new(
+                                crate::marketing::WitnessedPublicSubmissionBackend::new(
                                     pools[i + 1].clone(),
+                                    holding_id,
+                                    company.clone(),
                                 ),
                             ),
                         },

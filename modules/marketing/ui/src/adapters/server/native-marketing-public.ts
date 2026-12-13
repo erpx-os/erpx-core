@@ -65,8 +65,7 @@ const text = (v: unknown, min: number, max: number): v is string =>
 
 /** Selector presence only; an absent configuration never probes the service. */
 export function nativeMarketingPublicConfigured(): boolean {
-  return process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG !== undefined
-    || process.env.ERPX_NATIVE_MARKETING_CONFIG !== undefined;
+  return process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG !== undefined;
 }
 
 function configuration(raw: string | undefined): Settings {
@@ -182,6 +181,6 @@ export function createNativeMarketingPublicClient(raw: string | undefined, fetch
 export async function submitNativeMarketingPublicSubmission(
   input: NativeMarketingPublicSubmissionInput,
 ): Promise<NativeMarketingPublicReceipt> {
-  const raw = process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG ?? process.env.ERPX_NATIVE_MARKETING_CONFIG;
+  const raw = process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG;
   return createNativeMarketingPublicClient(raw).submit(input);
 }

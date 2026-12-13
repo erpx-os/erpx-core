@@ -39,7 +39,9 @@ use erpx_marketing_server::public::lead_candidate_http::{
     MarketingLeadHttpResponse,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
@@ -202,6 +204,103 @@ async fn revalidate_marketing_purchase(
         .map_err(business)?
         .require_allowed()?;
     Ok(())
+}
+
+/// Anonymous public-form submission backend: the owner submit runs on the
+/// caller's connection inside one serializable Holding unit, bracketed by
+/// same-unit purchase admission (new-work, or history admission on receipt
+/// replay) and revalidation — mirroring the authenticated Marketing
+/// commands. Replaces the bare pool-backed `PgBackend`, which performed no
+/// package admission.
+pub struct WitnessedPublicSubmissionBackend {
+    pool: DatabasePool,
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+impl WitnessedPublicSubmissionBackend {
+    pub fn new(pool: DatabasePool, holding: HoldingId, company: CompanyId) -> Self {
+        Self {
+            pool,
+            holding,
+            company,
+        }
+    }
+}
+
+impl erpx_marketing_server::public::public_submission::Backend
+    for WitnessedPublicSubmissionBackend
+{
+    fn submit<'a>(
+        &'a self,
+        request: erpx_marketing_server::public::public_submission::SubmissionRequest<'a>,
+    ) -> erpx_marketing_server::public::public_submission::SubmissionFuture<'a> {
+        use erpx_marketing_server::public::public_submission::{Request, submit_on_connection};
+        let application = Request {
+            form_id: request.form_id.to_owned(),
+            versioned: request.versioned,
+            key: request.key.to_owned(),
+            ip: request.ip.to_owned(),
+            body: request.body.clone(),
+        };
+        let now_ms = request.now_ms;
+        let pool = self.pool.clone();
+        let holding = self.holding.clone();
+        let company = self.company.clone();
+        Box::pin(async move {
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let application = application.clone();
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    Box::pin(async move {
+                        let catalogue =
+                            current_package_catalogue().map_err(PgTransactionError::Business)?;
+                        let now = TimestampMillis::new(now_ms);
+                        let replayed = sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM marketing_public_receipts receipt \
+                             JOIN marketing_lead_candidates candidate \
+                             ON candidate.id=receipt.candidate_id \
+                             WHERE receipt.key=$1 AND candidate.company_id=$2)",
+                        )
+                        .bind(&application.key)
+                        .bind(company.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::NewWork
+                        };
+                        let witness = marketing_purchase_witness(
+                            connection,
+                            &holding,
+                            &company,
+                            &catalogue,
+                            purpose,
+                            now,
+                        )
+                        .await?;
+                        let receipt = submit_on_connection(connection, &application, now_ms)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                        revalidate_marketing_purchase(
+                            connection,
+                            &holding,
+                            &company,
+                            &catalogue,
+                            &witness,
+                            now,
+                        )
+                        .await?;
+                        Ok(receipt)
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
 }
 
 async fn candidate_source_witness(
