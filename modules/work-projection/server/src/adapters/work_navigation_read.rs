@@ -10,7 +10,9 @@ use crate::adapters::work_capability_probes::{
     InventoryPreparation, RoutingAttentionProbe, WorkCapabilityScope, read_work_capabilities,
     routing_attention_available, routing_item_refs,
 };
-use crate::adapters::work_snapshot_read::{NativeWorkSnapshot, read_native_work_snapshot};
+use crate::adapters::work_snapshot_read::{
+    DomainWorkProbe, NativeWorkSnapshot, read_native_work_snapshot_with_domain_probe,
+};
 use crate::domain::work_card_availability::WorkSnapshotFact;
 use crate::domain::work_navigation::{WorkNavigationFact, WorkNavigationFacts, work_navigation};
 use crate::domain::work_navigation_wire::navigation_snapshot_json;
@@ -113,7 +115,26 @@ pub(crate) async fn read_native_work_navigation_with_routing_probe(
     routing_probe: Option<&dyn RoutingAttentionProbe>,
     now: TimestampMillis,
 ) -> Result<WorkNavigationFact, Error> {
-    let snapshot = read_native_work_snapshot(connection, current, now).await?;
+    read_native_work_navigation_with_probes(connection, current, request, None, routing_probe, now)
+        .await
+}
+
+/// Same read with the composition-bound probes applied. When a domain
+/// probe is bound, the snapshot composes the F3/F4 owner sources through
+/// it (a failed owner read degrades by its exact label, exactly like the
+/// native snapshot backend); when unbound, every applicable domain
+/// source stays an explicit label gap and the navigation fact stays
+/// incomplete. An absent owner is never converted into an empty read.
+pub(crate) async fn read_native_work_navigation_with_probes(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    request: NativeWorkNavigationRequest,
+    domain_probe: Option<&dyn DomainWorkProbe>,
+    routing_probe: Option<&dyn RoutingAttentionProbe>,
+    now: TimestampMillis,
+) -> Result<WorkNavigationFact, Error> {
+    let snapshot =
+        read_native_work_snapshot_with_domain_probe(connection, current, now, domain_probe).await?;
     let NativeWorkSnapshot {
         items,
         unavailable_sources,

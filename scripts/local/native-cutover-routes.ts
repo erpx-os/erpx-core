@@ -405,11 +405,12 @@ export function holdingNativeCutoverPath(url: string, holdingSlug: string, metho
   if (owner === "production" && segment === "posting-setup" && tail.length === 0 && ["GET", "HEAD", "POST"].includes(method ?? "")) return "manufacturing-posting-setup";
   if (owner === "navigation" && segment === undefined) {
     if (method === "POST") return "navigation-command";
-    // Native navigation GET still hardcodes expense_available=true and
-    // routing_attention=false, and cutover.work_projection.feed-navigation-runtime
-    // explicitly keeps rich (?include=attention) GET outside the public proxy
-    // until those owner facts reach parity. A compact read would publish the
-    // same unresolved work count and routing flag, so quarantine GET/HEAD too.
+    // Native navigation GET binds the expense and domain probes but the
+    // workflow routing probe is not bound yet, so the read still carries
+    // the explicit workflowRoutingWork gap and publishes no Work count.
+    // cutover.work_projection.feed-navigation-runtime keeps rich
+    // (?include=attention) GET outside the public proxy until routing
+    // reaches parity; quarantine GET/HEAD too.
     if (method === "GET" || method === "HEAD") return "native-private-read";
   }
   if (owner === "plugins" && segment === undefined) return "plugins";

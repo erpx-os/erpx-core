@@ -13,6 +13,7 @@ use crate::adapters::work_navigation_http::{
     WorkNavigationMarkHttpResponse, WorkNavigationReadHttpRequest, WorkNavigationReadHttpResponse,
 };
 use crate::adapters::work_navigation_read::unavailable_work_owner_facts;
+use crate::adapters::work_snapshot_read::DomainWorkProbe;
 use crate::application::work_navigation::{
     MarkHomeReadCommand, NavigationFacts, NavigationQuery, WorkNavigationPort,
     mark_home_read as execute_mark_home_read, navigation_workspace_base, read_navigation,
@@ -114,6 +115,7 @@ pub struct WorkNavigationBackend {
     holding_slug: String,
     expense_probe: Option<Arc<dyn ExpenseCreationProbe>>,
     routing_probe: Option<Arc<dyn RoutingAttentionProbe>>,
+    domain_probe: Option<Arc<dyn DomainWorkProbe>>,
 }
 
 impl WorkNavigationBackend {
@@ -130,6 +132,7 @@ impl WorkNavigationBackend {
             holding_slug: holding_slug.into(),
             expense_probe: None,
             routing_probe: None,
+            domain_probe: None,
         }
     }
 
@@ -154,6 +157,17 @@ impl WorkNavigationBackend {
     /// see `RoutingAttentionProbe` for the exact contract.
     pub fn with_routing_probe(mut self, probe: Arc<dyn RoutingAttentionProbe>) -> Self {
         self.routing_probe = Some(probe);
+        self
+    }
+
+    /// Binds the owner domain reads on the caller's Holding connection.
+    /// Until bound, every applicable F3/F4 domain source stays an
+    /// explicit unavailable label in the composed snapshot (the
+    /// navigation fact stays incomplete and publishes no Work count);
+    /// once bound, owner reads degrade by their exact label on owner
+    /// unavailability, exactly like the native snapshot backend.
+    pub fn with_domain_probe(mut self, probe: Arc<dyn DomainWorkProbe>) -> Self {
+        self.domain_probe = Some(probe);
         self
     }
 
@@ -188,6 +202,9 @@ struct PgWorkNavigation<'c> {
     /// Bound routing probe for the navigation read; `None` on the
     /// read-home command path, which never resolves routing.
     routing_probe: Option<Arc<dyn RoutingAttentionProbe>>,
+    /// Bound domain probe for the composed snapshot; `None` on the
+    /// read-home command path, which never reads the snapshot.
+    domain_probe: Option<Arc<dyn DomainWorkProbe>>,
 }
 
 impl WorkNavigationPort for PgWorkNavigation<'_> {
@@ -218,10 +235,11 @@ impl WorkNavigationPort for PgWorkNavigation<'_> {
         request: crate::adapters::work_navigation_read::NativeWorkNavigationRequest,
         now: TimestampMillis,
     ) -> Result<crate::domain::work_navigation::WorkNavigationFact, Self::Error> {
-        crate::adapters::work_navigation_read::read_native_work_navigation_with_routing_probe(
+        crate::adapters::work_navigation_read::read_native_work_navigation_with_probes(
             &mut *self.connection,
             current,
             request,
+            self.domain_probe.as_deref(),
             self.routing_probe.as_deref(),
             now,
         )
@@ -283,6 +301,7 @@ impl WorkNavigationHttpBackend for WorkNavigationBackend {
             let holding_slug = self.holding_slug.clone();
             let expense_probe = self.expense_probe.clone();
             let routing_probe = self.routing_probe.clone();
+            let domain_probe = self.domain_probe.clone();
             let include_attention = request.include_attention;
             let now = request.read_through;
             let data = self
@@ -298,6 +317,7 @@ impl WorkNavigationHttpBackend for WorkNavigationBackend {
                         let holding_slug = holding_slug.clone();
                         let expense_probe = expense_probe.clone();
                         let routing_probe = routing_probe.clone();
+                        let domain_probe = domain_probe.clone();
                         Box::pin(async move {
                             if current.holding_id() != &holding {
                                 return Err(scope_error().into());
@@ -341,6 +361,7 @@ impl WorkNavigationHttpBackend for WorkNavigationBackend {
                             let mut port = PgWorkNavigation {
                                 connection,
                                 routing_probe,
+                                domain_probe,
                             };
                             read_navigation(
                                 &mut port,
@@ -424,6 +445,7 @@ impl WorkNavigationHttpBackend for WorkNavigationBackend {
                             let mut port = PgWorkNavigation {
                                 connection,
                                 routing_probe: None,
+                                domain_probe: None,
                             };
                             let data = execute_mark_home_read(
                                 &mut port,

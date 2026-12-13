@@ -13948,6 +13948,10 @@ async fn assemble_checked(
                         )
                         .with_expense_probe(Arc::new(CommercialExpenseProbe::new(
                             expense_catalogue.clone(),
+                        )))
+                        .with_domain_probe(Arc::new(crate::work_probe::WorkSnapshotProbe::new(
+                            pools[i + 1].clone(),
+                            finance_composition_environment(config),
                         ))),
                     ),
                 },
