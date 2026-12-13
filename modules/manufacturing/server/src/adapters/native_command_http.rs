@@ -701,6 +701,36 @@ mod tests {
         };
         assert!(plan(kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ, &at_bounds).is_ok());
         assert!(plan(kinds::GUARD_ATTACHMENT_PURCHASE_SOURCE, &at_bounds).is_ok());
+        // Bounds are UTF-8 bytes (`String::len`), not chars: 'é' is 2 bytes,
+        // so 101 copies exceed the 200-byte field cap and 8193 exceed the
+        // 16384-byte witness cap, while exactly-at-bound byte counts pass.
+        let wide_company = NativeReadPlanScope {
+            company_id: Some("é".repeat(101)),
+            ..scope()
+        };
+        assert_eq!(
+            plan(kinds::RD_SPECIFICATIONS, &wide_company)
+                .unwrap_err()
+                .code,
+            "MANUFACTURING_READ_PLAN_INVALID"
+        );
+        let wide_witness = NativeReadPlanScope {
+            witness: Some("é".repeat(8193)),
+            ..scope()
+        };
+        assert_eq!(
+            plan(kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ, &wide_witness)
+                .unwrap_err()
+                .code,
+            "MANUFACTURING_READ_PLAN_INVALID"
+        );
+        let at_byte_bounds = NativeReadPlanScope {
+            company_id: Some("é".repeat(100)),
+            witness: Some("é".repeat(8192)),
+            ..scope()
+        };
+        assert!(plan(kinds::RD_SPECIFICATIONS, &at_byte_bounds).is_ok());
+        assert!(plan(kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ, &at_byte_bounds).is_ok());
     }
 
     #[test]

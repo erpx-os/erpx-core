@@ -122,11 +122,17 @@ beforeEach(() => {
     holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }],
   });
   vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {
-    const body = JSON.parse(String(init.body)) as { kind?: string };
+    const body = JSON.parse(String(init.body)) as { kind?: string; values?: unknown[] };
     bodies.push(body);
+    const writeSql: Record<string, string> = {
+      manufacturing_write_specification_version_step: 'UPDATE manufacturing_specifications SET version=version+1,updated_at=? WHERE id=? AND version=?',
+      manufacturing_write_order_version_step: 'UPDATE manufacturing_orders SET version=version+1,updated_at=? WHERE id=? AND version=?',
+    };
     const value = String(url).endsWith('/manufacturing/lock-plan')
       ? { data: { statements: [{ sql: LOCK_SQL, values: ['order-1'] }] } }
-      : { data: { kind: 'guard-approved-specification', caller: 'planning.scenarios', statement: { sql: GUARD_SQL, values: GUARD_VALUES } } };
+      : String(url).endsWith('/manufacturing/write-plan')
+        ? { data: { statements: [{ sql: writeSql[body.kind ?? ''] ?? '', values: body.values ?? [] }] } }
+        : { data: { kind: 'guard-approved-specification', caller: 'planning.scenarios', statement: { sql: GUARD_SQL, values: GUARD_VALUES } } };
     return new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
   }));
 });
@@ -332,7 +338,16 @@ describe('manufacturing attachment facts version guard/step (inlined helpers)', 
       scope: { id: 'spec-1', companyId: 'company-1', version: 3 },
     }]);
     expect(workflow.calls[0]).toMatchObject({ id: 'cmd-1', step: 'attachment-owner-0' });
-    expect(facts.versionStep('manufacturing_spec', 'spec-1', 3, 100)).not.toBeNull();
+    // versionStep is the lazy native write plan: nothing is planned or
+    // prepared until the descriptor runs on the caller unit.
+    const step = facts.versionStep('manufacturing_spec', 'spec-1', 3, 100) as unknown as Guard;
+    expect(step).not.toBeNull();
+    expect(db.prepared).toEqual([]);
+    await step.run();
+    expect(bodies[1]).toEqual({
+      kind: 'manufacturing_write_specification_version_step',
+      values: [100, 'spec-1', 3],
+    });
     expect(db.prepared).toEqual(['UPDATE manufacturing_specifications SET version=version+1,updated_at=? WHERE id=? AND version=?']);
   });
 
@@ -350,7 +365,15 @@ describe('manufacturing attachment facts version guard/step (inlined helpers)', 
       scope: { id: 'order-1', companyId: 'company-1', version: 2 },
     }]);
     expect(workflow.calls[0]).toMatchObject({ id: 'cmd-1', step: 'attachment-owner-0' });
-    expect(facts.versionStep('production_run', 'order-1', 2, 100)).not.toBeNull();
+    // Lazy native write plan, as above: prepare happens only on run().
+    const step = facts.versionStep('production_run', 'order-1', 2, 100) as unknown as Guard;
+    expect(step).not.toBeNull();
+    expect(db.prepared).toEqual([]);
+    await step.run();
+    expect(bodies[1]).toEqual({
+      kind: 'manufacturing_write_order_version_step',
+      values: [100, 'order-1', 2],
+    });
     expect(db.prepared).toEqual(['UPDATE manufacturing_orders SET version=version+1,updated_at=? WHERE id=? AND version=?']);
   });
 });
