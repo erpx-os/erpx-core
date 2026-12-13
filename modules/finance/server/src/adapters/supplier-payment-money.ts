@@ -10,7 +10,8 @@ import {holdingResources} from '../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase,type SqlStatement} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
-import {financePackageEnforcementMode,readPurchasedAccesses,checkPurchasedCapability,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses, checkPurchasedCapability, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {financePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {commerceFinanceRecordSources} from '@erpx/commerce-server/public/finance-record-sources';
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {replayCommand} from '@erpx/workflow-server/public/commands';

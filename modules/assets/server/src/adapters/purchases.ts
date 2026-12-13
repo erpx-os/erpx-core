@@ -9,7 +9,8 @@ import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {assetsPackageEnforcementMode,checkPurchasedCapability,readPurchasedAccesses,companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 import {maintenancePurchaseSourceReadLocks} from "@erpx/maintenance-server/public/purchase-sources";
 import {nativeAssetsGuard,nativeAssetsLock,nativeAssetsReadFirst} from "./native-assets-read";

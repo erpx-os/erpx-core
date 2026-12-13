@@ -4,7 +4,8 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {assignmentReadSql} from '@erpx/identity-access-server/public/record-source-authority';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
-import {commercePackageEnforcementMode,readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {crmPurchaseLeadRows,crmPurchaseActivityRows,crmPurchaseAccountRows,crmPurchaseContactRows,crmPurchaseGuestLinkRows,crmOpportunityExistsSql,crmOpportunityLeadSql,crmClockCteSql,crmAssignmentScopeExistsSql} from '@erpx/crm-server/adapters/purchases';
 import {nativeCrmReadAll} from './native-crm-read';

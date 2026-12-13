@@ -3,7 +3,8 @@ import {materializedClockCteSql} from './finance-read-tail-r19-sql';
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
-import {financePackageEnforcementMode,checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {purchasedCapabilityPredicate,packageClockSql} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {supplierBatchOwnedSql} from "@erpx/finance-server/adapters/supplier-payment-purchases";
 /** Calendar keeps the original person/node/date filters. The owner capability

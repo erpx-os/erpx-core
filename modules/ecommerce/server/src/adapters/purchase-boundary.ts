@@ -6,7 +6,8 @@ import type {EcommercePurchaseControls} from '@erpx/ecommerce-ui/lib/purchase-co
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {commerceOwnerTransaction,deferCommerceOwnerCheck} from '@erpx/commerce-server/public/purchase-boundary';
-import {commercePackageEnforcementMode,checkPurchasedCapability,readPurchasedAccesses,purchaseCommandBoundary,runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability, readPurchasedAccesses, purchaseCommandBoundary, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';

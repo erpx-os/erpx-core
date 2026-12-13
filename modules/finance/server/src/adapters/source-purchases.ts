@@ -1,7 +1,8 @@
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
-import {financePackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {nativeFinanceReadFirst} from './native-finance-read';
 

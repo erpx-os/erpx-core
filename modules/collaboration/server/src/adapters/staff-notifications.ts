@@ -7,7 +7,8 @@ import {followupSourceReadScope} from "@erpx/sales-server/public/followup-purcha
 import {crmSourceReadScope} from "@erpx/crm-server/public/record-purchases";
 import {marketingSourceReadScope} from "@erpx/marketing-server/public/record-purchases";
 import {legalSourceReadScope} from "@erpx/legal-server/public/record-purchases";
-import {readPurchasedAccesses,talentPackageEnforcementMode,manufacturingPackageEnforcementMode,readPurchasedAccess,peoplePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {talentPackageEnforcementMode, manufacturingPackageEnforcementMode, peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeRecordsTalentSourceFragment,nativeRecordsManufacturingSourceFragment} from "@erpx/records-server/public/native-records-read";
 import { hasModuleAccess } from "@erpx/platform-catalogue/module-access";
 import { hasPermission } from "@erpx/platform-contracts/permissions";

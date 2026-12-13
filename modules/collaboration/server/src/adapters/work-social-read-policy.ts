@@ -13,7 +13,8 @@ import { pmsSocialSourcePurchasePredicate } from '@erpx/pms-server/public/social
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 
-import { appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode, readPurchasedAccesses } from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {purchasedCapabilityPredicate,packageClockSql} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {workSocialNativePostPredicate,workSocialUnresolvedPostPredicate,operationalHandoverReceiptPredicate,operationalHandoverBindings} from '@erpx/collaboration-server/adapters/work-social-source';

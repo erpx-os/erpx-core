@@ -3,7 +3,8 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {holdingResources} from "@erpx/platform-runtime-server/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {financePackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {requireFinanceCurrentAuthority,withFinancePurchasedCommand} from "@erpx/finance-server/adapters/purchase-boundary";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {nativeFinanceReadFirst} from './native-finance-read';
