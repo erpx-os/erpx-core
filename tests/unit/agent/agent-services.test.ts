@@ -72,7 +72,12 @@ describe('Agent home AI name native read family',()=>{
    const source=await readFile(new URL(name,base),'utf8');
    expect(source,name).not.toContain(homeSql);
    expect(source,name).not.toContain('SELECT home_ai_name');
-   expect(source,name).toContain("'ag_rd_home_ai_name'");
+  }
+  expect(await readFile(new URL('collaboration-home-sources.ts',base),'utf8')).toContain("'ag_rd_home_ai_name'");
+  for(const name of ['collaboration-text-sources.ts','collaboration-agent-sources.ts']){
+   const source=await readFile(new URL(name,base),'utf8');
+   expect(source,name).not.toContain("'ag_rd_home_ai_name'");
+   expect(source,name).toContain('homeAiName(db, companyId)');
   }
   const text=await readFile(new URL('collaboration-text-sources.ts',base),'utf8');
   expect(text).not.toContain(historySql);

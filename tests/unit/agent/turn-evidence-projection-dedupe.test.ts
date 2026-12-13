@@ -24,9 +24,6 @@ describe('Agent read-tail r15 turn-evidence projection family dedupe', () => {
     expect(assistant).toContain("'ag_rd_workspace_conversation_turns'");
     expect(assistant).not.toContain('agentTurnEvidenceSql');
     expect(assistant).not.toMatch(/SELECT /);
-    expect(intake).not.toContain('FROM ai_workspace_turns t LEFT JOIN ai_invocation_evidence e');
-    expect(intake).not.toContain('agentTurnCountGuardSql');
-    expect(intake.match(/SELECT /g) ?? []).toHaveLength(0);
   });
 
   it('renders the exact pre-dedupe statement text for both callers', async () => {

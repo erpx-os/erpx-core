@@ -40,7 +40,7 @@ getWorkPage: typeof getWorkPage;
 homePosts:(...args:Parameters<WithoutDatabase<typeof homePosts>>)=>Promise<AssistantHomePost[]>;
 postView: WithoutDatabase<typeof postView>;
 getLeave: typeof getLeave;}
-export interface AssistantRepository<Effect>{clearAuthorityAssertions(key:string,companyId:string):Promise<Effect>;
+export interface AssistantRepository<Effect>{
 conversationTurns(companyId:string,userId:string,assignmentId:string,value:string,key:string,sessionId:string):Promise<(Row)[]>;
 previousTurn(id:string):Promise<Row&{user_id:string;assignment_id:string;scope_key:string;company_id:string}|null>;
 guardRate(id:string,companyId:string,value:number):Effect;

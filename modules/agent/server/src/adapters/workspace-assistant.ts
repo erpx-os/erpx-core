@@ -40,7 +40,7 @@ import {type Row} from '@erpx/agent-server/domain/assistant';
 import type {AiEndpoint} from '@erpx/agent-server/adapters/ai-transport';
 async function exposed<T>(action:()=>Promise<T>){try{return await action();}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}
 async function inward<T>(action:()=>Promise<T>){try{return await action();}catch(error){if(error instanceof ApiError)throw new BusinessRuleError(error.status,error.code,error.message);throw error;}}
-function bindRepository(db:SqlDatabase):AssistantRepository<SqlStatement>{return {clearAuthorityAssertions(key:string,companyId:string){return clearAgentBootstrapAssertion(db,key,companyId);},
+function bindRepository(db:SqlDatabase):AssistantRepository<SqlStatement>{return {
 async conversationTurns(companyId:string,userId:string,assignmentId:string,value:string,key:string,sessionId:string){return (await nativeAgentReadAll<Row>('ag_rd_workspace_conversation_turns',[companyId,userId,assignmentId,value,key,sessionId],db)).results;},
 async previousTurn(id:string){return nativeAgentReadFirst<Row&{user_id:string;assignment_id:string;scope_key:string;company_id:string}>('ag_rd_workspace_turn',[id],db);},
 guardRate(id:string,companyId:string,value:number){return nativeAgentGuard('ag_guard_assistant_rate',id,"assistant-rate",[companyId,value],db,companyId);},
