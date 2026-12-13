@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38712,
+    "revision": 38715,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -223104,7 +223104,7 @@
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Landed 518cd79af4e5845812336387dfeb344ff3810394: 4 TS deletions, Rust fragments contract, census 60->39 (16 suites). Lead cargo spot erpx-pos-server --lib 164/164 pass. Zero-residual eligible at drained gate.",
+        "nextAction": "HOLD (Train7, R7T6W13): flat at HEAD 05316b3e45 — OCW925 deletions absent, census 3 tokens (1 sentinel + 2 comments), audit 0, cargo lib 165/165, vitest 22/22. Historic pairs 60->39 / 39->3 cited not re-claimed; no honest new pair. Zero-delta store-rule decision needed.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -242463,7 +242463,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Test-fix slice committed e4bf7c2a5a; package-obligation execution already native caller-unit. Bridges retire when Commercial settlement composition in Rust executes plan_legal_read + lock on same unit (composition-owned)"
+        "nextAction": "HOLD (Train7, R7T6W08): owner side complete (0->0 bridge SELECTs, Rust contract+lock exported, cargo 3/3 + vitest 30/30 at c3326957a5); live TS bridges via Commercial settlement, platform has 0 Rust consumers — retirement is lead-owned composition (settlement rewire, cf. c360 fam2 step 3.1). Zero-delta packet: needs composition slice + store-rule decision."
       },
       {
         "goalId": "G4",
@@ -243379,7 +243379,7 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "nextAction": "Landed 905136e6f778cf4c1eb8495578665594c2fb2afe (batch G spot pass 153/153). Zero-residual eligible at drained gate."
+        "nextAction": "Train7 slice landed 37d520f866 (R7T6W01): r15 people-snapshot literal cut to Rust JSON contract, TS adapter zero-SELECT, census 100->99, suite registered. Packet stays integrating: 99 census remain in classified cross-owner families + composition mount of pp_read_tail_r15_sources port pending. Pre-existing r53 roster-literal pin failure recorded (untouched native_read_sql.rs)."
       },
       {
         "goalId": "G4",
@@ -366017,7 +366017,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T17:26:52.084Z",
+    "updatedAt": "2026-12-13T17:27:46.230Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
