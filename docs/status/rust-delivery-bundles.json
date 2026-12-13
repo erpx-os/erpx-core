@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37895,
+    "revision": 37899,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -247581,31 +247581,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:46.501Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "cd3150d9327c960da476f7ac4fc34de36558a78a",
+        "lastPushedSha": "cd3150d9327c960da476f7ac4fc34de36558a78a",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-customer-360",
-          "at": "2026-11-25T19:29:24.231Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Company-scope helper 8->7; remaining needs cross-owner support/commerce"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:24:23.360Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "integrated cd3150d9327c960da476f7ac4fc34de36558a78a; 64 timeline read-plan kinds need explicit cutover decision (future named task)"
         },
         "scopeRefinementRequired": false,
         "id": "retire.customer_360.next-read-family-3",
@@ -247618,7 +247611,7 @@
         "resources": [
           "owner:customer_360"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Company-scope helper 8->7; remaining needs cross-owner support/commerce"
+        "nextAction": "integrated cd3150d9327c960da476f7ac4fc34de36558a78a; 64 timeline read-plan kinds need explicit cutover decision (future named task)"
       },
       {
         "goalId": "G4",
@@ -265949,31 +265942,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:54.495Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "cd3150d9327c960da476f7ac4fc34de36558a78a",
+        "lastPushedSha": "cd3150d9327c960da476f7ac4fc34de36558a78a",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-maintenance",
-          "at": "2026-11-26T04:52:12.207Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: Operator stopped all subagents at 2026-11-26 11:48 +07; stale generation-177 claims reviewed, WIP preserved on disk and committed through 0fea582cd; lead resumes with Rust-execution route-retirement plan.",
-          "nextAction": "Cut a bounded static maintenance read family (15->lower); tests"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:24:47.453Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "OCW790 zero-residual verified at base; maintenance lib 65/65; close"
         },
         "scopeRefinementRequired": false,
         "id": "retire.maintenance.next-read-family-1",
@@ -265986,7 +265972,7 @@
         "resources": [
           "owner:maintenance"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Cut a bounded static maintenance read family (15->lower); tests"
+        "nextAction": "OCW790 zero-residual verified at base; maintenance lib 65/65; close"
       },
       {
         "goalId": "G4",
@@ -364080,8 +364066,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 13,
-        "ready_for_integration": 101,
+        "in_progress": 11,
+        "ready_for_integration": 103,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 367,
@@ -364090,7 +364076,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:21:52.009Z",
+    "updatedAt": "2026-12-13T07:24:47.472Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
