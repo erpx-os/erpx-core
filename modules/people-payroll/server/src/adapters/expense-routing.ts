@@ -68,8 +68,31 @@ function nativeExpenseRoutingPorts(db: SqlDatabase): ExpenseRoutingPorts {
     claim: instance => nativePeoplePayrollReadAll<{ prepared_by: string; claimant_user_id: string; accounting_json: string }>('people_payroll_rd_expense_route_claim',[instance.record_id, instance.company_id],db).then(result=>result.results[0]??null),
   };
 }
+/** Map plan guards to typed route checks. Only a well-formed {query,args}
+ * native becomes a check; downstream stages it through the workflow
+ * routeCheckAssertion helper (kind wf_native_route_check_assertion), whose
+ * Rust planner admits only its closed ROUTE_CHECK_CONDITIONS byte-for-byte
+ * and fails closed on any other selector. This producer's closed conditions
+ * are the engagement guard above (hr_engagements id/version/active) and the
+ * department guards (department-flow version, engagement by Company); a
+ * non-closed {query,args} is kept here and still fails closed downstream.
+ * The authority-snapshot guard native ({snapshot,args,guard}) carries no
+ * query and is NOT a route check: it must not be mapped into checks. It
+ * previously staged a non-string selector that the planner always rejects,
+ * failing such commits closed accidentally regardless of snapshot state.
+ * Snapshot enforcement remains the guard's own .guard(key) statement staged
+ * by workflow and expense commands, never a route check. */
+export function expenseRouteChecks(guards: ExpenseRoutePlan["guards"]): NonNullable<ApprovalRoute["checks"]> {
+  const checks: NonNullable<ApprovalRoute["checks"]> = [];
+  for (const guard of guards ?? []) {
+    const native = guard.native;
+    if (native !== null && typeof native === "object" && "query" in native && typeof native.query === "string" && native.query.length > 0 && "args" in native && Array.isArray(native.args))
+      checks.push({ query: native.query, args: [...native.args] as (string | number | null)[] });
+  }
+  return checks;
+}
 function nativeExpenseRoute(plan: ExpenseRoutePlan): ApprovalRoute {
-  return { scope: plan.scope, steps: plan.steps, blockedReason: plan.blockedReason, ...(plan.guards === undefined ? {} : { checks: plan.guards.map(guard => guard.native as NonNullable<ApprovalRoute["checks"]>[number]) }) };
+  return { scope: plan.scope, steps: plan.steps, blockedReason: plan.blockedReason, ...(plan.guards === undefined ? {} : { checks: expenseRouteChecks(plan.guards) }) };
 }
 export async function legacyExpenseRoute(db: SqlDatabase, companyId: string, userId: string, excluded: string[] = [], departmentOnly = false): Promise<ApprovalRoute> {
   return nativeExpenseRoute(await createLegacyExpenseRoute(nativeExpenseRoutingPorts(db))(companyId, userId, excluded, departmentOnly));
