@@ -122,20 +122,21 @@ async function nativeAssetSourceIds(actor: WorkContext): Promise<string[]> {
  * native kinds (each keyed on the same gate and package-enforcement factor its
  * owner port used, with the port's bindings and row mapping preserved); this
  * adapter emits no owner SQL and only the resulting ids cross to the native
- * read as scalar JSON binds. */
+ * read as scalar JSON binds. Denied ports gate on their structured `denied`
+ * flag; their sentinel sql text is never inspected or executed here. */
 export async function supportTicketSourceIdSets(actor: WorkContext, db: SqlDatabase) {
   const [pos, asset, pms] = await Promise.all([
     posSources(actor), nativeAssetSourceIds(actor), readablePmsSourceIds(actor),
   ]);
   const posIds = async (): Promise<string[]> => {
-    if (pos.sql === 'NULL' || pos.sql.includes('WHERE FALSE')) return [];
+    if (pos.denied) return [];
     const kind = (await posPackageEnforcementMode()) === 'enforced'
       ? 'support_rd_ticket_source_pos_ids_enforced' : 'support_rd_ticket_source_pos_ids';
     const result = await nativeSupportReadAll<{ id: string }>(kind, pos.bindings, db);
     return result.results.map(row => String(row.id));
   };
   const pmsIds = async (): Promise<string[]> => {
-    if (pms.sql === 'NULL' || pms.sql.includes('WHERE FALSE')) return [];
+    if (pms.denied) return [];
     const kind = pms.enforced ? 'support_rd_ticket_source_pms_ids_enforced' : 'support_rd_ticket_source_pms_ids';
     const result = await nativeSupportReadAll<{ id: string }>(kind, pms.bindings, db);
     return result.results.map(row => String(row.id));

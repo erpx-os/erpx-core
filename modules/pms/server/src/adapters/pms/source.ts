@@ -32,9 +32,11 @@ export function pmsSourceRecipients(db: SqlDatabase, actor: WorkContext) { retur
  * statement shape per enforcement mode (none/open/cashier-scoped ranges with
  * the owner-match CASE), and the assignment bind is always present (null when
  * the actor carries none), so the rendered text has exactly two executable
- * forms. `enforced` names which form was rendered for native dispatch. */
+ * forms. `enforced` names which form was rendered for native dispatch. The
+ * denied branch carries `denied: true` beside its sentinel sql; structured
+ * consumers gate on the flag instead of sniffing the sql text. */
 export async function readablePmsSourceIds(actor: StaffActor) {
-    if (!hasPermission(actor, "pms.read") || actor.departmentId) return { sql: "SELECT NULL::text id WHERE FALSE", bindings: [] as unknown[], enforced: false };
+    if (!hasPermission(actor, "pms.read") || actor.departmentId) return { sql: "SELECT NULL::text id WHERE FALSE", bindings: [] as unknown[], enforced: false, denied: true };
     const can = (permission: string) => hasPermission(actor, permission);
     const room = can("pms.housekeeping") || can("pms.inspect") || can("pms.maintenance");
     const stay = can("pms.frontdesk") || can("pms.reservations") || can("pms.cashier");
@@ -52,5 +54,5 @@ export async function readablePmsSourceIds(actor: StaffActor) {
       AND (?::text IS NULL OR pr.branch_id=?) AND ((?=1 AND pr.kind IN ('room','task','block')) OR (?=1 AND pr.kind IN ('stay','reservation')) OR (?=1 AND pr.kind='guest_account') OR (pr.kind IN ('refund','correction') AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'requestedBy'=recipient.user_id ELSE FALSE END)) OR (pr.kind='transfer' AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'recordedBy'=recipient.user_id ELSE FALSE END)) OR (pr.kind='shift' AND (CASE ? WHEN 1 THEN TRUE WHEN 2 THEN pr.data->>'userId'=recipient.user_id ELSE FALSE END)) OR (?=1 AND pr.kind='night'))
       AND ${readable}`,
       bindings: [actor.userId, actor.companyId, actor.branchId, actor.branchId, room ? 1 : 0, stay ? 1 : 0, guest ? 1 : 0, refundMode, transferMode, shiftMode, night ? 1 : 0, assignment, assignment],
-      enforced };
+      enforced, denied: false };
 }

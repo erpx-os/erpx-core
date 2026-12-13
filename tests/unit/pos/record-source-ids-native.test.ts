@@ -71,7 +71,7 @@ describe('POS record-source ids native read', () => {
     process.env.ERPX_ENVIRONMENT = 'local';
     server.enqueueJson({ data: { sql: item.sql, values: [...BINDINGS] } });
     const result = await readableRecordSourceIds(actor());
-    expect(result).toEqual({ sql: item.sql, bindings: [...BINDINGS] });
+    expect(result).toEqual({ sql: item.sql, bindings: [...BINDINGS], denied: false });
     expect(server.requests).toHaveLength(1);
     const [request] = server.requests;
     expect(request!.url).toBe('/api/v1/companies/company_1/pos/owner-write');
@@ -88,10 +88,10 @@ describe('POS record-source ids native read', () => {
   it.each([
     { name: 'without pos.read', overrides: { iam: { permissions: [] } } },
     { name: 'with a department scope', overrides: { departmentId: 'dept_1' } },
-  ])('keeps the WHERE FALSE sentinel $name and never calls the native owner', async (item) => {
+  ])('keeps the WHERE FALSE sentinel with denied:true $name and never calls the native owner', async (item) => {
     process.env.ERPX_NATIVE_POS_OWNER_CONFIG = posOwnerConfig(server);
     const result = await readableRecordSourceIds(actor(item.overrides));
-    expect(result).toEqual({ sql: 'SELECT NULL::text id WHERE FALSE', bindings: [] });
+    expect(result).toEqual({ sql: 'SELECT NULL::text id WHERE FALSE', bindings: [], denied: true });
     expect(server.requests).toHaveLength(0);
   });
 

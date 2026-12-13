@@ -126,7 +126,7 @@ describe('support next-read-family-3 source-id-set contract', () => {
  * family-3 source-id-set contract. At this base: the portal customer
  * purchase scope is a zero-bind native fragment composed only inside the
  * 4/4/5-bind native customer-binding kinds; the POS/PMS source-id TS ports
- * are consumed only as bindings + denied-shape sentinels and every id set
+ * are consumed only as bindings + structured denied flags and every id set
  * is read through a fixed-arity native kind; and the Identity service
  * probes plus the Workflow assertion guards are native kinds whose TS
  * bridge mirrors now cover all five registered guards (the service-team
@@ -152,7 +152,7 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(customer).not.toContain("nativeSupportReadFragment('support_rd_ticket_portal_customer_purchase'");
   });
 
-  test('POS/PMS source-id contracts cross to Support as bindings plus sentinels only', () => {
+  test('POS/PMS source-id contracts cross to Support as bindings plus denied flags only', () => {
     const registry = src('native_support_read_sql.rs');
     expect(registry).toContain('pub const RD_TICKET_SOURCE_POS_IDS: &str = "support_rd_ticket_source_pos_ids";');
     expect(registry).toContain('pub const RD_TICKET_SOURCE_POS_IDS_ENFORCED: &str = "support_rd_ticket_source_pos_ids_enforced";');
@@ -168,11 +168,14 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(policy).toContain("'support_rd_ticket_source_pos_ids_enforced'");
     expect(policy).toContain("'support_rd_ticket_source_pms_ids'");
     expect(policy).toContain("'support_rd_ticket_source_pms_ids_enforced'");
-    // The cross-owner ports' SQL text is never executed here: only the
-    // denied-shape sentinels gate the native reads, whose binds are the
-    // ports' scalar bindings.
-    expect(policy).toContain("pos.sql === 'NULL'");
-    expect(policy).toContain("pms.sql === 'NULL'");
+    // The cross-owner ports' SQL text is never executed or sniffed here:
+    // only their structured denied flags gate the native reads, whose binds
+    // are the ports' scalar bindings (fam7, R8W545).
+    expect(policy).toContain('if (pos.denied) return [];');
+    expect(policy).toContain('if (pms.denied) return [];');
+    expect(policy).not.toContain("pos.sql === 'NULL'");
+    expect(policy).not.toContain("pms.sql === 'NULL'");
+    expect(policy).not.toContain("includes('WHERE FALSE')");
     expect(policy).toContain('nativeSupportReadAll<{ id: string }>(kind, pos.bindings, db)');
     expect(policy).toContain('nativeSupportReadAll<{ id: string }>(kind, pms.bindings, db)');
     expect(policy).not.toContain('.prepare(');
