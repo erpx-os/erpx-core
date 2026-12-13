@@ -308,25 +308,6 @@ export async function nativeMarkRead(
   return { ok: true };
 }
 
-/** Discard one original unsent attachment through the native Messaging owner
- * command. The caller must already hold the current request; a missing native
- * transport configuration fails closed with 503. */
-export function nativeDiscardMessagingFile(
-  incoming: Pick<Headers, 'get'>,
-  holdingSlug: string,
-  fileId: string,
-  reason: string,
-  key: string,
-) {
-  return commandHeaders(
-    incoming,
-    holdingSlug,
-    `/files/${encodeURIComponent(fileId)}/discard`,
-    { reason },
-    key,
-  );
-}
-
 export async function nativeCreateTeam(request: Request, actor: WorkContext, body: unknown, key: string) {
   const selected = selectedReadHeaders(actor, request.headers.get('host'), request.headers.get('cookie'));
   const origin = request.headers.get('origin');

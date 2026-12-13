@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { headers } from 'next/headers';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { FileStore, SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
@@ -18,7 +17,6 @@ import { metadata } from '@erpx/collaboration-server/domain/messaging-files';
 import {withMessagingPurchasedCommand} from '@erpx/collaboration-server/adapters/messaging-purchases';
 import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/purchase-command-boundary';
 import { createMessagingFileApplication,type MessagingFilePorts } from '@erpx/collaboration-server/application/messaging-files';
-import { nativeDiscardMessagingFile } from '@erpx/collaboration-server/public/native-messaging-page';
 import { nativeOwnerWriteSystem } from '@erpx/collaboration-server/adapters/native-owner-write';
 async function inward<T>(run: () => Promise<T>) { try {
     return await run();
@@ -46,14 +44,3 @@ export async function uploadMessagingFile(db: SqlDatabase, files: FileStore, act
     }
 }
 
-/** Discard only the original uploader's still-unbound evidence through the
- * native Messaging owner command. Replay, the conversation guard, the Files
- * withdrawal and the purchase settlement commit in one serializable unit; the
- * source and original bytes remain retained history. */
-export async function discardMessagingFile(_db:SqlDatabase,actor:WorkContext,id:string,input:{reason:string},key:string){
- const reason=input.reason.trim();if(reason.length<3||reason.length>1000)throw new ApiError(422,'MESSAGE_FILE_DISCARD_REASON_REQUIRED','Explain why this unsent attachment is being discarded.');
- const value=await nativeDiscardMessagingFile(await headers(),actor.holdingSlug,id,reason,key);
- if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==2||(value as Record<string,unknown>).id!==id||(value as Record<string,unknown>).state!=='withdrawn')
-  throw new ApiError(503,'NATIVE_COLLABORATION_RESPONSE_INVALID','The native Messaging receipt was invalid.');
- return value as {id:string;state:'withdrawn'};
-}
