@@ -62,11 +62,21 @@ impl SwitcherWorkspaceKind {
 }
 
 /// One mapped launcher choice, as built by TS `workspaces()` (`:30-37`).
+/// `holding`/`company`/`workspace`/`branch`/`scope` are the structured
+/// launcher fields the TS `ProductLaunchChoice` carried; `purchase_purpose`
+/// and `source_record` are product-only (`None`/`false` for admin).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SwitcherWorkspace {
     pub key: String,
     pub label: String,
     pub kind: SwitcherWorkspaceKind,
+    pub holding: String,
+    pub company: String,
+    pub workspace: String,
+    pub branch: Option<String>,
+    pub scope: crate::domain::account_switcher::HoldingWorkspaceScope,
+    pub purchase_purpose: Option<String>,
+    pub source_record: bool,
     pub product_id: String,
     pub company_id: String,
     pub target: String,
@@ -326,11 +336,47 @@ fn user_json(user: &SwitcherUser) -> Value {
     json!({"id": user.id, "name": user.name, "email": user.email})
 }
 
+/// TS `HoldingWorkspaceScope` wire shape (`work-projection-ui/lib/workspace`).
+fn scope_json(scope: &crate::domain::account_switcher::HoldingWorkspaceScope) -> Value {
+    use crate::domain::account_switcher::HoldingWorkspaceScope;
+    match scope {
+        HoldingWorkspaceScope::Holding { holding_slug } => {
+            json!({"kind": "holding", "holdingSlug": holding_slug})
+        }
+        HoldingWorkspaceScope::Branch {
+            holding_slug,
+            branch_slug,
+        } => json!({"kind": "branch", "holdingSlug": holding_slug, "branchSlug": branch_slug}),
+        HoldingWorkspaceScope::Department {
+            holding_slug,
+            branch_slug,
+            department_slug,
+        } => {
+            let mut value = json!({
+                "kind": "department",
+                "holdingSlug": holding_slug,
+                "departmentSlug": department_slug,
+            });
+            if let Some(branch_slug) = branch_slug {
+                value["branchSlug"] = json!(branch_slug);
+            }
+            value
+        }
+    }
+}
+
 fn workspace_json(workspace: &SwitcherWorkspace) -> Value {
     json!({
         "key": workspace.key,
         "label": workspace.label,
         "kind": workspace.kind.as_str(),
+        "holding": workspace.holding,
+        "company": workspace.company,
+        "workspace": workspace.workspace,
+        "branch": workspace.branch,
+        "scope": scope_json(&workspace.scope),
+        "purchasePurpose": workspace.purchase_purpose,
+        "sourceRecord": workspace.source_record,
         "productId": workspace.product_id,
         "companyId": workspace.company_id,
         "target": workspace.target,
@@ -811,6 +857,15 @@ mod tests {
             key: format!("https://example.test{target}"),
             label: "Holding · Company".into(),
             kind,
+            holding: "Holding".into(),
+            company: "Company".into(),
+            workspace: "Company".into(),
+            branch: None,
+            scope: crate::domain::account_switcher::HoldingWorkspaceScope::Holding {
+                holding_slug: "acme".into(),
+            },
+            purchase_purpose: Some("new-work".into()),
+            source_record: false,
             product_id: product_id.into(),
             company_id: "company-1".into(),
             target: target.into(),
@@ -916,6 +971,15 @@ mod tests {
             key: "https://sales.example.test/launch?app=sales".into(),
             label: "Acme · Acme Co · Sales".into(),
             kind: SwitcherWorkspaceKind::Work,
+            holding: "Acme".into(),
+            company: "Acme Co".into(),
+            workspace: "Acme Co".into(),
+            branch: None,
+            scope: crate::domain::account_switcher::HoldingWorkspaceScope::Holding {
+                holding_slug: "acme".into(),
+            },
+            purchase_purpose: Some("new-work".into()),
+            source_record: false,
             product_id: "sales".into(),
             company_id: "company-1".into(),
             target: "/holdings/acme/sales/orders".into(),
@@ -927,6 +991,17 @@ mod tests {
             key: "https://pos.example.test/launch?app=pos".into(),
             label: "Acme · Acme Co · POS".into(),
             kind: SwitcherWorkspaceKind::Front,
+            holding: "Acme".into(),
+            company: "Acme Co".into(),
+            workspace: "Acme Co".into(),
+            branch: None,
+            scope: crate::domain::account_switcher::HoldingWorkspaceScope::Department {
+                holding_slug: "acme".into(),
+                branch_slug: Some("pos".into()),
+                department_slug: "counter-1".into(),
+            },
+            purchase_purpose: Some("history".into()),
+            source_record: true,
             product_id: "pos".into(),
             company_id: "company-1".into(),
             target: "/acme/pos/counter-1/orders".into(),
@@ -1153,12 +1228,19 @@ mod tests {
 
         let work = json!({
             "key": "https://sales.example.test/launch?app=sales", "label": "Acme · Acme Co · Sales",
-            "kind": "work", "productId": "sales", "companyId": "company-1",
+            "kind": "work", "holding": "Acme", "company": "Acme Co", "workspace": "Acme Co",
+            "branch": null, "scope": {"kind": "holding", "holdingSlug": "acme"},
+            "purchasePurpose": "new-work", "sourceRecord": false,
+            "productId": "sales", "companyId": "company-1",
             "target": "/holdings/acme/sales/orders"
         });
         let front = json!({
             "key": "https://pos.example.test/launch?app=pos", "label": "Acme · Acme Co · POS",
-            "kind": "front", "productId": "pos", "companyId": "company-1",
+            "kind": "front", "holding": "Acme", "company": "Acme Co", "workspace": "Acme Co",
+            "branch": null,
+            "scope": {"kind": "department", "holdingSlug": "acme", "branchSlug": "pos", "departmentSlug": "counter-1"},
+            "purchasePurpose": "history", "sourceRecord": true,
+            "productId": "pos", "companyId": "company-1",
             "target": "/acme/pos/counter-1/orders"
         });
         let user = json!({"id": "user-1", "name": "Ada", "email": "ada@example.test"});
