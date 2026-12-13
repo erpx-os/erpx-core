@@ -386,6 +386,17 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     origin: firstOrigin,
     timeoutMs: 10_000,
   });
+  // Benefits owner-read transport (native-benefit-read.ts): without this
+  // publication the ambient .env.local key uses the retired
+  // ERPX_NATIVE_BENEFITS_CONFIG name, so the bridge stays unconfigured
+  // in this harness (BENEFIT_OWNER_READ_UNAVAILABLE, N432 census).
+  process.env.ERPX_NATIVE_BENEFITS_OWNER_READ_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    host: HOLDING_HOSTS[first.id],
+    holdingSlug: firstSlug,
+    origin: firstOrigin,
+    timeoutMs: 10_000,
+  });
   // Wave-3 Manufacturing accounting-profile transport (native-manufacturing-wave3.ts):
   // baseUrl/host/origin shape, replacing the retired TS accounting-profile client.
   process.env.ERPX_NATIVE_MANUFACTURING_WAVE3_CONFIG = JSON.stringify({
