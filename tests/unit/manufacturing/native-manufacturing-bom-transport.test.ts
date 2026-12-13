@@ -176,27 +176,26 @@ describe('Manufacturing report-actor native read cutover',()=>{
   const registry=nodeFs.readFileSync(new URL('../../../modules/manufacturing/server/src/public/native_command.rs',import.meta.url),'utf8');
   const latest="SELECT actor_id FROM manufacturing_order_events WHERE order_id=? AND action='report' ORDER BY version DESC LIMIT 1";
   const versioned="SELECT actor_id FROM manufacturing_order_events WHERE order_id=? AND action='report' AND version=?";
-  it('routes both QC callers to the closed native kinds with no residual TS SQL',()=>{
+  it('retires the latest-actor TS callers; the versioned QC caller stays on its closed native kind',()=>{
     expect(source).not.toContain('reportActorSelect');
-    expect(source).toContain('report-actor-latest');
+    expect(source).not.toContain('lastReportActor');
+    expect(source).not.toContain('lastOutputReportActor');
+    expect(source).not.toContain('latestReportActor');
+    expect(source).not.toContain('report-actor-latest');
     expect(source).toContain('report-actor-version');
     expect(source).not.toContain(latest);
     expect(source).not.toContain(versioned);
-    for(const method of ['lastReportActor','lastOutputReportActor']){
-      const at=source.indexOf(`async ${method}`);
-      const body=source.slice(at,at+180);
-      expect(body).toContain('return latestReportActor(id);');
-    }
+    const at=source.indexOf('async currentReportActor');
+    expect(at).toBeGreaterThan(-1);
+    expect(source.slice(at,at+180)).toContain("nativeManufacturingReadFirst<string>('report-actor-version',{orderId:id,version:expectedVersion},db);");
   });
   it('registers the byte-identical owner statements and keeps the transport SQL-free',()=>{
     expect(registry).toContain(`"${latest}"`);
     expect(registry).toContain(`"${versioned}"`);
     expect(registry).toContain('RD_REPORT_ACTOR_LATEST');
     expect(registry).toContain('RD_REPORT_ACTOR_VERSION');
-    for(const method of ['lastReportActor','lastOutputReportActor']){
-      const at=source.indexOf(`async ${method}`);
-      expect(source.slice(at,at+260)).not.toMatch(/503|UNAVAILABLE|fail closed/i);
-    }
+    const at=source.indexOf('async currentReportActor');
+    expect(source.slice(at,at+260)).not.toMatch(/503|UNAVAILABLE|fail closed/i);
   });
 });
 describe('Manufacturing command-receipt replay native cutover',()=>{

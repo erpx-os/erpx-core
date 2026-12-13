@@ -858,6 +858,61 @@ passed 13/13. Native lots consumer verified unchanged:
 `tests/integration/manufacturing/rust-native-read-parity-postgres.test.rs:87`
 not touched.
 
+Retire-first round 25 at base `11a218e9bd4ce583b1c218d40344304ed67c9c6e`
+(dirty tree, unrelated concurrent WIP preserved): deleted the six dead
+`productionCommandSources` methods retained since round 20 for the former
+test oracle — `materialReservation`, `guardCurrentMaterialReservation`,
+`lastReportActor`, `guardIndependentPass`, `lastOutputReportActor`,
+`prepareReservationRelease` — plus the now-unused `latestReportActor`
+helper (`adapters/production-command-sources.ts` 64→55, −9). The oracle
+bundle is gone, so the retention reason no longer holds: a member-level
+grep audit (manufacturing/commerce/inventory/files/finance/planning
+production, `tests/support`, in-scope unit/integration) shows zero callers
+for all six (live application bodies call `currentReportActor` /
+`guardIndependentFail` only; issue/pass-qc/scrap/cancel fail closed with
+`NATIVE_MANUFACTURING_REQUIRED` in `application/production.ts` before any
+removed member could be reached, and the planning scenario body calls
+none of them). Prod TS delta −9 (owner tree 2435→2426 in
+`modules/manufacturing/server/src`); owner SELECT KPI neutral at 10 (no
+SQL literal added or removed — the deleted methods planned through the
+native registry, which is unchanged). Updated
+`native-manufacturing-bom-transport.test.ts` report-actor describe to
+assert the latest-actor TS callers' absence while keeping the
+byte-identical `RD_REPORT_ACTOR_LATEST`/`RD_REPORT_ACTOR_VERSION`
+registry pins and the live `currentReportActor` →
+`report-actor-version` pin; recomputed the `COMMAND_CALLER_SHA256` pins
+in `read-tail-r35/r37-dedupe.test.ts` (prior pin was already stale at
+HEAD after the scrap-branch deletion). The native-accounting-profile
+repoint needs no action in this slice: `adapters/native-accounting-profile.ts`
+is already deleted and the in-scope integration consumer already imports
+`nativeAccountingProfileCommand` from the UI wave-3 transport
+(`tests/integration/manufacturing/production.test.ts`). Retained with no
+TS caller, Rust-owned for the lead to classify under `retire.manufacturing`:
+the `RD_MATERIAL_RESERVATION`, `RD_REPORT_ACTOR_LATEST` and
+`GUARD_CURRENT_MATERIAL_RESERVATION` registry entries in
+`public/native_command.rs` and the `order.reservation-release` owner-write
+kind in `domain/owner_write_wave3.rs` (the `guard-independent-qc` kind
+stays live via `guardIndependentFail`). Checks:
+`tsc -p modules/manufacturing/server/tsconfig.json` passed; vitest on the
+five touched/consumer suites (bom-transport, r20/r35/r37 dedupe,
+read-transport) passed 43/43; full `tests/unit/manufacturing` vitest
+directory run 141 passed / 13 failed with this slice vs 139/15 at the
+same dirty tree with the slice stashed (zero regressions; the slice fixes
+the two stale r35/r37 SHA pins; remaining failures are pre-existing —
+stale SELECT-KPI pins expecting 12/22 vs actual 10 in r19/r24/r25/r28/
+r32/r36/r38/r39, guard-context cases, r38/r39/r40 cross-owner pins against
+concurrent dirty-tree edits, and `.rs` files the directory run collects
+as vitest suites); `cargo check -p erpx-manufacturing-server --offline`
+passed (2 pre-existing platform-runtime warnings);
+`cargo test -p erpx-manufacturing-server --offline --test manufacturing_lots`
+passed 13/13; planning consumer
+`tests/unit/planning/production-services.test.ts` 148/149 with the sole
+failure the pre-existing native-unavailable surface case recorded at
+HEAD. Native lots consumer verified unchanged:
+`platform/composition/src/manufacturing_order_commands.rs` still consumes
+`public::lots::{post_material_lots,post_output_lots}` (lines 35, 1464,
+1572).
+
 Producer parity suite `manufacturing.rust-manufacturing-lots.unit`
 (`tests/unit/manufacturing/rust-manufacturing-lots.test.rs`, 13 cases) is registered
 in `tests/catalogue/suite-manifest.json` and the owner Cargo manifest.
