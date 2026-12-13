@@ -7,31 +7,32 @@ const LITERAL = 'JOIN (SELECT "id", "user_id", "company_id", "legal_name", "pref
 const QUOTED = '"' + LITERAL.replace(/"/g, '\\"') + '"';
 const CALLERS = [
   'identity-snapshot-sources.ts',
-  'learning-talent-snapshot-sources.ts',
-  'collaboration-notification-snapshot-sources.ts',
 ];
 
 describe('People Payroll read-tail r16 byte-identical dedupe', () => {
-  test('canonical constant owns the exact 267-character hr_people JOIN projection', () => {
+  test('canonical constant owns the exact 235-character hr_people JOIN projection', () => {
     expect(PP_RD16_HR_PEOPLE_P_JOIN_SQL).toBe(LITERAL);
     expect(PP_RD16_HR_PEOPLE_P_JOIN_SQL).toContain('SELECT ');
     expect(PP_RD16_HR_PEOPLE_P_JOIN_SQL).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
   });
 
-  test('all 15 former inline copies are imported references with no local copy', () => {
+  test('the sole runtime consumer imports the constant with no local copy', () => {
     for (const name of CALLERS) {
       const s = src(name);
       expect(s, name).toContain("import {PP_RD16_HR_PEOPLE_P_JOIN_SQL} from './pp-read-tail-r16-sources'");
       expect(s, name).not.toContain(QUOTED);
     }
     const refs = CALLERS.reduce((n, name) => n + (src(name).match(/PP_RD16_HR_PEOPLE_P_JOIN_SQL/g) ?? []).length, 0);
-    // 15 object-key values + 3 import specifiers
-    expect(refs).toBe(18);
+    // 11 object-key values + 1 import specifier in the sole runtime consumer;
+    // the former learning/collaboration caller files no longer exist at HEAD.
+    expect(refs).toBe(12);
   });
 
-  test('the shared module declares the literal exactly once', () => {
-    const s = src('pp-read-tail-r16-sources.ts');
-    expect(s.split(QUOTED)).toHaveLength(2);
+  test('the Rust JSON contract owns the literal and the TS adapter carries no copy', () => {
+    const ts = src('pp-read-tail-r16-sources.ts');
+    expect(ts.split(QUOTED)).toHaveLength(1);
+    const json = src('pp-read-tail-r16-sources.json');
+    expect(json.split(QUOTED)).toHaveLength(2);
   });
 
   test('exported snapshot-source keys are unchanged', () => {
