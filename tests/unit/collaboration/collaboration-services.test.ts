@@ -421,6 +421,7 @@ test('outside a request scope only byte-identical system-planner kinds fall back
    await expect(nativeNotificationStatement(db,actor,{...base,kind},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   }
   await expect(nativeNotificationStatement(db,actor,{...base,kind:'organization_change',companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  await expect(nativeNotificationStatement(db,actor,{...base,companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   expect(received).toEqual([]);
   await nativeNotificationStatement(db,actor,{...base,kind:'organization_change'},'fixture-key',1);
   await nativeNotificationStatement(db,actor,base,'fixture-key',1);
