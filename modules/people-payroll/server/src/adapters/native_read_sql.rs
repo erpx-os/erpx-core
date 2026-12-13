@@ -5428,14 +5428,14 @@ const READ_PAYROLL_NOTIFICATION_ADVANCE_AUTHORIZED: NativeReadStatement = Native
     sql: SQL_PAYROLL_NOTIFICATION_ADVANCE_AUTHORIZED,
     bind_count: 17,
 };
-pub const RD_PAYROLL_RECORD_ACTUAL: &str = "people_payroll_payroll_record_actual";
+pub const RD_PAYROLL_RECORD_ACTUAL: &str = "people_payroll_rd_payroll_record_actual";
 const SQL_PAYROLL_RECORD_ACTUAL: &str = r#"SELECT 1 FROM (SELECT ?::text id) payroll_input WHERE EXISTS(SELECT 1 FROM hr_payroll_runs s WHERE s.id=payroll_input.id) OR EXISTS(SELECT 1 FROM hr_payroll_corrections s WHERE s.id=payroll_input.id) OR EXISTS(SELECT 1 FROM hr_payroll_advances s WHERE s.id=payroll_input.id) OR EXISTS(SELECT 1 FROM hr_payroll_final_pay_preparations s WHERE s.id=payroll_input.id) OR EXISTS(SELECT 1 FROM hr_payment_batches s WHERE s.id=payroll_input.id AND s.source_type='payroll')"#;
 const READ_PAYROLL_RECORD_ACTUAL: NativeReadStatement = NativeReadStatement {
     kind: RD_PAYROLL_RECORD_ACTUAL,
     sql: SQL_PAYROLL_RECORD_ACTUAL,
     bind_count: 1,
 };
-pub const RD_PEOPLE_RECORD_ACTUAL: &str = "people_payroll_people_record_actual";
+pub const RD_PEOPLE_RECORD_ACTUAL: &str = "people_payroll_rd_people_record_actual";
 const SQL_PEOPLE_RECORD_ACTUAL: &str = r#"SELECT 1 FROM(SELECT ?::text id) people_input WHERE EXISTS(SELECT 1 FROM hr_people s WHERE s.id=people_input.id) OR EXISTS(SELECT 1 FROM hr_engagements s WHERE s.id=people_input.id) OR EXISTS(SELECT 1 FROM hr_compensation_revisions s WHERE s.id=people_input.id) OR EXISTS(SELECT 1 FROM people_lifecycle_cases s WHERE s.id=people_input.id) OR EXISTS(SELECT 1 FROM people_preparation_tasks s WHERE s.id=people_input.id AND s.clearance_type IS NOT NULL)"#;
 const READ_PEOPLE_RECORD_ACTUAL: NativeReadStatement = NativeReadStatement {
     kind: RD_PEOPLE_RECORD_ACTUAL,

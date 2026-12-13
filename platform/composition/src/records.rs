@@ -671,6 +671,148 @@ async fn procurement_point_gate(
     }
 }
 
+/// Learning point-read gate (NV014 A10 / NV028 slice-1c-5): mirrors TS
+/// `requireLearningWorkspaceRecordRead` — learning-package disabled
+/// admits; module `learning` without `learn.assignments` history
+/// denies 403 `PACKAGE_REQUIRED`; native-source identity miss admits;
+/// shadow observes and admits; otherwise the scheduled-render kind
+/// (dev/prod fixed, or eng template with the segment spliced) scoped
+/// read miss denies 403 `LEARNING_SOURCE_FORBIDDEN`. Probe-less guards
+/// admit.
+async fn learning_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_learning_server::public::native_plan_sql as learning_read;
+    let mode = package_mode("ERPX_LEARNING_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if module_id == "learning" {
+        let outcome =
+            capability_history(&mut connection, &company, "learn.assignments", mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "PACKAGE_REQUIRED",
+                "Learning history is unavailable.",
+            )));
+        }
+    }
+    let identity =
+        learning_read::read_statement(learning_read::LEARNING_RD_NATIVE_SOURCE_IDENTITY)
+            .ok_or_else(record_probe_unavailable)?;
+    let identity_sql = renumber(identity);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(identity_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    if mode == PackageEnforcementMode::Shadow {
+        let _ =
+            capability_history(&mut connection, &company, "learn.assignments", mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        return Ok(PointGate::Admit);
+    }
+    let permitted = actor.modules.iter().any(|value| value == "learning")
+        && actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "records.read");
+    let scheduled = erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+        "learning_source.company_id",
+        "learning",
+    );
+    let forbidden = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "LEARNING_SOURCE_FORBIDDEN",
+            "This Learning source is unavailable in the current assignment.",
+        ))
+    };
+    let (kind, eng) = if scheduled == "TRUE" {
+        (
+            if permitted {
+                learning_read::LEARNING_RD_RECORD_READ_DEV_PERMITTED
+            } else {
+                learning_read::LEARNING_RD_RECORD_READ_DEV_DENIED
+            },
+            false,
+        )
+    } else if scheduled == "FALSE" {
+        (
+            if permitted {
+                learning_read::LEARNING_RD_RECORD_READ_PROD_PERMITTED
+            } else {
+                learning_read::LEARNING_RD_RECORD_READ_PROD_DENIED
+            },
+            false,
+        )
+    } else if scheduled.starts_with("(SELECT (FALSE OR (") {
+        (
+            if permitted {
+                learning_read::LEARNING_RD_RECORD_READ_SCHEDULED_ENG_PERMITTED
+            } else {
+                learning_read::LEARNING_RD_RECORD_READ_SCHEDULED_ENG_DENIED
+            },
+            true,
+        )
+    } else {
+        return Ok(forbidden());
+    };
+    let statement = learning_read::read_statement(kind).ok_or_else(record_probe_unavailable)?;
+    let spliced = if eng {
+        statement.replace("__LEARNING_SCHEDULED__", &scheduled)
+    } else {
+        statement.to_owned()
+    };
+    let sql = renumber(&spliced);
+    let allowed = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(forbidden())
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -723,6 +865,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match procurement_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match learning_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -751,6 +897,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match procurement_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match learning_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -829,6 +979,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match procurement_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match learning_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
