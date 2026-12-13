@@ -2851,6 +2851,168 @@ async fn work_point_gate(
     }
 }
 
+/// Benefit point-read gate (NV014 A15 / NV028 slice-1c-17): mirrors TS
+/// `requireBenefitWorkspaceRecordRead` — people-disabled admits;
+/// source-probe miss admits outside the `benefits` module; shadow
+/// observes `people.benefits` and admits; enforced history denial
+/// fails closed with the decision code; the workspace record read
+/// (perm/rev dimensions, eng template spliced by the owner planner)
+/// miss denies 404 `BENEFIT_SOURCE_NOT_FOUND`. Deviation: the guard
+/// actor binds the no-authority base scope shape (B19/B20 precedent).
+/// Probe-less guards admit.
+async fn benefit_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_benefits_server::public::native_owner_read_sql as benefits_read;
+    let mode = package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let probe = benefits_read::read_statement(benefits_read::RD_NATIVE_SOURCE_PROBE)
+        .ok_or_else(record_probe_unavailable)?;
+    let probe_sql = renumber(probe.sql);
+    let actual = sqlx::query(sqlx::AssertSqlSafe(probe_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if module_id != "benefits" && !actual {
+        return Ok(PointGate::Admit);
+    }
+    let outcome =
+        capability_history(&mut connection, &company, "people.benefits", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+    if !outcome.allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+            "This package does not permit the requested work.",
+        )));
+    }
+    if !actual {
+        return Ok(PointGate::Admit);
+    }
+    let not_found = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "BENEFIT_SOURCE_NOT_FOUND",
+            "The actual Benefits source is unavailable in this current role.",
+        ))
+    };
+    let perm = actor.modules.iter().any(|value| value == "benefits")
+        && actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "records.read");
+    let rev = actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "benefits.review");
+    let suffix = format!(
+        "{}_{}_noauth_nohr",
+        if perm { "perm" } else { "noperm" },
+        if rev { "rev" } else { "norev" }
+    );
+    let text = |value: &str| serde_json::Value::String(value.to_owned());
+    let opt_text = |value: &Option<String>| match value {
+        Some(value) => serde_json::Value::String(value.clone()),
+        None => serde_json::Value::Null,
+    };
+    let mut facts: Vec<serde_json::Value> = vec![
+        opt_text(&actor.branch_id),
+        opt_text(&actor.department_id),
+        text(actor.assignment_id.as_str()),
+        text(actor.user_id.as_str()),
+        text(actor.role.as_str()),
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        text(actor.company_id.as_str()),
+        text(actor.user_id.as_str()),
+        serde_json::Value::Null,
+        text(actor.company_id.as_str()),
+        text(actor.user_id.as_str()),
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        text(actor.role.as_str()),
+        text(actor.company_id.as_str()),
+        text(actor.assignment_id.as_str()),
+        text(actor.user_id.as_str()),
+    ];
+    if rev {
+        facts.push(text(actor.role.as_str()));
+        facts.push(text(actor.company_id.as_str()));
+    }
+    let scheduled = erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+        "benefit_source.company_id",
+        "benefits",
+    );
+    let (sql_template, values) = if scheduled == "TRUE" {
+        let kind = format!("benefits_rd_workspace_record_read_{suffix}");
+        let statement = benefits_read::read_statement(&kind).ok_or_else(record_probe_unavailable)?;
+        let mut values = facts;
+        values.push(text(id));
+        values.push(text(actor.company_id.as_str()));
+        (statement.sql.to_owned(), values)
+    } else {
+        let kind = format!("benefits_rd_workspace_record_eng_{suffix}");
+        let mut values = facts;
+        values.push(text(id));
+        values.push(text(actor.company_id.as_str()));
+        values.push(text(&scheduled));
+        match benefits_read::plan_eng_statement(&kind, values) {
+            Some(planned) => planned,
+            None => return Ok(not_found()),
+        }
+    };
+    let sql = renumber(&sql_template);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+    for value in &values {
+        query = match value {
+            serde_json::Value::Null => query.bind(Option::<String>::None),
+            serde_json::Value::Bool(flag) => query.bind(flag),
+            serde_json::Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => return Err(record_probe_unavailable()),
+            },
+            serde_json::Value::String(text) => query.bind(text.clone()),
+            _ => return Err(record_probe_unavailable()),
+        };
+    }
+    let allowed = query
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(not_found())
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -2955,6 +3117,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match work_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match benefit_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -3035,6 +3201,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match work_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match benefit_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -3178,6 +3348,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match work_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match benefit_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
