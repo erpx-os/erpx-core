@@ -16,11 +16,13 @@ import {nativeLegalReadAll,nativeLegalReadFirst} from '../native-legal-read';
 import {legalPortalActor,type PortalActor} from "@erpx/legal-server/domain/portal";
 import {createLegalPortalApplication,type LegalPortalWrite,type LegalPortalUnit,type LegalPortalRepository,type LegalPortalShare,type LegalPortalShareFacts} from "@erpx/legal-server/application/portal";
 import { legalPortalWrites } from '@erpx/collaboration-server/public/native/native-legal-portal-writes';
+import {scheduledFeaturePredicate} from "@erpx/pms-server/public/feature-availability";
 export async function portalContext(slug:string){const {session}=await currentSession();const actor=legalPortalActor(session.user,session.session.id,(status,code,message)=>new ApiError(status,code,message)),binding=await holdingBindingBySlug(slug),resources=await holdingResources(binding.id);return {...resources,actor};}
-async function shareRecord(database:SqlDatabase,facts:LegalPortalShareFacts,strictHistory=false){const kind=strictHistory||await legalPackageEnforcementMode()==='enforced'?'legal_rd_portal_share_enforced':'legal_rd_portal_share_open';return nativeLegalReadFirst<LegalPortalShare>(kind,[facts.id,facts.email,facts.actorId,facts.now],database);}
+/* retire.legal.next-read-family-13: enforced kinds splice the scheduled segment legalPortalPurchasePredicate rendered inline as a trailing validated+stripped bind; both planners validate+strip it. */
+async function shareRecord(database:SqlDatabase,facts:LegalPortalShareFacts,strictHistory=false){const enforced=strictHistory||await legalPackageEnforcementMode()==='enforced',kind=enforced?'legal_rd_portal_share_enforced':'legal_rd_portal_share_open';return nativeLegalReadFirst<LegalPortalShare>(kind,[facts.id,facts.email,facts.actorId,facts.now,...(enforced?[scheduledFeaturePredicate('i.company_id','legal')]:[])],database);}
 function unit(db:SqlDatabase):LegalPortalUnit{const nw=legalPortalWrites(db);const legalNative=legalPortalBindingStatements(db),journal=legalPortalJournal(db),writes=new WeakMap<LegalPortalWrite,SqlStatement>();function stage(statement:SqlStatement):LegalPortalWrite{const write:LegalPortalWrite={owner:"legal"};writes.set(write,statement);return write;}
 return {
-shares:async(facts:{email:string;actorId:string;now:number;})=>nativeLegalReadAll(await legalPackageEnforcementMode()==='enforced'?'legal_rd_portal_shares_enforced':'legal_rd_portal_shares_open',[facts.email,facts.actorId,facts.now],db),
+shares:async(facts:{email:string;actorId:string;now:number;})=>{const enforced=await legalPackageEnforcementMode()==='enforced';return nativeLegalReadAll(enforced?'legal_rd_portal_shares_enforced':'legal_rd_portal_shares_open',[facts.email,facts.actorId,facts.now,...(enforced?[scheduledFeaturePredicate('i.company_id','legal')]:[])],db);},
 share:facts=>shareRecord(db,facts),
 retentionFrozen:(facts:{item_id:string;})=>nativeLegalReadFirst('legal_rd_portal_retention_frozen',[facts.item_id],db),
 documentSummary:(facts:{document_id:string;})=>nativeLegalReadFirst('legal_rd_portal_document_summary',[facts.document_id],db),

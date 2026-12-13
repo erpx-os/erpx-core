@@ -342,6 +342,18 @@ const INVITATION_SHARE_KINDS = new Set([
   'legal_rd_invitation_share',
   'legal_rd_invitation_share_enforced',
 ]);
+/** Portal enforced kinds (retire.legal.next-read-family-13) embed the
+ * portal purchase predicate (`legalPortalPurchasePredicate('i')`), whose
+ * final segment is `scheduledFeaturePredicate('i.company_id','legal')`;
+ * the fixed templates hardcoded that segment as TRUE. They splice the
+ * same `__SCHED__` slot scoped to `i.company_id` (the METRIC_PROD_SCHEDULED_I
+ * subject), so prod/built/eng forms validate here exactly as in the
+ * metric branch. Open kinds keep their fixed `TRUE` purchase tails. */
+const PORTAL_ENFORCED_SCHED_KINDS = new Set([
+  'legal_rd_portal_share_enforced',
+  'legal_rd_portal_shares_enforced',
+  'legal_rd_portal_snapshot_image_enforced',
+]);
 const RUNTIME_PROD_SCHEDULED_RUNTIME = METRIC_PROD_SCHEDULED_I.split('i.company_id').join('runtime_legal_settings.company_id');
 const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
 const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
@@ -469,6 +481,24 @@ function plannedStatement(
     if (values.length !== placeholders + 1) invalid();
     const scheduled = values[placeholders];
     if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === RUNTIME_PROD_SCHEDULED_RUNTIME || validateBuiltScheduled(scheduled, 'runtime_legal_settings.company_id') || validateEngScheduled(scheduled, 'runtime_legal_settings.company_id'))) invalid();
+    const binds = values.slice(0, placeholders);
+    for (const value of binds) {
+      if (value === null) continue;
+      if (typeof value === 'string') {
+        if (!value.length || value.length > MAX_VALUE) invalid();
+      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
+    }
+    const sql = template.split('__SCHED__').join(scheduled);
+    if (sql.length > MAX_SQL) invalid();
+    return { sql, values: binds };
+  }
+  if (PORTAL_ENFORCED_SCHED_KINDS.has(kind)) {
+    const template = statement(KINDS, kind);
+    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
+    const placeholders = (template.match(/\?/g) ?? []).length;
+    if (values.length !== placeholders + 1) invalid();
+    const scheduled = values[placeholders];
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
     const binds = values.slice(0, placeholders);
     for (const value of binds) {
       if (value === null) continue;

@@ -20,8 +20,11 @@ export async function legalPortalPurchasePredicate(alias='i',strictHistory=false
  const clock='legal_portal_purchase_clock.now_ms';return legalPurchaseClockExistsSql('legal_portal_purchase_clock',`${legalItemPurchasePredicate(alias,'history',clock)} AND ${purchasedCapabilityPredicate(`${alias}.company_id`,'legal.documents','history',clock)} AND ${purchasedCapabilityPredicate(`${alias}.company_id`,'legal.access','history',clock)} AND ${scheduledFeaturePredicate(`${alias}.company_id`,'legal')}`);
 }
 export async function legalPortalSnapshotSourceImage(database:SqlDatabase,actor:PortalActor,id?:string){
- const kind=await legalPackageEnforcementMode()==='enforced'?'legal_rd_portal_snapshot_image_enforced':'legal_rd_portal_snapshot_image_open';
- const row=await nativeLegalReadFirst<{image:string}>(kind,[actor.userId,actor.userId,actor.email,actor.userId,id??null,id??null],database);
+ /* retire.legal.next-read-family-13: the enforced kind splices the scheduled
+    segment legalPortalPurchasePredicate rendered inline as a trailing
+    validated+stripped bind; both planners validate+strip it. */
+ const enforced=await legalPackageEnforcementMode()==='enforced',kind=enforced?'legal_rd_portal_snapshot_image_enforced':'legal_rd_portal_snapshot_image_open';
+ const row=await nativeLegalReadFirst<{image:string}>(kind,[actor.userId,actor.userId,actor.email,actor.userId,id??null,id??null,...(enforced?[scheduledFeaturePredicate('i.company_id','legal')]:[])],database);
  if(!row)throw new ApiError(503,'LEGAL_PORTAL_READ_UNAVAILABLE','The shared Legal collection could not be read.');
  return row.image;
 }

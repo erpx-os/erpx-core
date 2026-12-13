@@ -637,7 +637,7 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
   const planRust = await readFile(new URL("../../../modules/legal/server/src/adapters/native_read_plan.rs", import.meta.url), "utf8");
   expect(planRust).toContain("plan_runtime_capability");
   expect(planRust).toContain("RUNTIME_PROD_SCHEDULED");
-  expect(planRust).toContain("383e9c2396cff0fa45283e51b8af427bf89686279acceefb109d685999db9f9f");
+  expect(planRust).toContain("bc75ba0d3be85c5f80e34f6ddf876f366bcb4e116f4aa07e169c630522d31d30");
   // retire.legal.next-read-family-12: invitation share kinds embed the same
   // runtime-settings predicate and splice the same scheduled slot.
   for (const kind of ["legal_rd_invitation_share", "legal_rd_invitation_share_enforced"]) {
@@ -648,6 +648,17 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
   expect(reads["legal_rd_invitation_share"]).toContain("AND __SCHED__) AND TRUE");
   expect(reads["legal_rd_invitation_share_enforced"]).toContain("legal_queued_clock");
   expect(planRust).toContain("INVITATION_SHARE_KINDS");
+  // retire.legal.next-read-family-13: portal enforced kinds embed the portal
+  // purchase predicate, whose scheduled segment is scoped to i.company_id.
+  for (const [kind, binds] of [["legal_rd_portal_share_enforced", 4], ["legal_rd_portal_shares_enforced", 3], ["legal_rd_portal_snapshot_image_enforced", 6]] as const) {
+    expect(reads[kind].match(/__SCHED__/g) ?? []).toHaveLength(1);
+    expect(reads[kind].match(/\?/g) ?? []).toHaveLength(binds);
+    expect(reads[kind]).toContain("AND __SCHED__)");
+    expect(reads[kind]).toContain("legal_portal_purchase_clock");
+    expect(reads[kind]).not.toContain("AND TRUE)");
+  }
+  expect(planRust).toContain("PORTAL_ENFORCED_SCHED_KINDS");
+  expect(planRust).toContain("plan_portal_enforced_scheduled");
 });
 
 
