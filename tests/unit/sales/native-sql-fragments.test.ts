@@ -56,3 +56,59 @@ describe('native Sales SQL fragments', () => {
     expect(purchases).not.toContain('${(await nativeSalesPlan(SALES_RD_FOLLOWUP_METRIC_PREFIX,[])).sql}');
   });
 });
+
+// Family-10 (OCW930): fragment/superseded wire kinds with zero production
+// callers whose SQL text is fully inlined in live reads fail closed at
+// command-plan/read-execute; their constants stay #[cfg(test)] byte oracles.
+const retiredKinds = [
+  ['RD_PRICING_LIST_BY_ID', 'sales_rd_pricing_list_by_id', 'SQL_PRICING_LIST_BY_ID'],
+  ['RD_CALENDAR_JSONB_MEMBER', 'sales_rd_calendar_jsonb_member', 'SQL_CALENDAR_JSONB_MEMBER'],
+  ['RD_CALENDAR_OWNER_MEMBER', 'sales_rd_calendar_owner_member', 'SQL_CALENDAR_OWNER_MEMBER'],
+  ['RD_FOLLOWUP_ORDERS', 'sales_rd_followup_orders', 'SQL_FOLLOWUP_ORDERS'],
+  ['RD_PURCHASE_PROJECTION_C_READ', 'sales_rd_purchase_projection_c_read', 'SQL_PURCHASE_PROJECTION_C_READ'],
+  ['RD_PURCHASE_PROJECTION_C_DENY', 'sales_rd_purchase_projection_c_deny', 'SQL_PURCHASE_PROJECTION_C_DENY'],
+  ['RD_PURCHASE_PROJECTION_FP_READ', 'sales_rd_purchase_projection_fp_read', 'SQL_PURCHASE_PROJECTION_FP_READ'],
+  ['RD_PURCHASE_PROJECTION_FP_DENY', 'sales_rd_purchase_projection_fp_deny', 'SQL_PURCHASE_PROJECTION_FP_DENY'],
+  ['RD_CRM_ASSIGNMENT_PLAIN', 'sales_rd_crm_assignment_plain', 'SQL_CRM_ASSIGNMENT_PLAIN'],
+  ['RD_CRM_ASSIGNMENT_ALIASED', 'sales_rd_crm_assignment_aliased', 'SQL_CRM_ASSIGNMENT_ALIASED'],
+  ['RD_OWNER_NAME_PROJECTION', 'sales_rd_owner_name_projection', 'SQL_OWNER_NAME_PROJECTION'],
+  ['RD_CLOCK_NOW_MS', 'sales_rd_clock_now_ms', 'SQL_CLOCK_NOW_MS'],
+  ['RD_FOLLOWUP_EVIDENCE_PREFIX', 'sales_rd_followup_evidence_prefix', 'SQL_FOLLOWUP_EVIDENCE_PREFIX'],
+  ['RD_FOLLOWUP_METRIC_PREFIX', 'sales_rd_followup_metric_prefix', 'SQL_FOLLOWUP_METRIC_PREFIX'],
+] as const;
+
+describe('native Sales read family-10 retired fragment wire kinds', () => {
+  const readsAt = registry.indexOf('const READS');
+  const readsSection = registry.slice(readsAt, registry.indexOf('];', readsAt));
+
+  test('READS drops from 71 to 57 with no retired kind registered', () => {
+    expect(readsAt).toBeGreaterThanOrEqual(0);
+    expect((readsSection.match(/READ_[A-Z0-9_]+,/g) ?? []).length).toBe(57);
+    for (const [rd, kind] of retiredKinds) {
+      expect(readsSection).not.toContain(`READ_${rd.slice(3)}`);
+      expect(registry).toContain(`"${kind}"`);
+      expect(registry).toContain(`#[cfg(test)]\npub const ${rd}:`);
+    }
+  });
+
+  test.each(retiredKinds)('%s oracle text is inlined in at least one live read', (_rd, _kind, sql) => {
+    const marker = `const ${sql}: &str =`;
+    const at = registry.indexOf(marker);
+    const start = registry.indexOf('"', at + marker.length);
+    const end = registry.indexOf('";', start + 1);
+    const raw = registry.slice(start + 1, end);
+    expect(raw.length).toBeGreaterThan(0);
+    const occurrences = registry.split(raw).length - 1;
+    expect(occurrences).toBeGreaterThanOrEqual(2);
+  });
+
+  test('live scope clauses and executive variants stay registered', () => {
+    for (const read of [
+      'READ_FOLLOWUP_SOURCE_SCOPE_RECORDS_READ',
+      'READ_FOLLOWUP_SOURCE_SCOPE_STAFF_READ',
+      'READ_FOLLOWUP_SOURCE_SCOPE_INBOX_READ',
+      'READ_EXECUTIVE_SEARCH_PROJECTION_QUERY_CURSOR',
+      'READ_EXECUTIVE_SEARCH_SOURCE_QUERY_CURSOR',
+    ]) expect(readsSection).toContain(read);
+  });
+});

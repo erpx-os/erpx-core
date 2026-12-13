@@ -8,6 +8,16 @@
 //! Reads carry no receipt/audit/outbox ledger: the caller runs them on the same
 //! unit as the surrounding work, so they observe uncommitted effects. No SQL is
 //! ever accepted from the wire and no TypeScript SQL remains for these kinds.
+//!
+//! Family-10 retirement: the fourteen fragment/superseded kinds whose SQL
+//! text is fully inlined in live reads (pricing-by-id, calendar members,
+//! followup-orders source, purchase projections, CRM assignment predicates,
+//! owner-name projection, clock, evidence/metric prefixes) and which have
+//! zero production callers are removed from `READS`, so `command-plan` and
+//! `read-execute` fail closed for them. Their `RD_*`/`SQL_*` constants remain
+//! `#[cfg(test)]` byte oracles proving the inlined text; the six followup
+//! source-scope clause kinds stay registered because collaboration/records
+//! callers outside this owner still interpolate their planned clause.
 
 /// A planned owner read. `kind` is the allow-listed discriminator, `sql` the
 /// exact statement the retired owner literal bound, `bind_count` the positional
@@ -90,14 +100,10 @@ const READ_FOLLOWUP_RECIPIENTS: NativeSalesReadStatement = NativeSalesReadStatem
 
 /// Native successor of the TypeScript pricing price-list point read: [id, company]. The
 /// statement is byte-identical to the retired owner literal.
+#[cfg(test)]
 pub const RD_PRICING_LIST_BY_ID: &str = "sales_rd_pricing_list_by_id";
+#[cfg(test)]
 const SQL_PRICING_LIST_BY_ID: &str = "SELECT * FROM sales_price_lists WHERE id=? AND company_id=?";
-const READ_PRICING_LIST_BY_ID: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_PRICING_LIST_BY_ID,
-    sql: SQL_PRICING_LIST_BY_ID,
-    bind_count: 2,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript pricing active price-list read by id: [id, company, company, date, date, party]. The
 /// statement is byte-identical to the retired owner literal.
@@ -201,81 +207,53 @@ const READ_NOTIFICATION_SOURCE_PROD: NativeSalesReadStatement = NativeSalesReadS
 /// Native successor of the TypeScript calendar follow-up JSON id-list membership
 /// fragment. The single ? placeholder is bound by the caller's larger statement;
 /// the planner carries no values of its own.
+#[cfg(test)]
 pub const RD_CALENDAR_JSONB_MEMBER: &str = "sales_rd_calendar_jsonb_member";
+#[cfg(test)]
 const SQL_CALENDAR_JSONB_MEMBER: &str = "IN (SELECT jsonb_array_elements_text(?::jsonb))";
-const READ_CALENDAR_JSONB_MEMBER: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_CALENDAR_JSONB_MEMBER,
-    sql: SQL_CALENDAR_JSONB_MEMBER,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript calendar follow-up HR people owner membership
 /// fragment. The single ? placeholder is bound by the caller's larger statement;
 /// the planner carries no values of its own.
+#[cfg(test)]
 pub const RD_CALENDAR_OWNER_MEMBER: &str = "sales_rd_calendar_owner_member";
+#[cfg(test)]
 const SQL_CALENDAR_OWNER_MEMBER: &str = "IN(SELECT user_id FROM (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) hr_people WHERE id=? AND company_id=c.company_id)";
-const READ_CALENDAR_OWNER_MEMBER: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_CALENDAR_OWNER_MEMBER,
-    sql: SQL_CALENDAR_OWNER_MEMBER,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followup purchase orders source.
 /// Fixed CRM owner projections; no binds, byte-identical to the retired literal.
+#[cfg(test)]
 pub const RD_FOLLOWUP_ORDERS: &str = "sales_rd_followup_orders";
+#[cfg(test)]
 const SQL_FOLLOWUP_ORDERS: &str = "SELECT actual.*,jsonb_build_array(actual.id,actual.company_id,actual.branch_id,actual.department_id,actual.kind,actual.party_id,actual.currency) witness FROM (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) actual JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=actual.party_id AND customer.company_id=actual.company_id AND customer.kind='customer' WHERE actual.kind IN ('quote','sales')";
-const READ_FOLLOWUP_ORDERS: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_FOLLOWUP_ORDERS,
-    sql: SQL_FOLLOWUP_ORDERS,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followup purchase projection c_TRUE.
 /// Seven ? placeholders are bound by the caller; the planner carries no values.
+#[cfg(test)]
 pub const RD_PURCHASE_PROJECTION_C_READ: &str = "sales_rd_purchase_projection_c_read";
+#[cfg(test)]
 const SQL_PURCHASE_PROJECTION_C_READ: &str = "EXISTS(WITH followup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind,jsonb_build_object('followup',jsonb_build_array(followup.id,followup.company_id,followup.order_id,followup.created_by),'order',actual.witness) witness FROM customer_followups followup JOIN (SELECT actual.*,jsonb_build_array(actual.id,actual.company_id,actual.branch_id,actual.department_id,actual.kind,actual.party_id,actual.currency) witness FROM (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) actual JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=actual.party_id AND customer.company_id=actual.company_id AND customer.kind='customer' WHERE actual.kind IN ('quote','sales')) actual ON actual.id=followup.order_id AND actual.company_id=followup.company_id) followup_native CROSS JOIN followup_clock WHERE followup_native.id=c.id AND followup_native.company_id=c.company_id AND TRUE AND (?::text IS NULL OR followup_native.branch_id=?) AND (?::text IS NULL OR followup_native.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=followup_native.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'commerce.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=followup_native.branch_id OR g.scope_kind='department' AND g.scope_node_id=followup_native.department_id)) AND CASE WHEN followup_native.order_kind='quote' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) ELSE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) END)";
-const READ_PURCHASE_PROJECTION_C_READ: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_PURCHASE_PROJECTION_C_READ,
-    sql: SQL_PURCHASE_PROJECTION_C_READ,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followup purchase projection c_FALSE.
 /// Seven ? placeholders are bound by the caller; the planner carries no values.
+#[cfg(test)]
 pub const RD_PURCHASE_PROJECTION_C_DENY: &str = "sales_rd_purchase_projection_c_deny";
+#[cfg(test)]
 const SQL_PURCHASE_PROJECTION_C_DENY: &str = "EXISTS(WITH followup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind,jsonb_build_object('followup',jsonb_build_array(followup.id,followup.company_id,followup.order_id,followup.created_by),'order',actual.witness) witness FROM customer_followups followup JOIN (SELECT actual.*,jsonb_build_array(actual.id,actual.company_id,actual.branch_id,actual.department_id,actual.kind,actual.party_id,actual.currency) witness FROM (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) actual JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=actual.party_id AND customer.company_id=actual.company_id AND customer.kind='customer' WHERE actual.kind IN ('quote','sales')) actual ON actual.id=followup.order_id AND actual.company_id=followup.company_id) followup_native CROSS JOIN followup_clock WHERE followup_native.id=c.id AND followup_native.company_id=c.company_id AND FALSE AND (?::text IS NULL OR followup_native.branch_id=?) AND (?::text IS NULL OR followup_native.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=followup_native.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'commerce.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=followup_native.branch_id OR g.scope_kind='department' AND g.scope_node_id=followup_native.department_id)) AND CASE WHEN followup_native.order_kind='quote' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) ELSE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) END)";
-const READ_PURCHASE_PROJECTION_C_DENY: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_PURCHASE_PROJECTION_C_DENY,
-    sql: SQL_PURCHASE_PROJECTION_C_DENY,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followup purchase projection followup_projection_TRUE.
 /// Seven ? placeholders are bound by the caller; the planner carries no values.
+#[cfg(test)]
 pub const RD_PURCHASE_PROJECTION_FP_READ: &str = "sales_rd_purchase_projection_fp_read";
+#[cfg(test)]
 const SQL_PURCHASE_PROJECTION_FP_READ: &str = "EXISTS(WITH followup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind,jsonb_build_object('followup',jsonb_build_array(followup.id,followup.company_id,followup.order_id,followup.created_by),'order',actual.witness) witness FROM customer_followups followup JOIN (SELECT actual.*,jsonb_build_array(actual.id,actual.company_id,actual.branch_id,actual.department_id,actual.kind,actual.party_id,actual.currency) witness FROM (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) actual JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=actual.party_id AND customer.company_id=actual.company_id AND customer.kind='customer' WHERE actual.kind IN ('quote','sales')) actual ON actual.id=followup.order_id AND actual.company_id=followup.company_id) followup_native CROSS JOIN followup_clock WHERE followup_native.id=followup_projection.id AND followup_native.company_id=followup_projection.company_id AND TRUE AND (?::text IS NULL OR followup_native.branch_id=?) AND (?::text IS NULL OR followup_native.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=followup_native.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'commerce.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=followup_native.branch_id OR g.scope_kind='department' AND g.scope_node_id=followup_native.department_id)) AND CASE WHEN followup_native.order_kind='quote' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) ELSE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) END)";
-const READ_PURCHASE_PROJECTION_FP_READ: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_PURCHASE_PROJECTION_FP_READ,
-    sql: SQL_PURCHASE_PROJECTION_FP_READ,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followup purchase projection followup_projection_FALSE.
 /// Seven ? placeholders are bound by the caller; the planner carries no values.
+#[cfg(test)]
 pub const RD_PURCHASE_PROJECTION_FP_DENY: &str = "sales_rd_purchase_projection_fp_deny";
+#[cfg(test)]
 const SQL_PURCHASE_PROJECTION_FP_DENY: &str = "EXISTS(WITH followup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind,jsonb_build_object('followup',jsonb_build_array(followup.id,followup.company_id,followup.order_id,followup.created_by),'order',actual.witness) witness FROM customer_followups followup JOIN (SELECT actual.*,jsonb_build_array(actual.id,actual.company_id,actual.branch_id,actual.department_id,actual.kind,actual.party_id,actual.currency) witness FROM (SELECT id,company_id,branch_id,department_id,kind,party_id,currency,source_id FROM commerce_orders) actual JOIN (SELECT id,company_id,kind,status FROM finance_parties) customer ON customer.id=actual.party_id AND customer.company_id=actual.company_id AND customer.kind='customer' WHERE actual.kind IN ('quote','sales')) actual ON actual.id=followup.order_id AND actual.company_id=followup.company_id) followup_native CROSS JOIN followup_clock WHERE followup_native.id=followup_projection.id AND followup_native.company_id=followup_projection.company_id AND FALSE AND (?::text IS NULL OR followup_native.branch_id=?) AND (?::text IS NULL OR followup_native.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=followup_native.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'commerce.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=followup_native.branch_id OR g.scope_kind='department' AND g.scope_node_id=followup_native.department_id)) AND CASE WHEN followup_native.order_kind='quote' THEN ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) ELSE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=followup_native.company_id AND starts_at<=followup_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=followup_native.company_id AND retained_at<=followup_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) END)";
-const READ_PURCHASE_PROJECTION_FP_DENY: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_PURCHASE_PROJECTION_FP_DENY,
-    sql: SQL_PURCHASE_PROJECTION_FP_DENY,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followup source-read scope clause
 /// (`records` surface, commerce.read). The planner carries no values; the caller binds
@@ -351,25 +329,17 @@ const READ_FOLLOWUP_SOURCE_SCOPE_INBOX_DENY: NativeSalesReadStatement = NativeSa
 
 /// Native successor of the TypeScript CRM membership predicate (plain).
 /// The single ? bind is supplied by the caller; the planner carries no values.
+#[cfg(test)]
 pub const RD_CRM_ASSIGNMENT_PLAIN: &str = "sales_rd_crm_assignment_plain";
+#[cfg(test)]
 const SQL_CRM_ASSIGNMENT_PLAIN: &str = "EXISTS(SELECT 1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))";
-const READ_CRM_ASSIGNMENT_PLAIN: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_CRM_ASSIGNMENT_PLAIN,
-    sql: SQL_CRM_ASSIGNMENT_PLAIN,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript CRM membership predicate (selected).
 /// The single ? bind is supplied by the caller; the planner carries no values.
+#[cfg(test)]
 pub const RD_CRM_ASSIGNMENT_ALIASED: &str = "sales_rd_crm_assignment_aliased";
+#[cfg(test)]
 const SQL_CRM_ASSIGNMENT_ALIASED: &str = "EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('crm'::text)))";
-const READ_CRM_ASSIGNMENT_ALIASED: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_CRM_ASSIGNMENT_ALIASED,
-    sql: SQL_CRM_ASSIGNMENT_ALIASED,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript sales package-settlement facts read.
 /// Fixed owner sources; the single ? is bound by the caller's company id.
@@ -395,36 +365,24 @@ const READ_PACKAGE_SETTLEMENT_ECOMMERCE: NativeSalesReadStatement = NativeSalesR
 
 /// Native successor of the TypeScript owner-name projection fragment.
 /// Fixed HR people source, no binds; byte-identical to the retired literal.
+#[cfg(test)]
 pub const RD_OWNER_NAME_PROJECTION: &str = "sales_rd_owner_name_projection";
+#[cfg(test)]
 const SQL_OWNER_NAME_PROJECTION: &str = "(SELECT legal_name FROM (SELECT \"id\",\"user_id\",\"company_id\",\"legal_name\",\"preferred_name\",\"email\",\"phone\",\"country_code\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"merged_into_id\",\"work_email\",\"work_phone\" FROM hr_people) hr_people WHERE company_id=c.company_id AND user_id=c.owner_id AND merged_into_id IS NULL LIMIT 1) owner_name";
-const READ_OWNER_NAME_PROJECTION: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_OWNER_NAME_PROJECTION,
-    sql: SQL_OWNER_NAME_PROJECTION,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript clock SQL fragment. Fixed owner SQL,
 /// no binds; byte-identical to the retired literal.
+#[cfg(test)]
 pub const RD_CLOCK_NOW_MS: &str = "sales_rd_clock_now_ms";
+#[cfg(test)]
 const SQL_CLOCK_NOW_MS: &str = "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms";
-const READ_CLOCK_NOW_MS: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_CLOCK_NOW_MS,
-    sql: SQL_CLOCK_NOW_MS,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript evidence SQL fragment. Fixed owner SQL,
 /// no binds; byte-identical to the retired literal.
+#[cfg(test)]
 pub const RD_FOLLOWUP_EVIDENCE_PREFIX: &str = "sales_rd_followup_evidence_prefix";
+#[cfg(test)]
 const SQL_FOLLOWUP_EVIDENCE_PREFIX: &str = "SELECT c.id,c.order_id,c.next_action,c.due_date,c.status,c.version,o.number order_number FROM ";
-const READ_FOLLOWUP_EVIDENCE_PREFIX: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_FOLLOWUP_EVIDENCE_PREFIX,
-    sql: SQL_FOLLOWUP_EVIDENCE_PREFIX,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript followups `evidence` read (non-enforced purchase scope).
 /// The caller binds [company, branch, branch, department, department, id, from, to, beforeDate];
@@ -469,14 +427,10 @@ const READ_FOLLOWUP_EVIDENCE_PURCHASE_DENY: NativeSalesReadStatement = NativeSal
 
 /// Native successor of the TypeScript metric SQL fragment. Fixed owner SQL,
 /// no binds; byte-identical to the retired literal.
+#[cfg(test)]
 pub const RD_FOLLOWUP_METRIC_PREFIX: &str = "sales_rd_followup_metric_prefix";
+#[cfg(test)]
 const SQL_FOLLOWUP_METRIC_PREFIX: &str = "SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind";
-const READ_FOLLOWUP_METRIC_PREFIX: NativeSalesReadStatement = NativeSalesReadStatement {
-    kind: RD_FOLLOWUP_METRIC_PREFIX,
-    sql: SQL_FOLLOWUP_METRIC_PREFIX,
-    bind_count: 0,
-    scope: "holding",
-};
 
 /// Native successor of the TypeScript notification-settings point read. The
 /// caller binds `[company_id]`; byte-identical to the retired owner literal.
@@ -899,7 +853,6 @@ const READS: &[NativeSalesReadStatement] = &[
     READ_NOTIFICATION_ATTEMPT,
     READ_NOTIFICATION_RECONCILIATION_INSTALLED,
     READ_FOLLOWUP_RECIPIENTS,
-    READ_PRICING_LIST_BY_ID,
     READ_PRICING_LIST_ACTIVE_BY_ID,
     READ_PRICING_LIST_ACTIVE,
     READ_PRICING_ITEMS_BY_LIST,
@@ -912,15 +865,8 @@ const READS: &[NativeSalesReadStatement] = &[
     READ_NOTIFICATION_SOURCE_DEV,
     READ_NOTIFICATION_SOURCE_PROD,
 
-    READ_CALENDAR_JSONB_MEMBER,
-    READ_CALENDAR_OWNER_MEMBER,
 
-    READ_FOLLOWUP_ORDERS,
 
-    READ_PURCHASE_PROJECTION_C_READ,
-    READ_PURCHASE_PROJECTION_C_DENY,
-    READ_PURCHASE_PROJECTION_FP_READ,
-    READ_PURCHASE_PROJECTION_FP_DENY,
     READ_FOLLOWUP_SOURCE_SCOPE_RECORDS_READ,
     READ_FOLLOWUP_SOURCE_SCOPE_RECORDS_DENY,
     READ_FOLLOWUP_SOURCE_SCOPE_STAFF_READ,
@@ -928,20 +874,14 @@ const READS: &[NativeSalesReadStatement] = &[
     READ_FOLLOWUP_SOURCE_SCOPE_INBOX_READ,
     READ_FOLLOWUP_SOURCE_SCOPE_INBOX_DENY,
 
-    READ_CRM_ASSIGNMENT_PLAIN,
-    READ_CRM_ASSIGNMENT_ALIASED,
 
     READ_PACKAGE_SETTLEMENT_SALES,
     READ_PACKAGE_SETTLEMENT_ECOMMERCE,
 
-    READ_OWNER_NAME_PROJECTION,
 
-    READ_CLOCK_NOW_MS,
-    READ_FOLLOWUP_EVIDENCE_PREFIX,
     READ_FOLLOWUP_EVIDENCE_TRUE,
     READ_FOLLOWUP_EVIDENCE_PURCHASE_READ,
     READ_FOLLOWUP_EVIDENCE_PURCHASE_DENY,
-    READ_FOLLOWUP_METRIC_PREFIX,
 
     READ_NOTIFICATION_SETTINGS,
     READ_NOTIFICATION_BY_FULFILLMENT,
@@ -1101,15 +1041,12 @@ mod tests {
     }
 
     #[test]
-    fn byId_read_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_PRICING_LIST_BY_ID).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_pricing_list_by_id");
-        assert_eq!(read.bind_count, 2);
-        assert_eq!(read.sql.matches('?').count(), 2);
-        assert_eq!(read.sql.len(), 59);
-        assert!(read.sql.starts_with("SELECT"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_PRICING_LIST_BY_ID));
+    fn byId_read_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_PRICING_LIST_BY_ID.len(), 59);
+        assert_eq!(SQL_PRICING_LIST_BY_ID.matches('?').count(), 2);
+        assert!(SQL_PRICING_LIST_BY_ID.starts_with("SELECT"));
+        assert!(read_statement(RD_PRICING_LIST_BY_ID).is_none());
+        assert!(!is_read(RD_PRICING_LIST_BY_ID));
     }
 
     #[test]
@@ -1223,87 +1160,66 @@ mod tests {
     }
 
     #[test]
-    fn calendar_jsonb_member_fragment_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_CALENDAR_JSONB_MEMBER).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_calendar_jsonb_member");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 1);
-        assert_eq!(read.sql.len(), 47);
-        assert!(read.sql.starts_with("IN"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_CALENDAR_JSONB_MEMBER));
+    fn calendar_jsonb_member_fragment_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_CALENDAR_JSONB_MEMBER.len(), 47);
+        assert_eq!(SQL_CALENDAR_JSONB_MEMBER.matches('?').count(), 1);
+        assert!(SQL_CALENDAR_JSONB_MEMBER.starts_with("IN"));
+        assert!(read_statement(RD_CALENDAR_JSONB_MEMBER).is_none());
+        assert!(!is_read(RD_CALENDAR_JSONB_MEMBER));
     }
 
     #[test]
-    fn calendar_owner_member_fragment_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_CALENDAR_OWNER_MEMBER).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_calendar_owner_member");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 1);
-        assert_eq!(read.sql.len(), 286);
-        assert!(read.sql.starts_with("IN"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_CALENDAR_OWNER_MEMBER));
+    fn calendar_owner_member_fragment_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_CALENDAR_OWNER_MEMBER.len(), 286);
+        assert_eq!(SQL_CALENDAR_OWNER_MEMBER.matches('?').count(), 1);
+        assert!(SQL_CALENDAR_OWNER_MEMBER.starts_with("IN"));
+        assert!(read_statement(RD_CALENDAR_OWNER_MEMBER).is_none());
+        assert!(!is_read(RD_CALENDAR_OWNER_MEMBER));
     }
 
     #[test]
-    fn followup_orders_source_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_FOLLOWUP_ORDERS).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_followup_orders");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 0);
-        assert_eq!(read.sql.len(), 476);
-        assert!(read.sql.starts_with("SELECT actual.*,jsonb_build_array("));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_FOLLOWUP_ORDERS));
+    fn followup_orders_source_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_FOLLOWUP_ORDERS.len(), 476);
+        assert_eq!(SQL_FOLLOWUP_ORDERS.matches('?').count(), 0);
+        assert!(SQL_FOLLOWUP_ORDERS.starts_with("SELECT actual.*,jsonb_build_array("));
+        assert!(read_statement(RD_FOLLOWUP_ORDERS).is_none());
+        assert!(!is_read(RD_FOLLOWUP_ORDERS));
     }
 
     #[test]
-    fn purchase_projection_c_true_is_byte_stable() {
-        let read = read_statement(RD_PURCHASE_PROJECTION_C_READ).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_purchase_projection_c_read");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 7);
-        assert_eq!(read.sql.len(), 2920);
-        assert!(read.sql.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_PURCHASE_PROJECTION_C_READ));
+    fn purchase_projection_c_true_is_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_PURCHASE_PROJECTION_C_READ.len(), 2920);
+        assert_eq!(SQL_PURCHASE_PROJECTION_C_READ.matches('?').count(), 7);
+        assert!(SQL_PURCHASE_PROJECTION_C_READ.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
+        assert!(read_statement(RD_PURCHASE_PROJECTION_C_READ).is_none());
+        assert!(!is_read(RD_PURCHASE_PROJECTION_C_READ));
     }
 
     #[test]
-    fn purchase_projection_c_false_is_byte_stable() {
-        let read = read_statement(RD_PURCHASE_PROJECTION_C_DENY).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_purchase_projection_c_deny");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 7);
-        assert_eq!(read.sql.len(), 2921);
-        assert!(read.sql.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_PURCHASE_PROJECTION_C_DENY));
+    fn purchase_projection_c_false_is_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_PURCHASE_PROJECTION_C_DENY.len(), 2921);
+        assert_eq!(SQL_PURCHASE_PROJECTION_C_DENY.matches('?').count(), 7);
+        assert!(SQL_PURCHASE_PROJECTION_C_DENY.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
+        assert!(read_statement(RD_PURCHASE_PROJECTION_C_DENY).is_none());
+        assert!(!is_read(RD_PURCHASE_PROJECTION_C_DENY));
     }
 
     #[test]
-    fn purchase_projection_followup_projection_true_is_byte_stable() {
-        let read = read_statement(RD_PURCHASE_PROJECTION_FP_READ).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_purchase_projection_fp_read");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 7);
-        assert_eq!(read.sql.len(), 2956);
-        assert!(read.sql.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_PURCHASE_PROJECTION_FP_READ));
+    fn purchase_projection_followup_projection_true_is_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_PURCHASE_PROJECTION_FP_READ.len(), 2956);
+        assert_eq!(SQL_PURCHASE_PROJECTION_FP_READ.matches('?').count(), 7);
+        assert!(SQL_PURCHASE_PROJECTION_FP_READ.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
+        assert!(read_statement(RD_PURCHASE_PROJECTION_FP_READ).is_none());
+        assert!(!is_read(RD_PURCHASE_PROJECTION_FP_READ));
     }
 
     #[test]
-    fn purchase_projection_followup_projection_false_is_byte_stable() {
-        let read = read_statement(RD_PURCHASE_PROJECTION_FP_DENY).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_purchase_projection_fp_deny");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 7);
-        assert_eq!(read.sql.len(), 2957);
-        assert!(read.sql.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_PURCHASE_PROJECTION_FP_DENY));
+    fn purchase_projection_followup_projection_false_is_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_PURCHASE_PROJECTION_FP_DENY.len(), 2957);
+        assert_eq!(SQL_PURCHASE_PROJECTION_FP_DENY.matches('?').count(), 7);
+        assert!(SQL_PURCHASE_PROJECTION_FP_DENY.starts_with("EXISTS(WITH followup_clock AS MATERIALIZED("));
+        assert!(read_statement(RD_PURCHASE_PROJECTION_FP_DENY).is_none());
+        assert!(!is_read(RD_PURCHASE_PROJECTION_FP_DENY));
     }
 
     #[test]
@@ -1330,27 +1246,21 @@ mod tests {
     }
 
     #[test]
-    fn crm_assignment_plain_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_CRM_ASSIGNMENT_PLAIN).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_crm_assignment_plain");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 1);
-        assert_eq!(read.sql.len(), 149);
-        assert!(read.sql.starts_with("EXISTS(SELECT 1 FROM assignments"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_CRM_ASSIGNMENT_PLAIN));
+    fn crm_assignment_plain_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_CRM_ASSIGNMENT_PLAIN.len(), 149);
+        assert_eq!(SQL_CRM_ASSIGNMENT_PLAIN.matches('?').count(), 1);
+        assert!(SQL_CRM_ASSIGNMENT_PLAIN.starts_with("EXISTS(SELECT 1 FROM assignments"));
+        assert!(read_statement(RD_CRM_ASSIGNMENT_PLAIN).is_none());
+        assert!(!is_read(RD_CRM_ASSIGNMENT_PLAIN));
     }
 
     #[test]
-    fn crm_assignment_aliased_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_CRM_ASSIGNMENT_ALIASED).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_crm_assignment_aliased");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 1);
-        assert_eq!(read.sql.len(), 185);
-        assert!(read.sql.starts_with("EXISTS(SELECT 1 FROM assignments"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_CRM_ASSIGNMENT_ALIASED));
+    fn crm_assignment_aliased_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_CRM_ASSIGNMENT_ALIASED.len(), 185);
+        assert_eq!(SQL_CRM_ASSIGNMENT_ALIASED.matches('?').count(), 1);
+        assert!(SQL_CRM_ASSIGNMENT_ALIASED.starts_with("EXISTS(SELECT 1 FROM assignments"));
+        assert!(read_statement(RD_CRM_ASSIGNMENT_ALIASED).is_none());
+        assert!(!is_read(RD_CRM_ASSIGNMENT_ALIASED));
     }
 
     #[test]
@@ -1378,51 +1288,39 @@ mod tests {
     }
 
     #[test]
-    fn owner_name_projection_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_OWNER_NAME_PROJECTION).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_owner_name_projection");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 0);
-        assert_eq!(read.sql.len(), 347);
-        assert!(read.sql.starts_with("(SELECT legal_name FROM ("));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_OWNER_NAME_PROJECTION));
+    fn owner_name_projection_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_OWNER_NAME_PROJECTION.len(), 347);
+        assert_eq!(SQL_OWNER_NAME_PROJECTION.matches('?').count(), 0);
+        assert!(SQL_OWNER_NAME_PROJECTION.starts_with("(SELECT legal_name FROM ("));
+        assert!(read_statement(RD_OWNER_NAME_PROJECTION).is_none());
+        assert!(!is_read(RD_OWNER_NAME_PROJECTION));
     }
 
     #[test]
-    fn clock_fragment_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_CLOCK_NOW_MS).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_clock_now_ms");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 0);
-        assert_eq!(read.sql.len(), 71);
-        assert!(read.sql.starts_with("SELECT"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_CLOCK_NOW_MS));
+    fn clock_fragment_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_CLOCK_NOW_MS.len(), 71);
+        assert_eq!(SQL_CLOCK_NOW_MS.matches('?').count(), 0);
+        assert!(SQL_CLOCK_NOW_MS.starts_with("SELECT"));
+        assert!(read_statement(RD_CLOCK_NOW_MS).is_none());
+        assert!(!is_read(RD_CLOCK_NOW_MS));
     }
 
     #[test]
-    fn evidence_fragment_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_FOLLOWUP_EVIDENCE_PREFIX).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_followup_evidence_prefix");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 0);
-        assert_eq!(read.sql.len(), 94);
-        assert!(read.sql.starts_with("SELECT"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_FOLLOWUP_EVIDENCE_PREFIX));
+    fn evidence_fragment_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_FOLLOWUP_EVIDENCE_PREFIX.len(), 94);
+        assert_eq!(SQL_FOLLOWUP_EVIDENCE_PREFIX.matches('?').count(), 0);
+        assert!(SQL_FOLLOWUP_EVIDENCE_PREFIX.starts_with("SELECT"));
+        assert!(read_statement(RD_FOLLOWUP_EVIDENCE_PREFIX).is_none());
+        assert!(!is_read(RD_FOLLOWUP_EVIDENCE_PREFIX));
     }
 
     #[test]
-    fn metric_fragment_is_allow_listed_and_byte_stable() {
-        let read = read_statement(RD_FOLLOWUP_METRIC_PREFIX).expect("read kind");
-        assert_eq!(read.kind, "sales_rd_followup_metric_prefix");
-        assert_eq!(read.bind_count, 0);
-        assert_eq!(read.sql.matches('?').count(), 0);
-        assert_eq!(read.sql.len(), 78);
-        assert!(read.sql.starts_with("SELECT"));
-        assert_eq!(read.scope, "holding");
-        assert!(is_read(RD_FOLLOWUP_METRIC_PREFIX));
+    fn metric_fragment_is_allow_listed_and_byte_stable_wire_kind_retired() {
+        assert_eq!(SQL_FOLLOWUP_METRIC_PREFIX.len(), 78);
+        assert_eq!(SQL_FOLLOWUP_METRIC_PREFIX.matches('?').count(), 0);
+        assert!(SQL_FOLLOWUP_METRIC_PREFIX.starts_with("SELECT"));
+        assert!(read_statement(RD_FOLLOWUP_METRIC_PREFIX).is_none());
+        assert!(!is_read(RD_FOLLOWUP_METRIC_PREFIX));
     }
 
     #[test]
@@ -1639,8 +1537,22 @@ mod tests {
 
     #[test]
     fn only_owner_read_kinds_are_registered() {
-        assert_eq!(READS.len(), 71);
+        assert_eq!(READS.len(), 57);
         assert!(READS.iter().all(|read| is_read(read.kind)));
+        assert!(read_statement(RD_PRICING_LIST_BY_ID).is_none());
+        assert!(read_statement(RD_CALENDAR_JSONB_MEMBER).is_none());
+        assert!(read_statement(RD_CALENDAR_OWNER_MEMBER).is_none());
+        assert!(read_statement(RD_FOLLOWUP_ORDERS).is_none());
+        assert!(read_statement(RD_PURCHASE_PROJECTION_C_READ).is_none());
+        assert!(read_statement(RD_PURCHASE_PROJECTION_C_DENY).is_none());
+        assert!(read_statement(RD_PURCHASE_PROJECTION_FP_READ).is_none());
+        assert!(read_statement(RD_PURCHASE_PROJECTION_FP_DENY).is_none());
+        assert!(read_statement(RD_CRM_ASSIGNMENT_PLAIN).is_none());
+        assert!(read_statement(RD_CRM_ASSIGNMENT_ALIASED).is_none());
+        assert!(read_statement(RD_OWNER_NAME_PROJECTION).is_none());
+        assert!(read_statement(RD_CLOCK_NOW_MS).is_none());
+        assert!(read_statement(RD_FOLLOWUP_EVIDENCE_PREFIX).is_none());
+        assert!(read_statement(RD_FOLLOWUP_METRIC_PREFIX).is_none());
         assert!(!is_read("sales_price_lists"));
         assert!(!is_read("SELECT 1"));
     }
