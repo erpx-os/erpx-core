@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39431,
+    "revision": 39442,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T20:57:05.060Z",
-      "expiresAt": "2026-12-13T21:27:05.060Z",
+      "heartbeatAt": "2026-12-13T20:57:31.775Z",
+      "expiresAt": "2026-12-13T21:27:31.775Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19207,8 +19207,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:57.162Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19292,8 +19292,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:56.477Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -243918,22 +243918,61 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:52:39.881Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
-        "checks": [],
+        "implementedCommit": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+        "lastPushedSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/records/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+            "residual": [],
+            "note": "Flat 0->0 stamp at HEAD per R8W122 packet (905136e6 touches only pms file, not records impl)."
+          },
+          {
+            "command": "bun ts-sql-audit --check (TS_SQL_EXECUTION_AUDIT:0); bun vitest records unit (162/162); cargo row-head (4/4)",
+            "result": "passed",
+            "sourceSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+            "note": "R8W122 @2b54b3c1: audit 0, targeted 29/29, full records unit 162/162, cargo 4/4. 1 WITH validation fragment remains outside SELECT ruler (native-records-read.ts:283)."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/records/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+            "residual": [],
+            "note": "Flat 0->0 stamp at HEAD per R8W122 packet (905136e6 touches only pms file, not records impl)."
+          },
+          {
+            "command": "bun ts-sql-audit --check (TS_SQL_EXECUTION_AUDIT:0); bun vitest records unit (162/162); cargo row-head (4/4)",
+            "result": "passed",
+            "sourceSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+            "note": "R8W122 @2b54b3c1: audit 0, targeted 29/29, full records unit 162/162, cargo 4/4. 1 WITH validation fragment remains outside SELECT ruler (native-records-read.ts:283)."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/records/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+            "residual": [],
+            "note": "Flat 0->0 stamp at HEAD per R8W122 packet (905136e6 touches only pms file, not records impl)."
+          },
+          {
+            "command": "bun ts-sql-audit --check (TS_SQL_EXECUTION_AUDIT:0); bun vitest records unit (162/162); cargo row-head (4/4)",
+            "result": "passed",
+            "sourceSha": "74a2fb28916fbc9291c5e7700c5b35a6adacb617",
+            "note": "R8W122 @2b54b3c1: audit 0, targeted 29/29, full records unit 162/162, cargo 4/4. 1 WITH validation fragment remains outside SELECT ruler (native-records-read.ts:283)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -243955,7 +243994,7 @@
         "resources": [
           "owner:records"
         ],
-        "nextAction": "Landed 905136e6f778cf4c1eb8495578665594c2fb2afe (batch G spot pass 153/153). Zero-residual eligible at drained gate."
+        "nextAction": "Checkpointed Train R8-17b: row-projection-head zero-residual verified flat 0->0."
       },
       {
         "goalId": "G4",
@@ -246808,8 +246847,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:35.428Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -256826,31 +256865,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:52:40.853Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-sales",
-          "at": "2026-11-25T19:48:44.846Z",
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T20:57:41.425Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Reported cut landed; next family queued"
+          "nextAction": "Blocked-precondition (R8W123): reported fam5 cut does not exist at HEAD (no fam5 commit; latest slice fam4 306fffa5c5). All 19 remaining standalone plan kinds + 2 metric fragments fail plan-* preconditions (unbounded >500 or locked/caller-unit transactions) — moving them fails closed on legal data. Census SELECT=0 flat (51 files), audit 0, vitest 45/45, cargo 49/49 + lib 133/133. Re-block pending plan-* precondition work; do not stamp fam4 as fam5."
         },
         "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-5",
@@ -256863,7 +256895,7 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "Blocked-precondition (R8W123): reported fam5 cut does not exist at HEAD (no fam5 commit; latest slice fam4 306fffa5c5). All 19 remaining standalone plan kinds + 2 metric fragments fail plan-* preconditions (unbounded >500 or locked/caller-unit transactions) — moving them fails closed on legal data. Census SELECT=0 flat (51 files), audit 0, vitest 45/45, cargo 49/49 + lib 133/133. Re-block pending plan-* precondition work; do not stamp fam4 as fam5."
       },
       {
         "goalId": "G4",
@@ -263657,22 +263689,82 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:52:37.081Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+        "lastPushedSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "True impl 7e763eb14a OCW1005; prep cbea89daf4; residual native-legal-read consts 14."
+          },
+          {
+            "command": "cargo test native_read_plan (legal) 26/26; bun vitest fam14 named test",
+            "result": "passed",
+            "sourceSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+            "note": "R8W119: cargo 26/26, fam14 named pass, tsc 0, audit 0; vitest pair 98 pass excl. pre-existing :884 pin."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "True impl 7e763eb14a OCW1005; prep cbea89daf4; residual native-legal-read consts 14."
+          },
+          {
+            "command": "cargo test native_read_plan (legal) 26/26; bun vitest fam14 named test",
+            "result": "passed",
+            "sourceSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+            "note": "R8W119: cargo 26/26, fam14 named pass, tsc 0, audit 0; vitest pair 98 pass excl. pre-existing :884 pin."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "True impl 7e763eb14a OCW1005; prep cbea89daf4; residual native-legal-read consts 14."
+          },
+          {
+            "command": "cargo test native_read_plan (legal) 26/26; bun vitest fam14 named test",
+            "result": "passed",
+            "sourceSha": "7e763eb14a16f60c6b5f702ff552dafc29cc0adf",
+            "note": "R8W119: cargo 26/26, fam14 named pass, tsc 0, audit 0; vitest pair 98 pass excl. pre-existing :884 pin."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -263694,7 +263786,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "Checkpointed Train R8-17b: fam14 verified landed 7e763eb14a."
       },
       {
         "goalId": "G4",
@@ -263866,8 +263958,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266916,8 +267008,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:38.906Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266958,8 +267050,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:38.118Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -267200,8 +267292,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:32.842Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -267475,8 +267567,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:52.582Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -269496,8 +269588,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:55.710Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -269885,8 +269977,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:54.159Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -294274,15 +294366,8 @@
         "resources": [
           "resource:test-harness"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:50:31.498Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
         "lastPushedSha": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
@@ -294314,19 +294399,2631 @@
             "sourceSha": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
             "sourceKind": "committed",
             "note": "Exit 0. Repository layout passed: test lanes/owners, providers and support categories."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)tests/integration/**/*.ts'",
+            "result": "passed",
+            "before": 5816,
+            "after": 5816,
+            "sourceSha": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
+            "residual": [
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/agent/ai-gateway.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/agent/ai-providers.test.ts",
+                "writes": 26,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/agent/workspace-assistant.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/assets/asset-maintenance.test.ts",
+                "writes": 47,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/benefits/benefits.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/brand/brand-identity.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/collaboration/collaboration-work.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/collaboration/messaging.test.ts",
+                "writes": 22,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/collaboration/social-beta.test.ts",
+                "writes": 148,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/beta-auth-billing.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/billing-api.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/billing-test-finance.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/billing.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/legacy-module-preview.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/package-grants.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/package-history-migration.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/package-history.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/provider-legacy-grants.test.ts",
+                "writes": 84,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/purchased-capability-sql.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/usage-projection.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-activities-oracle.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-activities.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-lead-command-oracle.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-marketing-analytics.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-migration.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/customer_360/customer-timeline.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/customer_authority/customer-access.test.ts",
+                "writes": 163,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/ecommerce/ecommerce.test.ts",
+                "writes": 62,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/field_service/field-service.test.ts",
+                "writes": 50,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/company-money-service.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-accruals.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-ai.test.ts",
+                "writes": 38,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-asset-policies.test.ts",
+                "writes": 35,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-assets.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-bank-automation.test.ts",
+                "writes": 59,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-billing-corrections.test.ts",
+                "writes": 26,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-business-contracts.test.ts",
+                "writes": 58,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-close-reconciliation.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-consolidation.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-expansion-files.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-expansion-rehearsal.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-expansion-upgrade.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-fx-revaluation.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-generic-payments.test.ts",
+                "writes": 43,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-group-editions.test.ts",
+                "writes": 22,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-instruments.test.ts",
+                "writes": 35,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-intercompany.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-invoice-lines.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-journal-route-encoding.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-operations-attachments.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-payment-corrections.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-payment-obligations.test.ts",
+                "writes": 23,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-planning.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-refund-fx.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-reporting.test.ts",
+                "writes": 27,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-sales-workspace.test.ts",
+                "writes": 66,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-starter.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-vat-register.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-withholding.test.ts",
+                "writes": 121,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-work-source.test.ts",
+                "writes": 40,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/thai-accounting-foundation.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/access-diagnosis.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/account-invitation-delivery.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/account-recovery.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/account-work-context.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/active-work-context.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/gpo-rule-migration.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/holding-addresses.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/iam-throttle.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/iam.test.ts",
+                "writes": 45,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/member-profiles.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/people-access.test.ts",
+                "writes": 4,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/product-sso-auth.test.ts",
+                "writes": 135,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/product-sso.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/product-workspace.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/sso-family-oracle.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/inventory-landed-costs.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/inventory-lot-serial.test.ts",
+                "writes": 50,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/inventory-transit.test.ts",
+                "writes": 45,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/service-count-native-writer-fence.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/stock-reservations.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/learning/learning.test.ts",
+                "writes": 42,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-ai-apply-writers.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-ai-engineering.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-download-route.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-executed-review-writers.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-g2.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-governance-writers.test.ts",
+                "writes": 13,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-inspection-writers.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-law-corpus.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-portal-download-session.test.ts",
+                "writes": 82,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-portal-quick-access-session.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-portal-upload-session.test.ts",
+                "writes": 28,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-privacy-workflows.test.ts",
+                "writes": 4,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-queue-entry-writers.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-queued-completion-writers.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-release-gates.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-retention-sources.test.ts",
+                "writes": 32,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-retention-writers.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal.test.ts",
+                "writes": 28,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/maintenance/maintenance-preventive.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/maintenance/maintenance-route-encoding.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/manage_erpx/resource-cleanup.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/manufacturing/business-scheduled-production.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/manufacturing/production.test.ts",
+                "writes": 251,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/marketing/marketing.test.ts",
+                "writes": 48,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/marketing/public-marketing-form.test.ts",
+                "writes": 39,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/handover.test.ts",
+                "writes": 27,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/routine-fixtures.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/staff-migration.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/staff-task-alerts.test.ts",
+                "writes": 41,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/staff-work.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/work-projections.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/work-task-files.test.ts",
+                "writes": 32,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/department-authority.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/member-directory.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization-access.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization-channels.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization-drafts.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization.test.ts",
+                "writes": 57,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/staff-defaults.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/employee-services.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/expense-v2.test.ts",
+                "writes": 88,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/leave-attachment-lock.test.ts",
+                "writes": 23,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/payroll-core.test.ts",
+                "writes": 152,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/payroll-scheduled.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/payroll-statutory.test.ts",
+                "writes": 80,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-directory-selection.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-evaluation.test.ts",
+                "writes": 60,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-hr-settings.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-lifecycle.test.ts",
+                "writes": 112,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-move.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-roster.test.ts",
+                "writes": 32,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/retirement.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/self-service-journeys.test.ts",
+                "writes": 51,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/platform_administration/backup-restore-operations.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/platform_administration/native-recovery.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/platform_administration/recovery-simulation.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-booking.test.ts",
+                "writes": 62,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-cache-upgrade.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-front-attachments.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-read-model.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms.test.ts",
+                "writes": 158,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pos/pos-file-sources.test.ts",
+                "writes": 27,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pos/pos.test.ts",
+                "writes": 384,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/procurement-rfqs.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/purchase-to-payment.test.ts",
+                "writes": 82,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/supplier-bill-matching.test.ts",
+                "writes": 49,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/supplier-payments.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/supplier-promises.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/projects/project-actuals.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/projects/project-structure.test.ts",
+                "writes": 26,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/quality/quality.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/commerce-delivery-file-authority.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/commerce-foreign-goods.test.ts",
+                "writes": 39,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/commerce-returns.test.ts",
+                "writes": 154,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/company-service-refund-migration.test.ts",
+                "writes": 23,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/refund-bank-evidence-migration.test.ts",
+                "writes": 53,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/sales-customer-notifications.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/sales-pricing.test.ts",
+                "writes": 49,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/attachment-crm-atomic-guard.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/attachments-v2.test.ts",
+                "writes": 64,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/field-file-writer-owner.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/file-orphan-preservation.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/sensitive-attachment-access.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/specialized-attachment-adapters.test.ts",
+                "writes": 66,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.business-attachments/engineering-business-attachments.test.ts",
+                "writes": 74,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.calendar/calendar.test.ts",
+                "writes": 55,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/business-commands.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-assertions-upgrade.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-assertions.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-composition.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-receipts-partitions.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-receipts-upgrade.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/spending-approvals.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commerce/commerce-directory.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-migration-upgrade.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-platform-access.test.ts",
+                "writes": 13,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-recovery.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-verification.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/release-acceptance.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/scoped-browser-staff.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.executive/executive-canvas.test.ts",
+                "writes": 65,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.executive/executive-mcp.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.foundation/web-push.test.ts",
+                "writes": 37,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.inbox/inbox.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.money-people-journeys/engineering-finance-close-fixture.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.money-people-journeys/engineering-finance-people-attachments.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.records/list-page.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.requests/request-experience.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/cloudflare-bindings.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/indexed-property-transactions.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/migration-status.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/native-runtime.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/pipelined-transactions.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/read-metrics.test.ts",
+                "writes": 35,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/read-request.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.service-attachments/engineering-service-hospitality-attachments.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.statutory/business-statutory-payment-owners.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.testing/postgres-templates.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.ui/page-layouts.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/daily-plan.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/flow-routing.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/routing-attention.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/work-cache.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/workflow-projection.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.workplace-journeys/engineering-workplace-platform-attachments.test.ts",
+                "writes": 38,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.workplace-journeys/engineering-workplace-workers.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/package-obligations.test.ts",
+                "writes": 24,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/package-surfaces.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/support-evidence.test.ts",
+                "writes": 22,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/support-sla.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/support.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/talent/talent.test.ts",
+                "writes": 62,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "Stale server-owner anchors 5 -> 0 at HEAD; SELECT census on integration TS at sweep commit."
+          },
+          {
+            "command": "integration workflow suite (28 passed) + finance suite (23 passed); bun run structure:check (passed)",
+            "result": "passed",
+            "sourceSha": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
+            "note": "R8W110 @HEAD: suites 28+23 green, structure check passed."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)tests/integration/**/*.ts'",
+            "result": "passed",
+            "before": 5816,
+            "after": 5816,
+            "sourceSha": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
+            "residual": [
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/agent/ai-gateway.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/agent/ai-providers.test.ts",
+                "writes": 26,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/agent/workspace-assistant.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/assets/asset-maintenance.test.ts",
+                "writes": 47,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/benefits/benefits.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/brand/brand-identity.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/collaboration/collaboration-work.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/collaboration/messaging.test.ts",
+                "writes": 22,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/collaboration/social-beta.test.ts",
+                "writes": 148,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/beta-auth-billing.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/billing-api.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/billing-test-finance.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/billing.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/legacy-module-preview.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/package-grants.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/package-history-migration.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/package-history.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/provider-legacy-grants.test.ts",
+                "writes": 84,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/purchased-capability-sql.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/commercial/usage-projection.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-activities-oracle.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-activities.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-lead-command-oracle.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-marketing-analytics.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm-migration.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/crm/crm.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/customer_360/customer-timeline.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/customer_authority/customer-access.test.ts",
+                "writes": 163,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/ecommerce/ecommerce.test.ts",
+                "writes": 62,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/field_service/field-service.test.ts",
+                "writes": 50,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/company-money-service.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-accruals.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-ai.test.ts",
+                "writes": 38,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-asset-policies.test.ts",
+                "writes": 35,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-assets.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-bank-automation.test.ts",
+                "writes": 59,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-billing-corrections.test.ts",
+                "writes": 26,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-business-contracts.test.ts",
+                "writes": 58,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-close-reconciliation.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-consolidation.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-expansion-files.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-expansion-rehearsal.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-expansion-upgrade.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-fx-revaluation.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-generic-payments.test.ts",
+                "writes": 43,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-group-editions.test.ts",
+                "writes": 22,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-instruments.test.ts",
+                "writes": 35,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-intercompany.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-invoice-lines.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-journal-route-encoding.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-operations-attachments.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-payment-corrections.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-payment-obligations.test.ts",
+                "writes": 23,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-planning.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-refund-fx.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-reporting.test.ts",
+                "writes": 27,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-sales-workspace.test.ts",
+                "writes": 66,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-starter.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-vat-register.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-withholding.test.ts",
+                "writes": 121,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/finance-work-source.test.ts",
+                "writes": 40,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/finance/thai-accounting-foundation.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/access-diagnosis.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/account-invitation-delivery.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/account-recovery.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/account-work-context.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/active-work-context.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/gpo-rule-migration.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/holding-addresses.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/iam-throttle.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/iam.test.ts",
+                "writes": 45,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/member-profiles.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/people-access.test.ts",
+                "writes": 4,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/product-sso-auth.test.ts",
+                "writes": 135,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/product-sso.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/product-workspace.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/identity_access/sso-family-oracle.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/inventory-landed-costs.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/inventory-lot-serial.test.ts",
+                "writes": 50,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/inventory-transit.test.ts",
+                "writes": 45,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/service-count-native-writer-fence.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/inventory/stock-reservations.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/learning/learning.test.ts",
+                "writes": 42,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-ai-apply-writers.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-ai-engineering.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-download-route.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-executed-review-writers.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-g2.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-governance-writers.test.ts",
+                "writes": 13,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-inspection-writers.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-law-corpus.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-portal-download-session.test.ts",
+                "writes": 82,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-portal-quick-access-session.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-portal-upload-session.test.ts",
+                "writes": 28,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-privacy-workflows.test.ts",
+                "writes": 4,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-queue-entry-writers.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-queued-completion-writers.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-release-gates.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-retention-sources.test.ts",
+                "writes": 32,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal-retention-writers.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/legal/legal.test.ts",
+                "writes": 28,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/maintenance/maintenance-preventive.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/maintenance/maintenance-route-encoding.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/manage_erpx/resource-cleanup.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/manufacturing/business-scheduled-production.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/manufacturing/production.test.ts",
+                "writes": 251,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/marketing/marketing.test.ts",
+                "writes": 48,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/marketing/public-marketing-form.test.ts",
+                "writes": 39,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/handover.test.ts",
+                "writes": 27,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/routine-fixtures.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/staff-migration.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/staff-task-alerts.test.ts",
+                "writes": 41,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/staff-work.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/work-projections.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/operations/work-task-files.test.ts",
+                "writes": 32,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/department-authority.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/member-directory.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization-access.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization-channels.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization-drafts.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/organization.test.ts",
+                "writes": 57,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/organization/staff-defaults.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/employee-services.test.ts",
+                "writes": 10,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/expense-v2.test.ts",
+                "writes": 88,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/leave-attachment-lock.test.ts",
+                "writes": 23,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/payroll-core.test.ts",
+                "writes": 152,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/payroll-scheduled.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/payroll-statutory.test.ts",
+                "writes": 80,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-directory-selection.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-evaluation.test.ts",
+                "writes": 60,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-hr-settings.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-lifecycle.test.ts",
+                "writes": 112,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-move.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/people-roster.test.ts",
+                "writes": 32,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/retirement.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/people_payroll/self-service-journeys.test.ts",
+                "writes": 51,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/platform_administration/backup-restore-operations.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/platform_administration/native-recovery.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/platform_administration/recovery-simulation.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-booking.test.ts",
+                "writes": 62,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-cache-upgrade.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-front-attachments.test.ts",
+                "writes": 15,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms-read-model.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pms/pms.test.ts",
+                "writes": 158,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pos/pos-file-sources.test.ts",
+                "writes": 27,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/pos/pos.test.ts",
+                "writes": 384,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/procurement-rfqs.test.ts",
+                "writes": 25,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/purchase-to-payment.test.ts",
+                "writes": 82,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/supplier-bill-matching.test.ts",
+                "writes": 49,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/supplier-payments.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/procurement/supplier-promises.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/projects/project-actuals.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/projects/project-structure.test.ts",
+                "writes": 26,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/quality/quality.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/commerce-delivery-file-authority.test.ts",
+                "writes": 11,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/commerce-foreign-goods.test.ts",
+                "writes": 39,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/commerce-returns.test.ts",
+                "writes": 154,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/company-service-refund-migration.test.ts",
+                "writes": 23,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/refund-bank-evidence-migration.test.ts",
+                "writes": 53,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/sales-customer-notifications.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/sales/sales-pricing.test.ts",
+                "writes": 49,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/attachment-crm-atomic-guard.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/attachments-v2.test.ts",
+                "writes": 64,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/field-file-writer-owner.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/file-orphan-preservation.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/sensitive-attachment-access.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.attachments/specialized-attachment-adapters.test.ts",
+                "writes": 66,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.business-attachments/engineering-business-attachments.test.ts",
+                "writes": 74,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.calendar/calendar.test.ts",
+                "writes": 55,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/business-commands.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-assertions-upgrade.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-assertions.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-composition.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-receipts-partitions.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/command-receipts-upgrade.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commands/spending-approvals.test.ts",
+                "writes": 3,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.commerce/commerce-directory.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-migration-upgrade.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-platform-access.test.ts",
+                "writes": 13,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-recovery.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/engineering-verification.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/release-acceptance.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.evidence/scoped-browser-staff.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.executive/executive-canvas.test.ts",
+                "writes": 65,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.executive/executive-mcp.test.ts",
+                "writes": 6,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.foundation/web-push.test.ts",
+                "writes": 37,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.inbox/inbox.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.money-people-journeys/engineering-finance-close-fixture.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.money-people-journeys/engineering-finance-people-attachments.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.records/list-page.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.requests/request-experience.test.ts",
+                "writes": 5,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/cloudflare-bindings.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/indexed-property-transactions.test.ts",
+                "writes": 9,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/migration-status.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/native-runtime.test.ts",
+                "writes": 12,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/pipelined-transactions.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/read-metrics.test.ts",
+                "writes": 35,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.runtime/read-request.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.service-attachments/engineering-service-hospitality-attachments.test.ts",
+                "writes": 17,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.statutory/business-statutory-payment-owners.test.ts",
+                "writes": 19,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.testing/postgres-templates.test.ts",
+                "writes": 14,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.ui/page-layouts.test.ts",
+                "writes": 7,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/daily-plan.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/flow-routing.test.ts",
+                "writes": 16,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/routing-attention.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/work-cache.test.ts",
+                "writes": 18,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.work/workflow-projection.test.ts",
+                "writes": 8,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.workplace-journeys/engineering-workplace-platform-attachments.test.ts",
+                "writes": 38,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/shared.workplace-journeys/engineering-workplace-workers.test.ts",
+                "writes": 21,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/package-obligations.test.ts",
+                "writes": 24,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/package-surfaces.test.ts",
+                "writes": 20,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/support-evidence.test.ts",
+                "writes": 22,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/support-sla.test.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/support/support.test.ts",
+                "writes": 2,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "aaffde2efd1ca429d3560fb6968201cbf286a57f:tests/integration/talent/talent.test.ts",
+                "writes": 62,
+                "removalTaskId": "retire.runtime.read-tail-r4",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "Stale server-owner anchors 5 -> 0 at HEAD; SELECT census on integration TS at sweep commit."
+          },
+          {
+            "command": "integration workflow suite (28 passed) + finance suite (23 passed); bun run structure:check (passed)",
+            "result": "passed",
+            "sourceSha": "aaffde2efd1ca429d3560fb6968201cbf286a57f",
+            "note": "R8W110 @HEAD: suites 28+23 green, structure check passed."
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
-          "runId": "run-20261207-g5-lead-r21",
-          "agentId": "g5-lead",
-          "at": "2026-12-06T21:55:19.380Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "Path sweep landed at aaffde2ef: five stale ../server-<owner>/ oracle anchors under tests/integration/** now resolve to modules/<owner>/server and the repo root, the retired inline book-root literal oracle renders the shared finance-read-tail-r23-sql bookRootUnionSql fragment at byte parity, and the Inventory marker-source oracle runs on the pinned Bun runtime because those owners import their shared ./read-tail-sql fragment extensionless. Workflow suite went 23 passed / 5 failed -> 27 passed / 1 failed; Finance 20 passed / 3 failed -> 22 passed / 1 failed. Both remaining failures are one Assets defect: asset_finance_join_source_matches_actual_asset_ts_left_join and asset_purchase_receipt_purpose_matches_actual_ts_without_hash_or_target still scrape retired TypeScript literals from modules/assets/server/src/adapters/purchases.ts, which migrated to the native Assets owner transport and now holds no SQL. Tracked by reorg.integration-suite-sweep-asset-oracle-native-repins. The files.rust-attachment-scan-postgres failures (PgUnitOfWork 40P01 deadlock replay and the legacy cleanup path) are a separate files-owner production lane, not a tests/integration path defect."
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T20:57:38.726Z",
+          "previousStatus": "integrating",
+          "reason": "handoff",
+          "nextAction": "Checkpointed Train R8-17b: integration-suite sweep verified complete, zero edits. [Gate rejected; evidence stands.]"
         },
-        "nextAction": "Path sweep landed at aaffde2ef: five stale ../server-<owner>/ oracle anchors under tests/integration/** now resolve to modules/<owner>/server and the repo root, the retired inline book-root literal oracle renders the shared finance-read-tail-r23-sql bookRootUnionSql fragment at byte parity, and the Inventory marker-source oracle runs on the pinned Bun runtime because those owners import their shared ./read-tail-sql fragment extensionless. Workflow suite went 23 passed / 5 failed -> 27 passed / 1 failed; Finance 20 passed / 3 failed -> 22 passed / 1 failed. Both remaining failures are one Assets defect: asset_finance_join_source_matches_actual_asset_ts_left_join and asset_purchase_receipt_purpose_matches_actual_ts_without_hash_or_target still scrape retired TypeScript literals from modules/assets/server/src/adapters/purchases.ts, which migrated to the native Assets owner transport and now holds no SQL. Tracked by reorg.integration-suite-sweep-asset-oracle-native-repins. The files.rust-attachment-scan-postgres failures (PgUnitOfWork 40P01 deadlock replay and the legacy cleanup path) are a separate files-owner production lane, not a tests/integration path defect."
+        "nextAction": "Checkpointed Train R8-17b: integration-suite sweep verified complete, zero edits. [Gate rejected; evidence stands.]"
       },
       {
         "id": "retire.r3.finance-root-route",
@@ -356006,8 +358703,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:57.882Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -369660,8 +372357,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:32.153Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -372700,8 +375397,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:55:53.419Z",
-          "heartbeatAt": "2026-12-13T20:57:05.060Z",
-          "expiresAt": "2026-12-13T21:27:05.060Z",
+          "heartbeatAt": "2026-12-13T20:57:31.775Z",
+          "expiresAt": "2026-12-13T21:27:31.775Z",
           "generation": 356
         },
         "baseSha": null,
@@ -373726,20 +376423,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3048,
+      "migratedPackets": 3050,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 15,
+        "in_progress": 12,
         "ready_for_integration": 5,
         "integrating": 1,
-        "migrated": 3048,
-        "blocked": 312,
+        "migrated": 3050,
+        "blocked": 313,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T20:57:05.068Z",
+    "updatedAt": "2026-12-13T20:57:41.432Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
