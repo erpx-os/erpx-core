@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40706,
+    "revision": 40712,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:10:39.327Z",
-      "expiresAt": "2026-12-13T23:40:39.327Z",
+      "heartbeatAt": "2026-12-13T23:11:21.303Z",
+      "expiresAt": "2026-12-13T23:41:21.303Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:10:39.327Z",
-          "expiresAt": "2026-12-13T23:40:39.327Z",
+          "heartbeatAt": "2026-12-13T23:11:21.303Z",
+          "expiresAt": "2026-12-13T23:41:21.303Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:10:39.327Z",
-          "expiresAt": "2026-12-13T23:40:39.327Z",
+          "heartbeatAt": "2026-12-13T23:11:21.303Z",
+          "expiresAt": "2026-12-13T23:41:21.303Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:10:39.327Z",
-          "expiresAt": "2026-12-13T23:40:39.327Z",
+          "heartbeatAt": "2026-12-13T23:11:21.303Z",
+          "expiresAt": "2026-12-13T23:41:21.303Z",
           "generation": 356
         },
         "baseSha": null,
@@ -336596,8 +336596,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:59:10.977Z",
-          "heartbeatAt": "2026-12-13T23:10:39.327Z",
-          "expiresAt": "2026-12-13T23:40:39.327Z",
+          "heartbeatAt": "2026-12-13T23:11:21.303Z",
+          "expiresAt": "2026-12-13T23:41:21.303Z",
           "generation": 356
         },
         "handoff": {
@@ -419649,7 +419649,7 @@
         "owner": "sales",
         "title": "sales pricing resolver plan-only reads to native execute",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -419666,12 +419666,58 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "c61b43e59896f3ad4bae735047949077004af5df",
+        "lastPushedSha": "c61b43e59896f3ad4bae735047949077004af5df",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "c61b43e59896f3ad4bae735047949077004af5df",
+            "residual": [],
+            "note": "W475 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "c61b43e59896f3ad4bae735047949077004af5df",
+            "note": "W475 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "c61b43e59896f3ad4bae735047949077004af5df",
+            "residual": [],
+            "note": "W475 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "c61b43e59896f3ad4bae735047949077004af5df",
+            "note": "W475 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "c61b43e59896f3ad4bae735047949077004af5df",
+            "residual": [],
+            "note": "W475 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "c61b43e59896f3ad4bae735047949077004af5df",
+            "note": "W475 packet; see lane REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "R8W359 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W359/REPORT.md.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-163.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -420172,8 +420218,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:10:39.327Z",
-          "expiresAt": "2026-12-13T23:40:39.327Z",
+          "heartbeatAt": "2026-12-13T23:11:21.303Z",
+          "expiresAt": "2026-12-13T23:41:21.303Z",
           "generation": 356
         },
         "baseSha": null,
@@ -420443,20 +420489,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3395,
-      "migratedPackets": 3233,
+      "migratedPackets": 3234,
       "statusCounts": {
         "pending": 6,
         "in_progress": 5,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3233,
-        "blocked": 148,
+        "migrated": 3234,
+        "blocked": 147,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:10:46.855Z",
+    "updatedAt": "2026-12-13T23:11:24.084Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
