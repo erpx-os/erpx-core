@@ -16,7 +16,7 @@ const HEAD_SHA = '334122888583580dbe3502954f16f5a2eaf75aad14c58889931e412908b145
 
 type Case = {
   file: string; tail: string; call: string; binds: string; bindCount: number;
-  expected: string; sha: string; label: string;
+  expected: string; sha: string; label: string; native: string;
 };
 
 const CASES: Case[] = [
@@ -27,7 +27,7 @@ const CASES: Case[] = [
     bindCount: 1,
     expected: "SELECT 1 FROM finance_instrument_runs WHERE instrument_id=? AND status='draft'",
     sha: '18a8eebfd55d9ead41ed10d9ebb27d5f82902c86abca1ec1d8054677f532a023',
-    label: 'pending instrument-run existence' },
+    label: 'pending instrument-run existence', native: 'finance_rd_instrument_pending_runs' },
   { file: 'finance-instruments.ts',
     tail: " AND ((status='posted' AND ordinal>?) OR status='draft')",
     call: 'instrumentRunExistsSql(" AND ((status=\'posted\' AND ordinal>?) OR status=\'draft\')")',
@@ -35,7 +35,7 @@ const CASES: Case[] = [
     bindCount: 2,
     expected: "SELECT 1 FROM finance_instrument_runs WHERE instrument_id=? AND ((status='posted' AND ordinal>?) OR status='draft')",
     sha: '9911b18fb490ca1080a93b2e3a29f3bbbd711cc1a93b96684d703dd8ad54c77b',
-    label: 'later instrument-run existence' },
+    label: 'later instrument-run existence', native: 'finance_rd_instrument_later_runs' },
 ];
 
 // Reconstructed independently of the helper body: the closed byte oracle.
@@ -63,8 +63,9 @@ describe('Finance read-tail r64 instrument-run existence renderer', () => {
     for (const cs of CASES) {
       const src = read(cs.file);
       expect(norm(src), cs.label).not.toContain(norm(cs.call));
-      expect(norm(src), cs.label).toContain('FINANCE_RD_INSTRUMENT_');
-      expect(src, cs.label).toContain('FINANCE_RD_INSTRUMENT_');
+      expect(norm(src), cs.label).toContain(`'${cs.native}'`);
+      expect(src, cs.label).toContain(`'${cs.native}'`);
+      expect(src, cs.label).not.toContain('FINANCE_RD_INSTRUMENT_');
       for (const q of ['"', "'", '`']) expect(src, cs.label).not.toContain(q + cs.expected + q);
     }
   });

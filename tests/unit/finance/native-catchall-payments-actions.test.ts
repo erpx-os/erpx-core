@@ -72,7 +72,7 @@ describe('finance catch-all payments approve/release/confirm cutover (2d)', () =
     expect(read('platform/composition/src/finance_service_receipt_http.rs')).toContain('Some("release" | "bank-import" | "confirm")');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_service_receipt_router(');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_field_service_receipt_writes');
-    expect(read('scripts/local/native-api-paths.json')).not.toContain('finance/payments');
+    expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'GET', path: 'finance/payments' }]) });
     // The client always returns a Response for a decision and accepts only
     // the mapped settled status per action.
     expect(read('modules/finance/ui/src/adapters/server/native-service-payment-command.ts')).toContain("!['approve','release','confirm'].includes(selected.action??'')");

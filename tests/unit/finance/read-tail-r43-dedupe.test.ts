@@ -13,7 +13,7 @@ const assets = read('assets-package-obligations.ts');
 const benefits = read('benefits-package-obligations.ts');
 const manufacturing = read('manufacturing-package-obligations.ts');
 const supplier = read('supplier-payment-correction-sources.ts');
-const booksAssets = read('assets-financial-sources.ts');
+const booksAssets = existsSync(resolve(srcRoot, 'adapters', 'assets-financial-sources.ts')) ? read('assets-financial-sources.ts') : '';
 const booksExpense = read('expense-posting-setup-sources.ts');
 const booksManufacturing = read('manufacturing-existing-posting-setup.ts');
 const attachments = read('attachments-finance-facts.ts');
@@ -68,6 +68,10 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
 
   test('books aggregate image renders byte-identically at all three sites', () => {
     expect(BOOKS_AGGREGATE_IMAGE_SQL).toBe(BOOKS_LITERAL);
+    // The assets-financial-sources TS owner was retired to the native registry;
+    // the byte-identical aggregate now lives only in Rust.
+    expect(existsSync(resolve(srcRoot, 'adapters', 'assets-financial-sources.ts'))).toBe(false);
+    expect(read('native_finance_read_sql.rs')).toContain(BOOKS_LITERAL);
     expect(booksAssets.split('${BOOKS_AGGREGATE_IMAGE_SQL}').length - 1).toBe(0);
     expect(booksExpense.split('${BOOKS_AGGREGATE_IMAGE_SQL}').length - 1).toBe(0);
     expect(booksManufacturing.split('${BOOKS_AGGREGATE_IMAGE_SQL}').length - 1).toBe(0);

@@ -88,7 +88,9 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     expect(sales).toContain('export async function salesWorkspace(actor: WorkContext, raw: z.input<typeof salesQuerySchema>)');
     expect(sales).toContain('query.tab === "quotations" || query.tab === "orders"');
     expect(sales).toContain('commerceSalesDocuments(actor, { view: query.tab === "quotations" ? "quote" : "sales"');
-    expect(sales).toContain('FROM finance_payments p LEFT JOIN finance_customer_receipts r');
+    expect(sales).not.toContain('FROM finance_payments p LEFT JOIN finance_customer_receipts r');
+    expect(sales).toContain('FINANCE_LANE5_RD_SALES_RECEIPTS_LIST');
+    expect(read('modules/finance/server/src/adapters/sales_receipts_list.rs')).toContain('FROM finance_payments p LEFT JOIN finance_customer_receipts r');
     const invoiceList = read('modules/finance/server/src/adapters/sales_invoice_list.rs');
     expect(invoiceList).toContain('FINANCE_SALES_TAB_UNSUPPORTED');
     expect(invoiceList).not.toContain('quotations');

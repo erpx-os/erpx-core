@@ -13,16 +13,21 @@ const commerceHttp = 'modules/commerce/server/src/adapters/sales_documents_http.
 describe('finance sales native tabs (receipts list + quotations/orders documents)', () => {
   it('pins the TS contracts the native handlers mirror', () => {
     const sales = read('modules/finance/server/src/adapters/sales.ts');
-    // receipts branch: readListPage over settled-or-issued receipt payments
-    expect(sales).toContain("FROM finance_payments p LEFT JOIN finance_customer_receipts r");
-    expect(sales).toContain("CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END");
+    // receipts branch: settled-or-issued receipt payments now served by the
+    // native Rust receipts-list handler; sales.ts delegates via lane5.
+    expect(sales).not.toContain("FROM finance_payments p LEFT JOIN finance_customer_receipts r");
+    expect(sales).toContain('FINANCE_LANE5_RD_SALES_RECEIPTS_LIST');
+    const receiptsOwner = read(financeAdapter);
+    expect(receiptsOwner).toContain("FROM finance_payments p LEFT JOIN finance_customer_receipts r");
+    expect(receiptsOwner).toContain("CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END");
     // quotations/orders branch: view mapping and permission gate
     expect(sales).toContain('if (!hasPermission(actor, "commerce.read")) return { query, summary: summary.results, received: received.results, page: null, permissionRequired: "commerce.read" };');
     expect(sales).toContain('commerceSalesDocuments(actor, { view: query.tab === "quotations" ? "quote" : "sales"');
     const pages = read('modules/commerce/server/src/adapters/commerce-pages.ts');
     expect(pages).toContain('export async function commerceSalesDocuments(actor: WorkContext, query: { view: "sales" | "quote"');
     expect(pages).toContain('requireCommercePurchasedRead(database,actor,query.view)');
-    expect(pages).toContain("nativeCommerceReadPlan('commerce_rd_orders_page_rows'");
+    expect(pages).toContain("'commerce_rd_orders_page_rows'");
+    expect(pages).toContain('nativeCommerceReadAll');
   });
 
   it('routes GET receipts list to the native Finance receipts-list handler', () => {

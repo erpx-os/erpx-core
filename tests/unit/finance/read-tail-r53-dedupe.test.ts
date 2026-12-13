@@ -13,7 +13,7 @@ const call = (c: Case) => `columnByIdSql('${c.col}', '${c.table}')`;
 
 type Case = { file: string; col: string; table: string; quoted: string; bind: string; native?: string };
 const CASES: Case[] = [
-  { file: 'assets-financial-unit.ts', col: 'asset_id', table: 'finance_asset_disposals', quoted: "'SELECT asset_id FROM finance_asset_disposals WHERE id=? AND company_id=?'", bind: '.bind(command.disposalId,actor.companyId)' },
+  { file: 'assets-financial-unit.ts', col: 'asset_id', table: 'finance_asset_disposals', quoted: "'SELECT asset_id FROM finance_asset_disposals WHERE id=? AND company_id=?'", bind: '.bind(command.disposalId,actor.companyId)', native: 'FINANCE_RD_ASSET_DISPOSAL_ASSET_ID' },
   { file: 'commerce-entrypoint-facts.ts', col: 'kind', table: 'finance_parties', quoted: "'SELECT kind FROM finance_parties WHERE id=? AND company_id=?'", bind: '.bind(id,companyId)' },
   { file: 'finance-bank-automation.ts', col: 'columns_json', table: 'finance_bank_csv_mappings', quoted: '"SELECT columns_json FROM finance_bank_csv_mappings WHERE id=? AND company_id=?"', bind: '.bind(mappingId, actor.companyId)' },
   { file: 'finance-bank-automation.ts', col: 'currency', table: 'finance_accounts', quoted: '"SELECT currency FROM finance_accounts WHERE id=? AND company_id=?"', bind: '.bind(accountId, actor.companyId)' },
@@ -39,6 +39,13 @@ describe('Finance read-tail r53 closed column-by-id reads', () => {
 
   test('callers delegate with the original id-first binds', () => {
     for (const c of CASES) {
+      if (c.file === 'assets-financial-unit.ts') {
+        // The TS owner file was retired; the exact column-by-id SQL now
+        // lives only in the native registry (`finance_rd_asset_disposal_asset_id`).
+        expect(() => read(c.file)).toThrow();
+        expect(rust).toContain('const SQL_FINANCE_RD_ASSET_DISPOSAL_ASSET_ID: &str = "SELECT asset_id FROM finance_asset_disposals WHERE id=? AND company_id=?";');
+        continue;
+      }
       const src = read(c.file);
       if (c.native) {
         // Revenue-contract and tax-version probes moved to the native owner
@@ -66,7 +73,11 @@ describe('Finance read-tail r53 closed column-by-id reads', () => {
     };
     let total = 0;
     for (const [file, n] of Object.entries(expected)) {
-      expect(count(read(file), 'columnByIdSql(')).toBe(n);
+      if (file === 'assets-financial-unit.ts') {
+        expect(() => read(file)).toThrow();
+      } else {
+        expect(count(read(file), 'columnByIdSql(')).toBe(n);
+      }
       total += n;
     }
     // Seven TypeScript anchors remain; two delegate to the native registry.

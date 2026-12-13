@@ -86,9 +86,24 @@ describe('finance notification scope per-kind alternatives',()=>{
    timeoutMs:1000,
    holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}],
   }));
-  const fetchSpy=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(JSON.stringify({
-   data:{statements:[{sql:maintenanceJournalSql,values:[],class:'read'}]},
-  }),{status:200,headers:{'content-type':'application/json'}}));
+  // The production-costing owner predicate likewise awaits the native
+  // Manufacturing journal-source plan (zero binds); answer its read-plan
+  // route with the Rust JOURNAL_SQL projection head, dispatched by URL.
+  vi.stubEnv('ERPX_NATIVE_MANUFACTURING_READ_CONFIG',JSON.stringify({
+   privateBaseUrl:'http://127.0.0.1:44992',
+   timeoutMs:1000,
+   holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h001'}],
+  }));
+  const manufacturingJournalSql='SELECT posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting';
+  const fetchSpy=vi.spyOn(globalThis,'fetch').mockImplementation(async(input)=>{
+   const url=String((input as {url?:string})?.url ?? input);
+   if(url.includes('/manufacturing/read-plan'))return new Response(JSON.stringify({
+    data:{kind:'finance-journal-sources',caller:'finance',statement:{sql:manufacturingJournalSql,values:[]}},
+   }),{status:200,headers:{'content-type':'application/json'}});
+   return new Response(JSON.stringify({
+    data:{statements:[{sql:maintenanceJournalSql,values:[],class:'read'}]},
+   }),{status:200,headers:{'content-type':'application/json'}});
+  });
   try{
    const { financeNotificationReadScope } = await import('../../../modules/finance/server/src/adapters/document-purchases');
    const actor = { userId:'u1', assignmentId:'a1', role:'holding_owner', companyId:'company-1', branchId:null, departmentId:null, holdingId:'h001', holdingSlug:'test' } as never;
@@ -110,9 +125,11 @@ describe('finance notification scope per-kind alternatives',()=>{
    for (const kind of ['invoice','journal','refund','supplier_batch']) expect(joined).toContain(`'${kind}'`);
    expect(joined).toContain(maintenanceJournalSql);
    expect(fetchSpy.mock.calls.length).toBeGreaterThan(0);
-   for (const [,init] of fetchSpy.mock.calls) {
-     expect(JSON.parse(String((init as RequestInit).body))).toEqual({kind:'maintenance_rd_finance_journal_sources',values:[]});
-   }
+   const bodies=fetchSpy.mock.calls.map(([,init])=>JSON.parse(String((init as RequestInit).body)) as {kind:string;values?:unknown[];scope?:unknown});
+   for (const body of bodies.filter(body=>body.kind==='maintenance_rd_finance_journal_sources')) expect(body).toEqual({kind:'maintenance_rd_finance_journal_sources',values:[]});
+   expect(bodies.some(body=>body.kind==='maintenance_rd_finance_journal_sources')).toBe(true);
+   expect(bodies.some(body=>body.kind==='finance-journal-sources')).toBe(true);
+   for (const body of bodies.filter(body=>body.kind==='finance-journal-sources')) expect(body).toEqual({kind:'finance-journal-sources',scope:{}});
   } finally {
    fetchSpy.mockRestore();
    vi.unstubAllEnvs();

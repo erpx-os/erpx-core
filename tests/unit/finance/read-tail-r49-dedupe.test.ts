@@ -53,7 +53,8 @@ describe('Finance read-tail r49 Rank1 table-by-id', () => {
     expect(bank).toContain('finance_lock_bank_match_groups_rowu');
     expect(books).toContain('finance_lock_book_rules_rowu');
     expect(read('finance-due-drafts.ts')).not.toContain('tableByIdSql(sources[input.kind])');
-    expect(read('finance-due-drafts.ts')).toContain('FINANCE_RD_DUE_DRAFT_KIND');
+    expect(read('finance-due-drafts.ts')).toContain("'finance_rd_due_draft_kind'");
+    expect(read('finance-due-drafts.ts')).not.toContain('FINANCE_RD_DUE_DRAFT_KIND');
     expect(read('workflow-document-sources.ts')).toContain("'finance_rd_workflow_document_invoice'");
     expect(read('document-posting-preview.ts')).not.toContain("tableByIdSql('finance_invoices')).bind(invoiceId, companyId)");
     expect(read('document-posting-preview.ts')).toContain("'finance_rd_doc_preview_invoice'");

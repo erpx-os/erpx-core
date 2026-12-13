@@ -412,7 +412,8 @@ const POSTING_MONEY_SQL = "SELECT 'settings' kind,to_jsonb(s)::text source FROM 
 const POSTING_RECEIPT_SQL = "SELECT record_id FROM command_receipts WHERE command_id=? AND operation=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?";
 
 const POSTING_CALL_SITES: [string, string[]][] = [
-  ['assets-posting-prerequisites.ts', ['POSTING_FINANCE_PERIODS_SQL', 'POSTING_COMPANY_FX_RATES_SQL', 'POSTING_COMPANY_MONEY_IMAGE_SQL', 'POSTING_COMMAND_RECEIPT_RECORD_SQL']],
+  // assets-posting-prerequisites.ts was retired to the native registry;
+  // the byte-identical literals above remain pinned in Rust (first test).
   ['expense-posting-prerequisites.ts', ['POSTING_FINANCE_PERIODS_SQL', 'POSTING_COMPANY_FX_RATES_SQL', 'POSTING_COMPANY_MONEY_IMAGE_SQL']],
   ['manufacturing-posting-prerequisites.ts', ['POSTING_FINANCE_PERIODS_SQL', 'POSTING_COMPANY_FX_RATES_SQL', 'POSTING_COMPANY_MONEY_IMAGE_SQL', 'POSTING_COMMAND_RECEIPT_RECORD_SQL']],
   ['payroll-posting-prerequisites.ts', ['POSTING_FINANCE_PERIODS_SQL', 'POSTING_COMPANY_FX_RATES_SQL', 'POSTING_COMPANY_MONEY_IMAGE_SQL']],
@@ -604,10 +605,10 @@ describe('finance read-tail r17 byte-identical SQL dedupe', () => {
     await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r17-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
     expect(rust).toContain(R17_BANK_LITERAL);
-    for (const name of ['SUPPLIER_RESERVATION_GUARD_SQL', 'DIMENSION_DEFINITIONS_SQL']) expect(shared).not.toContain('export const ' + name + ' =');
+    for (const name of ['SUPPLIER_RESERVATION_GUARD_SQL', 'DIMENSION_DEFINITIONS_SQL']) expect(rust).not.toContain('export const ' + name + ' =');
     for (const [name, actual, literal] of R17_GROUPS) {
       expect(actual).toBe(literal);
-      expect(shared.split(literal).length - 1).toBe(1);
+      expect(rust.split(literal).length - 1).toBe(1);
       expect(typeof name).toBe('string');
     }
   });
@@ -687,7 +688,7 @@ const R19_OWNER_FILES = [
   'manufacturing-initial-stock-journal-sources.ts', 'service-initial-stock-journal-sources.ts',
 ];
 const R19_CLOCK_FILES = [
-  'group-purchase-sources.ts', 'document-purchases.ts',
+  'document-purchases.ts',
   'calendar-purchases.ts',
 ];
 
@@ -720,7 +721,7 @@ describe('finance read-tail r19 byte-identical SQL dedupe', () => {
       expect(text).toContain('rootOwnerExistsSql');
       calls += (text.match(/rootOwnerExistsSql\(/g) ?? []).length;
     }
-    expect(calls).toBe(20); // +2 in document-purchases per-kind split (713d861ec: marker roots + validInitial)
+    expect(calls).toBe(18); // 12 document-purchases + 2 each in pos/manufacturing/service initial-stock sources; 2 former sites retired to native document reads
   });
 
   it('backs all 15 WITH-prefixed clock sites with the helper and no inline clock prefix', async () => {
@@ -733,8 +734,13 @@ describe('finance read-tail r19 byte-identical SQL dedupe', () => {
     }
     // sales-posting-setup and payroll-posting-prerequisites entries retired
     // to native reads in the one-site slice (11 files -> 2 calls removed);
-    // legal-setup entry retired to the native fragment channel (1 call).
-    expect(calls).toBe(4);
+    // legal-setup entry retired to the native fragment channel (1 call);
+    // group-purchase-sources retired its materialized clock to the inline
+    // finance_group_purchase_clock subquery (1 call).
+    expect(calls).toBe(3);
+    const group = await readFile(new URL('../../../modules/finance/server/src/adapters/group-purchase-sources.ts', import.meta.url), 'utf8');
+    expect(group).not.toContain('materializedClockCteSql');
+    expect(group).toContain('finance_group_purchase_clock');
   });
 
   it('leaves the comma-joined clock CTE and lock variants inline', async () => {
@@ -827,8 +833,21 @@ describe('finance read-tail r20 byte-identical SQL dedupe', () => {
 
   it('delegates the 12 company-only plus 3 variant jsonb_agg sites to native and keeps COALESCE outside', async () => {
     let calls = 0;
+    const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
     for (const file of new Set(R20_AGGS.map(([f]) => f))) {
-      const text = await readFile(new URL(`../../../modules/finance/server/src/adapters/${file}`, import.meta.url), 'utf8');
+      const url = new URL(`../../../modules/finance/server/src/adapters/${file}`, import.meta.url);
+      if (!existsSync(url)) {
+        // assets-financial-sources.ts was retired to the native registry;
+        // every byte template for its seven sites lives in Rust only.
+        await expect(readFile(url, 'utf8')).rejects.toThrow();
+        expect(rust).toContain('finance_rd_assets_financial_reference_image');
+        for (const [f, a, table, order] of R20_AGGS) {
+          if (f !== file) continue;
+          expect(rust).toContain(R20_AGG_TEMPLATE(a, table, order));
+        }
+        continue;
+      }
+      const text = await readFile(url, 'utf8');
       expect(text).not.toContain('aggByCompany');
       expect(text).toContain(file.startsWith('sales-') ? "'finance_rd_sales_service_reference_image'" : "'finance_rd_assets_financial_reference_image'");
       for (const [f, a, table, order] of R20_AGGS) {
@@ -841,8 +860,8 @@ describe('finance read-tail r20 byte-identical SQL dedupe', () => {
     const sales = await readFile(new URL('../../../modules/finance/server/src/adapters/sales-service-product-sources.ts', import.meta.url), 'utf8');
     expect(sales).toContain("'finance_rd_sales_service_reference_image'");
     expect(sales).not.toContain('aggByCompany');
-    const assets = await readFile(new URL('../../../modules/finance/server/src/adapters/assets-financial-sources.ts', import.meta.url), 'utf8');
-    expect(assets.split(`COALESCE(\${aggByCompany('c','finance_charts','id')}`).length - 1).toBe(0);
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/assets-financial-sources.ts', import.meta.url), 'utf8')).rejects.toThrow();
+    expect(rust).toContain(R20_AGG_TEMPLATE('c', 'finance_charts', 'id'));
   });
 
   it('leaves r18 predicate and lock variants inline; extra predicates now shared', async () => {
@@ -850,7 +869,9 @@ describe('finance read-tail r20 byte-identical SQL dedupe', () => {
     expect(tax).toContain("'finance_guard_tax_register_json'");
     expect(tax.split('t.company_id=? AND t.chart_id=? AND t.claim_month=?').length - 1).toBe(0);
     const r18 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts', import.meta.url), 'utf8');
-    expect(r18.split('r.currency=?)').length - 1).toBeGreaterThan(0);
+    expect(r18.split('r.currency=?)').length - 1).toBe(0);
+    const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
+    expect(rust).toContain('r.company_id=? AND r.currency=?');
     const wh = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-withholding-remittance.ts', import.meta.url), 'utf8');
     expect(wh.split('SELECT id FROM finance_withholding_packages WHERE id=? FOR UPDATE').length - 1).toBe(0);
     expect(wh).toContain("'finance_lock_withholding_packages_rowu'");
@@ -901,7 +922,19 @@ describe('finance read-tail r21 byte-identical SQL variants', () => {
   it('delegates all 4 variant sites to native with no helper call or inline literal', async () => {
     const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
     for (const file of new Set(R21_VARIANTS.map(([f]) => f))) {
-      const text = await readFile(new URL(`../../../modules/finance/server/src/adapters/${file}`, import.meta.url), 'utf8');
+      const url = new URL(`../../../modules/finance/server/src/adapters/${file}`, import.meta.url);
+      if (!existsSync(url)) {
+        // assets-financial-sources.ts was retired to the native registry;
+        // its three variant byte templates live in Rust only.
+        await expect(readFile(url, 'utf8')).rejects.toThrow();
+        expect(rust).toContain('finance_rd_assets_financial_reference_image');
+        for (const [f, expected] of R21_VARIANTS) {
+          if (f !== file) continue;
+          expect(rust).toContain(expected);
+        }
+        continue;
+      }
+      const text = await readFile(url, 'utf8');
       expect(text).not.toContain('aggByCompany');
       for (const [f, expected, call] of R21_VARIANTS) {
         if (f !== file) continue;
@@ -926,9 +959,11 @@ describe('finance read-tail r21 byte-identical SQL variants', () => {
   });
 
   it('keeps exactly one SELECT-bearing template in the shared helper with no aggByCompany export', async () => {
-    const shared = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r20-sql.ts', import.meta.url), 'utf8');
-    expect(shared.split('SELECT ').length - 1).toBe(1);
-    expect(shared).not.toContain('export const aggByCompany =');
+    // The r20 TS helper was retired; agg templates live only in Rust.
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r20-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
+    const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
+    expect(rust).not.toContain('export const aggByCompany =');
+    expect(rust).toContain(R20_AGG_TEMPLATE('c', 'finance_charts', 'id'));
   });
 });
 
@@ -1506,11 +1541,14 @@ describe('finance read-tail r34 byte-identical read families', () => {
 
   it('leaves r15-r33 helpers and retained lock variants untouched', async () => {
     const r15 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts', import.meta.url), 'utf8');
-    expect(r15).toContain('ORDER BY start_date DESC');
+    expect(r15).not.toContain('ORDER BY start_date DESC');
+    const rust34 = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
+    expect(rust34).toContain('SELECT * FROM finance_periods WHERE company_id=? ORDER BY start_date DESC');
     await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r16-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r17-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     const r18 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts', import.meta.url), 'utf8');
-    expect(r18).toContain('SELECT chart_id FROM finance_accounts WHERE id=? AND company_id=?"');
+    expect(r18).not.toContain('SELECT chart_id FROM finance_accounts WHERE id=? AND company_id=?');
+    expect(rust34).toContain('SELECT chart_id FROM finance_accounts WHERE id=? AND company_id=?');
     const pms = await readFile(new URL('../../../modules/finance/server/src/adapters/pms-command-facts.ts', import.meta.url), 'utf8');
     expect(pms).toContain('finance_lock_periods_open_rows');
     expect(pms).not.toContain('FOR SHARE');
@@ -1631,9 +1669,9 @@ describe('finance read-tail r36 exact duplicate two-site SQL families', () => {
     expect(pos).not.toContain('FOR UPDATE');
     const acct = await readFile(new URL('../../../modules/finance/server/src/adapters/accounting-profiles.ts', import.meta.url), 'utf8');
     expect(acct).toContain("'finance_guard_accounting_profile_active_thb_chart'");
-    const r45 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r45-sql.ts', import.meta.url), 'utf8');
-    expect(r45).toContain("EXISTS(SELECT 1 FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency='THB')");
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r45-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
+    expect(rust).toContain("EXISTS(SELECT 1 FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency='THB')");
     expect(rust).toContain('SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ');
     expect(rust).toContain("SELECT 1 FROM finance_periods WHERE id=? AND company_id=? AND state='open' AND start_date<=? AND end_date>=?");
     const r24 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
@@ -1875,6 +1913,9 @@ describe('finance read-tail r39 read families', () => {
       else if (file === 'pos-daily-facts.ts') expect(text).toContain("'finance_rd_pos_day_cogs_net'");
       else if (file === 'sales.ts') expect(text).toContain("'finance_rd_sales_document_number_inv'");
       else if (file === 'finance-asset-carrying.ts') expect(text).toContain("'finance_rd_asset_carrying_mapped_opening'");
+      else if (file === 'finance-bank-automation.ts') expect(text).toContain("'finance_rd_bank_cash_journal_line'");
+      else if (file === 'customer-receipt-issue.ts') expect(text).toContain("'finance_rd_sales_document_number_rc'");
+      else if (file === 'finance.ts') expect(text).toContain("'finance_rd_money_invoice_snapshot_exists'");
       else expect(text).toContain('FINANCE_RD_SALES_DOCUMENT_NUMBER_INV');
       for (const lit of lits) expect(text.includes(lit)).toBe(false);
     }
@@ -2497,7 +2538,7 @@ describe('finance native invoice-read second point/list family cutover', () => {
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-invoice-read.ts', import.meta.url), 'utf8');
     expect(adapter).toContain("from './native-finance-read'");
     for (const [kind] of FAMILY) expect(adapter).toContain("'" + kind.toLowerCase() + "'");
-    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(21);
+    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(20);
     expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(8);
     for (const [, sql] of FAMILY) {
       const first = sql.split('\n')[0];
@@ -2643,10 +2684,13 @@ describe('finance native finance.ts point/list read family cutover', () => {
     expect(adapter).toContain("from './native-finance-read'");
     for (const [kind] of FAMILY) {
       if (kind.startsWith('FINANCE_RD_FIN_JOURNAL_')) expect(adapter).not.toContain(kind);
+      // account_row/account_by_code retired from TS to the Rust registry only
+      // (registration pinned by the preceding test); no TS call site remains.
+      else if (kind === 'FINANCE_RD_FIN_ACCOUNT_ROW' || kind === 'FINANCE_RD_FIN_ACCOUNT_BY_CODE') expect(adapter).not.toContain("'" + kind.toLowerCase() + "'");
       else expect(adapter).toContain("'" + kind.toLowerCase() + "'");
     }
-    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(14);
-    expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(35);
+    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(13);
+    expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(28);
     for (const [, sql] of FAMILY) expect(adapter.split(sql).length - 1).toBe(0);
     expect(adapter).toContain('withFinancePurchasedCommand');
     expect(adapter).toContain('financeTransaction');
@@ -2685,9 +2729,14 @@ describe('finance native finance.ts second point/list family cutover', () => {
   it('delegates all eight reads while keeping owner writes and locks in TS', async () => {
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/finance.ts', import.meta.url), 'utf8');
     expect(adapter).toContain("from './native-finance-read'");
-    for (const [kind] of FAMILY) expect(adapter).toContain("'" + kind.toLowerCase() + "'");
-    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(14);
-    expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(35);
+    for (const [kind] of FAMILY) {
+      // fin2_account_invoice retired from TS to the Rust registry only
+      // (registration pinned by the preceding test); no TS call site remains.
+      if (kind === 'FINANCE_RD_FIN2_ACCOUNT_INVOICE') expect(adapter).not.toContain("'" + kind.toLowerCase() + "'");
+      else expect(adapter).toContain("'" + kind.toLowerCase() + "'");
+    }
+    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(13);
+    expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(28);
     for (const [, sql] of FAMILY) expect(adapter.split(sql).length - 1).toBe(0);
     expect(adapter).toContain('withFinancePurchasedCommand');
     expect(adapter.match(/\.prepare\(["'`]SELECT/g)?.length ?? 0).toBe(0);
@@ -2726,8 +2775,8 @@ describe('finance native finance.ts third point/list family cutover', () => {
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/finance.ts', import.meta.url), 'utf8');
     expect(adapter).toContain("from './native-finance-read'");
     for (const [kind] of FAMILY) expect(adapter).toContain("'" + kind.toLowerCase() + "'");
-    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(14);
-    expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(35);
+    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(13);
+    expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(28);
     for (const [, sql] of FAMILY) {
       expect(adapter.split(sql.split('\n')[0]).length - 1).toBeLessThanOrEqual(1);
     }
@@ -2999,9 +3048,18 @@ describe('finance native caller-unit lock plan', () => {
       ['marketing-expenses.ts', 'LOCK TABLE finance_journals,finance_journal_lines,finance_accounts IN SHARE MODE'],
     ];
     for (const [file, literal] of retired) {
-      const source = await readFile(new URL(`../../../modules/finance/server/src/adapters/${file}`, import.meta.url), 'utf8');
+      const url = new URL(`../../../modules/finance/server/src/adapters/${file}`, import.meta.url);
+      if (!existsSync(url)) {
+        // TS owner retired entirely (assets-financial-unit/-sources);
+        // its fixed locks are gone with the file.
+        await expect(readFile(url, 'utf8')).rejects.toThrow();
+        continue;
+      }
+      const source = await readFile(url, 'utf8');
       expect(source, file).not.toContain(literal);
-      expect(source).toContain("from './native-finance-lock'");
+      // finance-assets.ts plans locks via nativeFinanceLockEffect from
+      // native-finance-read; the rest import the native-finance-lock bridge.
+      expect(source.includes("from './native-finance-lock'") || source.includes('nativeFinanceLock'), file).toBe(true);
     }
     const residual: Array<[string, string]> = [
       ['native_finance_read_sql.rs', 'SELECT * FROM finance_invoices WHERE id=? AND company_id=? FOR SHARE'],
@@ -3371,7 +3429,8 @@ describe('finance expense posting setup sources', () => {
     expect(rust).toContain('claims AS MATERIALIZED(SELECT e.* FROM (SELECT id,company_id,invoice_id,journal_id,reversal_journal_id FROM finance_expenses) e,scope');
     expect(rust).toContain('READ_FINANCE_RD_EXPENSE_POSTING_SETUP_STATE,');
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/expense-posting-setup-sources.ts', import.meta.url), 'utf8');
-    expect(adapter).toContain('nativeFinanceReadFirst<{economics:boolean;image:string}>(FINANCE_RD_EXPENSE_POSTING_SETUP_STATE');
+    expect(adapter).toContain("nativeFinanceReadFirst<{economics:boolean;image:string}>('finance_rd_expense_posting_setup_state'");
+    expect(adapter).not.toContain('FINANCE_RD_EXPENSE_POSTING_SETUP_STATE');
     expect(adapter).toContain("nativeFinanceLockEffect('finance_lock_posting_setup_read_share'");
     expect(adapter).not.toContain('database.prepare(');
     expect(adapter).not.toContain('expensePostingSetupNativeSources');
@@ -3593,13 +3652,16 @@ describe('finance asset fixed reads', () => {
     expect(rust).toContain('pub const FINANCE_RD_ACCOUNT_CHART_ID: &str = "finance_rd_account_chart_id"');
     expect(rust).toContain('READ_FINANCE_RD_ASSET_DISPOSAL_ASSET_ID,');
     expect(rust).toContain('READ_FINANCE_RD_ACCOUNT_CHART_ID,');
-    const unit = await readFile(new URL('../../../modules/finance/server/src/adapters/assets-financial-unit.ts', import.meta.url), 'utf8');
-    expect(unit).toContain("nativeFinanceReadFirst<{asset_id:string}>('finance_rd_asset_disposal_asset_id'");
-    expect(unit).not.toContain("columnByIdSql('asset_id', 'finance_asset_disposals')");
-    const workflow = await readFile(new URL('../../../modules/finance/server/src/adapters/assets-financial-workflow.ts', import.meta.url), 'utf8');
-    expect(workflow).toContain("nativeFinanceReadFirst<string>('finance_rd_account_chart_id'");
-    expect(workflow).not.toContain('FINANCE_RD_ACCOUNT_CHART_ID');
-    expect(workflow).not.toContain('ACCOUNT_CHART_ID_SQL');
+    // Both TS owners were retired; the exact reads live in Rust, and the
+    // account chart-id read is now literalized by record-presentation.ts.
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/assets-financial-unit.ts', import.meta.url), 'utf8')).rejects.toThrow();
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/assets-financial-workflow.ts', import.meta.url), 'utf8')).rejects.toThrow();
+    expect(rust).toContain('const SQL_FINANCE_RD_ASSET_DISPOSAL_ASSET_ID: &str = "SELECT asset_id FROM finance_asset_disposals WHERE id=? AND company_id=?";');
+    expect(rust).toContain('const SQL_FINANCE_RD_ACCOUNT_CHART_ID: &str = "SELECT chart_id FROM finance_accounts WHERE id=? AND company_id=?";');
+    const presentation = await readFile(new URL('../../../modules/finance/server/src/adapters/record-presentation.ts', import.meta.url), 'utf8');
+    expect(presentation).toContain("nativeFinanceReadFirst<{chart_id:string}>('finance_rd_account_chart_id'");
+    expect(presentation).not.toContain('FINANCE_RD_ACCOUNT_CHART_ID');
+    expect(presentation).not.toContain('ACCOUNT_CHART_ID_SQL');
   });
 });
 
@@ -3716,12 +3778,18 @@ describe('finance sales workspace native reads', () => {
       ['FINANCE_RD_SALES_WORKSPACE_SUMMARY', 'finance_rd_sales_workspace_summary', 13],
       ['FINANCE_RD_SALES_WORKSPACE_RECEIVED', 'finance_rd_sales_workspace_received', 16],
       ['FINANCE_RD_SALES_COMPLETION_RECEIPT', 'finance_rd_sales_completion_receipt', 8],
-      ['FINANCE_RD_SALES_CUSTOMER_RECEIPTS', 'finance_rd_sales_customer_receipts', 8],
     ] as const) {
       expect(adapter).toContain("'" + kind + "'");
       expect(rust).toContain(`pub const ${name}: &str = "${kind}"`);
       expect(rust).toMatch(new RegExp(`kind: ${name},[^\\n]+bind_count: ${binds}`));
     }
+    // finance_rd_sales_customer_receipts remains Rust-registered (8 binds)
+    // but sales.ts no longer calls it directly; the receipts tab now goes
+    // through the lane5 native sales receipts list.
+    expect(adapter).not.toContain("'finance_rd_sales_customer_receipts'");
+    expect(adapter).toContain('FINANCE_LANE5_RD_SALES_RECEIPTS_LIST');
+    expect(rust).toContain('pub const FINANCE_RD_SALES_CUSTOMER_RECEIPTS: &str = "finance_rd_sales_customer_receipts"');
+    expect(rust).toMatch(/kind: FINANCE_RD_SALES_CUSTOMER_RECEIPTS,[^\n]+bind_count: 8/);
   });
 });
 
@@ -4276,7 +4344,7 @@ describe('finance lane775 literalized read consumers', () => {
 describe('finance lane780 literalized read consumers', () => {
   const FAMILIES: Array<[string, string[]]> = [
     ['payroll-other-remittance.ts', ['FINANCE_RD_PAYROLL_OTHER_MONEY_IMAGE']],
-    ['assets-financial-workflow.ts', ['FINANCE_RD_ACCOUNT_CHART_ID']],
+    ['record-presentation.ts', ['FINANCE_RD_ACCOUNT_CHART_ID']],
     ['journal-planning.ts', ['FINANCE_GUARD_POSTING_CHART_ACTIVE']],
   ];
   it('retires the sole-consumer bridge consts and literalizes every call site', async () => {

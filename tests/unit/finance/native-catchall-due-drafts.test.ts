@@ -75,7 +75,7 @@ describe('finance catch-all due-drafts POST cutover (OC347 step 1)', () => {
     expect(pda).toContain('"due-drafts"');
     expect(pda).toContain('"retry" | "cancel"');
     expect(pda).toContain('|| finance_due_draft');
-    expect(read('scripts/local/native-api-paths.json')).not.toContain('finance/due-drafts');
+    expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'POST', path: 'finance/due-drafts' }]) });
     // The clients are declared Promise<Response> (never undefined) and
     // validate the exact Rust result shape per action.
     const client = read('modules/finance/ui/src/adapters/server/native-due-draft.ts');

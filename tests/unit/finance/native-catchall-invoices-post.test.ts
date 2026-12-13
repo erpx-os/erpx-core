@@ -57,7 +57,7 @@ describe('finance catch-all invoices post cutover', () => {
     expect(read('platform/composition/src/finance_service_invoice_post_http.rs')).toContain('execute_service_invoice_post(&target.authorizer');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_service_invoice_post_router(');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_field_service_invoice_posts');
-    expect(read('scripts/local/native-api-paths.json')).not.toContain('finance/invoices/{id}/post');
+    expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'POST', path: 'finance/invoices/{id}/post' }]) });
     // Field-service only: the runtime verdict is the invoice source type,
     // and a legacy verdict closes 503 in the client before any TS writer.
     expect(read('modules/finance/server/src/adapters/service_invoice_posting.rs')).toContain('pub async fn service_invoice_post_runtime(');

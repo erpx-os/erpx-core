@@ -155,7 +155,7 @@ describe('native Field invoice writer dispatch',()=>{
    delete process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG;expect((await nativeServiceInvoicePost(request(),'acme','field-invoice-one'))?.status).toBe(503);expect(seen).toHaveLength(0);
    const address=server.address();if(!address||typeof address==='string')throw new Error('missing port');process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG=JSON.stringify({...configuration,privateBaseUrl:`http://127.0.0.1:${address.port}`});
    expect((await nativeServiceInvoicePost(request(),'acme','field-invoice-one'))?.status).toBe(200);expect(seen.map(v=>v.method)).toEqual(['GET','POST']);expect(seen[1]).toMatchObject({path:'/api/v1/holdings/acme/finance/invoices/field-invoice-one/post',body:'{ "expectedVersion": 1 }',key:'exact-key'});
-   runtime='legacy';expect(await nativeServiceInvoicePost(request(),'acme','field-invoice-one')).toBeUndefined();expect(seen.map(v=>v.method)).toEqual(['GET','POST','GET']);
+   runtime='legacy';expect((await nativeServiceInvoicePost(request(),'acme','field-invoice-one'))?.status).toBe(503);expect(seen.map(v=>v.method)).toEqual(['GET','POST','GET']);
    failure=true;expect((await nativeServiceInvoicePost(request(),'acme','field-invoice-one'))?.status).toBe(503);expect(seen).toHaveLength(4);
    failure=false;runtime='unknown';expect((await nativeServiceInvoicePost(request(),'acme','field-invoice-one'))?.status).toBe(502);expect(seen).toHaveLength(5);
   }finally{if(old===undefined)delete process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG;else process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG=old;await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}

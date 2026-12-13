@@ -82,7 +82,7 @@ describe('finance catch-all payments reverse/allocate/export cutover (2e/2f)', (
     expect(read('platform/composition/src/finance_service_receipt_http.rs')).not.toContain('Some("reverse")');
     expect(read('platform/composition/src/finance_service_receipt_http.rs')).not.toContain('Some("allocate")');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_service_receipt_router(');
-    expect(read('scripts/local/native-api-paths.json')).not.toContain('finance/payments');
+    expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'GET', path: 'finance/payments' }]) });
     // The client gate: export and any non-approve/release/confirm decision
     // fail closed before any POST is issued.
     expect(read('modules/finance/ui/src/adapters/server/native-service-payment-command.ts')).toContain("selected.kind==='export'||selected.kind==='decision'&&!['approve','release','confirm'].includes(selected.action??'')");

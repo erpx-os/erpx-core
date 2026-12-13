@@ -54,7 +54,8 @@ describe('Finance read-tail r42 byte-identical NEW families', () => {
     expect(financeReferenceListSql('finance_periods', 'company_id=?', 'start_date DESC')).toBe(REF_PERIODS);
     expect(count(read('record-presentation.ts'), 'financeReferenceListSql(')).toBe(0);
     expect(count(read('ledger.ts'), 'financeReferenceListSql(')).toBe(0);
-    expect(read('ledger.ts')).toContain('FINANCE_RD_LEDGER_ACCOUNT_REFERENCES');
+    expect(read('ledger.ts')).toContain("'finance_rd_ledger_account_references'");
+    expect(read('ledger.ts')).not.toContain('FINANCE_RD_LEDGER_ACCOUNT_REFERENCES');
   });
 
   test('consolidation group-accounts preserve exact indentation at both sites', () => {
