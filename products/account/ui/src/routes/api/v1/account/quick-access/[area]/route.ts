@@ -1,7 +1,7 @@
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import {accountQuickAccessItems, type AccountQuickAccessArea} from "@erpx/identity-access-server/public/account-quick-access";
 import {currentSession} from "@erpx/identity-access-server/public/authorization";
-import {callNativeSessionPreference, type QuickAccessChange} from "@erpx/identity-access-server/adapters/native-quick-access";
+import {callNativeSessionPreference, type QuickAccessChange} from "@erpx/identity-access-server/public/native-quick-access";
 import {ssoAudienceForHost} from "@erpx/platform-runtime-ui/lib/product-hosts";
 import {workspaceChoices} from "@erpx/organization-server/public/workspace-choices";
 import {workRoleOptions} from "@erpx/work-projection-server/public/work-role-options";
