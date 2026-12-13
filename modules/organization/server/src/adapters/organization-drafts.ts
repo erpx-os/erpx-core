@@ -38,7 +38,6 @@ function portsFor(db:SqlDatabase,context?:WorkContext):OrganizationDraftPorts{re
 async function invoke<T>(call:()=>Promise<T>):Promise<T>{try{return await call();}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}
 const application=(db:SqlDatabase,context?:WorkContext)=>createOrganizationDraftApplication(portsFor(db,context));
 export function draftAuthority(actor:WorkContext){try{rule(()=>requirePermission(actor,'people.manage'));rule(()=>requirePermission(actor,'organization.manage'));requireCompanyDraftScope(actor);}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}
-export const getOrganizationDraft=(db:SqlDatabase,actor:WorkContext,id?:string)=>invoke(()=>application(db,actor).get(actor,id));
 export const previewOrganizationDraft=(db:PostgresDatabase,actor:WorkContext,id:string,version:number)=>invoke(()=>application(db,actor).preview(actor,id,version));
 export type OrganizationDraftPreview=Awaited<ReturnType<typeof previewOrganizationDraft>>;
 export const organizationDraftApi=(db:PostgresDatabase,actor:WorkContext,path:string[],body?:unknown,key?:string)=>invoke(()=>application(db,actor).api(actor,path,body,key));

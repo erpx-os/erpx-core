@@ -206,7 +206,7 @@ describe('organization/drafts catch-all cutover', () => {
     });
   });
 
-  it('keeps the TS draft read only as a command oracle, never as a GET fallback', () => {
+  it('keeps TS draft commands only, never the standalone GET authority', () => {
     const post = lines.find((line) =>
       line.includes('p[1]==="drafts"') && line.includes('organizationDraftApi('),
     );
@@ -219,6 +219,18 @@ describe('organization/drafts catch-all cutover', () => {
       ),
       'utf8',
     );
-    expect(exported).toContain('getOrganizationDraft');
+    expect(exported).not.toContain('getOrganizationDraft');
+    expect(exported).toContain('organizationDraftApi');
+    expect(exported).toContain('draftAuthority');
+    const adapter = readFileSync(
+      new URL(
+        '../../../modules/organization/server/src/adapters/organization-drafts.ts',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    expect(adapter).not.toContain('export const getOrganizationDraft');
+    expect(adapter).not.toContain('SELECT ');
+    expect(adapter).toContain('export const organizationDraftApi');
   });
 });
