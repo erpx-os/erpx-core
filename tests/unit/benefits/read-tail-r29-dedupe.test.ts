@@ -560,3 +560,43 @@ async function listenBodies(read: () => { status: number; value: unknown }): Pro
   if (!address || typeof address === 'string') throw new Error('no listener');
   return { base: `http://127.0.0.1:${address.port}`, bodies };
 }
+
+// retire.benefits.attachment-purchase: the attachment slice owns no SQL.
+// Every kind the TS dispatch names resolves in the Rust owner registries
+// and the public barrels stay pure re-exports. The Files transaction still
+// calls this TS orchestration; its cutover is the classified residual.
+describe('benefits attachment-purchase retirement', () => {
+  const pub = (name: string) => readFileSync(resolve(srcRoot, 'public', name), 'utf8');
+  const ads = ['attachment-purchases.ts', 'attachment-read.ts', 'attachment-read-sources.ts', 'attachments-sensitive-facts.ts'];
+  const pus = ['attachment-purchases.ts', 'attachment-read.ts', 'attachments-sensitive-facts.ts'];
+  const reg = () => `${src('native_owner_read_sql.rs')}\n${src('native_benefit_lock_sql.rs')}`;
+
+  test('slice emits no SQL literals or execution calls', () => {
+    const sqlish = /INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|SELECT\s|LOCK\s+TABLE|\.prepare\(|executeCommand/i;
+    for (const name of ads) expect(src(name), name).not.toMatch(sqlish);
+    for (const name of pus) expect(pub(name), name).not.toMatch(sqlish);
+  });
+
+  test('every slice kind resolves in the Rust registries (census 62)', () => {
+    const kinds = new Set<string>();
+    for (const name of ads) for (const k of src(name).match(/benefits_(?:rd|guard|write|lk)_[a-z0-9_]+/g) ?? []) kinds.add(k);
+    for (const name of pus) for (const k of pub(name).match(/benefits_(?:rd|guard|write|lk)_[a-z0-9_]+/g) ?? []) kinds.add(k);
+    expect(kinds.size).toBe(62);
+    const rs = reg();
+    for (const kind of kinds) expect(rs, kind).toContain(kind);
+  });
+
+  test('public barrels are pure re-exports and lock plans match Rust', () => {
+    for (const name of pus) {
+      expect(pub(name), name).toContain('export');
+      expect(pub(name), name).not.toMatch(/^(async\s+)?function|=>/m);
+    }
+    const plans = JSON.parse(src('benefits-lock-plans.json')) as Record<string, string>;
+    const lockRs = src('native_benefit_lock_sql.rs');
+    expect(Object.keys(plans).length).toBe(3);
+    for (const [kind, sql] of Object.entries(plans)) {
+      expect(lockRs, kind).toContain(kind);
+      expect(lockRs, kind).toContain(sql);
+    }
+  });
+});
