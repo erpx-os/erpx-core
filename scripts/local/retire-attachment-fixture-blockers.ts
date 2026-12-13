@@ -14,7 +14,11 @@ import { Pool } from "pg";
 import { getRuntime, closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
 import { resourceSlots, registeredResources } from "@erpx/platform-runtime-ui/lib/holding-registry";
 import { backfillLegacyAttachments, backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
-import { billingEvidenceStore, reconcileBillingEvidenceStorage } from "@erpx/billing-server/public/billing-attachments";
+import { billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
+import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository } from "@erpx/billing-server/application/evidence";
+import { nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
+import type { BillingEvidenceSource } from "@erpx/billing-server/domain/evidence";
+import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import { attachmentUploadsFrozen, attachmentsV2Enabled } from "@erpx/files-server/public/attachments/feature";
 import type { FileStore } from "@erpx/platform-runtime-server/adapters/runtime/types";
 
@@ -26,6 +30,32 @@ const sha = (value: Uint8Array | string) => createHash("sha256").update(value).d
 type Source = { id: string; owner_type: string; owner_id: string; purpose: string; media_type: string; object_key: string; preview_object_key: string | null; bytes: number; checksum_sha256: string; source_state: string; company_id: string | null; legal_hold: number };
 type Target = { holdingId: string; source: Source; companyId: string; store: FileStore };
 type ObjectTarget = { scope: string; key: string; store: FileStore; expectedSha?: string; expectedBytes?: number };
+
+const env = getRuntime();
+// The retired adapter wrapper built these ports from the runtime env; keep the same owner kinds and store wiring for the application call.
+function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0], options: { verifyChecksums?: boolean }) {
+  const db = runtimeEnv.CONTROL_DB as PostgresDatabase, store = billingEvidenceStore(runtimeEnv);
+  const repository: BillingEvidenceRepository = {
+    readinessCounts: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_readiness_counts", [])).rows[0],
+    latestFinalReconciliation: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_latest_final_reconciliation", [])).rows[0],
+    sources: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_sources", [])).rows as BillingEvidenceSource[],
+    sourceLedger: async (row) => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_source_ledger", [row.id, row.holding_id, row.object_key])).rows[0],
+    storedTotals: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_stored_totals", [])).rows[0],
+    pendingScans: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_pending_scans", [])).rows[0],
+    recordReconciliation: ({ id, input: facts, uploadFrozen, ready, report, pending, now }) => nativeBillingOwnerQuery(db.pool, "reconciliation_run", [id, facts.mode, uploadFrozen, facts.verifyChecksums, facts.scanner.engine, facts.scanner.definitionUpdatedAt, ready, JSON.stringify({ scanPending: pending, ...report }), now]),
+  };
+  const ports: BillingEvidencePorts = {
+    repository,
+    uploadsFrozen: attachmentUploadsFrozen,
+    now: Date.now,
+    id: randomUUID,
+    objectHead: (key) => store.head(key),
+    objectBytes: async (key) => { const object = await store.get(key); return object ? new Uint8Array(await object.arrayBuffer()) : null; },
+    listObjects: (cursor) => store.list({ cursor, limit: 1000 }),
+    hash: (bytes) => sha(bytes),
+  };
+  return createBillingEvidence(ports).reconcileBillingEvidenceStorage(options);
+}
 
 const env = getRuntime();
 const pools: Pool[] = [];

@@ -5,7 +5,7 @@ import { buildAttachmentAdjudicationManifest,holdingAttachmentReconciliationRead
 import { attachmentUploadsFrozen,attachmentsV2Enabled } from "@erpx/files-server/public/attachments/feature";
 import { attachmentRuntimeReadiness } from "@erpx/files-server/public/attachments/readiness";
 import { drainAttachmentScans } from "@erpx/files-server/public/attachments/service";
-import { billingEvidenceReadiness,billingEvidenceReconciliationReady,billingEvidenceStore,reconcileBillingEvidenceStorage } from "@erpx/billing-server/public/billing-attachments";
+import { billingEvidenceReadiness,billingEvidenceReconciliationReady,billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
 import { nativeDrainBillingEvidenceScans } from "@erpx/billing-server/adapters/billing-attachments";
 import { holdingHostForSlug } from "@erpx/platform-runtime-ui/lib/holding-hosts";
 import { holdingBindingsSql } from "../../platform/runtime/server/src/adapters/read-tail-sql";
@@ -25,7 +25,7 @@ type ReconciliationResult={holdingId:string;scanned:number;backfill:Awaited<Retu
 const apply=process.argv.includes("--apply"),verifyChecksums=process.argv.includes("--checksum"),final=process.argv.includes("--final"),scan=process.argv.includes("--scan"),env=getRuntime(),results:ReconciliationResult[]=[];
 // The retired adapter wrapper built these ports from the runtime env;
 // keep the same owner kinds and store/scanner wiring for the application call.
-function recordBillingEvidenceReconciliation(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],input:ReconciliationInput){
+function billingEvidencePorts(runtimeEnv: Parameters<typeof billingEvidenceStore>[0]){
   const db=runtimeEnv.CONTROL_DB as PostgresDatabase,store=billingEvidenceStore(runtimeEnv),scannerEnvironment={...process.env,ERPX_ATTACHMENTS_V2:"true"};
   const repository:BillingEvidenceRepository={
     readinessCounts:async()=>(await nativeBillingOwnerQuery(db.pool,"billing_rd_evidence_readiness_counts",[])).rows[0],
@@ -46,8 +46,10 @@ function recordBillingEvidenceReconciliation(runtimeEnv: Parameters<typeof billi
     listObjects:cursor=>store.list({cursor,limit:1000}),
     hash:bytes=>createHash("sha256").update(bytes).digest("hex"),
   };
-  return createBillingEvidence(ports).recordBillingEvidenceReconciliation(input);
+  return ports;
 }
+function recordBillingEvidenceReconciliation(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],input:ReconciliationInput){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).recordBillingEvidenceReconciliation(input);}
+function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],options:{verifyChecksums?:boolean}={}){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).reconcileBillingEvidenceStorage(options);}
 try{
   const releasePath=join(process.cwd(),'release.json');
   const sourceFingerprint=existsSync(releasePath)

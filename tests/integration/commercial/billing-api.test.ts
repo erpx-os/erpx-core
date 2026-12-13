@@ -65,7 +65,6 @@ import { billingHandler } from "@erpx/billing-server/public/billing-api";
 import {
   billingEvidenceReadiness,
   billingEvidenceStore,
-  reconcileBillingEvidenceStorage,
 } from "@erpx/billing-server/public/billing-attachments";
 import * as billingAttachmentsBarrel from "@erpx/billing-server/public/billing-attachments";
 import { nativeDrainBillingEvidenceScans } from "@erpx/billing-server/adapters/billing-attachments";
@@ -84,10 +83,7 @@ const ctx = (path: string[] = []) => ({
 
 // The retired adapter wrapper built these ports from the runtime env;
 // keep the same owner kinds and store/scanner wiring for the application call.
-async function recordBillingEvidenceReconciliation(
-  runtimeEnv: Parameters<typeof billingEvidenceStore>[0],
-  input: ReconciliationInput,
-) {
+function billingEvidencePorts(runtimeEnv: Parameters<typeof billingEvidenceStore>[0]) {
   const db = runtimeEnv.CONTROL_DB as PostgresDatabase,
     store = billingEvidenceStore(runtimeEnv),
     scannerEnvironment = { ...process.env, ERPX_ATTACHMENTS_V2: "true" };
@@ -110,7 +106,19 @@ async function recordBillingEvidenceReconciliation(
     listObjects: (cursor) => store.list({ cursor, limit: 1000 }),
     hash: (bytes) => createHash("sha256").update(bytes).digest("hex"),
   };
-  return createBillingEvidence(ports).recordBillingEvidenceReconciliation(input);
+  return ports;
+}
+async function recordBillingEvidenceReconciliation(
+  runtimeEnv: Parameters<typeof billingEvidenceStore>[0],
+  input: ReconciliationInput,
+) {
+  return createBillingEvidence(billingEvidencePorts(runtimeEnv)).recordBillingEvidenceReconciliation(input);
+}
+function reconcileBillingEvidenceStorage(
+  runtimeEnv: Parameters<typeof billingEvidenceStore>[0],
+  options: { verifyChecksums?: boolean } = {},
+) {
+  return createBillingEvidence(billingEvidencePorts(runtimeEnv)).reconcileBillingEvidenceStorage(options);
 }
 // The scan drain is Rust-owned now (nativeDrainBillingEvidenceScans); this
 // harness runs no Rust service, so settle fixture rows the way a clean
