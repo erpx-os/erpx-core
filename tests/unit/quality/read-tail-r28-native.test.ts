@@ -143,18 +143,14 @@ describe('quality native committed read route', () => {
     expect(ownerDomain).toContain('values.len() != statement.bind_count');
   });
 
-  it('carries only the kind, values and Holding across the committed client', () => {
-    expect(client).toContain('async function nativeQualityReadAll<T>(');
-    expect(client).toContain('export async function nativeQualityReadFirst<T>(');
-    expect(client).toContain('/quality/native-read');
-    expect(client).toContain('JSON.stringify({kind,values})');
-    expect(client).toContain('item.holdingSlug===holding.holdingSlug&&item.holdingId===holding.holdingId');
-    const committed = client.slice(
-      client.indexOf('async function nativeQualityReadAll'),
-      client.indexOf('export async function nativeQualityReadFirst'),
-    );
-    expect(committed).not.toContain('prepare(');
-    expect(committed).not.toContain('SELECT ');
+  it('keeps no committed-read client: the dead pair stays deleted (R8W346 fam2)', () => {
+    // The committed-read pair (nativeQualityReadAll/First over /quality/native-read)
+    // had zero production callers; committed kinds execute owner-side through
+    // data_statement (asserted above) and transaction-bound kinds through plan().
+    expect(client).not.toContain('nativeQualityReadAll');
+    expect(client).not.toContain('nativeQualityReadFirst');
+    expect(client).not.toContain('/quality/native-read');
+    expect(client).not.toContain('type QualityHolding');
   });
 
   it('reads the committed kinds through the owner route on the actor Holding', () => {

@@ -6,12 +6,6 @@ import type {SqlDatabase,SqlResult,SqlStatement} from "@erpx/platform-runtime-se
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 
 
-/**
- * The registered Holding a committed read runs on. The owner route is keyed
- * by the exact `(Host, holding_slug)` pair, so a committed read must name the
- * Holding it belongs to instead of guessing one.
- */
-type QualityHolding=Readonly<{holdingId:string;holdingSlug:string}>;
 type Holding=Readonly<{origin:string;holdingSlug:string;holdingId?:string}>;
 type Settings=Readonly<{base:string;timeoutMs:number;holdings:readonly Holding[]}>;
 
@@ -68,37 +62,6 @@ function post(url:URL,headers:Record<string,string>,body:string,timeoutMs:number
 function failure(status:number,value:unknown):ApiError{
   const error=record(value)&&record(value.error)?value.error:{};
   return new ApiError(status,typeof error.code==="string"?error.code:"QUALITY_NATIVE_READ_FAILED",typeof error.message==="string"?error.message:"The owned Quality read could not be read.");
-}
-
-/**
- * Committed owner read. The axum owner executes the allow-listed statement on
- * the registered Holding pool and returns the typed rows; this bridge emits no
- * SQL, accepts none from a caller and keeps no TypeScript fallback. Missing
- * configuration, an unregistered Holding or a failed request fails closed.
- */
-async function nativeQualityReadAll<T>(kind:string,values:readonly unknown[],holding:QualityHolding):Promise<T[]>{
-  const cfg=config();
-  const target=cfg.holdings.find(item=>item.holdingSlug===holding.holdingSlug&&item.holdingId===holding.holdingId);
-  if(!target)return fail("QUALITY_NATIVE_READ_UNAVAILABLE");
-  let response:{status:number;value:unknown};
-  try{
-   response=await post(new URL(`/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/quality/native-read`,cfg.base),{
-    host:new URL(target.origin).host,
-    origin:target.origin,
-    accept:"application/json",
-    "content-type":"application/json",
-   },JSON.stringify({kind,values}),cfg.timeoutMs);
-  }catch{return fail("QUALITY_NATIVE_READ_UNAVAILABLE");}
-  if(response.status!==200)throw failure(response.status,response.value);
-  const rows=record(response.value)?response.value.rows:undefined;
-  if(!Array.isArray(rows)||rows.length>64||!rows.every(record))return fail("QUALITY_NATIVE_READ_RESPONSE_INVALID");
-  return rows as T[];
-}
-
-/** Committed owner read returning a single row (retired `.first()` parity). */
-export async function nativeQualityReadFirst<T>(kind:string,values:readonly unknown[],holding:QualityHolding):Promise<T|null>{
-  const rows=await nativeQualityReadAll<T>(kind,values,holding);
-  return rows.length?rows[0] as T:null;
 }
 
 type Planned = Readonly<{sql:string;values:readonly unknown[]}>;

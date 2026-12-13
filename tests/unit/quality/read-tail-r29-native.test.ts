@@ -57,7 +57,7 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   it('exports the kinds and plans guards through the unchanged assertion bridge', () => {
     for (const { const: k } of kinds) expect(client).not.toContain(`export const ${k}`);
     expect(client).toContain('export async function nativeQualityReadSql(');
-    expect(client).toContain('export async function nativeQualityReadFirst<T>(');
+    expect(client).not.toContain('export async function nativeQualityReadFirst<T>(');
     expect(client).toContain('export function nativeQualityGuardAssertion(');
     expect(client).toContain('const statement=await nativeQualityReadSql(kind,values);');
     expect(client).toContain('const guard=assertionPlan(context?.db ?? db,context?.key ?? commandId,step,{sql:statement.sql,values:statement.values});');

@@ -215,3 +215,25 @@ describe('quality next-read-family audit: Rust owns every TS-planned kind (R8W28
     expect(entry).toContain('import("@erpx/inventory-server/public/inventory-counts")');
   });
 });
+
+describe('quality next-read-family-2 audit: dead committed-read pair retired (R8W346)', () => {
+  test('no production TS file carries the committed-read transport', () => {
+    for (const f of tsFiles) {
+      expect(read(f), f).not.toContain('nativeQualityReadFirst');
+      expect(read(f), f).not.toContain('nativeQualityReadAll');
+      expect(read(f), f).not.toContain('/quality/native-read');
+    }
+  });
+
+  test('the retained-live sync surfaces stay explicitly classified', () => {
+    // Purchase-source rows: Rust plan kind is byte-identical (asserted above);
+    // the TS const stays only for the cross-owner inventory JOIN consumer.
+    const inventory = repoRead('modules/inventory/server/src/adapters/quality-count-purchases.ts');
+    expect(inventory).toContain('JOIN (${qualityPurchaseSourceRows}) source');
+    // Lock plans: one JSON contract shared by the Rust include_str! registry
+    // and the synchronous TS contract bridge; never a second copy.
+    const lockRegistry = read('adapters/native_quality_lock_sql.rs');
+    expect(lockRegistry).toContain('include_str!("quality-lock-plans.json")');
+    expect(read('adapters/native-quality-lock.ts')).toContain('from "./quality-lock-plans.json"');
+  });
+});
