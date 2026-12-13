@@ -81,7 +81,7 @@ describe('Agent read-tail r27 dedupe (BEFORE=44)', () => {
     expect(nativeLocks).toContain('SELECT id FROM agent_pools WHERE id=? FOR SHARE');
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 44 to 2', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(2);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 44 to 1', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
   });
 });

@@ -394,7 +394,7 @@ describe('Agent read-tail r19 monthly-union count head retired (BEFORE=8)', () =
     await expect(src('adapters/records-ai-quota.ts')).rejects.toThrow();
   });
 
-  it('r19: TS SELECT tokens in modules/agent/server/src drop from 8 to 2', async () => {
+  it('r19: TS SELECT tokens in modules/agent/server/src drop from 8 to 1', async () => {
     let total = 0;
     const walk = async (dir: URL): Promise<void> => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -404,6 +404,6 @@ describe('Agent read-tail r19 monthly-union count head retired (BEFORE=8)', () =
       }
     };
     await walk(new URL('../../../modules/agent/server/src/', import.meta.url));
-    expect(total).toBe(2);
+    expect(total).toBe(1);
   });
 });

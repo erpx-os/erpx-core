@@ -65,7 +65,7 @@ describe('Agent read-tail r28 dedupe (BEFORE=43)', () => {
     expect(gov).toContain('nativeOwnerWriteNoop');
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 43 to 2', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(2);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 43 to 1', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
   });
 });

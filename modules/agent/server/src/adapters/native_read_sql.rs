@@ -524,6 +524,17 @@ const READ_GATEWAY_RESERVATION_FACTS: NativeReadStatement = NativeReadStatement 
     scope: "holding",
 };
 
+/// Retired hospitality closed workspace-turns projection. Binds `[]`; callers
+/// embedding the projection retain their own guards and filters.
+pub const AG_RD_HOSPITALITY_WORKSPACE_TURNS: &str = "ag_rd_hospitality_workspace_turns";
+const SQL_HOSPITALITY_WORKSPACE_TURNS: &str = r#"SELECT "id","company_id","user_id","assignment_id","scope_key","conversation_key","question","paths_json","sources_json","answer_json","state","error","created_at","updated_at","english_answer_json","private_session_id" FROM ai_workspace_turns"#;
+const READ_HOSPITALITY_WORKSPACE_TURNS: NativeReadStatement = NativeReadStatement {
+    kind: AG_RD_HOSPITALITY_WORKSPACE_TURNS,
+    sql: SQL_HOSPITALITY_WORKSPACE_TURNS,
+    bind_count: 0,
+    scope: "holding",
+};
+
 const KINDS: &[NativeReadStatement] = &[
     READ_POLICY_CANDIDATES,
     READ_ACTIVE_PRIVATE_SESSION,
@@ -573,6 +584,7 @@ const KINDS: &[NativeReadStatement] = &[
     READ_EXEC_METRIC_INVOCATION_STATUS,
     READ_EXEC_METRIC_INVOCATION_MONTH,
     READ_GATEWAY_RESERVATION_FACTS,
+    READ_HOSPITALITY_WORKSPACE_TURNS,
 ];
 
 /// Resolve one allow-listed read or guard kind to its exact statement.
@@ -645,6 +657,16 @@ mod tests {
         assert_eq!(
             read_statement(AG_RD_HOME_NAME_HISTORY_EXISTS).unwrap().sql,
             "SELECT 1 FROM ai_home_name_history WHERE company_id=? AND name=?"
+        );
+        assert_eq!(
+            read_statement(AG_RD_HOSPITALITY_WORKSPACE_TURNS).unwrap().sql,
+            r#"SELECT "id","company_id","user_id","assignment_id","scope_key","conversation_key","question","paths_json","sources_json","answer_json","state","error","created_at","updated_at","english_answer_json","private_session_id" FROM ai_workspace_turns"#
+        );
+        assert_eq!(
+            read_statement(AG_RD_HOSPITALITY_WORKSPACE_TURNS)
+                .unwrap()
+                .bind_count,
+            0
         );
         assert_eq!(
             read_statement(AG_RD_COMMERCIAL_EARLIEST_AI_USAGE)

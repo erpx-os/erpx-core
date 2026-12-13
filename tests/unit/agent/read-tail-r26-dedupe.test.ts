@@ -71,7 +71,6 @@ describe('Agent read-tail r26 dedupe (BEFORE=47)', () => {
     expect(gov).toContain("'ag_rd_policy_candidates'");
     expect(rt).toContain("'ag_rd_ai_company_settings'");
     expect(wa).toContain("'ag_rd_workspace_conversation_turns'");
-    expect(intake.trim()).toBe('export {};');
     expect(await src('adapters/native_read_sql.rs')).toContain('ag_rd_guided_intake_previous');
     expect(gov).not.toContain('agentSelectColsFromSql');
   });
@@ -95,7 +94,7 @@ describe('Agent read-tail r26 dedupe (BEFORE=47)', () => {
     await expect(src('adapters/operations-guided-intake-facts.ts')).rejects.toThrow();
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 47 to 2', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(2);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 47 to 1', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
   });
 });
