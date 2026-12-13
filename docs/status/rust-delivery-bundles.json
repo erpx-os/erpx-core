@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39380,
+    "revision": 39384,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T20:51:00.764Z",
-      "expiresAt": "2026-12-13T21:21:00.764Z",
+      "heartbeatAt": "2026-12-13T20:51:30.993Z",
+      "expiresAt": "2026-12-13T21:21:30.993Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -239045,8 +239045,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:33.873Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246593,8 +246593,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:36.846Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246755,8 +246755,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:35.428Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -248568,8 +248568,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:36.141Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -261385,8 +261385,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:48:43.833Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -262840,8 +262840,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265960,8 +265960,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:34.550Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266082,8 +266082,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:32.842Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -287167,15 +287167,8 @@
         "resources": [
           "commerce-oasis-quote-writes"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:48:45.713Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
         "implementedCommit": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
         "lastPushedSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
@@ -287208,6 +287201,172 @@
             "before": 2,
             "after": 0,
             "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 99,
+            "after": 99,
+            "sourceSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/commerce-pages.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/ecommerce-package-sources.ts",
+                "writes": 10,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 10,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/pms-hospitality-setup-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/pos-core-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/read-tail-r15-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/workflow-final-owner-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "Census 218 flat at impl (worker)."
+          },
+          {
+            "command": "bun unit sales transport/route-branches/orders-transport (3 files, 45 passed) @3cf1aaa49c",
+            "result": "passed",
+            "sourceSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
+            "note": "22+12+11 passed (R8W106). Native save live fail-closed 503 unconfigured; transition arm already deleted from route."
           }
         ],
         "retainedLegacy": [
@@ -287218,7 +287377,7 @@
           }
         ],
         "blocker": null,
-        "nextAction": "integrated a77c386f33aa",
+        "nextAction": "Checkpointed Train R8-11: oasis quote writes integrated verified; no lead route patch needed. Orphan nativeCommerceOrderTransition helper cleanup remains lead follow-up.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -287226,7 +287385,8 @@
           "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
           "nextAction": "integrated a77c386f33aa"
-        }
+        },
+        "retireTaskId": "retire.commerce.commerce"
       },
       {
         "id": "cutover.crm.oasis-sales-report",
@@ -292841,8 +293001,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:31.498Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -367909,8 +368069,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:48:43.209Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -368001,8 +368161,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:32.153Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -368154,8 +368314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:48:46.313Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -370540,8 +370700,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:48:47.522Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -370582,22 +370742,152 @@
         "resources": [
           "owner:account-quickaccess-import"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:48:46.913Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "ade7d2f514be0092f586c08b0dc920f68cda87db",
         "lastPushedSha": "ade7d2f514be0092f586c08b0dc920f68cda87db",
-        "checks": [],
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 49,
+            "after": 49,
+            "sourceSha": "ade7d2f514be0092f586c08b0dc920f68cda87db",
+            "residual": [
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-messaging-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-social-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/directory-lookup.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/iam-probe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/organization-channel-assignment-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 17,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r36.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/record-source-authority.ts",
+                "writes": 4,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/workflow-final-owner-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/identity-access/server/src/public/native-session-list.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r31",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "Impl ade7d2f514 public re-export; census at impl."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit account-quick-access front-quick-access",
+            "result": "passed",
+            "sourceSha": "ade7d2f514be0092f586c08b0dc920f68cda87db",
+            "note": "7/7 pass (R8W108 @d80ec6f1c). architecture:check exit1 pre-scan on unrelated dangling apps/account/preferences export (deleted b922b8b392) — lead follow-up."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "arch violations gone; full architecture:check pass at HEAD",
+        "nextAction": "Checkpointed Train R8-11: quick-access public-import repair verified. Lead follow-up: dangling preferences export blocks arch check.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -370605,7 +370895,8 @@
           "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
           "nextAction": "arch violations gone; full architecture:check pass at HEAD"
-        }
+        },
+        "retireTaskId": "retire.organization.organization"
       },
       {
         "id": "retire.operations.staff-policy-route-check",
@@ -370746,22 +371037,104 @@
         "resources": [
           "owner:organization-dept-authority-check"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:48:44.456Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
-        "checks": [],
+        "implementedCommit": "70257d0e2b9724ee00a3f4611e6ff46b6abe76b9",
+        "lastPushedSha": "70257d0e2b9724ee00a3f4611e6ff46b6abe76b9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 51,
+            "sourceSha": "70257d0e2b9724ee00a3f4611e6ff46b6abe76b9",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.people-lifecycle-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "Adapter SELECT 0 at impl^/impl/HEAD; org total flat."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit organization route-check + setup/services suites",
+            "result": "passed",
+            "sourceSha": "70257d0e2b9724ee00a3f4611e6ff46b6abe76b9",
+            "note": "route-check 5/5; +setup/services 89/89 (R8W103 @HEAD). Impl corrected 72ab07a1(identity-throttle)->70257d0e2b(OCW973)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Landed 72ab07a14982eb1ccb2db15d02d06c66b667f438 (batch F spot pass). Zero-residual eligible at drained gate.",
+        "nextAction": "Checkpointed Train R8-11: dept-authority route-check verified zero-residual (adapter).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -371168,8 +371541,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:48:48.685Z",
-          "heartbeatAt": "2026-12-13T20:51:00.764Z",
-          "expiresAt": "2026-12-13T21:21:00.764Z",
+          "heartbeatAt": "2026-12-13T20:51:30.993Z",
+          "expiresAt": "2026-12-13T21:21:30.993Z",
           "generation": 356
         },
         "baseSha": null,
@@ -371814,20 +372187,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3036,
+      "migratedPackets": 3039,
       "statusCounts": {
         "pending": 12,
         "in_progress": 9,
         "ready_for_integration": 6,
-        "integrating": 7,
-        "migrated": 3036,
+        "integrating": 4,
+        "migrated": 3039,
         "blocked": 323,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T20:51:02.763Z",
+    "updatedAt": "2026-12-13T20:51:33.223Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
