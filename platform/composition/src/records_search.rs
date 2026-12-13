@@ -19,12 +19,19 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkContextInspector,
 };
 use erpx_records_server::public::{
+    manufacturing_record_scope::{
+        ManufacturingRecordScopeActor, ManufacturingRecordScopeSurface,
+        manufacturing_source_read_scope,
+    },
     record_search::{
-        PrincipalHit, RecordHit, RecordSearchGuards, RecordSearchRead, SearchActor, SearchFuture,
-        SearchQuery, SearchResponse, execute_search, read_search_candidates, request_invalid,
-        unavailable, valid_slug,
+        OwnerPredicate, PrincipalHit, RecordHit, RecordSearchGuards, RecordSearchRead,
+        SearchActor, SearchFuture, SearchQuery, SearchResponse, execute_search,
+        read_search_candidates, request_invalid, unavailable, valid_slug,
     },
     record_search_http::RecordSearchBackend,
+    talent_record_scope::{
+        TalentRecordScopeActor, TalentRecordScopeSurface, talent_source_read_scope,
+    },
 };
 use erpx_platform_runtime_server::public::{
     http_support::HeaderMap,
@@ -55,9 +62,8 @@ struct SearchRead<'c> {
     guards: RecordSearchGuards<'c>,
 }
 
-fn finance_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
-    let raw =
-        std::env::var("ERPX_FINANCE_PACKAGE_ENFORCEMENT").unwrap_or_else(|_| "disabled".to_owned());
+fn package_mode(key: &str) -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = std::env::var(key).unwrap_or_else(|_| "disabled".to_owned());
     let mode = match raw.as_str() {
         "disabled" => PackageEnforcementMode::Disabled,
         "shadow" => PackageEnforcementMode::Shadow,
@@ -80,6 +86,10 @@ fn finance_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
         ));
     }
     Ok(mode)
+}
+
+fn finance_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    package_mode("ERPX_FINANCE_PACKAGE_ENFORCEMENT")
 }
 
 async fn finance_accounting_history(
@@ -257,6 +267,63 @@ impl RecordSearchBackend for RecordsSearchBackend {
                             } else {
                                 "TRUE".to_owned()
                             };
+                            // Enforced Talent/Manufacturing source scopes,
+                            // mirroring the retained TS `talentScope` /
+                            // `manufacturingScope` splices: disabled and
+                            // shadow modes admit TRUE (the retained shadow
+                            // purchased-access telemetry reads stay with
+                            // the TS caller; admission is unchanged).
+                            let mut owner_predicates = Vec::new();
+                            if package_mode("ERPX_TALENT_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let permitted = actor.modules.iter().any(|module| module == "talent")
+                                    && current
+                                        .permissions()
+                                        .iter()
+                                        .any(|permission| permission == "records.read")
+                                    && current
+                                        .permissions()
+                                        .iter()
+                                        .any(|permission| permission == "records.review");
+                                let scope = talent_source_read_scope(
+                                    &TalentRecordScopeActor {
+                                        company_id: Some(actor.company_id.as_str()),
+                                        branch_id: actor.branch_id.as_deref(),
+                                        department_id: actor.department_id.as_deref(),
+                                        assignment_id: &actor.assignment_id,
+                                        user_id: &actor.user_id,
+                                        role: &selected.assignment().role,
+                                    },
+                                    TalentRecordScopeSurface::Records,
+                                    permitted,
+                                );
+                                owner_predicates.push(OwnerPredicate {
+                                    sql: scope.where_clause,
+                                    binds: scope.args,
+                                });
+                            }
+                            if package_mode("ERPX_MANUFACTURING_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let modules_json = serde_json::json!(actor.modules).to_string();
+                                let scope = manufacturing_source_read_scope(
+                                    &ManufacturingRecordScopeActor {
+                                        department_id: actor.department_id.as_deref(),
+                                        branch_id: actor.branch_id.as_deref(),
+                                        assignment_id: &actor.assignment_id,
+                                        user_id: &actor.user_id,
+                                        role: &selected.assignment().role,
+                                        modules_json: &modules_json,
+                                    },
+                                    ManufacturingRecordScopeSurface::Records,
+                                    true,
+                                );
+                                owner_predicates.push(OwnerPredicate {
+                                    sql: scope.where_clause,
+                                    binds: scope.args,
+                                });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
@@ -265,6 +332,7 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     finance_predicate: &finance_predicate,
                                     assignment_role: &selected.assignment().role,
                                     now_ms: now,
+                                    owner_predicates,
                                 },
                             };
                             let result = execute_search(&mut read, &actor, &query, now).await?;

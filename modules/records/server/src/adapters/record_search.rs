@@ -32,13 +32,69 @@ pub struct RecordSearchGuards<'a> {
     pub finance_predicate: &'a str,
     pub assignment_role: &'a str,
     pub now_ms: i64,
+    /// Additional owner source predicates in `?` dialect with their text
+    /// binds in placeholder order (the retained fragment splice shape).
+    /// Numbered and AND-ed before the candidate limit; see
+    /// [`numbered_predicates`].
+    pub owner_predicates: Vec<OwnerPredicate>,
+}
+
+/// One composition-supplied owner source predicate: `?`-dialect SQL plus
+/// its binds in placeholder order. The owner fragments this carries keep
+/// the planner guards their own tests assert (no `;`, `--`, `/*`); the
+/// adapter re-validates before numbering.
+pub struct OwnerPredicate {
+    pub sql: String,
+    pub binds: Vec<Option<String>>,
+}
+
+/// Number owner predicates sequentially from `first_bind`, joining them
+/// with `AND`. `TRUE` when the slice is empty. Fails closed
+/// (`unavailable`) on empty SQL, `$`/`;`/`--`/`/*` text, or a placeholder
+/// count that drifts from the bind count, so a mismatched composition
+/// binding can never shift the statement's binds.
+fn numbered_predicates(
+    predicates: &[OwnerPredicate],
+    first_bind: usize,
+) -> Result<String, BusinessError> {
+    let mut out = String::new();
+    let mut bind = first_bind;
+    for predicate in predicates {
+        if predicate.sql.is_empty()
+            || predicate.sql.contains('$')
+            || predicate.sql.contains(';')
+            || predicate.sql.contains("--")
+            || predicate.sql.contains("/*")
+            || predicate.sql.matches('?').count() != predicate.binds.len()
+        {
+            return Err(unavailable());
+        }
+        if !out.is_empty() {
+            out.push_str(" AND ");
+        }
+        for ch in predicate.sql.chars() {
+            if ch == '?' {
+                out.push('$');
+                out.push_str(&bind.to_string());
+                bind += 1;
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    Ok(if out.is_empty() {
+        "TRUE".to_owned()
+    } else {
+        out
+    })
 }
 
 fn partitioned_candidates(
     statement: &'static str,
     first_guard_bind: usize,
     guards: &RecordSearchGuards<'_>,
-) -> String {
+) -> Result<String, BusinessError> {
+    let owner = numbered_predicates(&guards.owner_predicates, first_guard_bind + 4)?;
     let (condition, ordering) = statement
         .split_once(" ORDER BY ")
         .expect("fixed Records search statements include ordering");
@@ -46,15 +102,15 @@ fn partitioned_candidates(
         .split_once(" WHERE ")
         .expect("fixed Records search statements include predicates");
     let [assignment, user, role, clock] = std::array::from_fn(|offset| first_guard_bind + offset);
-    format!(
+    Ok(format!(
         "WITH records_search_actor(assignment_id,user_id,role,now_ms) AS MATERIALIZED(\
          SELECT ${assignment}::text,${user}::text,${role}::text,${clock}::bigint) \
          {sources} CROSS JOIN records_search_actor WHERE {predicates} \
          AND workspace_records.module_id<>'field_service' AND NOT EXISTS({field_probe}) \
-         AND ({finance}) ORDER BY {ordering}",
+         AND ({finance}) AND ({owner}) ORDER BY {ordering}",
         field_probe = guards.field_probe,
         finance = guards.finance_predicate,
-    )
+    ))
 }
 
 /// Execute the Records-owned candidate read on the caller's Holding
@@ -78,12 +134,12 @@ pub async fn read_search_candidates(
         statement,
         if node.is_some() { 6 } else { 5 },
         guards,
-    )))
+    )?))
     .bind(actor.company_id.as_str());
     if let Some(node) = node {
         stmt = stmt.bind(node);
     }
-    let stmt = stmt
+    let mut stmt = stmt
         .bind(&actor.modules)
         .bind(query.term())
         .bind(MAX_SCAN as i64)
@@ -91,6 +147,11 @@ pub async fn read_search_candidates(
         .bind(actor.user_id.as_str())
         .bind(guards.assignment_role)
         .bind(guards.now_ms);
+    for predicate in &guards.owner_predicates {
+        for bind in &predicate.binds {
+            stmt = stmt.bind(bind.as_deref());
+        }
+    }
     let rows = stmt
         .fetch_all(&mut *connection)
         .await
@@ -138,11 +199,13 @@ mod tests {
             finance_predicate: "workspace_records.module_id<>'finance'",
             assignment_role: "worker",
             now_ms: 1,
+            owner_predicates: Vec::new(),
         };
         for (statement, first_guard_bind) in
             [(HOLDING_SQL, 5), (BRANCH_SQL, 6), (DEPARTMENT_SQL, 6)]
         {
-            let sql = partitioned_candidates(statement, first_guard_bind, &guards);
+            let sql = partitioned_candidates(statement, first_guard_bind, &guards)
+                .expect("fixed statements number cleanly");
             let filter = sql.split_once(" ORDER BY ").unwrap().0;
             assert!(
                 filter.contains("FROM workspace_records CROSS JOIN records_search_actor WHERE")
@@ -160,6 +223,83 @@ mod tests {
     fn scan_bound_is_finite() {
         assert!(MAX_SCAN >= MAX_SCAN.min(1));
         assert!(MAX_SCAN <= 1_000);
+    }
+
+    #[test]
+    fn owner_predicates_number_sequentially_after_the_actor_binds() {
+        let predicates = vec![
+            OwnerPredicate {
+                sql: "EXISTS(SELECT 1 WHERE x=?)".to_owned(),
+                binds: vec![Some("a".to_owned())],
+            },
+            OwnerPredicate {
+                sql: "y=? OR z=?".to_owned(),
+                binds: vec![None, Some("b".to_owned())],
+            },
+        ];
+        assert_eq!(
+            numbered_predicates(&predicates, 9).expect("well-formed predicates"),
+            "EXISTS(SELECT 1 WHERE x=$9) AND y=$10 OR z=$11"
+        );
+        assert_eq!(numbered_predicates(&[], 9).expect("empty slice"), "TRUE");
+    }
+
+    #[test]
+    fn owner_predicates_fail_closed_on_bind_drift_or_unsafe_text() {
+        for bad in [
+            OwnerPredicate {
+                sql: "x=?".to_owned(),
+                binds: Vec::new(),
+            },
+            OwnerPredicate {
+                sql: "x=$1".to_owned(),
+                binds: Vec::new(),
+            },
+            OwnerPredicate {
+                sql: "x=1; DROP".to_owned(),
+                binds: Vec::new(),
+            },
+            OwnerPredicate {
+                sql: String::new(),
+                binds: Vec::new(),
+            },
+        ] {
+            assert_eq!(
+                numbered_predicates(std::slice::from_ref(&bad), 5)
+                    .expect_err("drifted predicate must fail closed")
+                    .code,
+                unavailable().code
+            );
+        }
+    }
+
+    #[test]
+    fn owner_predicates_land_before_the_limit_in_every_scope() {
+        let guards = RecordSearchGuards {
+            field_probe: "SELECT 1",
+            finance_predicate: "TRUE",
+            assignment_role: "worker",
+            now_ms: 1,
+            owner_predicates: vec![OwnerPredicate {
+                sql: "EXISTS(SELECT 1 WHERE id=?)".to_owned(),
+                binds: vec![Some("company-1".to_owned())],
+            }],
+        };
+        for (statement, first_guard_bind) in
+            [(HOLDING_SQL, 5), (BRANCH_SQL, 6), (DEPARTMENT_SQL, 6)]
+        {
+            let sql = partitioned_candidates(statement, first_guard_bind, &guards)
+                .expect("fixed statements number cleanly");
+            let filter = sql.split_once(" ORDER BY ").unwrap().0;
+            assert!(
+                filter.contains(&format!(
+                    "EXISTS(SELECT 1 WHERE id=${})",
+                    first_guard_bind + 4
+                )),
+                "{sql}"
+            );
+            assert!(sql.contains("LIMIT $"), "{sql}");
+        }
     }
 
     #[test]
