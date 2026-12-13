@@ -233,6 +233,7 @@ for (const kind of ["unit", "integration", "provider"] as const) {
       || suite.id === "finance.company-money-service.integration"
       || suite.id === "shared.evidence.engineering-recovery.integration"
       || suite.id === "collaboration.social-beta.integration"
+      || suite.id === "collaboration.messaging.integration"
       || suite.id === "commercial.usage-projection.integration"
       || suite.id === "finance.assets.integration"
       || suite.id === "identity_access.account-invitation-delivery.integration"
