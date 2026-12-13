@@ -3,6 +3,7 @@
  * and transaction; nothing is cached or executed here. Variants come from closed
  * unions owned by this module, never caller SQL. Locking reads, feature/native
  * reads and the r17-r43 fragments stay untouched. */
+import { pmsDocumentIdentityFromSql } from './pms-read-tail-r58-sql';
 
 /** Rank 2: payment identity/source-image union. Identity keeps UNION and the
  * optional document-id alias; the image keeps UNION ALL and the document,
@@ -27,7 +28,7 @@ export const pmsPaymentUnionSql = (kind: PaymentUnionKind, aliasDocumentId = kin
     ? 'p.company_id,b.finance_payment_id'
     : "p.company_id,b.finance_payment_id,jsonb_build_object('property',to_jsonb(p),'balance',to_jsonb(b))";
   const union = PAYMENT_UNION[kind];
-  return `SELECT ${document} FROM pms_documents d JOIN pms_properties p ON p.id=d.property_id WHERE d.kind IN ('receipt','refund') AND d.finance_id IS NOT NULL ${union} SELECT ${transfer} FROM pms_transfer_requests${PAYMENT_TRANSFER_ALIAS[kind]} WHERE finance_payment_id IS NOT NULL ${union} SELECT ${balance} FROM pms_import_balances b JOIN pms_properties p ON p.id=b.property_id WHERE b.finance_payment_id IS NOT NULL`;
+  return `SELECT ${document} ${pmsDocumentIdentityFromSql('receiptRefund')} ${union} SELECT ${transfer} FROM pms_transfer_requests${PAYMENT_TRANSFER_ALIAS[kind]} WHERE finance_payment_id IS NOT NULL ${union} SELECT ${balance} FROM pms_import_balances b JOIN pms_properties p ON p.id=b.property_id WHERE b.finance_payment_id IS NOT NULL`;
 };
 
 
