@@ -67,7 +67,7 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
     for (const f of await tsFiles(srcDir)) {
       for (const match of (await readFile(f, 'utf8')).matchAll(/talent_(?:rd|gd|write)_[a-z0-9_]+/g)) kinds.add(match[0]);
     }
-    expect(kinds.size).toBeGreaterThanOrEqual(41);
+    expect(kinds.size).toBeGreaterThanOrEqual(40);
     for (const kind of kinds) expect(rust, kind).toContain(kind);
     // Dynamic owner-source image/witness kinds built in purchases.ts.
     for (const prefix of ['talent_rd_', 'talent_gd_'] as const) {

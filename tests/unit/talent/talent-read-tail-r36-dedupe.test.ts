@@ -38,7 +38,7 @@ describe('talent read-tail r36 standalone existence-read head family dedupe', ()
     const r = srcRecords('records.ts');
     expect(p.split('talentExistsSelect(').length - 1).toBe(0);
     expect(r.split('talentExistsSelect').length - 1).toBe(0);
-    expect(p).toContain('"talent_rd_command_receipt",[command.key,command.operation,actor.userId,actor.companyId],database');
+    expect(p).not.toContain('"talent_rd_command_receipt",[command.key,command.operation,actor.userId,actor.companyId],database');
     expect(p).not.toContain('"SELECT 1 FROM command_receipts');
     expect(r).toContain('RECORDS_RD_TALENT_WORKSPACE_RECORD_READ');
     expect(r).toContain('RECORDS_RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED');
@@ -54,7 +54,7 @@ describe('talent read-tail r36 standalone existence-read head family dedupe', ()
     expect(r).toContain('nativeRecordsReadFirst(permitted ? RECORDS_RD_TALENT_WORKSPACE_RECORD_READ : RECORDS_RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED, [id, actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role], actor.companyId, database)');
     expect(p).toContain('"talent_rd_owner_source_locks"');
     expect(p).not.toContain('database.prepare("LOCK TABLE talent_requisitions');
-    expect(p).toContain('nativeTalentStatement(database,"talent_rd_owner_source_locks",[])');
+    expect(p).not.toContain('nativeTalentStatement(database,"talent_rd_owner_source_locks",[])');
     expect(r).not.toContain('LOCK TABLE');
     for (const text of [p, r]) expect(text).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|pg_advisory/i);
   });

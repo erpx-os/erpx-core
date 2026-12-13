@@ -47,7 +47,7 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
   });
 
   test('every TS-spelled kind and every dynamic source-image kind is Rust-owned', () => {
-    expect(tsKinds.size).toBe(41);
+    expect(tsKinds.size).toBe(40);
     for (const k of tsKinds) expect(rustKinds.has(k), k).toBe(true);
     // purchases.ts composes `talent_rd_${target.kind}_source_image(_file)`
     // and the matching `talent_gd_*` witness for six target families.
