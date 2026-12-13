@@ -5,6 +5,7 @@ import {
   createNativeFollowupClient,
   customerFollowupChangeInput,
   customerFollowupCreateInput,
+  nativeCustomerFollowupWorkspaceRead,
   nativeFollowupFailure,
   type NativeFollowupPageContext,
 } from '../../../modules/sales/ui/src/public/native-sales-followups';
@@ -61,6 +62,28 @@ const ok = (data: unknown) =>
     status: 200,
     headers: { 'content-type': 'application/json' },
   });
+const view = {
+  order: { id: 'order-1', kind: 'sales' },
+  items: [{ id: 'followup-1' }],
+  recipients: [{ id: 'customer-1', name: 'Ada' }],
+  canCreate: true,
+  canManage: false,
+  userId: 'manager',
+};
+const okView = (data: unknown) =>
+  new Response(JSON.stringify({ data }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+const readClient = (transport: unknown) =>
+  createNativeFollowupClient(
+    {
+      privateBaseUrl: 'http://127.0.0.1:44994',
+      timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }],
+    },
+    transport as Parameters<typeof createNativeFollowupClient>[1],
+  );
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -208,6 +231,111 @@ describe('native Sales customer follow-up transport', () => {
         'followup-key-0002',
       ),
     ).rejects.toMatchObject({ code: 'CUSTOMER_FOLLOWUP_REQUEST_INVALID' });
+  });
+
+  it('reads the workspace with a bodyless GET and route.ts forwarder headers', async () => {
+    const purchase = { newWork: false, settleExisting: true, history: true, revision: 'r1' };
+    const transport = vi
+      .fn()
+      .mockResolvedValueOnce(okView(view))
+      .mockResolvedValueOnce(okView({ ...view, order: null, purchase }));
+    const client = readClient(transport);
+    expect(await client.workspace(incoming(), actor, 'order-1')).toEqual(view);
+    const [method, url, headers, body] = transport.mock.calls[0];
+    expect(method).toBe('GET');
+    expect(url.toString()).toBe(
+      'http://127.0.0.1:44994/api/v1/holdings/acme/customer-followups?orderId=order-1',
+    );
+    expect(headers.get('idempotency-key')).toBeNull();
+    expect(headers.get('content-type')).toBeNull();
+    expect(headers.get('x-erpx-context-company')).toBe('company');
+    expect(headers.get('x-erpx-context-user')).toBe('manager');
+    expect(headers.get('x-erpx-workspace-branch')).toBeNull();
+    expect(headers.get('x-erpx-workspace-department')).toBeNull();
+    expect(headers.get('cookie')).toBe('__Host-erpx-product=session');
+    expect(body.byteLength).toBe(0);
+
+    const scoped = { ...actor, branchId: 'branch-1', departmentId: 'dept-1' };
+    expect(await client.workspace(incoming(), scoped)).toMatchObject({ purchase });
+    expect(transport.mock.calls[1][1].toString()).toBe(
+      'http://127.0.0.1:44994/api/v1/holdings/acme/customer-followups',
+    );
+    expect(transport.mock.calls[1][2].get('x-erpx-workspace-branch')).toBe('branch-1');
+    expect(transport.mock.calls[1][2].get('x-erpx-workspace-department')).toBe('dept-1');
+  });
+
+  it('fails closed on workspace context drift, invalid views and bad order ids', async () => {
+    const drifted = readClient(vi.fn().mockResolvedValue(okView({ ...view, userId: 'other' })));
+    let drift: unknown;
+    try {
+      await drifted.workspace(incoming(), actor, 'order-1');
+    } catch (caught) {
+      drift = caught;
+    }
+    expect(drift).toBeInstanceOf(NativeFollowupError);
+    expect(nativeFollowupFailure(drift)).toMatchObject({ status: 409, code: 'WORK_CONTEXT_CHANGED' });
+
+    for (const invalid of [
+      { ...view, extra: true },
+      { ...view, items: {} },
+      { ...view, canCreate: 'yes' },
+      { ...view, purchase: { history: true } },
+      { ...view, userId: '' },
+    ]) {
+      await expect(
+        readClient(vi.fn().mockResolvedValue(okView(invalid))).workspace(incoming(), actor),
+      ).rejects.toMatchObject({ code: 'NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID' });
+    }
+    await expect(
+      readClient(
+        vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ data: view, context }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      ).workspace(incoming(), actor),
+    ).rejects.toMatchObject({ code: 'NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID' });
+    await expect(
+      readClient(vi.fn().mockResolvedValue(okView(view))).workspace(
+        incoming({ host: 'other.example.com' }),
+        actor,
+      ),
+    ).rejects.toMatchObject({ code: 'NATIVE_SALES_FOLLOWUPS_AUTHORITY_INVALID' });
+
+    const transport = vi.fn().mockResolvedValue(okView(view));
+    for (const bad of ['', 'a/b', 'a?b']) {
+      await expect(readClient(transport).workspace(incoming(), actor, bad)).rejects.toMatchObject({
+        code: 'CUSTOMER_FOLLOWUP_REQUEST_INVALID',
+      });
+    }
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('passes owner errors through on reads and fails closed without configuration', async () => {
+    await expect(
+      readClient(
+        vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ error: { code: 'PACKAGE_REQUIRED', message: 'Synthetic.' } }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      ).workspace(incoming(), actor, 'order-1'),
+    ).rejects.toMatchObject({ code: 'PACKAGE_REQUIRED', status: 403 });
+
+    const saved = process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG;
+    delete process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG;
+    try {
+      const workActor = actor as unknown as Parameters<
+        typeof nativeCustomerFollowupWorkspaceRead
+      >[0];
+      await expect(
+        nativeCustomerFollowupWorkspaceRead(workActor, 'order-1', incoming()),
+      ).rejects.toMatchObject({ status: 503, code: 'NATIVE_SALES_FOLLOWUPS_UNAVAILABLE' });
+    } finally {
+      if (saved !== undefined) process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG = saved;
+    }
   });
 
   it('maps owner codes without collapsing conflict truth', () => {

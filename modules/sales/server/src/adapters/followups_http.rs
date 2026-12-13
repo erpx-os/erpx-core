@@ -731,8 +731,12 @@ mod tests {
         assert_eq!(value["error"]["code"], "NOT_FOUND");
     }
 
+    // The collection GET is owned by the separately mounted
+    // native_r3_followup_workspace router; registering it here too would
+    // duplicate the merged GET route in composition. This router stays
+    // POST-only and `workspace_inner` remains the fail-closed seam.
     #[test]
-    fn workspace_router_registers_get() {
+    fn workspace_router_builds_without_duplicate_get_route() {
         assert!(customer_followups_router(vec![FollowupHttpTarget {
             host: "acme.example.test".to_owned(),
             holding_slug: "acme".to_owned(),

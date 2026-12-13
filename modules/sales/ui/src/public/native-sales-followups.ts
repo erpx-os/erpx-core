@@ -35,12 +35,24 @@ export type NativeFollowupReceipt = Readonly<{
 }>;
 
 export type NativeFollowupTransport = (
-  method: 'POST',
+  method: 'POST' | 'GET',
   url: URL,
   headers: Headers,
   body: Uint8Array,
   signal: AbortSignal,
 ) => Promise<Response>;
+
+/** Exact workspace view the native GET returns inside `{data}` (no context
+ * envelope on reads; see route.ts `nativeCustomerFollowupWorkspace`). */
+export type NativeFollowupWorkspace = Readonly<{
+  order: Record<string, unknown> | null;
+  items: readonly unknown[];
+  recipients: readonly unknown[];
+  canCreate: boolean;
+  canManage: boolean;
+  userId: string;
+  purchase?: Record<string, unknown>;
+}>;
 
 export class NativeFollowupError extends Error {
   readonly code: string;
@@ -209,6 +221,37 @@ function receipt(value: unknown): NativeFollowupReceipt {
   return value as NativeFollowupReceipt;
 }
 
+/** Strict workspace view: key subset + required keys + types mirroring the
+ * route.ts forwarder and the Rust `valid_workspace`; a userId drift is a
+ * context change (409), every other shape violation is response-invalid. */
+function workspaceView(
+  value: unknown,
+  actor: NativeFollowupPageContext,
+): NativeFollowupWorkspace {
+  if (
+    !record(value) ||
+    Object.keys(value).some(
+      (key) =>
+        !['order', 'items', 'recipients', 'canCreate', 'canManage', 'userId', 'purchase'].includes(key),
+    ) ||
+    ['order', 'items', 'recipients', 'canCreate', 'canManage', 'userId'].some(
+      (key) => !Object.hasOwn(value, key),
+    ) ||
+    !(value.order === null || record(value.order)) ||
+    !Array.isArray(value.items) ||
+    !Array.isArray(value.recipients) ||
+    typeof value.canCreate !== 'boolean' ||
+    typeof value.canManage !== 'boolean' ||
+    !identifier(value.userId) ||
+    (Object.hasOwn(value, 'purchase') &&
+      (!record(value.purchase) || typeof value.purchase.newWork !== 'boolean'))
+  )
+    return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
+  if (value.userId !== actor.userId)
+    return failure('NATIVE_SALES_FOLLOWUPS_CONTEXT_CHANGED', 409);
+  return value as NativeFollowupWorkspace;
+}
+
 const reserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 
 function configuration(raw: NativeFollowupConfiguration) {
@@ -320,6 +363,56 @@ function transportCall(
   });
 }
 
+/** GET workspace call mirroring the route.ts forwarder headers exactly: no
+ * body, no content-type, no idempotency-key; company/user context plus the
+ * optional workspace branch/department, origin and bounded cookie passthrough.
+ * The native backend re-derives authority in its transaction, so no revision
+ * or permissions are transported on reads. */
+function readCall(
+  transport: NativeFollowupTransport,
+  config: ReturnType<typeof configuration>,
+  incoming: Pick<Headers, 'get'>,
+  actor: NativeFollowupPageContext,
+  orderId: string | undefined,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const host = incoming.get('host');
+  const holding = host ? config.holdings.get(host) : undefined;
+  if (!holding || holding.holdingSlug !== actor.holdingSlug || holding.holdingId !== actor.holdingId)
+    return Promise.reject(new NativeFollowupError('NATIVE_SALES_FOLLOWUPS_AUTHORITY_INVALID'));
+  const headers = new Headers({
+    host: host!,
+    accept: 'application/json',
+    'cache-control': 'no-cache',
+    'x-erpx-context-company': actor.companyId,
+    'x-erpx-context-user': actor.userId,
+  });
+  if (actor.branchId) headers.set('x-erpx-workspace-branch', actor.branchId);
+  if (actor.departmentId) headers.set('x-erpx-workspace-department', actor.departmentId);
+  const origin = incoming.get('origin');
+  if (origin !== null) headers.set('origin', origin);
+  const cookie = incoming.get('cookie');
+  if (cookie) {
+    if (new TextEncoder().encode(cookie).length > 8192)
+      return Promise.reject(new NativeFollowupError('NATIVE_SALES_FOLLOWUPS_COOKIE_LIMIT'));
+    headers.set('cookie', cookie);
+  }
+  const url = new URL(
+    `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/customer-followups`,
+    config.base,
+  );
+  if (orderId !== undefined) url.searchParams.set('orderId', orderId);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) controller.abort();
+  const timer = setTimeout(cancel, config.timeout);
+  return transport('GET', url, headers, new Uint8Array(), controller.signal).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  });
+}
+
 async function boundedBytes(response: Response, limit: number): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
@@ -348,7 +441,7 @@ async function boundedBytes(response: Response, limit: number): Promise<Uint8Arr
   return data;
 }
 
-async function boundedJson(response: Response): Promise<unknown> {
+async function boundedJson(response: Response, limit = 64 * 1024): Promise<unknown> {
   if (response.redirected) {
     void response.body?.cancel().catch(() => undefined);
     return failure('NATIVE_SALES_FOLLOWUPS_UNAVAILABLE', response.status);
@@ -375,7 +468,7 @@ async function boundedJson(response: Response): Promise<unknown> {
     void response.body?.cancel().catch(() => undefined);
     return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
   }
-  const data = await boundedBytes(response, 64 * 1024);
+  const data = await boundedBytes(response, limit);
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data));
   } catch {
@@ -462,6 +555,31 @@ export function createNativeFollowupClient(
         signal,
       );
     },
+    async workspace(
+      incoming: Pick<Headers, 'get'>,
+      actor: NativeFollowupPageContext,
+      orderId?: string,
+      signal?: AbortSignal,
+    ): Promise<NativeFollowupWorkspace> {
+      if (orderId !== undefined && !identifier(orderId))
+        return Promise.reject(new NativeFollowupError('CUSTOMER_FOLLOWUP_REQUEST_INVALID'));
+      const response = await readCall(
+        transport,
+        config,
+        incoming,
+        actor,
+        orderId,
+        signal,
+      ).catch((error: unknown) => {
+        if (error instanceof NativeFollowupError) throw error;
+        return failure('NATIVE_SALES_FOLLOWUPS_UNAVAILABLE');
+      });
+      // Reads carry no context envelope; the forwarder bound is 2 MiB.
+      const value = await boundedJson(response, 2 * 1024 * 1024);
+      if (!exact(value, ['data']))
+        return failure('NATIVE_SALES_FOLLOWUPS_RESPONSE_INVALID');
+      return workspaceView(value.data, actor);
+    },
   };
 }
 
@@ -474,6 +592,16 @@ export async function nativeCreateCustomerFollowup(
   signal?: AbortSignal,
 ): Promise<NativeFollowupReceipt> {
   return run((client) => client.create(incoming, pageContext(actor), input, key, signal));
+}
+
+/** Native workspace read ingress; unset configuration fails closed with no TS fallback. */
+export async function nativeCustomerFollowupWorkspaceRead(
+  actor: WorkContext,
+  orderId: string | undefined,
+  incoming: Pick<Headers, 'get'>,
+  signal?: AbortSignal,
+): Promise<NativeFollowupWorkspace> {
+  return run((client) => client.workspace(incoming, pageContext(actor), orderId, signal));
 }
 
 /** Native change ingress; unset configuration fails closed with no TS fallback. */
@@ -490,9 +618,9 @@ export async function nativeChangeCustomerFollowup(
   );
 }
 
-async function run(
-  call: (client: ReturnType<typeof createNativeFollowupClient>) => Promise<NativeFollowupReceipt>,
-): Promise<NativeFollowupReceipt> {
+async function run<T>(
+  call: (client: ReturnType<typeof createNativeFollowupClient>) => Promise<T>,
+): Promise<T> {
   const raw = process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG;
   if (raw === undefined)
     throw new ApiError(
@@ -585,7 +713,7 @@ export function nativeFollowupFailure(
 }
 
 function directHttp(
-  _method: 'POST',
+  method: 'POST' | 'GET',
   url: URL,
   headers: Headers,
   body: Uint8Array,
@@ -601,12 +729,12 @@ function directHttp(
     const outgoing = request(
       url,
       {
-        method: 'POST',
+        method,
         agent,
-        headers: {
-          ...Object.fromEntries(headers),
-          'content-length': String(body.byteLength),
-        },
+        headers:
+          body.byteLength > 0
+            ? { ...Object.fromEntries(headers), 'content-length': String(body.byteLength) }
+            : Object.fromEntries(headers),
         signal,
         maxHeaderSize: 8192,
       },
@@ -634,6 +762,6 @@ function directHttp(
       agent.destroy();
       reject(error);
     });
-    outgoing.end(Buffer.from(body));
+    outgoing.end(body.byteLength > 0 ? Buffer.from(body) : undefined);
   });
 }

@@ -7,6 +7,8 @@ const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const routePath = 'modules/sales/ui/src/routes/api/v1/holdings/[holdingSlug]/customer-followups/route.ts';
 const route = read(routePath);
 const gate = read('platform/composition/src/private_development_api.rs');
+const followupsHttp = read('modules/sales/server/src/adapters/followups_http.rs');
+const strictClient = read('modules/sales/ui/src/public/native-sales-followups.ts');
 const workspaceHttp = read('modules/sales/server/src/adapters/native_r3_followup_workspace/http.rs');
 const workspaceDomain = read('modules/sales/server/src/adapters/native_r3_followup_workspace/domain.rs');
 
@@ -29,6 +31,14 @@ describe('customer-followups route branch ownership', () => {
     expect(workspaceDomain).toContain('pub const WORKSPACE_PATH: &str = "/api/v1/holdings/{holding_slug}/customer-followups"');
     expect(workspaceHttp).toContain('.route(WORKSPACE_PATH, get(read))');
     expect(gate).toContain('native_r3_followup_workspace::router_for_holdings');
+  });
+
+  it('keeps the collection GET solely on the native_r3 workspace router (no duplicate)', () => {
+    expect(followupsHttp).not.toContain('get(workspace_handler)');
+    expect(followupsHttp).toContain('workspace_router_builds_without_duplicate_get_route');
+    expect(strictClient).toContain('nativeCustomerFollowupWorkspaceRead');
+    expect(strictClient).toContain("'x-erpx-context-user': actor.userId");
+    expect(strictClient).toContain("transport('GET', url, headers, new Uint8Array()");
   });
 
   it('keeps both POST branches on the native follow-up bridge untouched', () => {
