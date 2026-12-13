@@ -118,7 +118,7 @@ describe('Planning read-tail r15 parameterized image-source row family', () => {
     expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
     expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
     expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
-    expect(src('package-obligations.ts')).toContain('planningPurchaseSourceReadLocks(database)');
+    expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
 
     const nativeRead = readFileSync(resolve(srcRoot, 'adapters/planning_read.rs'), 'utf8');
     expect(nativeRead).toContain('pub async fn workspace');

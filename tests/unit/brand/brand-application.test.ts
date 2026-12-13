@@ -308,7 +308,7 @@ describe("Retired TS brand image normalization", () => {
  * the owner-local native read port. No TS SELECT literal remains in the cut
  * adapters; write and authority checks remain owned by their existing paths. */
 describe("native Brand pure-read cutover", () => {
-  const envKey = "ERPX_NATIVE_BRAND_READ_CONFIG";
+  const envKey = "ERPX_NATIVE_BRAND_LANE39_CONFIG";
   const original = process.env[envKey];
   const bodies: { kind: string; values: unknown[] }[] = [];
 
@@ -317,7 +317,7 @@ describe("native Brand pure-read cutover", () => {
     process.env[envKey] = JSON.stringify({
       privateBaseUrl: "http://127.0.0.1:44997",
       timeoutMs: 1000,
-      holdings: [{ origin: "https://acme.example.com", holdingSlug: "acme", holdingId: "h001" }],
+      holdings: [{ origin: "https://acme.example.com", host: "acme.example.com", holdingSlug: "acme", holdingId: "h001" }],
     });
     vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
       const body = JSON.parse(String(init.body)) as typeof bodies[number];
@@ -370,7 +370,7 @@ describe("native Brand pure-read cutover", () => {
     // Evidence search is lane-39 owner-executed; no TS planner discriminator.
     expect(ports).not.toHaveProperty("BRAND_RD_EVIDENCE_SEARCH");
     // No env-switch predicate: the planner itself fails closed with no TS SQL
-    // fallback when ERPX_NATIVE_BRAND_READ_CONFIG is absent (afterEach restores it).
+    // fallback when the shared ERPX_NATIVE_BRAND_LANE39_CONFIG is absent (afterEach restores it).
     expect(ports).not.toHaveProperty("nativeBrandReadConfigured");
     delete process.env[envKey];
     await expect(ports.executeBrandMetric("brand_rd_metric_profiles_label", actor, {})).rejects.toMatchObject({

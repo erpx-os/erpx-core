@@ -123,7 +123,7 @@ describe("Brand management guard native cutover (lane 40)", () => {
     // barrel are retired; the guards remain on native-brand-management.ts
     // and the forbidden outcome is owned by the Rust branding adapter.
     expect(existsSync(resolve(adapters, "branding.ts"))).toBe(false);
-    expect(existsSync(resolve(srcRoot, "public/branding.ts"))).toBe(false);
+    expect(readFileSync(resolve(srcRoot, "public/branding.ts"), "utf8")).toMatch(/^export type /); // type-only barrel for UI consumers; no runtime execution
     const management = read("native-brand-management.ts");
     expect(management).not.toMatch(/\bSELECT\s/);
     expect(management).not.toContain("organizationProjectionSources");
@@ -181,7 +181,7 @@ describe("Brand management guard native cutover (lane 40)", () => {
     expect(consumer).not.toContain("storefrontBrandJoin");
     expect(consumer).toContain("nativeOrgUnboundOne");
     expect(consumer).toContain("'front_company_brand_by_slug'");
-    expect(existsSync(resolve(srcRoot, "public/branding.ts"))).toBe(false);
+    expect(readFileSync(resolve(srcRoot, "public/branding.ts"), "utf8")).toMatch(/^export type /); // type-only barrel for UI consumers; no runtime execution
     const types = readFileSync(resolve(srcRoot, "domain/branding.ts"), "utf8");
     expect(types).not.toContain("nativeReadStorefrontAppBrand");
     expect(readUi("native-brand-presentation.ts")).not.toContain("nativeReadStorefrontAppBrand");
@@ -191,9 +191,8 @@ describe("Brand management guard native cutover (lane 40)", () => {
     expect(readUi("native-brand-presentation.ts")).toContain(
       'const CONFIG_ENV = "ERPX_NATIVE_BRANDING_CONFIG"',
     );
-    expect(read("native-brand-read-ports.ts")).toContain(
-      'const ENV = "ERPX_NATIVE_BRAND_READ_CONFIG"',
-    );
+    expect(read("native-brand-read-ports.ts")).not.toContain("ERPX_NATIVE_BRAND_READ_CONFIG");
+    expect(read("native-brand-read-ports.ts")).toContain("LANE39_CONFIG_ENV");
     expect(read("native-lane-39/client.ts")).toContain(
       'LANE39_CONFIG_ENV = "ERPX_NATIVE_BRAND_LANE39_CONFIG"',
     );

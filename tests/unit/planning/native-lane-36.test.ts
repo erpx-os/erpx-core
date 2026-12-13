@@ -379,10 +379,7 @@ describe('Planning r3 fixed tail native retirement', () => {
     expect(capacity).toContain('nativePlanningReadFirst<{ minutes: number }>("capacity.allocated-minutes", [resourceId, date], db)');
     expect(capacity).not.toMatch(/\.prepare\(|SELECT |planningPackageFactRows|resourceCalendarByKey|planningResourceAllocationRows/);
 
-    const packages = src('package-obligations.ts');
-    expect(packages).toContain('nativePlanningReadAll<Record<string,unknown>>("package.obligations",[input.companyId,input.packageId==="manufacturing"],database)');
-    expect(packages).toContain('planningPurchaseSourceReadLocks(database)');
-    expect(packages).not.toMatch(/\.prepare\(|SELECT |planningPackageFactRows/);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'package-obligations.ts'))).toBe(false);
 
     const operational = src('attachments-operational-facts.ts');
     expect(operational).toContain('"attachments.planning-scenario-operational"');
@@ -404,7 +401,7 @@ describe('Planning r3 fixed tail native retirement', () => {
     const bridge = src('native-planning-read.ts');
     for (const gone of ['PLANNING_RD_ATTACHMENT_SCENARIO_DESCRIPTOR', 'PLANNING_RD_ATTACHMENT_SCENARIO_OPERATIONAL', 'PLANNING_RD_CAPACITY_OPERATIONS', 'PLANNING_RD_CAPACITY_CALENDAR', 'PLANNING_RD_CAPACITY_ALLOCATED_MINUTES', 'PLANNING_RD_PACKAGE_OBLIGATIONS', 'PLANNING_GUARD_ATTACHMENT_SCENARIO_VERSION', 'PLANNING_WRITE_ATTACHMENT_SCENARIO_VERSION_STEP']) {
       expect(bridge).not.toContain(gone);
-      expect([capacity, packages, operational, policy, service].join('\n')).not.toContain(gone);
+      expect([capacity, operational, policy, service].join('\n')).not.toContain(gone);
     }
   });
 

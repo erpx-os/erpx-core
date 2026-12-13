@@ -64,7 +64,7 @@ describe('Planning read-tail r19 capacity projection/FROM head', () => {
     expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
     expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
     expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
-    expect(src('package-obligations.ts')).toContain('planningPurchaseSourceReadLocks(database)');
+    expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
     const capacity = src('capacity.ts');
     expect(capacity).toContain('"capacity.operations"');
     expect(capacity).toContain('"capacity.calendar"');

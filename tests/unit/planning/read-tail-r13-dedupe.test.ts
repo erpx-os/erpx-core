@@ -16,12 +16,6 @@ const ORIGINAL_BRANCHES = [
   "SELECT 'recommendation',r.id,to_jsonb(r)::text FROM planning_recommendations r JOIN scenarios s ON s.id=r.scenario_id WHERE r.status NOT IN ('approved','rejected')",
   "SELECT 'capacity',a.id,to_jsonb(a)::text FROM planning_resource_allocations a JOIN scenarios s ON s.id=a.scenario_id WHERE a.released_at IS NULL",
 ];
-const CALL_EXPRS = [
-  `\${planningPackageFactRows("'scenario' kind,s.id,to_jsonb(s)::text fact", 'scenarios s', "s.status NOT IN ('released','cancelled') OR NOT s.source_valid")}`,
-  `\${planningPackageFactRows("'recommendation',r.id,to_jsonb(r)::text", 'planning_recommendations r JOIN scenarios s ON s.id=r.scenario_id', "r.status NOT IN ('approved','rejected')")}`,
-  `\${planningPackageFactRows("'capacity',a.id,to_jsonb(a)::text", 'planning_resource_allocations a JOIN scenarios s ON s.id=a.scenario_id', 'a.released_at IS NULL')}`,
-];
-
 const packageSql = registrySql('SQL_PACKAGE_OBLIGATIONS');
 const generated = ORIGINAL_BRANCHES.filter(branch => packageSql.includes(branch));
 
@@ -31,13 +25,13 @@ describe('Planning read-tail r13 parameterized package-fact branch family', () =
   });
 
   test('the fixed package statement is a native kind; the builders stay byte oracles', () => {
-    const current = src('package-obligations.ts');
-    expect(current).toContain('nativePlanningReadAll');
-    expect(current).toContain('"package.obligations"');
-    expect(current).toContain('[input.companyId,input.packageId==="manufacturing"]');
-    expect(current).not.toContain('planningPackageFactRows(');
-    for (const call of CALL_EXPRS) expect(current).not.toContain(call);
-    for (const original of ORIGINAL_BRANCHES) expect(current).not.toContain(original);
+    expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
+    expect(registry).toContain('"package.obligations"');
+    expect(registry).toContain('[BindField::CompanyId, BindField::Full]');
+    expect(packageSql).toContain('planning_scenarios');
+    for (const entry of readdirSync(resolve(srcRoot, 'adapters'))) {
+      if (entry.endsWith('.ts')) expect(readFileSync(resolve(srcRoot, 'adapters', entry), 'utf8')).not.toContain('planningPackageFactRows(');
+    }
   });
 
   test('shared TS module is deleted; registered branches stay read-only', () => {
@@ -62,7 +56,7 @@ describe('Planning read-tail r13 parameterized package-fact branch family', () =
     expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
     expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
     expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
-    expect(src('package-obligations.ts')).toContain('planningPurchaseSourceReadLocks(database)');
+    expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
 
     const nativeRead = readFileSync(resolve(srcRoot, 'adapters/planning_read.rs'), 'utf8');
     expect(nativeRead).toContain('pub async fn workspace');

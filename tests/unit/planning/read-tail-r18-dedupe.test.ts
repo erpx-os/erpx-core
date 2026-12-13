@@ -69,7 +69,7 @@ describe('Planning read-tail r18 parameterized single-line projection/FROM head'
     expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
     expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
     expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
-    expect(src('package-obligations.ts')).toContain('planningPurchaseSourceReadLocks(database)');
+    expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
     const read = src('scenarios.ts');
     expect(read).toContain('nativePlanningLane36Comparison(companyId,branch_id===null?null:String(branch_id),comparisonScenarioId,specificationId)');
     expect(read).toContain('nativePlanningLane36ExecutiveShortage(companyId,branchId,recordId,from,to)'); // executive-shortage single row is lane-36 native-owned

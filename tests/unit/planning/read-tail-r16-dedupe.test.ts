@@ -76,9 +76,7 @@ describe('Planning read-tail r16 generalized source-row head', () => {
     expect(barrel).not.toContain('PLANNING_RD_PURCHASE_RECOMMENDATION_SOURCE');
     expect(barrel).not.toContain('PLANNING_RD_PURCHASE_RESOURCE_SOURCE');
     expect(purchase).not.toContain('.bind(');
-    expect(src('package-obligations.ts')).toContain('nativePlanningReadAll<Record<string,unknown>>("package.obligations"');
-    expect(src('package-obligations.ts')).toContain('[input.companyId,input.packageId==="manufacturing"]');
-    expect(src('package-obligations.ts')).toContain('planningPurchaseSourceReadLocks(database)');
+    expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
     expect(planningPurchaseSourceReadLocks({ prepare: () => ({ bind: () => 'locked' }) } as never)).toEqual(['locked']);
   });
 

@@ -86,13 +86,6 @@ function settings(raw: string): Config {
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs as number, holdings };
 }
 
-/** Selector presence only; an absent configuration never probes the service. */
-export function nativePlanningLane36Configured(
-  environment: Readonly<Record<string, string | undefined>> = process.env,
-): boolean {
-  return environment[ENV] !== undefined;
-}
-
 /** Next throws synchronously outside a request scope, so `.catch` alone
  * never runs; read inside try/catch and treat absence as no headers. */
 async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
