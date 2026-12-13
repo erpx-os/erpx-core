@@ -50,7 +50,11 @@ fn invalid(message: &'static str) -> BusinessError {
 }
 
 fn not_found() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Leave request not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "NOT_FOUND",
+        "Leave request not found.",
+    )
 }
 
 fn now_ms() -> Result<i64, BusinessError> {
@@ -96,7 +100,9 @@ fn people_mode_for(
 
 pub(crate) fn people_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
     people_mode_for(
-        std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT").ok().as_deref(),
+        std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")
+            .ok()
+            .as_deref(),
         std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
     )
 }
@@ -125,12 +131,7 @@ pub(crate) async fn require_purchased_capability(
     let catalogue = current_package_catalogue()?;
     let mut decisions = PgCapabilityDecisionReader::new(company, &mut *connection, &catalogue);
     decisions
-        .require(
-            "people.workforce",
-            purpose,
-            mode,
-            TimestampMillis::new(now),
-        )
+        .require("people.workforce", purpose, mode, TimestampMillis::new(now))
         .await
         .map_err(|error| match error {
             PgTransactionError::Business(error) => error,
@@ -196,10 +197,16 @@ pub struct PreviewInput {
 fn segment(body: &Value, key: &str) -> Result<String, BusinessError> {
     match body.get(key) {
         None | Some(Value::Null) => Ok("full".to_owned()),
-        Some(Value::String(value)) if matches!(value.as_str(), "full" | "first_half" | "second_half") => {
+        Some(Value::String(value))
+            if matches!(value.as_str(), "full" | "first_half" | "second_half") =>
+        {
             Ok(value.clone())
         }
-        _ => Err(rule("VALIDATION_FAILED", "Invalid leave segment.", FailureKind::InvalidInput)),
+        _ => Err(rule(
+            "VALIDATION_FAILED",
+            "Invalid leave segment.",
+            FailureKind::InvalidInput,
+        )),
     }
 }
 
@@ -209,12 +216,22 @@ pub fn parse_preview_input(body: &Value) -> Result<PreviewInput, BusinessError> 
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= 180)
             .map(str::to_owned)
-            .ok_or_else(|| rule("VALIDATION_FAILED", "Invalid leave preview.", FailureKind::InvalidInput))
+            .ok_or_else(|| {
+                rule(
+                    "VALIDATION_FAILED",
+                    "Invalid leave preview.",
+                    FailureKind::InvalidInput,
+                )
+            })
     };
     let date = |key: &str| -> Result<String, BusinessError> {
         let value = text(key)?;
         if !valid_date(&value) {
-            return Err(rule("VALIDATION_FAILED", "Invalid leave preview date.", FailureKind::InvalidInput));
+            return Err(rule(
+                "VALIDATION_FAILED",
+                "Invalid leave preview date.",
+                FailureKind::InvalidInput,
+            ));
         }
         Ok(value)
     };
@@ -300,7 +317,10 @@ fn boundary_segment(date: &str, input: &PreviewInput) -> Result<String, Business
         if input.start_segment == "full" && input.end_segment == "full" {
             return Ok("full".to_owned());
         }
-        if input.start_segment != "full" && input.end_segment != "full" && input.start_segment != input.end_segment {
+        if input.start_segment != "full"
+            && input.end_segment != "full"
+            && input.start_segment != input.end_segment
+        {
             return Err(invalid("Invalid single day segments."));
         }
         return Ok(if input.start_segment != "full" {
@@ -345,7 +365,11 @@ pub fn calculate_leave_days(
                 date: date.clone(),
                 segment: segment.clone(),
                 units: if segment == "full" { 1.0 } else { 0.5 },
-                source: if roster_controls { "roster" } else { "workweek" },
+                source: if roster_controls {
+                    "roster"
+                } else {
+                    "workweek"
+                },
             });
         }
         if date == input.end_date {
@@ -375,7 +399,8 @@ pub const SQL_PREVIEW_PUBLISHED: &str = "SELECT week_start::text week_start FROM
 pub const SQL_PREVIEW_ROSTER_DATES: &str = "SELECT DISTINCT s.local_date::text local_date FROM people_roster_assignments a JOIN people_roster_shifts s ON s.id=a.shift_id JOIN people_roster_weeks w ON w.id=s.week_id WHERE w.company_id=$1 AND w.state='published' AND a.engagement_id=$2 AND a.state='assigned' AND s.state='active' AND s.local_date BETWEEN $3 AND $4";
 pub const SQL_PREVIEW_CANDIDATES: &str = "SELECT r.id,r.number,r.state,s.leave_date::text leave_date,s.segment FROM leave_requests r JOIN leave_day_segments s ON s.request_id=r.id WHERE r.company_id=$1 AND r.engagement_id=$2 AND r.id IS DISTINCT FROM $3 AND r.state IN ('pending_approval','approved') AND s.leave_date BETWEEN $4 AND $5";
 pub const SQL_PREVIEW_LEGACY: &str = "SELECT r.id,r.number,r.state FROM leave_requests r WHERE r.company_id=$1 AND r.engagement_id=$2 AND r.id IS DISTINCT FROM $3 AND r.state IN ('pending_approval','approved') AND r.start_date<=$4 AND coalesce(r.end_date,r.start_date)>=$5 AND NOT EXISTS(SELECT 1 FROM leave_day_segments s WHERE s.request_id=r.id)";
-pub const SQL_PREVIEW_APPROVERS: &str = "SELECT user_id,legal_name FROM hr_people WHERE company_id=$1 AND user_id=ANY($2::text[])";
+pub const SQL_PREVIEW_APPROVERS: &str =
+    "SELECT user_id,legal_name FROM hr_people WHERE company_id=$1 AND user_id=ANY($2::text[])";
 pub const SQL_BALANCE: &str = "SELECT coalesce(sum(units),0)::float8 available,coalesce(-sum(units) FILTER (WHERE kind IN ('reservation','reservation_release')),0)::float8 reserved,coalesce(-sum(units) FILTER (WHERE kind IN ('usage','usage_reversal')),0)::float8 used,coalesce(sum(units) FILTER (WHERE kind='accrual'),0)::float8 accrued FROM leave_balance_entries WHERE company_id=$1 AND engagement_id=$2 AND leave_type_id=$3 AND entitlement_year=$4";
 
 #[derive(Clone, Debug)]
@@ -445,7 +470,11 @@ async fn policy_for(
             assignment_id: text(row, "assignment_id")?,
             policy_version_id: text(row, "policy_version_id")?,
             policy_name: text(row, "policy_name")?,
-            policy_version: row.try_get::<i32, _>("policy_version").map(i64::from).or_else(|_| row.try_get::<i64, _>("policy_version")).map_err(|_| unavailable())?,
+            policy_version: row
+                .try_get::<i32, _>("policy_version")
+                .map(i64::from)
+                .or_else(|_| row.try_get::<i64, _>("policy_version"))
+                .map_err(|_| unavailable())?,
             timezone: text(row, "timezone")?,
             workweek_json,
             allow_negative: row.try_get("allow_negative").map_err(|_| unavailable())?,
@@ -534,7 +563,10 @@ pub async fn preview_leave(
     let people = staff_people(connection, company)
         .await
         .map_err(|_| unavailable())?;
-    let staff_rows: Vec<_> = people.iter().filter(|p| p.user_id == actor.user_id).collect();
+    let staff_rows: Vec<_> = people
+        .iter()
+        .filter(|p| p.user_id == actor.user_id)
+        .collect();
     let staff = match staff_rows.as_slice() {
         [one] => *one,
         rows => {
@@ -546,7 +578,7 @@ pub async fn preview_leave(
                     "An active employee or contractor engagement and account are required in this company."
                 },
                 FailureKind::Conflict,
-            ))
+            ));
         }
     };
     let engagement_row = sqlx::query(
@@ -587,14 +619,24 @@ pub async fn preview_leave(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| unavailable())?
-        .ok_or_else(|| rule(
-            "LEAVE_TYPE_UNAVAILABLE",
-            "This leave type is not available under the assigned policy for those dates.",
-            FailureKind::InvalidInput,
-        ))?;
-    let contractor: bool = type_row.try_get("contractor_eligible").map_err(|_| unavailable())?;
-    let employee: bool = type_row.try_get("employee_eligible").map_err(|_| unavailable())?;
-    if !(if worker_type == "contractor" { contractor } else { employee }) {
+        .ok_or_else(|| {
+            rule(
+                "LEAVE_TYPE_UNAVAILABLE",
+                "This leave type is not available under the assigned policy for those dates.",
+                FailureKind::InvalidInput,
+            )
+        })?;
+    let contractor: bool = type_row
+        .try_get("contractor_eligible")
+        .map_err(|_| unavailable())?;
+    let employee: bool = type_row
+        .try_get("employee_eligible")
+        .map_err(|_| unavailable())?;
+    if !(if worker_type == "contractor" {
+        contractor
+    } else {
+        employee
+    }) {
         return Err(rule(
             "LEAVE_INELIGIBLE",
             "This leave type is not available to your engagement. Ask HR to review your policy eligibility.",
@@ -602,7 +644,9 @@ pub async fn preview_leave(
         ));
     }
     if input.start_date < staff_start
-        || staff_end.as_deref().is_some_and(|end| input.end_date.as_str() > end)
+        || staff_end
+            .as_deref()
+            .is_some_and(|end| input.end_date.as_str() > end)
     {
         return Err(rule(
             "LEAVE_ENGAGEMENT_DATES",
@@ -613,9 +657,10 @@ pub async fn preview_leave(
     let mut date = input.start_date.clone();
     loop {
         let day_matches = policy_for(connection, company, &staff.engagement_id, &date).await?;
-        let same = day_matches
-            .first()
-            .is_some_and(|m| m.policy_version_id == policy.policy_version_id && m.assignment_id == policy.assignment_id);
+        let same = day_matches.first().is_some_and(|m| {
+            m.policy_version_id == policy.policy_version_id
+                && m.assignment_id == policy.assignment_id
+        });
         if !same {
             return Err(rule(
                 "LEAVE_POLICY_BOUNDARY",
@@ -651,7 +696,9 @@ async fn preview_tail(
                 .fetch_all(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
-            rows.iter().map(|r| text(r, "holiday_date")).collect::<Result<_, _>>()?
+            rows.iter()
+                .map(|r| text(r, "holiday_date"))
+                .collect::<Result<_, _>>()?
         }
         None => BTreeSet::new(),
     };
@@ -684,7 +731,13 @@ async fn preview_tail(
         .map(|r| text(r, "local_date"))
         .collect::<Result<_, _>>()?;
     let workweek = parse_workweek(&policy.workweek_json);
-    let days = calculate_leave_days(input, &workweek, &holidays, &roster_dates, &roster_published)?;
+    let days = calculate_leave_days(
+        input,
+        &workweek,
+        &holidays,
+        &roster_dates,
+        &roster_published,
+    )?;
     let units: f64 = days.iter().map(|d| d.units).sum();
     if units == 0.0 {
         return Err(rule(
@@ -695,7 +748,16 @@ async fn preview_tail(
     }
     let type_id: String = text(type_row, "id")?;
     let tracked: bool = type_row.try_get("tracked").map_err(|_| unavailable())?;
-    let current = balance(connection, company, &staff.engagement_id, &type_id, input.start_date[..4].parse::<i64>().map_err(|_| unavailable())?).await?;
+    let current = balance(
+        connection,
+        company,
+        &staff.engagement_id,
+        &type_id,
+        input.start_date[..4]
+            .parse::<i64>()
+            .map_err(|_| unavailable())?,
+    )
+    .await?;
     let legacy_rows = sqlx::query(SQL_PREVIEW_LEGACY)
         .bind(company)
         .bind(&staff.engagement_id)
@@ -719,16 +781,23 @@ async fn preview_tail(
     for row in &legacy_rows {
         let id = text(row, "id")?;
         if seen.insert(id.clone()) {
-            overlaps.push(json!({"id": id, "number": text(row, "number")?, "state": text(row, "state")?}));
+            overlaps.push(
+                json!({"id": id, "number": text(row, "number")?, "state": text(row, "state")?}),
+            );
         }
     }
     for row in &candidate_rows {
         let id = text(row, "id")?;
         let leave_date = text(row, "leave_date")?;
         let segment = text(row, "segment")?;
-        let hit = days.iter().any(|d| d.date == leave_date && (d.segment == "full" || segment == "full" || d.segment == segment));
+        let hit = days.iter().any(|d| {
+            d.date == leave_date
+                && (d.segment == "full" || segment == "full" || d.segment == segment)
+        });
         if hit && seen.insert(id.clone()) {
-            overlaps.push(json!({"id": id, "number": text(row, "number")?, "state": text(row, "state")?}));
+            overlaps.push(
+                json!({"id": id, "number": text(row, "number")?, "state": text(row, "state")?}),
+            );
         }
     }
     let mut years: Vec<i64> = Vec::new();
@@ -741,7 +810,11 @@ async fn preview_tail(
     let mut accounts = Vec::new();
     for year in &years {
         let bal = balance(connection, company, &staff.engagement_id, &type_id, *year).await?;
-        let year_units: f64 = days.iter().filter(|d| d.date.starts_with(&year.to_string())).map(|d| d.units).sum();
+        let year_units: f64 = days
+            .iter()
+            .filter(|d| d.date.starts_with(&year.to_string()))
+            .map(|d| d.units)
+            .sum();
         accounts.push(json!({"year": year, "units": year_units, "available": bal.available, "reserved": bal.reserved, "used": bal.used, "accrued": bal.accrued}));
     }
     // Retained `peopleRequestRoute`: department steps plus the
@@ -759,9 +832,17 @@ async fn preview_tail(
         )
         .await?;
     let approver_ids: Vec<String> = route.steps.iter().map(|s| s.user_id.clone()).collect();
-    let mut approver_names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut approver_names: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     if !approver_ids.is_empty() {
-        let literal = format!("{{{}}}", approver_ids.iter().map(|id| id.replace(['{', '}', ',', '"'], "")).collect::<Vec<_>>().join(","));
+        let literal = format!(
+            "{{{}}}",
+            approver_ids
+                .iter()
+                .map(|id| id.replace(['{', '}', ',', '"'], ""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         let rows = sqlx::query(SQL_PREVIEW_APPROVERS)
             .bind(company)
             .bind(literal)
@@ -776,8 +857,13 @@ async fn preview_tail(
     for item in &overlaps {
         blockers.push(format!(
             "Overlaps {} ({}).",
-            item.get("number").and_then(Value::as_str).unwrap_or_default(),
-            item.get("state").and_then(Value::as_str).unwrap_or_default().replace('_', " ")
+            item.get("number")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            item.get("state")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .replace('_', " ")
         ));
     }
     if let Some(reason) = &route.blocked_reason {
@@ -785,13 +871,17 @@ async fn preview_tail(
     }
     if tracked && !policy.allow_negative {
         for account in &accounts {
-            let available = account.get("available").and_then(Value::as_f64).unwrap_or(0.0);
+            let available = account
+                .get("available")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let requested = account.get("units").and_then(Value::as_f64).unwrap_or(0.0);
             if available < requested {
                 blockers.push(format!(
                     "{}: insufficient balance ({} available, {} requested).",
                     account.get("year").and_then(Value::as_i64).unwrap_or(0),
-                    available, requested
+                    available,
+                    requested
                 ));
             }
         }
@@ -800,10 +890,12 @@ async fn preview_tail(
         evidence_min_units: num(type_row, "evidence_min_units")?.as_f64(),
         evidence_purpose: opt_text(type_row, "evidence_purpose")?,
         evidence_min_count: num(type_row, "evidence_min_count")?.as_i64().unwrap_or(0),
-        evidence_due_stage: opt_text(type_row, "evidence_due_stage")?.unwrap_or_else(|| "before_final_approval".to_owned()),
+        evidence_due_stage: opt_text(type_row, "evidence_due_stage")?
+            .unwrap_or_else(|| "before_final_approval".to_owned()),
         evidence_grace_days: num(type_row, "evidence_grace_days")?.as_i64().unwrap_or(0),
         evidence_note: opt_text(type_row, "rule_evidence_note")?.unwrap_or_default(),
-        evidence_privacy: opt_text(type_row, "evidence_privacy")?.unwrap_or_else(|| "requester_approvers_hr".to_owned()),
+        evidence_privacy: opt_text(type_row, "evidence_privacy")?
+            .unwrap_or_else(|| "requester_approvers_hr".to_owned()),
     };
     let evidence = evidence_policy_for(units, None, Some(&rule_row));
     let evidence_json = crate::domain::leave::evidence_policy_json(&evidence)?;
@@ -883,7 +975,8 @@ fn employee_of(row: &sqlx::postgres::PgRow) -> Result<bool, BusinessError> {
 }
 
 fn contractor_of(row: &sqlx::postgres::PgRow) -> Result<bool, BusinessError> {
-    row.try_get("contractor_eligible").map_err(|_| unavailable())
+    row.try_get("contractor_eligible")
+        .map_err(|_| unavailable())
 }
 
 #[cfg(test)]
@@ -949,7 +1042,10 @@ mod tests {
 
     #[test]
     fn preview_input_rejects_inverted_range() {
-        let err = parse_preview_input(&json!({"leaveTypeId":"t","startDate":"2026-12-10","endDate":"2026-12-09"})).unwrap_err();
+        let err = parse_preview_input(
+            &json!({"leaveTypeId":"t","startDate":"2026-12-10","endDate":"2026-12-09"}),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "LEAVE_DATE_RANGE");
     }
 
@@ -1001,8 +1097,14 @@ mod tests {
     #[test]
     fn people_mode_resolution_matches_retained_table() {
         // Unset defaults to disabled in every environment.
-        assert_eq!(people_mode_for(None, None), Ok(PackageEnforcementMode::Disabled));
-        assert_eq!(people_mode_for(None, Some("local")), Ok(PackageEnforcementMode::Disabled));
+        assert_eq!(
+            people_mode_for(None, None),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            people_mode_for(None, Some("local")),
+            Ok(PackageEnforcementMode::Disabled)
+        );
         assert_eq!(
             people_mode_for(Some("disabled"), Some("production")),
             Ok(PackageEnforcementMode::Disabled)
@@ -1020,7 +1122,10 @@ mod tests {
             let err = people_mode_for(Some("shadow"), environment).unwrap_err();
             assert_eq!(err.kind, FailureKind::Unavailable);
             assert_eq!(err.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT");
-            assert_eq!(err.message, "Package enforcement is unavailable in this environment.");
+            assert_eq!(
+                err.message,
+                "Package enforcement is unavailable in this environment."
+            );
         }
         // Unknown values fail closed with the configuration code.
         let err = people_mode_for(Some("loud"), Some("local")).unwrap_err();
@@ -1051,9 +1156,8 @@ mod tests {
                 ..route_step("hr-1", "hr_admin")
             },
         ];
-        let names = std::collections::BTreeMap::from([
-            ("mgr-1".to_owned(), "Mali Manager".to_owned()),
-        ]);
+        let names =
+            std::collections::BTreeMap::from([("mgr-1".to_owned(), "Mali Manager".to_owned())]);
         let route = approver_route_json(&steps, &names);
         assert_eq!(route.len(), 2);
         assert_eq!(route[0]["stage"], "Manager review");

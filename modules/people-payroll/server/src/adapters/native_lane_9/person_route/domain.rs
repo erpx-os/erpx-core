@@ -76,7 +76,9 @@ mod tests {
         assert!(!valid_users(&[]));
         assert!(!valid_users(&["bad id".into()]));
         assert!(!valid_users(
-            &(0..=MAX_USERS).map(|i| format!("user-{i}")).collect::<Vec<_>>()
+            &(0..=MAX_USERS)
+                .map(|i| format!("user-{i}"))
+                .collect::<Vec<_>>()
         ));
     }
 }

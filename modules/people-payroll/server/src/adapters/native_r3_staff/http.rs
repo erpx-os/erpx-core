@@ -33,10 +33,7 @@ pub struct StaffPorts {
 }
 
 impl StaffPorts {
-    pub fn with_pg(
-        pool: DatabasePool,
-        defaults: Arc<dyn StaffDefaultsPort>,
-    ) -> Arc<Self> {
+    pub fn with_pg(pool: DatabasePool, defaults: Arc<dyn StaffDefaultsPort>) -> Arc<Self> {
         Arc::new(Self {
             levels: Arc::new(PgStaffLevelsRead::new(pool)),
             defaults,
@@ -74,7 +71,11 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
         return Err(invalid("VALIDATION_FAILED", "Duplicate header."));
     }
     first
-        .map(|value| value.to_str().map_err(|_| invalid("VALIDATION_FAILED", "Invalid header.")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid header."))
+        })
         .transpose()
 }
 
@@ -125,15 +126,16 @@ fn configure(
 
 fn finish(targets: BTreeMap<(String, String), Arc<StaffPorts>>) -> Router {
     Router::new()
-        .route("/api/v1/holdings/{holding_slug}/people/hr-settings", get(levels_topic))
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/hr-settings",
+            get(levels_topic),
+        )
         .with_state(Arc::new(AppState { targets }))
 }
 
 /// Router for the lead to mount on the private native People Payroll axum
 /// service. Each target carries its levels reader and defaults port.
-pub fn router(
-    targets: Vec<(StaffTarget, Arc<StaffPorts>)>,
-) -> Result<Router, BusinessError> {
+pub fn router(targets: Vec<(StaffTarget, Arc<StaffPorts>)>) -> Result<Router, BusinessError> {
     Ok(finish(configure(targets)?))
 }
 
@@ -203,7 +205,9 @@ async fn levels_topic(
                 (header::REFERRER_POLICY, "no-referrer"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ] {
-                response.headers_mut().insert(name, HeaderValue::from_static(val));
+                response
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_static(val));
             }
             response
         }
@@ -219,7 +223,9 @@ mod tests {
     impl StaffLevelsRead for FakeLevels {
         fn levels<'a>(&'a self, _: &'a str) -> StaffFuture<'a, Vec<Value>> {
             Box::pin(async move {
-                Ok(vec![json!({"id": "lvl-1", "name": "Senior", "rank": 3, "active": 1})])
+                Ok(vec![
+                    json!({"id": "lvl-1", "name": "Senior", "rank": 3, "active": 1}),
+                ])
             })
         }
     }
@@ -278,7 +284,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let result = http(addr, raw).await;
         server.abort();
@@ -294,7 +301,9 @@ mod tests {
     #[test]
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_ports(vec![(target(), ports(false))]).is_ok());
-        assert!(router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err());
+        assert!(
+            router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err()
+        );
     }
 
     #[tokio::test]

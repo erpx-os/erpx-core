@@ -1324,7 +1324,11 @@ mod tests {
                 .await
                 .unwrap();
             assert!(items.iter().all(|item| item.id != "case-other"));
-            assert!(items.iter().all(|item| item.id != "position-prep-pos-other"));
+            assert!(
+                items
+                    .iter()
+                    .all(|item| item.id != "position-prep-pos-other")
+            );
             assert!(items.iter().all(|item| item.id != "review-1"));
             assert!(items.iter().all(|item| item.id != "op-blocked"));
             assert_eq!(*reviews.calls.lock().unwrap(), 1);

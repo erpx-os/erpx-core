@@ -12,39 +12,32 @@ use super::application::{AppEntrypointRead, LaneReadFuture};
 use super::domain::{
     ApproverName, CountryPackRow, ExportBytesRow, HrAffectedPerson, HrCurrentPolicy,
     HrEligibilityRow, HrEngagementRow, HrFutureShift, HrPayGroupRow, IssuableRun, OwnSlipRow,
-    PayGroup, PayGroupFacts, PaymentRow, PayrollItemTotals, PersonOption, PayslipItemRow, ReadKind,
+    PayGroup, PayGroupFacts, PaymentRow, PayrollItemTotals, PayslipItemRow, PersonOption, ReadKind,
     RosterShift, SlipRow, StatutoryRun, unavailable,
 };
 
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 
-const PAY_GROUPS_SQL: &str =
-    "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND status='active' ORDER BY name,id";
-const PEOPLE_SQL: &str =
-    "SELECT id,legal_name,email,version FROM hr_people WHERE company_id=$1 AND status='active' AND merged_into_id IS NULL ORDER BY legal_name,id";
-const APPROVER_NAME_SQL: &str =
-    "SELECT legal_name FROM hr_people WHERE company_id=$1 AND iam_same_person(user_id,$2,company_id) AND merged_into_id IS NULL LIMIT 1";
+const PAY_GROUPS_SQL: &str = "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND status='active' ORDER BY name,id";
+const PEOPLE_SQL: &str = "SELECT id,legal_name,email,version FROM hr_people WHERE company_id=$1 AND status='active' AND merged_into_id IS NULL ORDER BY legal_name,id";
+const APPROVER_NAME_SQL: &str = "SELECT legal_name FROM hr_people WHERE company_id=$1 AND iam_same_person(user_id,$2,company_id) AND merged_into_id IS NULL LIMIT 1";
 const ROSTER_SHIFT_SQL: &str = "SELECT s.id,s.local_date,s.start_time,s.end_time,w.timezone,to_char(to_timestamp(s.ends_at/1000.0) AT TIME ZONE w.timezone,'YYYY-MM-DD\"T\"HH24:MI') end_local FROM people_roster_shifts s JOIN people_roster_weeks w ON w.id=s.week_id JOIN people_roster_assignments a ON a.shift_id=s.id WHERE s.id=$1 AND w.company_id=$2 AND w.state='published' AND s.state='active' AND a.engagement_id=$3 AND a.state='assigned'";
 
 // Payslip family. These are the byte-identical owner statements (D1 `?`
 // rewritten to sqlx `$n`). `own_slips`/`slip` keep the caller's optional
 // predicates; their canonical broad+filtered rendering is the oracle text.
-const ISSUABLE_RUN_SQL: &str =
-    "SELECT * FROM hr_payroll_runs WHERE id=$1 AND company_id=$2 AND status IN ('approved','posted')";
+const ISSUABLE_RUN_SQL: &str = "SELECT * FROM hr_payroll_runs WHERE id=$1 AND company_id=$2 AND status IN ('approved','posted')";
 const ISSUABLE_ITEMS_SQL: &str = "SELECT i.*,e.person_id,p.user_id recipient_user_id FROM hr_payroll_items i JOIN hr_engagements e ON e.id=i.engagement_id AND e.company_id=$1 JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE i.run_id=$2 AND i.worker_type='employee' AND i.status IN ('calculated','approved','posted') ORDER BY i.id";
 const OWN_SLIPS_SQL: &str = "SELECT s.id,s.run_id,s.run_revision,s.pay_date,s.currency,s.gross_minor,s.deductions_minor,s.net_minor,s.source_digest,s.export_sha256,s.issued_at,s.person_id,s.snapshot_json FROM hr_issued_payslips s JOIN hr_people p ON p.id=s.person_id AND p.company_id=s.company_id WHERE s.company_id=$1 AND s.run_id=$2 AND s.recipient_user_id=$3 AND p.user_id=$4 AND p.merged_into_id IS NULL ORDER BY s.pay_date DESC,s.issued_at DESC,s.id";
 const SLIP_SQL: &str = "SELECT s.* FROM hr_issued_payslips s JOIN hr_people p ON p.id=s.person_id AND p.company_id=s.company_id WHERE s.id=$1 AND s.company_id=$2 AND s.recipient_user_id=$3 AND p.user_id=$4 AND p.merged_into_id IS NULL";
 const PAYMENT_SQL: &str = "SELECT i.status,i.settled_at,b.status batch_status FROM hr_payment_batch_items i JOIN hr_payment_batches b ON b.id=i.batch_id WHERE b.company_id=$1 AND b.source_type='payroll' AND b.source_id=$2 AND i.person_id=$3 AND b.status!='cancelled' ORDER BY b.created_at DESC LIMIT 1";
 const EXPORT_BYTES_SQL: &str =
     "SELECT export_html,export_sha256 FROM hr_issued_payslips WHERE id=$1 AND company_id=$2";
-const COUNTRY_PACK_SQL: &str =
-    "SELECT id,country_code,version,status,rules_json,adapter_id,source_digest,record_version FROM hr_country_packs WHERE id=$1";
-const PAY_GROUP_FACTS_SQL: &str =
-    "SELECT country_code,currency,frequency FROM hr_pay_groups WHERE id=$1 AND company_id=$2 AND status='active'";
+const COUNTRY_PACK_SQL: &str = "SELECT id,country_code,version,status,rules_json,adapter_id,source_digest,record_version FROM hr_country_packs WHERE id=$1";
+const PAY_GROUP_FACTS_SQL: &str = "SELECT country_code,currency,frequency FROM hr_pay_groups WHERE id=$1 AND company_id=$2 AND status='active'";
 const STATUTORY_RUN_SQL: &str =
     "SELECT mode,country_pack_id,currency FROM hr_payroll_runs WHERE id=$1";
-const STATUTORY_ITEMS_SQL: &str =
-    "SELECT gross_minor,deductions_minor,net_minor,result_json FROM hr_payroll_items WHERE run_id=$1";
+const STATUTORY_ITEMS_SQL: &str = "SELECT gross_minor,deductions_minor,net_minor,result_json FROM hr_payroll_items WHERE run_id=$1";
 const RETAINED_PACK_SQL: &str =
     "SELECT * FROM hr_country_packs WHERE id=$1 AND status IN ('active','superseded')";
 const HR_ENGAGEMENT_SQL: &str = "SELECT id,person_id,branch_id,department_id FROM hr_engagements WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)";
@@ -84,13 +77,22 @@ pub fn rendered_sql(kind: ReadKind) -> &'static str {
 fn sha256(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Stable SQL/result oracle over a read kind, its exact statement and the
 /// canonical projected result. Used by the Rust and TypeScript parity tests.
 pub fn oracle(kind: ReadKind, result: &str) -> String {
-    sha256(&format!("{}|{}|{}", kind.as_str(), rendered_sql(kind), result))
+    sha256(&format!(
+        "{}|{}|{}",
+        kind.as_str(),
+        rendered_sql(kind),
+        result
+    ))
 }
 
 fn text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, BusinessError> {
@@ -127,13 +129,19 @@ fn integer(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64, BusinessErr
 
 fn option_integer(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<i64>, BusinessError> {
     row.try_get::<Option<i64>, _>(column)
-        .or_else(|_| row.try_get::<Option<i32>, _>(column).map(|value| value.map(i64::from)))
+        .or_else(|_| {
+            row.try_get::<Option<i32>, _>(column)
+                .map(|value| value.map(i64::from))
+        })
         .map_err(|_| unavailable())
 }
 
 fn option_bool(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<bool>, BusinessError> {
     row.try_get::<Option<bool>, _>(column)
-        .or_else(|_| row.try_get::<Option<i32>, _>(column).map(|value| value.map(|item| item != 0)))
+        .or_else(|_| {
+            row.try_get::<Option<i32>, _>(column)
+                .map(|value| value.map(|item| item != 0))
+        })
         .map_err(|_| unavailable())
 }
 
@@ -235,8 +243,12 @@ impl AppEntrypointRead for PgAppEntrypointRead {
                 .fetch_optional(pool.raw())
                 .await
                 .map_err(|_| unavailable())?;
-            row.map(|row| Ok(ApproverName { legal_name: text(&row, "legal_name")? }))
-                .transpose()
+            row.map(|row| {
+                Ok(ApproverName {
+                    legal_name: text(&row, "legal_name")?,
+                })
+            })
+            .transpose()
         })
     }
 
@@ -376,7 +388,10 @@ impl AppEntrypointRead for PgAppEntrypointRead {
             if let Some(user) = &user {
                 statement = statement.bind(user.as_str()).bind(user.as_str());
             }
-            let rows = statement.fetch_all(pool.raw()).await.map_err(|_| unavailable())?;
+            let rows = statement
+                .fetch_all(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
             rows.iter()
                 .map(|row| {
                     Ok(OwnSlipRow {
@@ -405,11 +420,7 @@ impl AppEntrypointRead for PgAppEntrypointRead {
         user: Option<&'a str>,
     ) -> LaneReadFuture<'a, Option<SlipRow>> {
         let pool = self.pool.clone();
-        let (company, id, user) = (
-            company.to_owned(),
-            id.to_owned(),
-            user.map(str::to_owned),
-        );
+        let (company, id, user) = (company.to_owned(), id.to_owned(), user.map(str::to_owned));
         Box::pin(async move {
             let mut sql = String::from(
                 "SELECT s.* FROM hr_issued_payslips s \
@@ -417,7 +428,9 @@ impl AppEntrypointRead for PgAppEntrypointRead {
                  WHERE s.id=$1 AND s.company_id=$2",
             );
             if user.is_some() {
-                sql.push_str(" AND s.recipient_user_id=$3 AND p.user_id=$4 AND p.merged_into_id IS NULL");
+                sql.push_str(
+                    " AND s.recipient_user_id=$3 AND p.user_id=$4 AND p.merged_into_id IS NULL",
+                );
             }
             let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(id.as_str())
@@ -425,7 +438,10 @@ impl AppEntrypointRead for PgAppEntrypointRead {
             if let Some(user) = &user {
                 statement = statement.bind(user.as_str()).bind(user.as_str());
             }
-            let row = statement.fetch_optional(pool.raw()).await.map_err(|_| unavailable())?;
+            let row = statement
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
             row.map(|row| {
                 Ok(SlipRow {
                     id: text(&row, "id")?,
@@ -449,8 +465,7 @@ impl AppEntrypointRead for PgAppEntrypointRead {
         person: &'a str,
     ) -> LaneReadFuture<'a, Option<PaymentRow>> {
         let pool = self.pool.clone();
-        let (company, run, person) =
-            (company.to_owned(), run.to_owned(), person.to_owned());
+        let (company, run, person) = (company.to_owned(), run.to_owned(), person.to_owned());
         Box::pin(async move {
             let row = sqlx::query(PAYMENT_SQL)
                 .bind(company.as_str())
@@ -552,10 +567,7 @@ impl AppEntrypointRead for PgAppEntrypointRead {
         })
     }
 
-    fn statutory_items<'a>(
-        &'a self,
-        run: &'a str,
-    ) -> LaneReadFuture<'a, Vec<PayrollItemTotals>> {
+    fn statutory_items<'a>(&'a self, run: &'a str) -> LaneReadFuture<'a, Vec<PayrollItemTotals>> {
         let pool = self.pool.clone();
         let run = run.to_owned();
         Box::pin(async move {
@@ -767,10 +779,19 @@ mod tests {
     #[test]
     fn sql_oracles_are_pinned_and_distinct() {
         let results = [
-            (ReadKind::PayGroups, r#"[{"id":"g1","name":"Monthly","currency":"THB","frequency":"monthly"}]"#),
-            (ReadKind::People, r#"[{"id":"p1","legal_name":"Alice","email":null,"version":1}]"#),
+            (
+                ReadKind::PayGroups,
+                r#"[{"id":"g1","name":"Monthly","currency":"THB","frequency":"monthly"}]"#,
+            ),
+            (
+                ReadKind::People,
+                r#"[{"id":"p1","legal_name":"Alice","email":null,"version":1}]"#,
+            ),
             (ReadKind::ApproverName, r#"{"legal_name":"Alice"}"#),
-            (ReadKind::RosterShift, r#"{"id":"s1","local_date":"2026-11-25","start_time":"09:00","end_time":"17:00","end_local":"2026-11-25T17:00","timezone":"Asia/Bangkok"}"#),
+            (
+                ReadKind::RosterShift,
+                r#"{"id":"s1","local_date":"2026-11-25","start_time":"09:00","end_time":"17:00","end_local":"2026-11-25T17:00","timezone":"Asia/Bangkok"}"#,
+            ),
         ];
         let expected = [
             "c18b7d1ed74f6ff7dd6fd47d0ba34d11d6bbbb61fa17a29accaadcbec099de50",
@@ -789,12 +810,30 @@ mod tests {
     #[test]
     fn payslip_sql_oracles_are_pinned_and_read_only() {
         let results = [
-            (ReadKind::IssuableRun, r#"{"id":"run","input_digest":"d","revision":1,"version":2,"mode":"production","period_start":"2026-11-01","period_end":"2026-11-30","pay_date":"2026-11-30","currency":"THB"}"#),
-            (ReadKind::IssuableItems, r#"[{"id":"item","engagement_id":"eng","person_id":"person","recipient_user_id":null,"input_snapshot_json":"{}","result_json":"{}","gross_minor":1000,"deductions_minor":10,"employer_cost_minor":5,"net_minor":990,"currency":"THB"}]"#),
-            (ReadKind::OwnSlips, r#"[{"id":"slip","run_id":"run","run_revision":1,"pay_date":"2026-11-30","currency":"THB","gross_minor":1000,"deductions_minor":10,"net_minor":990,"source_digest":"s","export_sha256":"e","issued_at":100,"snapshot_json":"{}"}]"#),
-            (ReadKind::Slip, r#"{"id":"slip","run_id":"run","person_id":"person","recipient_user_id":null,"snapshot_json":"{}","export_html":"<p>x</p>","export_sha256":"e","issued_at":100}"#),
-            (ReadKind::Payment, r#"{"status":"settled","settled_at":null,"batch_status":"settled"}"#),
-            (ReadKind::ExportBytes, r#"{"export_html":"<p>x</p>","export_sha256":"e"}"#),
+            (
+                ReadKind::IssuableRun,
+                r#"{"id":"run","input_digest":"d","revision":1,"version":2,"mode":"production","period_start":"2026-11-01","period_end":"2026-11-30","pay_date":"2026-11-30","currency":"THB"}"#,
+            ),
+            (
+                ReadKind::IssuableItems,
+                r#"[{"id":"item","engagement_id":"eng","person_id":"person","recipient_user_id":null,"input_snapshot_json":"{}","result_json":"{}","gross_minor":1000,"deductions_minor":10,"employer_cost_minor":5,"net_minor":990,"currency":"THB"}]"#,
+            ),
+            (
+                ReadKind::OwnSlips,
+                r#"[{"id":"slip","run_id":"run","run_revision":1,"pay_date":"2026-11-30","currency":"THB","gross_minor":1000,"deductions_minor":10,"net_minor":990,"source_digest":"s","export_sha256":"e","issued_at":100,"snapshot_json":"{}"}]"#,
+            ),
+            (
+                ReadKind::Slip,
+                r#"{"id":"slip","run_id":"run","person_id":"person","recipient_user_id":null,"snapshot_json":"{}","export_html":"<p>x</p>","export_sha256":"e","issued_at":100}"#,
+            ),
+            (
+                ReadKind::Payment,
+                r#"{"status":"settled","settled_at":null,"batch_status":"settled"}"#,
+            ),
+            (
+                ReadKind::ExportBytes,
+                r#"{"export_html":"<p>x</p>","export_sha256":"e"}"#,
+            ),
         ];
         let expected = [
             "57deadb4524e929984ea4b8e0d78d9f5f7135a23db93236dfb32a7c0841d7b60",
@@ -816,11 +855,26 @@ mod tests {
     #[test]
     fn statutory_sql_oracles_are_pinned_and_read_only() {
         let results = [
-            (ReadKind::CountryPack, r#"{"id":"pack","country_code":"TH","version":1,"status":"active","rules_json":"{}","adapter_id":"thai","source_digest":"s","record_version":1}"#),
-            (ReadKind::PayGroupFacts, r#"{"country_code":"TH","currency":"THB","frequency":"monthly"}"#),
-            (ReadKind::StatutoryRun, r#"{"mode":"production","country_pack_id":null,"currency":"THB"}"#),
-            (ReadKind::StatutoryItems, r#"[{"gross_minor":1000,"deductions_minor":10,"net_minor":990,"result_json":"{}"}]"#),
-            (ReadKind::RetainedPack, r#"{"id":"pack","country_code":"TH","version":1,"status":"superseded","rules_json":"{}","adapter_id":"thai","source_digest":"s","record_version":2}"#),
+            (
+                ReadKind::CountryPack,
+                r#"{"id":"pack","country_code":"TH","version":1,"status":"active","rules_json":"{}","adapter_id":"thai","source_digest":"s","record_version":1}"#,
+            ),
+            (
+                ReadKind::PayGroupFacts,
+                r#"{"country_code":"TH","currency":"THB","frequency":"monthly"}"#,
+            ),
+            (
+                ReadKind::StatutoryRun,
+                r#"{"mode":"production","country_pack_id":null,"currency":"THB"}"#,
+            ),
+            (
+                ReadKind::StatutoryItems,
+                r#"[{"gross_minor":1000,"deductions_minor":10,"net_minor":990,"result_json":"{}"}]"#,
+            ),
+            (
+                ReadKind::RetainedPack,
+                r#"{"id":"pack","country_code":"TH","version":1,"status":"superseded","rules_json":"{}","adapter_id":"thai","source_digest":"s","record_version":2}"#,
+            ),
         ];
         let expected = [
             "bb6ef86cdb64446e5279ca2a27666764a97e90caf5cd5ff6d134f23debed9e55",
@@ -841,12 +895,30 @@ mod tests {
     #[test]
     fn hr_settings_sql_oracles_are_pinned_and_read_only() {
         let results = [
-            (ReadKind::HrEngagement, r#"{"id":"eng","person_id":"person","branch_id":"branch","department_id":null}"#),
-            (ReadKind::HrEligibility, r#"{"eligible":true,"version":2,"top_level":true}"#),
-            (ReadKind::HrAffectedPeople, r#"[{"engagement_id":"eng","person_id":"person","name":"Alice"}]"#),
-            (ReadKind::HrFutureShifts, r#"[{"engagement_id":"eng","total":3}]"#),
-            (ReadKind::HrCurrentPolicies, r#"[{"engagement_id":"eng","policy":"Annual","calendar":null}]"#),
-            (ReadKind::HrPayGroups, r#"[{"engagement_id":"eng","name":"Monthly"}]"#),
+            (
+                ReadKind::HrEngagement,
+                r#"{"id":"eng","person_id":"person","branch_id":"branch","department_id":null}"#,
+            ),
+            (
+                ReadKind::HrEligibility,
+                r#"{"eligible":true,"version":2,"top_level":true}"#,
+            ),
+            (
+                ReadKind::HrAffectedPeople,
+                r#"[{"engagement_id":"eng","person_id":"person","name":"Alice"}]"#,
+            ),
+            (
+                ReadKind::HrFutureShifts,
+                r#"[{"engagement_id":"eng","total":3}]"#,
+            ),
+            (
+                ReadKind::HrCurrentPolicies,
+                r#"[{"engagement_id":"eng","policy":"Annual","calendar":null}]"#,
+            ),
+            (
+                ReadKind::HrPayGroups,
+                r#"[{"engagement_id":"eng","name":"Monthly"}]"#,
+            ),
         ];
         let expected = [
             "1a3abe8b16ccf55ed360d8d3d4ffe63032ec803451f3ea492db702f8162004ca",

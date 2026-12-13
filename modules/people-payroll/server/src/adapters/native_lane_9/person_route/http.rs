@@ -105,7 +105,9 @@ fn finish(
             "/api/v1/holdings/{holding_slug}/people-payroll/route-people",
             post(route_people),
         )
-        .with_state(Arc::new(RouteState { targets: configured })))
+        .with_state(Arc::new(RouteState {
+            targets: configured,
+        })))
 }
 
 /// Public router contract for a single pool. The lead mounts it.
@@ -117,12 +119,14 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgPersonRouteRead::new(pool)) as Arc<dyn PersonRouteRead>,
-        )
-    }))?)
+    finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgPersonRouteRead::new(pool)) as Arc<dyn PersonRouteRead>,
+            )
+        },
+    ))?)
 }
 
 pub fn router_with_reader(
@@ -192,8 +196,8 @@ async fn route_people(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::domain::unavailable;
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 
     struct Probe {
@@ -210,7 +214,9 @@ mod tests {
             let seen = self.seen.clone();
             let fail = self.fail;
             Box::pin(async move {
-                seen.lock().unwrap().push((company.to_owned(), users.to_vec()));
+                seen.lock()
+                    .unwrap()
+                    .push((company.to_owned(), users.to_vec()));
                 if fail {
                     return Err(unavailable());
                 }
@@ -238,14 +244,16 @@ mod tests {
         assert!(router_with_reader(reader.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(reader.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            reader,
-            vec![LaneTarget {
-                holding_slug: "Bad_Slug".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader,
+                vec![LaneTarget {
+                    holding_slug: "Bad_Slug".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -298,7 +306,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let post = |path: &str, host: &str, company: &str, body: serde_json::Value| {
             let body = body.to_string();
@@ -312,7 +321,12 @@ mod tests {
         let path = "/api/v1/holdings/acme/people-payroll/route-people";
         let (status, body) = http(
             addr,
-            post(path, "acme.example.test", "acme-co", json!({"users":["user-1","user-2"]})),
+            post(
+                path,
+                "acme.example.test",
+                "acme-co",
+                json!({"users":["user-1","user-2"]}),
+            ),
         )
         .await;
         assert_eq!(status, 200);
@@ -331,28 +345,44 @@ mod tests {
         assert_eq!(status, 404);
         let (status, body) = http(
             addr,
-            post(path, "acme.example.test", "bad id", json!({"users":["user-1"]})),
+            post(
+                path,
+                "acme.example.test",
+                "bad id",
+                json!({"users":["user-1"]}),
+            ),
         )
         .await;
         assert_eq!(status, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE9_ROUTE_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE9_ROUTE_REQUEST_INVALID"
+        );
         let (status, body) = http(
             addr,
             post(path, "acme.example.test", "acme-co", json!({"users":[]})),
         )
         .await;
         assert_eq!(status, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE9_ROUTE_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE9_ROUTE_REQUEST_INVALID"
+        );
         assert_eq!(
             seen.lock().unwrap().last().cloned(),
-            Some(("acme-co".to_owned(), vec!["user-1".to_owned(), "user-2".to_owned()]))
+            Some((
+                "acme-co".to_owned(),
+                vec!["user-1".to_owned(), "user-2".to_owned()]
+            ))
         );
         server.abort();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, failing_router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, failing_router)
+                    .await;
         });
         let (status, body) = http(
             addr,
@@ -365,7 +395,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE9_ROUTE_READ_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE9_ROUTE_READ_UNAVAILABLE"
+        );
         server.abort();
     }
 
@@ -401,7 +434,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let body = json!({"users":["user-9"]}).to_string();
         let (status, body) = http(

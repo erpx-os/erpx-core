@@ -17,8 +17,8 @@
 //! retired TypeScript handlers behind `ExpenseCommandPort` / AI request.
 
 use super::application::{
-    AiStatusFacts, ExpenseAiPort, ExpenseCrossPorts, ExpenseDepartmentPort, ExpenseOwnerRead,
-    ExpensePeoplePort, ExpenseOptionsPort, ExpensePreviewRoutePort, ExpensePurchasePort,
+    AiStatusFacts, ExpenseAiPort, ExpenseCrossPorts, ExpenseDepartmentPort, ExpenseOptionsPort,
+    ExpenseOwnerRead, ExpensePeoplePort, ExpensePreviewRoutePort, ExpensePurchasePort,
     ExpenseStaffPort, OwnerFuture, StaffFacts, assemble_ai_status, employment_facts,
 };
 use super::domain::{
@@ -40,9 +40,9 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Column as _, PgConnection, Row};
+use std::collections::BTreeMap;
 
 /// Renumber sequential registry placeholders (`?`, `?::text`, …) to the
 /// `$1..$n` form sqlx prepares. Registry literals contain no string-literal
@@ -91,18 +91,26 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
     match kind.as_str() {
         "TEXT" | "VARCHAR" | "BPCHAR" | "CHAR" | "NAME" | "DATE" | "TIME" | "TIMESTAMP"
         | "TIMESTAMPTZ" => Ok(null(
-            row.try_get::<Option<String>, _>(index).map_err(|_| unavailable())?.map(Value::String),
+            row.try_get::<Option<String>, _>(index)
+                .map_err(|_| unavailable())?
+                .map(Value::String),
         )),
         "INT8" | "INT4" | "INT2" | "OID" => {
             let value = row
                 .try_get::<Option<i64>, _>(index)
                 .ok()
                 .flatten()
-                .or_else(|| row.try_get::<Option<i32>, _>(index).ok().flatten().map(i64::from));
+                .or_else(|| {
+                    row.try_get::<Option<i32>, _>(index)
+                        .ok()
+                        .flatten()
+                        .map(i64::from)
+                });
             match value {
                 Some(number) => Ok(json!(number)),
                 None => {
-                    row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())?;
+                    row.try_get::<Option<i64>, _>(index)
+                        .map_err(|_| unavailable())?;
                     Ok(Value::Null)
                 }
             }
@@ -113,7 +121,9 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 .and_then(|number| serde_json::Number::from_f64(number).map(Value::Number)),
         )),
         "BOOL" => Ok(null(
-            row.try_get::<Option<bool>, _>(index).map_err(|_| unavailable())?.map(Value::Bool),
+            row.try_get::<Option<bool>, _>(index)
+                .map_err(|_| unavailable())?
+                .map(Value::Bool),
         )),
         "JSON" | "JSONB" => {
             if let Ok(value) = row.try_get::<Option<Value>, _>(index) {
@@ -123,8 +133,7 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 row.try_get::<Option<String>, _>(index)
                     .map_err(|_| unavailable())?
                     .map(|raw| {
-                        serde_json::from_str::<Value>(&raw)
-                            .unwrap_or_else(|_| Value::String(raw))
+                        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::String(raw))
                     }),
             ))
         }
@@ -188,7 +197,10 @@ async fn fetch(
             OwnedBind::Int(value) => query.bind(*value),
         };
     }
-    let rows = query.fetch_all(&mut *connection).await.map_err(|_| unavailable())?;
+    let rows = query
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
     rows_to_values(&rows)
 }
 
@@ -245,7 +257,12 @@ async fn fetch_people(
     connection: &mut PgConnection,
     actor: &ExpenseActor,
 ) -> Result<Vec<Value>, BusinessError> {
-    fetch(connection, rd::RD_EXPENSE_PEOPLE_OPTIONS, &people_binds(actor)).await
+    fetch(
+        connection,
+        rd::RD_EXPENSE_PEOPLE_OPTIONS,
+        &people_binds(actor),
+    )
+    .await
 }
 
 async fn visible_rows(
@@ -253,7 +270,12 @@ async fn visible_rows(
     actor: &ExpenseActor,
     now: i64,
 ) -> Result<Vec<Value>, BusinessError> {
-    fetch(connection, rd::RD_EXPENSE_VISIBLE_LIST, &visibility_binds(actor, now)).await
+    fetch(
+        connection,
+        rd::RD_EXPENSE_VISIBLE_LIST,
+        &visibility_binds(actor, now),
+    )
+    .await
 }
 
 async fn visible_row(
@@ -264,7 +286,10 @@ async fn visible_row(
 ) -> Result<Option<Value>, BusinessError> {
     let mut binds = vec![text(id)];
     binds.extend(visibility_binds(actor, now));
-    Ok(fetch(connection, rd::RD_EXPENSE_VISIBLE_ROW, &binds).await?.into_iter().next())
+    Ok(fetch(connection, rd::RD_EXPENSE_VISIBLE_ROW, &binds)
+        .await?
+        .into_iter()
+        .next())
 }
 
 /// Retired `currentExpenseReader`: requesters and legacy rows always pass;
@@ -281,9 +306,13 @@ async fn can_read(
         return Ok(true);
     }
     let user = actor.user_id.as_str();
-    if [vstr(row, "claimant_user_id"), vstr(row, "created_by"), vstr(row, "approved_by")]
-        .iter()
-        .any(|value| *value == Some(user))
+    if [
+        vstr(row, "claimant_user_id"),
+        vstr(row, "created_by"),
+        vstr(row, "approved_by"),
+    ]
+    .iter()
+    .any(|value| *value == Some(user))
     {
         return Ok(true);
     }
@@ -306,7 +335,11 @@ async fn can_read(
     let participant = fetch(
         connection,
         rd::RD_EXPENSE_PARTICIPANT,
-        &[text(vstr(row, "id").unwrap_or_default()), text(&actor.company_id), text(user)],
+        &[
+            text(vstr(row, "id").unwrap_or_default()),
+            text(&actor.company_id),
+            text(user),
+        ],
     )
     .await?;
     if !participant.is_empty() {
@@ -336,7 +369,10 @@ async fn fetch_exists(
             OwnedBind::Int(value) => query.bind(*value),
         };
     }
-    let rows = query.fetch_all(&mut *connection).await.map_err(|_| unavailable())?;
+    let rows = query
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
     let values = rows_to_values(&rows)?;
     Ok(values.first().is_some_and(|row| vbool(row, "present")))
 }
@@ -387,7 +423,13 @@ async fn decorate(
             Vec::new()
         };
         let flow = cross.approval.flow(actor, &id).await?;
-        return Ok(apply_workflow_fields(row, &actor.user_id, &view, &payers, &flow));
+        return Ok(apply_workflow_fields(
+            row,
+            &actor.user_id,
+            &view,
+            &payers,
+            &flow,
+        ));
     }
     let view = cross.approval.view(actor, &id).await?;
     let blocked = if draft_like {
@@ -489,7 +531,9 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                         )
                         .await
                         .map_err(PgTransactionError::Business)?;
-                        legacy_init(&actor, &cross, &legacy_ids).await.map_err(PgTransactionError::Business)?;
+                        legacy_init(&actor, &cross, &legacy_ids)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
                         let visible = visible_rows(connection, &actor, now)
                             .await
                             .map_err(PgTransactionError::Business)?;
@@ -583,8 +627,11 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                         let expense = decorated_row(connection, &actor, &id, &cross, now)
                             .await
                             .map_err(PgTransactionError::Business)?;
-                        let (readable_v2, read_only_v2) =
-                            cross.attachments.flags(&actor).await.map_err(PgTransactionError::Business)?;
+                        let (readable_v2, read_only_v2) = cross
+                            .attachments
+                            .flags(&actor)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
                         let claim_kind = if readable_v2 {
                             rd::RD_EXPENSE_ATTACHMENTS_CLAIM_CURRENT
                         } else {
@@ -593,7 +640,8 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                         let attachments = fetch(connection, claim_kind, &[text(&id)])
                             .await
                             .map_err(PgTransactionError::Business)?;
-                        let invoice_id = expense.get("invoice_id").filter(|v| !v.is_null()).cloned();
+                        let invoice_id =
+                            expense.get("invoice_id").filter(|v| !v.is_null()).cloned();
                         let history = fetch(
                             connection,
                             rd::RD_EXPENSE_HISTORY,
@@ -601,7 +649,10 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                                 text(&actor.company_id),
                                 text(&id),
                                 OwnedBind::OptText(
-                                    invoice_id.as_ref().and_then(Value::as_str).map(str::to_owned),
+                                    invoice_id
+                                        .as_ref()
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
                                 ),
                             ],
                         )
@@ -611,7 +662,10 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                             connection,
                             rd::RD_EXPENSE_PAYMENTS,
                             &[OwnedBind::OptText(
-                                invoice_id.as_ref().and_then(Value::as_str).map(str::to_owned),
+                                invoice_id
+                                    .as_ref()
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
                             )],
                         )
                         .await
@@ -656,17 +710,38 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                         )
                         .await
                         .map_err(PgTransactionError::Business)?;
-                        Ok((expense, attachments, history, payments, decisions, payment_drafts, payment_attachments, !treasury.is_empty()))
+                        Ok((
+                            expense,
+                            attachments,
+                            history,
+                            payments,
+                            decisions,
+                            payment_drafts,
+                            payment_attachments,
+                            !treasury.is_empty(),
+                        ))
                     })
                 })
                 .await,
             )?;
-            let (expense, attachments, history, payments, decisions, mut payment_drafts, payment_attachments, treasury_ok) = parts;
+            let (
+                expense,
+                attachments,
+                history,
+                payments,
+                decisions,
+                mut payment_drafts,
+                payment_attachments,
+                treasury_ok,
+            ) = parts;
             let access = cross_owned.purchase.access(&actor).await?;
             let presented = apply_purchase_presentation(vec![expense.clone()], access).remove(0);
             let settle_existing = access.is_none_or(|(_, settle)| settle);
             let mut can_cancel = vnum(&expense, "workflow_version") == Some(2)
-                && matches!(vstr(&expense, "status"), Some("posted" | "reimbursed" | "cancelled"))
+                && matches!(
+                    vstr(&expense, "status"),
+                    Some("posted" | "reimbursed" | "cancelled")
+                )
                 && !expense.get("invoice_id").is_none_or(Value::is_null)
                 && !expense.get("journal_id").is_none_or(Value::is_null)
                 && actor.can_pay
@@ -684,10 +759,8 @@ impl ExpenseOwnerRead for PgExpenseOwnerRead {
                     object.insert("can_cancel_payment".to_owned(), json!(i64::from(flag)));
                 }
             }
-            let permitted = filter_permitted_actions(
-                ts_permitted_actions(&actor.user_id, &presented),
-                access,
-            );
+            let permitted =
+                filter_permitted_actions(ts_permitted_actions(&actor.user_id, &presented), access);
             let approval = cross_owned.approval.view(&actor, &id).await?;
             Ok(json!({
                 "paymentDrafts": payment_drafts,
@@ -725,7 +798,9 @@ impl ExpensePeoplePort for PgExpensePeople {
                 unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let actor = actor.clone();
                     Box::pin(async move {
-                        fetch_people(connection, &actor).await.map_err(PgTransactionError::Business)
+                        fetch_people(connection, &actor)
+                            .await
+                            .map_err(PgTransactionError::Business)
                     })
                 })
                 .await,
@@ -749,7 +824,10 @@ fn staff_link_error(multiple: bool) -> BusinessError {
 
 /// The one active staff row for a claimant (`activeStaff` exactly-one
 /// rule over the retained `staff_people` roster).
-fn pick_staff<'a>(people: &'a [StaffPersonFact], claimant: &str) -> Result<&'a StaffPersonFact, BusinessError> {
+fn pick_staff<'a>(
+    people: &'a [StaffPersonFact],
+    claimant: &str,
+) -> Result<&'a StaffPersonFact, BusinessError> {
     let mut rows = people.iter().filter(|person| person.user_id == claimant);
     match (rows.next(), rows.next()) {
         (Some(one), None) => Ok(one),
@@ -847,8 +925,18 @@ fn encode_uri_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => out.push(byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -938,8 +1026,11 @@ impl ExpensePreviewRoutePort for PgExpensePreviewRoute {
                             TimestampMillis::new(now_ms()),
                         )
                         .await?;
-                        let ids: Vec<String> =
-                            route.steps.iter().map(|step| step.user_id.clone()).collect();
+                        let ids: Vec<String> = route
+                            .steps
+                            .iter()
+                            .map(|step| step.user_id.clone())
+                            .collect();
                         let mut names = BTreeMap::new();
                         if !ids.is_empty() {
                             let rows = sqlx::query(AssertSqlSafe(SQL_LEGAL_NAMES))
@@ -1055,10 +1146,7 @@ impl PgExpensePurchase {
 }
 
 impl ExpensePurchasePort for PgExpensePurchase {
-    fn access<'a>(
-        &'a self,
-        actor: &'a ExpenseActor,
-    ) -> OwnerFuture<'a, Option<(bool, bool)>> {
+    fn access<'a>(&'a self, actor: &'a ExpenseActor) -> OwnerFuture<'a, Option<(bool, bool)>> {
         let checked = check_actor(actor);
         let actor = actor.clone();
         Box::pin(async move {
@@ -1070,8 +1158,7 @@ impl ExpensePurchasePort for PgExpensePurchase {
                 unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let company = company.clone();
                     Box::pin(async move {
-                        let access =
-                            expense_purchased_access(connection, &company, now).await?;
+                        let access = expense_purchased_access(connection, &company, now).await?;
                         Ok(purchase_tuple(access))
                     })
                 })
@@ -1104,10 +1191,16 @@ impl ExpenseOptionsPort for PgExpenseOptions {
                 unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let actor = unit_actor.clone();
                     Box::pin(async move {
-                        let people = fetch_people(connection, &actor).await.map_err(PgTransactionError::Business)?;
-                        let accounts = fetch(connection, rd::RD_EXPENSE_ACCOUNTS, &[text(&actor.company_id)])
+                        let people = fetch_people(connection, &actor)
                             .await
                             .map_err(PgTransactionError::Business)?;
+                        let accounts = fetch(
+                            connection,
+                            rd::RD_EXPENSE_ACCOUNTS,
+                            &[text(&actor.company_id)],
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
                         let periods = fetch(
                             connection,
                             rd::RD_EXPENSE_OPEN_PERIODS,
@@ -1121,9 +1214,13 @@ impl ExpenseOptionsPort for PgExpenseOptions {
                         )
                         .await
                         .map_err(PgTransactionError::Business)?;
-                        let payees = fetch(connection, rd::RD_EXPENSE_PAYEES, &[text(&actor.company_id)])
-                            .await
-                            .map_err(PgTransactionError::Business)?;
+                        let payees = fetch(
+                            connection,
+                            rd::RD_EXPENSE_PAYEES,
+                            &[text(&actor.company_id)],
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
                         Ok((people, accounts, periods, payees))
                     })
                 })
@@ -1335,7 +1432,10 @@ mod tests {
 
     #[test]
     fn renumber_is_sequential_and_cast_safe() {
-        assert_eq!(renumber("a=? AND b=?::text AND c=?::integer"), "a=$1 AND b=$2::text AND c=$3::integer");
+        assert_eq!(
+            renumber("a=? AND b=?::text AND c=?::integer"),
+            "a=$1 AND b=$2::text AND c=$3::integer"
+        );
         assert_eq!(renumber("SELECT 1"), "SELECT 1");
     }
 
@@ -1376,10 +1476,20 @@ mod tests {
             assert_eq!(statement.bind_count, binds, "{kind}");
             assert_eq!(statement.sql.matches('?').count(), binds, "{kind}");
             let upper = statement.sql.to_ascii_uppercase();
-            assert!(upper.starts_with("SELECT") || upper.starts_with("EXISTS"), "{kind}");
+            assert!(
+                upper.starts_with("SELECT") || upper.starts_with("EXISTS"),
+                "{kind}"
+            );
             let numbered = renumber(statement.sql);
-            assert_eq!(numbered.matches('$').count(), numbered.split('$').count() - 1, "{kind}");
-            assert!(numbered.contains(&format!("${binds}")) || binds == 0, "{kind}");
+            assert_eq!(
+                numbered.matches('$').count(),
+                numbered.split('$').count() - 1,
+                "{kind}"
+            );
+            assert!(
+                numbered.contains(&format!("${binds}")) || binds == 0,
+                "{kind}"
+            );
         }
     }
 
@@ -1392,8 +1502,14 @@ mod tests {
             2,
             "null"
         );
-        assert_eq!(input, "{\"raw\":\"{\\\"a\\\":1}\",\"version\":2,\"paymentVersion\":null}");
-        assert_eq!(sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            input,
+            "{\"raw\":\"{\\\"a\\\":1}\",\"version\":2,\"paymentVersion\":null}"
+        );
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     fn staff_person(user: &str) -> StaffPersonFact {
@@ -1472,15 +1588,24 @@ mod tests {
             "created_by": "creator",
             "prepared_by": "preparer",
         });
-        assert_eq!(dept_facts(&full).unwrap(), ("claimant".into(), vec!["preparer".into()]));
+        assert_eq!(
+            dept_facts(&full).unwrap(),
+            ("claimant".into(), vec!["preparer".into()])
+        );
         let legacy = json!({
             "claimant_user_id": null,
             "created_by": "creator",
             "prepared_by": null,
         });
-        assert_eq!(dept_facts(&legacy).unwrap(), ("creator".into(), vec!["creator".into()]));
+        assert_eq!(
+            dept_facts(&legacy).unwrap(),
+            ("creator".into(), vec!["creator".into()])
+        );
         let no_preparer = json!({"claimant_user_id": "claimant"});
-        assert_eq!(dept_facts(&no_preparer).unwrap(), ("claimant".into(), Vec::<String>::new()));
+        assert_eq!(
+            dept_facts(&no_preparer).unwrap(),
+            ("claimant".into(), Vec::<String>::new())
+        );
         let missing = dept_facts(&json!({})).unwrap_err();
         assert_eq!(missing.code, "PEOPLE_PAYROLL_EXPENSES_READ_UNAVAILABLE");
         assert_eq!(missing.kind, FailureKind::Unavailable);
@@ -1641,10 +1766,16 @@ mod tests {
                 "created_by": "claimant-user",
                 "prepared_by": "preparer-user",
             });
-            assert_eq!(department.blocked_reason(&actor, &open).await.unwrap(), None);
+            assert_eq!(
+                department.blocked_reason(&actor, &open).await.unwrap(),
+                None
+            );
             // Legacy row: creator is requester and the excluded preparer.
             let legacy = json!({"created_by": "claimant-user"});
-            assert_eq!(department.blocked_reason(&actor, &legacy).await.unwrap(), None);
+            assert_eq!(
+                department.blocked_reason(&actor, &legacy).await.unwrap(),
+                None
+            );
             // Excluding the head (and CEO seat, same person) blocks.
             let blocked_row = json!({
                 "claimant_user_id": "claimant-user",
@@ -1652,14 +1783,23 @@ mod tests {
                 "prepared_by": "boss-user",
             });
             assert_eq!(
-                department.blocked_reason(&actor, &blocked_row).await.unwrap(),
-                Some("Appoint a higher reporting manager or independent CEO for this request.".into())
+                department
+                    .blocked_reason(&actor, &blocked_row)
+                    .await
+                    .unwrap(),
+                Some(
+                    "Appoint a higher reporting manager or independent CEO for this request."
+                        .into()
+                )
             );
             let ghost = json!({"claimant_user_id": "ghost-user", "created_by": "ghost-user"});
             let missing = department.blocked_reason(&actor, &ghost).await.unwrap_err();
             assert_eq!(missing.code, "STAFF_LINK_REQUIRED");
             assert_eq!(missing.kind, FailureKind::Conflict);
-            let no_creator = department.blocked_reason(&actor, &json!({})).await.unwrap_err();
+            let no_creator = department
+                .blocked_reason(&actor, &json!({}))
+                .await
+                .unwrap_err();
             assert_eq!(no_creator.code, "PEOPLE_PAYROLL_EXPENSES_READ_UNAVAILABLE");
         })
         .await;
@@ -1673,7 +1813,10 @@ mod tests {
         // The port reads the retained process enforcement mode; this
         // proof covers the default disabled mode only (shadow and
         // enforced are pinned owner-side by `expense_route` tests).
-        match std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT").ok().as_deref() {
+        match std::env::var("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")
+            .ok()
+            .as_deref()
+        {
             None | Some("disabled") => {}
             _ => return,
         }
@@ -1692,7 +1835,10 @@ mod tests {
             };
             let purchase = PgExpensePurchase::new(pool);
             assert_eq!(purchase.access(&actor).await.unwrap(), None);
-            let bad_actor = ExpenseActor { company_id: String::new(), ..actor.clone() };
+            let bad_actor = ExpenseActor {
+                company_id: String::new(),
+                ..actor.clone()
+            };
             let invalid = purchase.access(&bad_actor).await.unwrap_err();
             assert_eq!(invalid.code, "PEOPLE_PAYROLL_EXPENSES_REQUEST_INVALID");
             assert_eq!(invalid.kind, FailureKind::InvalidInput);

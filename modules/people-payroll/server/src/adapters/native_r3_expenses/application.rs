@@ -5,17 +5,16 @@
 //! purchase access stay behind ports supplied by composition.
 
 use super::domain::{
-    ExpenseActor, ExpensePath, EmploymentFacts, ai_documents, claimant_immutable,
-    current_ai_proposal, expense_locked, is_incomplete_document, may_edit_value,
-    person_not_found, unavailable, validate_preview_input, vstr,
+    EmploymentFacts, ExpenseActor, ExpensePath, ai_documents, claimant_immutable,
+    current_ai_proposal, expense_locked, is_incomplete_document, may_edit_value, person_not_found,
+    unavailable, validate_preview_input, vstr,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc};
 
-pub type OwnerFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type OwnerFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// People-owned decorated expense reads. Rows are the exact registry shapes;
 /// visibility, current-reader filtering, approval decoration and purchase
@@ -261,7 +260,12 @@ impl ExpensePreviewPort for NativeExpensePreview {
                 .to_owned();
             let staff = match self.staff.facts(actor, &claimant).await {
                 Ok(staff) => staff,
-                Err(error) if matches!(error.kind, FailureKind::Conflict | FailureKind::InvalidInput) => {
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        FailureKind::Conflict | FailureKind::InvalidInput
+                    ) =>
+                {
                     return Ok(json!({"steps": [], "blockers": [error.message]}));
                 }
                 Err(error) => return Err(error),
@@ -277,7 +281,12 @@ impl ExpensePreviewPort for NativeExpensePreview {
                 .await
             {
                 Ok(route) => Ok(route),
-                Err(error) if matches!(error.kind, FailureKind::Conflict | FailureKind::InvalidInput) => {
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        FailureKind::Conflict | FailureKind::InvalidInput
+                    ) =>
+                {
                     Ok(json!({"steps": [], "blockers": [error.message]}))
                 }
                 Err(error) => Err(error),
@@ -287,9 +296,7 @@ impl ExpensePreviewPort for NativeExpensePreview {
 }
 
 /// Employment projection for the setup decoration, from the staff port.
-pub fn employment_facts(
-    staff: Result<&StaffFacts, &BusinessError>,
-) -> EmploymentFacts {
+pub fn employment_facts(staff: Result<&StaffFacts, &BusinessError>) -> EmploymentFacts {
     match staff {
         Ok(facts) => EmploymentFacts::Available {
             start_date: facts.start_date.clone(),
@@ -385,15 +392,31 @@ mod tests {
 
     struct FakeOwner;
     impl ExpenseOwnerRead for FakeOwner {
-        fn list<'a>(&'a self, _: &'a ExpenseActor, _: &'a ExpenseCrossPorts) -> OwnerFuture<'a, Vec<Value>> {
+        fn list<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a ExpenseCrossPorts,
+        ) -> OwnerFuture<'a, Vec<Value>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn detail<'a>(&'a self, _: &'a ExpenseActor, id: &'a str, _: &'a ExpenseCrossPorts) -> OwnerFuture<'a, Value> {
+        fn detail<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            id: &'a str,
+            _: &'a ExpenseCrossPorts,
+        ) -> OwnerFuture<'a, Value> {
             Box::pin(async move {
-                Ok(json!({"id": id, "status": "in_review", "claimant_user_id": "u-9", "created_by": "u-9", "prepared_by": "u-8"}))
+                Ok(
+                    json!({"id": id, "status": "in_review", "claimant_user_id": "u-9", "created_by": "u-9", "prepared_by": "u-8"}),
+                )
             })
         }
-        fn detail_bundle<'a>(&'a self, _: &'a ExpenseActor, _: &'a str, _: &'a ExpenseCrossPorts) -> OwnerFuture<'a, Value> {
+        fn detail_bundle<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a str,
+            _: &'a ExpenseCrossPorts,
+        ) -> OwnerFuture<'a, Value> {
             Box::pin(async { Ok(json!({})) })
         }
     }
@@ -421,13 +444,20 @@ mod tests {
     }
     struct FakeDepartment;
     impl ExpenseDepartmentPort for FakeDepartment {
-        fn blocked_reason<'a>(&'a self, _: &'a ExpenseActor, _: &'a Value) -> OwnerFuture<'a, Option<String>> {
+        fn blocked_reason<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a Value,
+        ) -> OwnerFuture<'a, Option<String>> {
             Box::pin(async { Ok(None) })
         }
     }
     struct FakeProvider;
     impl ExpenseProviderPort for FakeProvider {
-        fn configuration<'a>(&'a self, _: &'a ExpenseActor) -> OwnerFuture<'a, (Option<String>, Option<String>)> {
+        fn configuration<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+        ) -> OwnerFuture<'a, (Option<String>, Option<String>)> {
             Box::pin(async { Ok((None, Some("AI is unavailable. Continue manually.".into()))) })
         }
     }
@@ -439,7 +469,12 @@ mod tests {
     }
     struct FakeAiAllowed;
     impl ExpenseAiAllowedPort for FakeAiAllowed {
-        fn allowed<'a>(&'a self, _: &'a ExpenseActor, _: &'a Value, _: Option<&'a str>) -> OwnerFuture<'a, bool> {
+        fn allowed<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a Value,
+            _: Option<&'a str>,
+        ) -> OwnerFuture<'a, bool> {
             Box::pin(async { Ok(false) })
         }
     }
@@ -450,7 +485,10 @@ mod tests {
         }
     }
 
-    fn cross_ports(staff: Arc<dyn ExpenseStaffPort>, route: Arc<dyn ExpensePreviewRoutePort>) -> Arc<ExpenseCrossPorts> {
+    fn cross_ports(
+        staff: Arc<dyn ExpenseStaffPort>,
+        route: Arc<dyn ExpensePreviewRoutePort>,
+    ) -> Arc<ExpenseCrossPorts> {
         Arc::new(ExpenseCrossPorts {
             approval: Arc::new(FakeApproval),
             payers: Arc::new(FakePayers),
@@ -483,7 +521,10 @@ mod tests {
             Box::pin(async move {
                 match fail {
                     Some(kind) => Err(BusinessError::new(kind, "STAFF", "Route blocked.")),
-                    None => Ok(StaffFacts { branch_id: branch, ..StaffFacts::default() }),
+                    None => Ok(StaffFacts {
+                        branch_id: branch,
+                        ..StaffFacts::default()
+                    }),
                 }
             })
         }
@@ -493,7 +534,13 @@ mod tests {
         fail: Option<FailureKind>,
     }
     impl ExpensePreviewRoutePort for FakeRoute {
-        fn route<'a>(&'a self, _: &'a ExpenseActor, claimant: &'a str, preparers: &'a [String], kind: &'a str) -> OwnerFuture<'a, Value> {
+        fn route<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            claimant: &'a str,
+            preparers: &'a [String],
+            kind: &'a str,
+        ) -> OwnerFuture<'a, Value> {
             let fail = self.fail;
             let claimant = claimant.to_owned();
             let preparers = preparers.to_vec();
@@ -536,41 +583,86 @@ mod tests {
     #[tokio::test]
     async fn preview_mirrors_retired_flow() {
         let who = actor();
-        let ok = preview(FakeStaff { branch: Some("b-1".into()), fail: None }, FakeRoute { fail: None });
+        let ok = preview(
+            FakeStaff {
+                branch: Some("b-1".into()),
+                fail: None,
+            },
+            FakeRoute { fail: None },
+        );
         // Locked current claim (not editable by u-1) fails before scope checks.
-        let locked = ok.preview(&who, &json!({"personId": "p-1"}), Some("e-1")).await.unwrap_err();
+        let locked = ok
+            .preview(&who, &json!({"personId": "p-1"}), Some("e-1"))
+            .await
+            .unwrap_err();
         assert_eq!(locked.code, "EXPENSE_LOCKED");
         assert_eq!(locked.kind, FailureKind::Forbidden);
         // Unknown person is a 404.
-        let missing = ok.preview(&who, &json!({"personId": "p-x"}), None).await.unwrap_err();
+        let missing = ok
+            .preview(&who, &json!({"personId": "p-x"}), None)
+            .await
+            .unwrap_err();
         assert_eq!(missing.code, "PERSON_NOT_FOUND");
         // Staff branch outside the actor scope is also a 404.
-        let scoped = preview(FakeStaff { branch: Some("b-2".into()), fail: None }, FakeRoute { fail: None });
-        let scoped_err = scoped.preview(&who, &json!({"personId": "p-1"}), None).await.unwrap_err();
+        let scoped = preview(
+            FakeStaff {
+                branch: Some("b-2".into()),
+                fail: None,
+            },
+            FakeRoute { fail: None },
+        );
+        let scoped_err = scoped
+            .preview(&who, &json!({"personId": "p-1"}), None)
+            .await
+            .unwrap_err();
         assert_eq!(scoped_err.code, "PERSON_NOT_FOUND");
         // Route conflicts collapse to the blockers shape.
         let blocked = preview(
-            FakeStaff { branch: Some("b-1".into()), fail: None },
-            FakeRoute { fail: Some(FailureKind::Conflict) },
+            FakeStaff {
+                branch: Some("b-1".into()),
+                fail: None,
+            },
+            FakeRoute {
+                fail: Some(FailureKind::Conflict),
+            },
         );
-        let shape = blocked.preview(&who, &json!({"personId": "p-1"}), None).await.unwrap();
+        let shape = blocked
+            .preview(&who, &json!({"personId": "p-1"}), None)
+            .await
+            .unwrap();
         assert_eq!(shape, json!({"steps": [], "blockers": ["No route."]}));
         // Happy path forwards claimant, preparer fallback and kind.
-        let route = ok.preview(&who, &json!({"personId": "p-1", "requestKind": "payment"}), None).await.unwrap();
+        let route = ok
+            .preview(
+                &who,
+                &json!({"personId": "p-1", "requestKind": "payment"}),
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(route["claimant"], json!("u-9"));
         assert_eq!(route["preparers"], json!(["u-1"]));
         assert_eq!(route["kind"], json!("payment"));
         // Invalid draft input is rejected before any port call.
-        let invalid = ok.preview(&who, &json!({"currency": "usd"}), None).await.unwrap_err();
+        let invalid = ok
+            .preview(&who, &json!({"currency": "usd"}), None)
+            .await
+            .unwrap_err();
         assert_eq!(invalid.kind, FailureKind::InvalidInput);
         // Staff failures propagate (only route failures become blockers) —
         // except the retired catch also mapped staff 409/422; native keeps
         // the same catch for both stages below.
         let staff_fail = preview(
-            FakeStaff { branch: None, fail: Some(FailureKind::Unavailable) },
+            FakeStaff {
+                branch: None,
+                fail: Some(FailureKind::Unavailable),
+            },
             FakeRoute { fail: None },
         );
-        let staff_err = staff_fail.preview(&who, &json!({"personId": "p-1"}), None).await.unwrap_err();
+        let staff_err = staff_fail
+            .preview(&who, &json!({"personId": "p-1"}), None)
+            .await
+            .unwrap_err();
         assert_eq!(staff_err.kind, FailureKind::Unavailable);
     }
 
@@ -578,23 +670,57 @@ mod tests {
     fn ai_status_assembly_mirrors_ts() {
         let facts = AiStatusFacts {
             claim: json!({"workflow_stage": "draft"}),
-            evidence: vec![json!({"id": "d1", "name": "r.pdf", "type": "application/pdf", "purpose": "expense_claim", "checksum": "c1", "pageCount": 1, "pages": [1]})],
+            evidence: vec![
+                json!({"id": "d1", "name": "r.pdf", "type": "application/pdf", "purpose": "expense_claim", "checksum": "c1", "pageCount": 1, "pages": [1]}),
+            ],
             source_version: 2,
             digest: "dg".into(),
-            proposals: vec![json!({"id": "a1", "state": "succeeded", "stage": "draft", "source_version": 2, "evidence_digest": "dg", "provider_json": "snap", "finance_policy_version": null, "result_json": "{\"total\": 5}", "error": null})],
+            proposals: vec![
+                json!({"id": "a1", "state": "succeeded", "stage": "draft", "source_version": 2, "evidence_digest": "dg", "provider_json": "snap", "finance_policy_version": null, "result_json": "{\"total\": 5}", "error": null}),
+            ],
             finance_policy_version: None,
         };
-        let ready = assemble_ai_status(&facts, true, Some("snap"), None, Some((true, true)), None, true).unwrap();
+        let ready = assemble_ai_status(
+            &facts,
+            true,
+            Some("snap"),
+            None,
+            Some((true, true)),
+            None,
+            true,
+        )
+        .unwrap();
         assert_eq!(ready["allowed"], json!(true));
         assert_eq!(ready["workerReady"], json!(true));
         assert_eq!(ready["proposal"]["result"], json!({"total": 5}));
         assert_eq!(ready["stale"], json!(false));
         assert_eq!(ready["hasEvidence"], json!(true));
-        let denied = assemble_ai_status(&facts, true, Some("snap"), None, Some((false, true)), None, false).unwrap();
+        let denied = assemble_ai_status(
+            &facts,
+            true,
+            Some("snap"),
+            None,
+            Some((false, true)),
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(denied["allowed"], json!(false));
-        let stale = assemble_ai_status(&facts, false, Some("other"), Some("AI is unavailable. Continue manually.".into()), None, None, false).unwrap();
+        let stale = assemble_ai_status(
+            &facts,
+            false,
+            Some("other"),
+            Some("AI is unavailable. Continue manually.".into()),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(stale["proposal"], Value::Null);
         assert_eq!(stale["stale"], json!(true));
-        assert_eq!(stale["unavailable"], json!("AI is unavailable. Continue manually."));
+        assert_eq!(
+            stale["unavailable"],
+            json!("AI is unavailable. Continue manually.")
+        );
     }
 }

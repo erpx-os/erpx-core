@@ -12,9 +12,7 @@ use super::application::{
     AuthorityPersonLookup, AuthorityQuery, LegacyPeopleClock, TransitionFuture, TransitionQuery,
     WorkspacePeoplePayments,
 };
-use super::domain::{
-    AuthorityKind, AuthorityPerson, LegacyPeopleTransition, WorkspacePaymentRow,
-};
+use super::domain::{AuthorityKind, AuthorityPerson, LegacyPeopleTransition, WorkspacePaymentRow};
 
 /// Byte-for-byte successor of `nextLegacyPeopleTransition` in
 /// `adapters/legacy-license-access.ts`: five UNION arms and the `stamp>?`
@@ -198,11 +196,13 @@ impl AuthorityPersonLookup for PgAuthorityPersonLookup {
                 let query = query.clone();
                 Box::pin(async move {
                     let row = match query.kind {
-                        AuthorityKind::Actor => sqlx::query(SQL_AUTHORITY_ACTOR)
-                            .bind(company.as_str())
-                            .bind(query.user_id.as_str())
-                            .fetch_optional(&mut *connection)
-                            .await,
+                        AuthorityKind::Actor => {
+                            sqlx::query(SQL_AUTHORITY_ACTOR)
+                                .bind(company.as_str())
+                                .bind(query.user_id.as_str())
+                                .fetch_optional(&mut *connection)
+                                .await
+                        }
                         AuthorityKind::Appointee => {
                             let position = query.position_id.as_deref();
                             sqlx::query(SQL_AUTHORITY_APPOINTEE)
@@ -312,6 +312,4 @@ mod tests {
         assert_eq!(binds, 6);
         assert_eq!(sql.matches('$').count(), 6);
     }
-
 }
-

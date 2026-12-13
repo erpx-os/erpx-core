@@ -6,6 +6,15 @@ pub mod expense_posting;
 pub mod expense_payment;
 pub mod expense_payment_save;
 pub mod expense_purchased_read;
+
+/// Native Expense Records-search fence: scope fragment assembly,
+/// require-read, and the enforced transaction fence in retained
+/// order. Locks/flush/get-chain composition ports fail loud until
+/// composition binds them; no TypeScript SQL is retired by this
+/// owner port alone (see the adapter module docs).
+pub mod expense_records_search {
+    pub use crate::adapters::expense_records_search::*;
+}
 pub mod expense_accounting;
 pub mod expense_route;
 pub mod expense_work;
@@ -33,11 +42,8 @@ pub mod finance_journal_names;
 pub mod field_service_worker;
 
 pub mod payroll_accounting;
-
 pub mod payroll_run;
-
 pub mod payroll_run_http;
-
 pub mod payroll_schedule;
 
 pub mod payroll_summary;

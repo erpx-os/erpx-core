@@ -113,8 +113,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "944d4be0677435e95c0f3fe456038c9f217c5ec2c4990673318d7bc9901b64e0",
+            hex, "944d4be0677435e95c0f3fe456038c9f217c5ec2c4990673318d7bc9901b64e0",
             "update this oracle in Rust and in tests/unit/people_payroll/native-lane-9.test.ts"
         );
     }

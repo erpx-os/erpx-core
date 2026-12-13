@@ -407,8 +407,16 @@ pub(crate) async fn evaluate_payment_guards<P: ExpensePaymentPorts>(
             Value::String(actor.company_id.clone()),
             Value::Number(now_ms.into()),
             Value::Number(now_ms.into()),
-            expense.branch_id.clone().map(Value::String).unwrap_or(Value::Null),
-            expense.department_id.clone().map(Value::String).unwrap_or(Value::Null),
+            expense
+                .branch_id
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+            expense
+                .department_id
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
         ],
     )
     .await?;
@@ -694,7 +702,10 @@ mod tests {
         DatabasePool, MigrationTrack, load_migrations, migrate_database,
     };
     use sqlx::Connection as _;
-    use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     const NOW: i64 = 1_768_478_400_000;
 
@@ -883,7 +894,9 @@ mod tests {
     fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         match error {
             PgTransactionError::Business(error) => error,
-            PgTransactionError::Persistence(error) => panic!("business error must stay business: {error:?}"),
+            PgTransactionError::Persistence(error) => {
+                panic!("business error must stay business: {error:?}")
+            }
         }
     }
 
@@ -901,7 +914,10 @@ mod tests {
             ExpensePaymentPrepareDecision::Ready => panic!("must deny"),
         };
         assert_eq!(denied.code, "TREASURY_REQUIRED");
-        assert_eq!(denied.message, "Only an independent Treasury operator can record this payment.");
+        assert_eq!(
+            denied.message,
+            "Only an independent Treasury operator can record this payment."
+        );
         let denied = match expense_payment_prepare_decision(&expense(), &[], "acct-user") {
             ExpensePaymentPrepareDecision::Denied(error) => error,
             ExpensePaymentPrepareDecision::Ready => panic!("must deny"),
@@ -913,13 +929,28 @@ mod tests {
             ExpensePaymentConfirmDecision::Ready
         ));
         // Treasury gate precedes the expense-id mismatch (retained order).
-        let denied = match expense_payment_confirm_decision(&expense(), &draft(), &[], "acct-user", Some("other")) {
+        let denied = match expense_payment_confirm_decision(
+            &expense(),
+            &draft(),
+            &[],
+            "acct-user",
+            Some("other"),
+        ) {
             ExpensePaymentConfirmDecision::Denied(error) => error,
             ExpensePaymentConfirmDecision::Ready => panic!("must deny"),
         };
         assert_eq!(denied.code, "TREASURY_REQUIRED");
-        assert_eq!(denied.message, "An independent Treasury operator must prepare this payment.");
-        let denied = match expense_payment_confirm_decision(&expense(), &draft(), &payers, "acct-user", Some("other")) {
+        assert_eq!(
+            denied.message,
+            "An independent Treasury operator must prepare this payment."
+        );
+        let denied = match expense_payment_confirm_decision(
+            &expense(),
+            &draft(),
+            &payers,
+            "acct-user",
+            Some("other"),
+        ) {
             ExpensePaymentConfirmDecision::Denied(error) => error,
             ExpensePaymentConfirmDecision::Ready => panic!("must deny"),
         };

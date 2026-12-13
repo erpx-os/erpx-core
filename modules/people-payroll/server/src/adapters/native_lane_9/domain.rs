@@ -79,8 +79,7 @@ pub fn validate_image(image: &str) -> Result<(), BusinessError> {
     if image.is_empty() || image.len() > MAX_IMAGE_BYTES {
         return Err(unavailable());
     }
-    let value: serde_json::Value =
-        serde_json::from_str(image).map_err(|_| unavailable())?;
+    let value: serde_json::Value = serde_json::from_str(image).map_err(|_| unavailable())?;
     let object = value.as_object().ok_or_else(unavailable)?;
     if object.len() != IMAGE_KEYS.len() || IMAGE_KEYS.iter().any(|key| !object.contains_key(*key)) {
         return Err(unavailable());

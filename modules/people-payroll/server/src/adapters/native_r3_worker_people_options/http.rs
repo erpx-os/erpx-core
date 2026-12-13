@@ -82,8 +82,16 @@ fn decode(value: &str) -> Result<String, BusinessError> {
                 index += 1;
             }
             b'%' => {
-                let high = bytes.get(index + 1).copied().and_then(hex).ok_or_else(invalid)?;
-                let low = bytes.get(index + 2).copied().and_then(hex).ok_or_else(invalid)?;
+                let high = bytes
+                    .get(index + 1)
+                    .copied()
+                    .and_then(hex)
+                    .ok_or_else(invalid)?;
+                let low = bytes
+                    .get(index + 2)
+                    .copied()
+                    .and_then(hex)
+                    .ok_or_else(invalid)?;
                 out.push(high * 16 + low);
                 index += 3;
             }
@@ -100,7 +108,11 @@ fn decode(value: &str) -> Result<String, BusinessError> {
 /// trimmed to at most 120 characters. A duplicate or unknown key fails closed.
 fn query_value(query: Option<&str>) -> Result<String, BusinessError> {
     let mut found: Option<String> = None;
-    for pair in query.unwrap_or("").split('&').filter(|part| !part.is_empty()) {
+    for pair in query
+        .unwrap_or("")
+        .split('&')
+        .filter(|part| !part.is_empty())
+    {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         if name != "query" {
             return Err(invalid());
@@ -181,15 +193,15 @@ fn configure_readers(
     Ok(configured)
 }
 
-fn finish(
-    configured: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>,
-) -> Router {
+fn finish(configured: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/project-worker-startup/people",
             get(options),
         )
-        .with_state(Arc::new(OptionsState { targets: configured }))
+        .with_state(Arc::new(OptionsState {
+            targets: configured,
+        }))
 }
 
 /// Native router with one Pg owner reader per registered Holding pool. The lead
@@ -197,12 +209,14 @@ fn finish(
 pub fn router(
     targets: Vec<(WorkerPeopleOptionsTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgWorkerPeopleOptionsRead::new(pool)) as Arc<dyn WorkerPeopleOptionsRead>,
-        )
-    }))?))
+    Ok(finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgWorkerPeopleOptionsRead::new(pool)) as Arc<dyn WorkerPeopleOptionsRead>,
+            )
+        },
+    ))?))
 }
 
 /// Reader-injection path used by owner-local contract tests.
@@ -247,9 +261,9 @@ async fn options(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::PeopleFuture;
     use super::super::domain::unavailable;
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 
     struct Probe {
@@ -304,11 +318,13 @@ mod tests {
             seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
         assert!(router_with_reader(vec![(target("acme.test", "acme"), reader.clone())]).is_ok());
-        assert!(router_with_reader(vec![
-            (target("acme.test", "acme"), reader.clone()),
-            (target("acme.test", "acme"), reader.clone()),
-        ])
-        .is_err());
+        assert!(
+            router_with_reader(vec![
+                (target("acme.test", "acme"), reader.clone()),
+                (target("acme.test", "acme"), reader.clone()),
+            ])
+            .is_err()
+        );
         assert!(router_with_reader(vec![]).is_err());
         assert!(router_with_reader(vec![(target("acme.test", "Acme"), reader)]).is_err());
     }
@@ -356,19 +372,23 @@ mod tests {
             fail: false,
             seen: seen.clone(),
         });
-        let router =
-            router_with_reader(vec![(target("acme.test", "acme"), reader)]).unwrap();
+        let router = router_with_reader(vec![(target("acme.test", "acme"), reader)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str, company: &str, query: &str| {
             format!(
                 "GET /api/v1/holdings/{slug}/people/project-worker-startup/people{query} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nx-erpx-context-company: {company}\r\n\r\n"
             )
         };
-        let ok = http(addr, get("acme.test", "acme", "acme-co", "?query=%20Ada%20")).await;
+        let ok = http(
+            addr,
+            get("acme.test", "acme", "acme-co", "?query=%20Ada%20"),
+        )
+        .await;
         assert_eq!(ok.0, 200);
         assert_eq!(ok.1["data"]["companyId"], json!("acme-co"));
         assert_eq!(ok.1["data"]["people"][0]["legalName"], json!("Ada"));
@@ -376,15 +396,31 @@ mod tests {
             seen.lock().unwrap().last().cloned(),
             Some(("acme-co".to_owned(), "Ada".to_owned()))
         );
-        assert_eq!(http(addr, get("other.test", "acme", "acme-co", "")).await.0, 404);
-        assert_eq!(http(addr, get("acme.test", "other", "acme-co", "")).await.0, 404);
-        assert_eq!(http(addr, get("acme.test", "acme", "bad id", "")).await.0, 422);
         assert_eq!(
-            http(addr, get("acme.test", "acme", "acme-co", "?query=a&query=b")).await.0,
+            http(addr, get("other.test", "acme", "acme-co", "")).await.0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "other", "acme-co", "")).await.0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "acme", "bad id", "")).await.0,
             422
         );
         assert_eq!(
-            http(addr, get("acme.test", "acme", "acme-co", "?unknown=1")).await.0,
+            http(
+                addr,
+                get("acme.test", "acme", "acme-co", "?query=a&query=b")
+            )
+            .await
+            .0,
+            422
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "acme", "acme-co", "?unknown=1"))
+                .await
+                .0,
             422
         );
         server.abort();
@@ -394,12 +430,12 @@ mod tests {
             fail: true,
             seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
-        let router =
-            router_with_reader(vec![(target("acme.test", "acme"), failing)]).unwrap();
+        let router = router_with_reader(vec![(target("acme.test", "acme"), failing)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let failed = http(addr, get("acme.test", "acme", "acme-co", "")).await;
         assert_eq!(failed.0, 503);

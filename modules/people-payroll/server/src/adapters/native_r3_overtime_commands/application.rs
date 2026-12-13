@@ -60,9 +60,5 @@ pub trait OvertimeCommandPort: Send + Sync {
 /// the Pg store executes each statement verbatim on its own unit of work
 /// for owner-local composition paths.
 pub trait OvertimeWritePort: Send + Sync {
-    fn execute<'a>(
-        &'a self,
-        statement: &'a str,
-        binds: &'a [Value],
-    ) -> OvertimeFuture<'a, u64>;
+    fn execute<'a>(&'a self, statement: &'a str, binds: &'a [Value]) -> OvertimeFuture<'a, u64>;
 }

@@ -8,12 +8,10 @@
 //! projection casts are applied; columns, predicates, binds and ordering match
 //! the retired statements.
 
-use super::application::{
-    LeaveSummaryQuery, LeaveSummaryRead, SummaryFuture, assert_unambiguous,
-};
+use super::application::{LeaveSummaryQuery, LeaveSummaryRead, SummaryFuture, assert_unambiguous};
 use super::domain::{
-    Balance, HolidayRow, LeaveRequestRow, LeaveSummaryFacts, LeaveType, PolicyFact, PurchaseControls,
-    people_access_changed, unavailable,
+    Balance, HolidayRow, LeaveRequestRow, LeaveSummaryFacts, LeaveType, PolicyFact,
+    PurchaseControls, people_access_changed, unavailable,
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
@@ -222,10 +220,7 @@ impl PgLeaveSummaryRead {
 }
 
 impl LeaveSummaryRead for PgLeaveSummaryRead {
-    fn read<'a>(
-        &'a self,
-        query: &'a LeaveSummaryQuery,
-    ) -> SummaryFuture<'a, LeaveSummaryFacts> {
+    fn read<'a>(&'a self, query: &'a LeaveSummaryQuery) -> SummaryFuture<'a, LeaveSummaryFacts> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let query = query.clone();
         let mode = self.mode;
@@ -252,22 +247,14 @@ impl LeaveSummaryRead for PgLeaveSummaryRead {
                     let purchase = if mode == PackageEnforcementMode::Disabled {
                         None
                     } else {
-                        let company = CompanyId::new(query.company_id.as_str())
-                            .map_err(|_| unavailable())?;
+                        let company =
+                            CompanyId::new(query.company_id.as_str()).map_err(|_| unavailable())?;
                         let catalogue = current_package_catalogue()?;
-                        let mut decisions = PgCapabilityDecisionReader::new(
-                            company,
-                            &mut *connection,
-                            &catalogue,
-                        );
+                        let mut decisions =
+                            PgCapabilityDecisionReader::new(company, &mut *connection, &catalogue);
                         let at = TimestampMillis::new(now);
                         decisions
-                            .require(
-                                "people.workforce",
-                                CapabilityPurpose::History,
-                                mode,
-                                at,
-                            )
+                            .require("people.workforce", CapabilityPurpose::History, mode, at)
                             .await
                             .map_err(decision_error)?;
                         let access = decisions
@@ -310,7 +297,10 @@ impl LeaveSummaryRead for PgLeaveSummaryRead {
                         .await
                         .map_err(|_| unavailable())?;
                     let first = matches.first().map(pack_policy).transpose()?;
-                    assert_unambiguous(first.as_ref(), matches.get(1).map(pack_policy).transpose()?.as_ref())?;
+                    assert_unambiguous(
+                        first.as_ref(),
+                        matches.get(1).map(pack_policy).transpose()?.as_ref(),
+                    )?;
 
                     let (types, balances, requests, holidays) = if let Some(policy) = &first {
                         let types = sqlx::query(SQL_SUMMARY_TYPES)
@@ -320,9 +310,8 @@ impl LeaveSummaryRead for PgLeaveSummaryRead {
                             .map_err(|_| unavailable())?;
                         let mut balances = Vec::with_capacity(types.len());
                         for row in &types {
-                            let leave_type_id: String = row
-                                .try_get("id")
-                                .map_err(|_| unavailable())?;
+                            let leave_type_id: String =
+                                row.try_get("id").map_err(|_| unavailable())?;
                             let row = sqlx::query(SQL_SUMMARY_BALANCE)
                                 .bind(query.company_id.as_str())
                                 .bind(engagement.as_str())
@@ -351,8 +340,14 @@ impl LeaveSummaryRead for PgLeaveSummaryRead {
                         (
                             types.iter().map(pack_type).collect::<Result<Vec<_>, _>>()?,
                             balances,
-                            requests.iter().map(pack_request).collect::<Result<Vec<_>, _>>()?,
-                            holidays.iter().map(pack_holiday).collect::<Result<Vec<_>, _>>()?,
+                            requests
+                                .iter()
+                                .map(pack_request)
+                                .collect::<Result<Vec<_>, _>>()?,
+                            holidays
+                                .iter()
+                                .map(pack_holiday)
+                                .collect::<Result<Vec<_>, _>>()?,
                         )
                     } else {
                         let requests = sqlx::query(SQL_SUMMARY_REQUESTS)
@@ -361,7 +356,15 @@ impl LeaveSummaryRead for PgLeaveSummaryRead {
                             .fetch_all(&mut *connection)
                             .await
                             .map_err(|_| unavailable())?;
-                        (vec![], vec![], requests.iter().map(pack_request).collect::<Result<Vec<_>, _>>()?, vec![])
+                        (
+                            vec![],
+                            vec![],
+                            requests
+                                .iter()
+                                .map(pack_request)
+                                .collect::<Result<Vec<_>, _>>()?,
+                            vec![],
+                        )
                     };
 
                     Ok(LeaveSummaryFacts {
@@ -414,7 +417,10 @@ mod tests {
             "a.scope_kind='branch' AND a.scope_node_id=$5",
             "a.scope_kind='department' AND a.scope_node_id=$6",
         ] {
-            assert!(SQL_CURRENT_AUTHORITY.contains(fragment), "missing {fragment}");
+            assert!(
+                SQL_CURRENT_AUTHORITY.contains(fragment),
+                "missing {fragment}"
+            );
         }
         assert_eq!(SQL_CURRENT_AUTHORITY.matches('$').count(), 7);
         for fragment in [
@@ -455,7 +461,10 @@ mod tests {
             "r.engagement_id=$2",
             "ORDER BY r.created_at DESC,r.id DESC LIMIT 100",
         ] {
-            assert!(SQL_SUMMARY_REQUESTS.contains(fragment), "missing {fragment}");
+            assert!(
+                SQL_SUMMARY_REQUESTS.contains(fragment),
+                "missing {fragment}"
+            );
         }
         for fragment in [
             "FROM leave_holidays h",
@@ -463,7 +472,10 @@ mod tests {
             "h.holiday_date>=to_char(current_date,'YYYY-MM-DD')",
             "ORDER BY h.holiday_date LIMIT 8",
         ] {
-            assert!(SQL_SUMMARY_HOLIDAYS.contains(fragment), "missing {fragment}");
+            assert!(
+                SQL_SUMMARY_HOLIDAYS.contains(fragment),
+                "missing {fragment}"
+            );
         }
         assert_eq!(SQL_ACTIVE_STAFF.matches('$').count(), 7);
         assert_eq!(SQL_POLICY_MATCH.matches('$').count(), 6);

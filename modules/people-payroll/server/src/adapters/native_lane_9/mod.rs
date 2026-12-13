@@ -13,15 +13,15 @@ mod postgres;
 
 pub use application::{PersonImageFuture, PersonImageRead};
 pub use domain::{PersonImageFacts, PersonImageRequest};
-pub use http::{
-    LaneTarget, router, router_for_holdings, router_with_reader, router_with_readers,
-};
+pub use http::{LaneTarget, router, router_for_holdings, router_with_reader, router_with_readers};
 pub use postgres::{PgPersonImageRead, SQL_PERSON_IMAGE};
 
 #[cfg(test)]
 mod tests {
     use super::application::{PersonImageFuture, PersonImageRead, project};
-    use super::domain::{IMAGE_KEYS, PersonImageFacts, PersonImageRequest, validate_image, valid_id};
+    use super::domain::{
+        IMAGE_KEYS, PersonImageFacts, PersonImageRequest, valid_id, validate_image,
+    };
     use super::http::{LaneTarget, router_with_reader, router_with_readers};
     use erpx_platform_runtime_server::public::http_support::serde_json::{self, json};
     use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -46,7 +46,9 @@ mod tests {
             let image = self.image.clone();
             let fail = self.fail;
             Box::pin(async move {
-                seen.lock().unwrap().push((company.to_owned(), person.to_owned()));
+                seen.lock()
+                    .unwrap()
+                    .push((company.to_owned(), person.to_owned()));
                 if fail {
                     return Err(BusinessError::new(
                         FailureKind::Unavailable,
@@ -66,12 +68,16 @@ mod tests {
         assert!(!valid_id(""));
         assert!(!valid_id("a b"));
         assert!(!valid_id("x'; DROP TABLE hr_people --"));
-        assert!(PersonImageRequest::new("comp_1".into(), "person-1".into())
-            .validate()
-            .is_ok());
-        assert!(PersonImageRequest::new("bad id".into(), "person-1".into())
-            .validate()
-            .is_err());
+        assert!(
+            PersonImageRequest::new("comp_1".into(), "person-1".into())
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            PersonImageRequest::new("bad id".into(), "person-1".into())
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]
@@ -95,14 +101,16 @@ mod tests {
     #[test]
     fn response_payload_matches_the_client_contract_oracle() {
         let body = serde_json::to_string(&json!({ "personImage": IMAGE })).expect("serialize");
-        assert_eq!(body, "{\"personImage\":\"{\\\"person\\\":{\\\"id\\\":\\\"person-1\\\"},\\\"engagements\\\":[],\\\"employees\\\":[],\\\"cases\\\":[],\\\"tasks\\\":[],\\\"compensation\\\":[],\\\"leave\\\":[]}\"}");
+        assert_eq!(
+            body,
+            "{\"personImage\":\"{\\\"person\\\":{\\\"id\\\":\\\"person-1\\\"},\\\"engagements\\\":[],\\\"employees\\\":[],\\\"cases\\\":[],\\\"tasks\\\":[],\\\"compensation\\\":[],\\\"leave\\\":[]}\"}"
+        );
         let hex = sha2::Sha256::digest(body.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "5ef5ac117da385b5f86d249033449b7fff1483f9317ef0378804a993b595b81c",
+            hex, "5ef5ac117da385b5f86d249033449b7fff1483f9317ef0378804a993b595b81c",
             "update this oracle in Rust and in tests/unit/people_payroll/native-lane-9.test.ts"
         );
     }
@@ -121,14 +129,16 @@ mod tests {
         assert!(router_with_reader(reader.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(reader.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            reader,
-            vec![LaneTarget {
-                holding_slug: "Bad_Slug".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader,
+                vec![LaneTarget {
+                    holding_slug: "Bad_Slug".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -190,7 +200,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, path: &str| {
             format!(
@@ -274,7 +285,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |path: &str| {
             format!(
@@ -289,7 +301,11 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert_eq!(body["personImage"], json!(IMAGE));
-        let (status, _) = http(addr, get("/api/v1/holdings/other/people-payroll/person-image")).await;
+        let (status, _) = http(
+            addr,
+            get("/api/v1/holdings/other/people-payroll/person-image"),
+        )
+        .await;
         assert_eq!(status, 404);
         let (status, body) = http(
             addr,
@@ -297,7 +313,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE9_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE9_REQUEST_INVALID"
+        );
         assert_eq!(
             seen.lock().unwrap().last().cloned(),
             Some(("comp_1".to_owned(), "person-1".to_owned()))
@@ -307,7 +326,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, failing_router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, failing_router)
+                    .await;
         });
         let (status, body) = http(
             addr,
@@ -315,7 +336,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE9_TEST_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE9_TEST_UNAVAILABLE"
+        );
         server.abort();
     }
 }

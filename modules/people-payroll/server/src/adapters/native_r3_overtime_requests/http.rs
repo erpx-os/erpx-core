@@ -9,8 +9,8 @@
 
 use super::application::{ApprovalFact, OvertimeApprovalPort, OvertimeRead, OwnerFuture};
 use super::domain::{
-    OvertimeActor, OvertimeRow, OvertimeTarget, details_of, invalid, not_found,
-    overtime_not_found, permitted_actions, valid_id, valid_slug,
+    OvertimeActor, OvertimeRow, OvertimeTarget, details_of, invalid, not_found, overtime_not_found,
+    permitted_actions, valid_id, valid_slug,
 };
 use super::postgres::{PgOvertimeApproval, PgOvertimeRead};
 use erpx_platform_runtime_server::public::http_support::{
@@ -71,11 +71,15 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
     if values.next().is_some() {
         return Err(invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
 }
 
 fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
-    let value = unique(headers, name)?.filter(|v| valid_id(v)).ok_or_else(invalid)?;
+    let value = unique(headers, name)?
+        .filter(|v| valid_id(v))
+        .ok_or_else(invalid)?;
     Ok(value.to_owned())
 }
 
@@ -118,7 +122,10 @@ fn finish(targets: BTreeMap<(String, String), Arc<OvertimePorts>>) -> Router {
     // The wildcard mirrors the retired `[...path]` catch-all: detail
     // dispatch uses only the first segment (`path[0]`).
     Router::new()
-        .route("/api/v1/holdings/{holding_slug}/overtime-requests", get(list))
+        .route(
+            "/api/v1/holdings/{holding_slug}/overtime-requests",
+            get(list),
+        )
         .route(
             "/api/v1/holdings/{holding_slug}/overtime-requests/{*path}",
             get(detail),
@@ -128,9 +135,7 @@ fn finish(targets: BTreeMap<(String, String), Arc<OvertimePorts>>) -> Router {
 
 /// Router for the lead to mount on the private native People Payroll axum
 /// service. Each target carries its reader and approval ports.
-pub fn router(
-    targets: Vec<(OvertimeTarget, Arc<OvertimePorts>)>,
-) -> Result<Router, BusinessError> {
+pub fn router(targets: Vec<(OvertimeTarget, Arc<OvertimePorts>)>) -> Result<Router, BusinessError> {
     Ok(finish(configure(targets)?))
 }
 
@@ -160,7 +165,10 @@ async fn detail_value(
         "permittedActions".to_owned(),
         json!(permitted_actions(&row, &who.user_id, approval.can_decide)),
     );
-    object.insert("handoff".to_owned(), handoff.unwrap_or(serde_json::Value::Null));
+    object.insert(
+        "handoff".to_owned(),
+        handoff.unwrap_or(serde_json::Value::Null),
+    );
     object.insert("details".to_owned(), details_of(&row));
     Ok(value)
 }
@@ -186,7 +194,9 @@ fn ok(data: serde_json::Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -253,7 +263,11 @@ mod tests {
             Box::pin(async move { Ok(self.ids.clone()) })
         }
 
-        fn row<'a>(&'a self, _: &'a OvertimeActor, id: &'a str) -> OwnerFuture<'a, Option<OvertimeRow>> {
+        fn row<'a>(
+            &'a self,
+            _: &'a OvertimeActor,
+            id: &'a str,
+        ) -> OwnerFuture<'a, Option<OvertimeRow>> {
             let row = self.rows.get(id).cloned();
             Box::pin(async move { Ok(row) })
         }
@@ -314,13 +328,19 @@ mod tests {
         let mut rows = Map::new();
         rows.insert(row.id.clone(), row);
         Arc::new(OvertimePorts {
-            read: Arc::new(FakeRead { rows, ids: vec!["ot-1".to_owned()] }),
+            read: Arc::new(FakeRead {
+                rows,
+                ids: vec!["ot-1".to_owned()],
+            }),
             approval: Arc::new(FakeApproval { can_decide }),
         })
     }
 
     fn target() -> OvertimeTarget {
-        OvertimeTarget { host: "acme.test".into(), holding_slug: "acme".into() }
+        OvertimeTarget {
+            host: "acme.test".into(),
+            holding_slug: "acme".into(),
+        }
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, String, Value) {
@@ -337,7 +357,11 @@ mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
-        (code, text, serde_json::from_str(&body).unwrap_or(Value::Null))
+        (
+            code,
+            text,
+            serde_json::from_str(&body).unwrap_or(Value::Null),
+        )
     }
 
     async fn serve(ports: Arc<OvertimePorts>, raw: String) -> (u16, String, Value) {
@@ -345,7 +369,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let result = http(addr, raw).await;
         server.abort();
@@ -361,18 +386,36 @@ mod tests {
     #[test]
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_reader(vec![(target(), ports("draft", false))]).is_ok());
-        assert!(router_with_reader(vec![(target(), ports("draft", false)), (target(), ports("draft", false))]).is_err());
+        assert!(
+            router_with_reader(vec![
+                (target(), ports("draft", false)),
+                (target(), ports("draft", false))
+            ])
+            .is_err()
+        );
     }
 
     #[tokio::test]
     async fn list_and_detail_envelope_and_actions_are_stable() {
-        let (code, text, body) =
-            serve(ports("draft", false), request("/api/v1/holdings/acme/overtime-requests")).await;
+        let (code, text, body) = serve(
+            ports("draft", false),
+            request("/api/v1/holdings/acme/overtime-requests"),
+        )
+        .await;
         assert_eq!(code, 200);
-        assert!(text.to_ascii_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         assert_eq!(body["data"][0]["id"], json!("ot-1"));
-        assert_eq!(body["data"][0]["permittedActions"], json!(["save", "submit", "withdraw"]));
-        assert_eq!(body["data"][0]["details"]["startLocal"], json!("2026-11-28T08:00"));
+        assert_eq!(
+            body["data"][0]["permittedActions"],
+            json!(["save", "submit", "withdraw"])
+        );
+        assert_eq!(
+            body["data"][0]["details"]["startLocal"],
+            json!("2026-11-28T08:00")
+        );
 
         let (code, _, body) = serve(
             ports("pending_authorization", true),
@@ -382,7 +425,10 @@ mod tests {
         assert_eq!(code, 200);
         // The retained read adds `withdraw` for the owner before the
         // approver actions of a decider.
-        assert_eq!(body["data"]["permittedActions"], json!(["withdraw", "authorize", "reject"]));
+        assert_eq!(
+            body["data"]["permittedActions"],
+            json!(["withdraw", "authorize", "reject"])
+        );
         assert_eq!(body["data"]["approval"]["canDecide"], json!(true));
     }
 
@@ -402,7 +448,10 @@ mod tests {
         )
         .await;
         assert_eq!(code, 404);
-        assert_eq!(body["error"]["message"], json!("Overtime request not found."));
+        assert_eq!(
+            body["error"]["message"],
+            json!("Overtime request not found.")
+        );
     }
 
     #[tokio::test]
@@ -423,6 +472,9 @@ mod tests {
         )
         .await;
         assert_eq!(code, 404);
-        assert_eq!(body["error"]["message"], json!("Overtime request not found."));
+        assert_eq!(
+            body["error"]["message"],
+            json!("Overtime request not found.")
+        );
     }
 }

@@ -1772,11 +1772,13 @@ mod tests {
             assert_eq!(named["blockedReason"], Value::Null);
             assert_eq!(named["steps"][0]["route_snapshot_json"], json!("{}"));
             assert!(named["steps"][0]["route_snapshot_json"].is_string());
-            assert!(named["eligibleApproverIds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|id| id == "approver"));
+            assert!(
+                named["eligibleApproverIds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|id| id == "approver")
+            );
 
             let denied = view
                 .view_on(Some(&mut transaction), &actor(&[]), "exp-named")

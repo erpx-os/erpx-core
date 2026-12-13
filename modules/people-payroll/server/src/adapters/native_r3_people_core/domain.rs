@@ -3,8 +3,7 @@
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
 
-pub const HR_SETTINGS_PATH: &str =
-    "/api/v1/holdings/{holding_slug}/people/hr-settings";
+pub const HR_SETTINGS_PATH: &str = "/api/v1/holdings/{holding_slug}/people/hr-settings";
 pub const PAY_GROUPS_PATH: &str =
     "/api/v1/holdings/{holding_slug}/people/hire-handoffs/{id}/pay-groups";
 

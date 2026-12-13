@@ -66,7 +66,11 @@ pub fn details_of(row: &OvertimeRow) -> Value {
 }
 
 /// Retained `getOvertime` permitted actions, in the retained order.
-pub fn permitted_actions(row: &OvertimeRow, actor_user_id: &str, can_decide: bool) -> Vec<&'static str> {
+pub fn permitted_actions(
+    row: &OvertimeRow,
+    actor_user_id: &str,
+    can_decide: bool,
+) -> Vec<&'static str> {
     let own = row.created_by == actor_user_id;
     let mut actions = Vec::new();
     if own && matches!(row.state.as_str(), "draft" | "rejected") {
@@ -168,11 +172,26 @@ mod tests {
 
     #[test]
     fn permitted_actions_match_the_retained_read() {
-        assert_eq!(permitted_actions(&row("draft", "u-1"), "u-1", false), ["save", "submit", "withdraw"]);
-        assert_eq!(permitted_actions(&row("authorized", "u-1"), "u-1", false), ["save", "actuals", "withdraw"]);
-        assert_eq!(permitted_actions(&row("pending_authorization", "u-2"), "u-1", true), ["authorize", "reject"]);
-        assert_eq!(permitted_actions(&row("pending_verification", "u-2"), "u-1", true), ["verify", "return"]);
-        assert_eq!(permitted_actions(&row("pending_hr", "u-2"), "u-1", true), ["approve", "return"]);
+        assert_eq!(
+            permitted_actions(&row("draft", "u-1"), "u-1", false),
+            ["save", "submit", "withdraw"]
+        );
+        assert_eq!(
+            permitted_actions(&row("authorized", "u-1"), "u-1", false),
+            ["save", "actuals", "withdraw"]
+        );
+        assert_eq!(
+            permitted_actions(&row("pending_authorization", "u-2"), "u-1", true),
+            ["authorize", "reject"]
+        );
+        assert_eq!(
+            permitted_actions(&row("pending_verification", "u-2"), "u-1", true),
+            ["verify", "return"]
+        );
+        assert_eq!(
+            permitted_actions(&row("pending_hr", "u-2"), "u-1", true),
+            ["approve", "return"]
+        );
         assert!(permitted_actions(&row("approved", "u-1"), "u-1", true).is_empty());
         assert!(permitted_actions(&row("draft", "u-2"), "u-1", false).is_empty());
     }

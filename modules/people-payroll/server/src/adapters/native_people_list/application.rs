@@ -32,7 +32,9 @@ impl ListPeopleQuery {
         Self {
             company: company.to_owned(),
             branch: branch.filter(|value| !value.is_empty()).map(str::to_owned),
-            department: department.filter(|value| !value.is_empty()).map(str::to_owned),
+            department: department
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
             level: level.filter(|value| !value.is_empty()).map(str::to_owned),
             filter_department: filter_department
                 .filter(|value| !value.is_empty())
@@ -49,10 +51,7 @@ impl ListPeopleQuery {
                 return Err(invalid());
             }
         }
-        for value in [
-            self.level.as_deref(),
-            self.filter_department.as_deref(),
-        ] {
+        for value in [self.level.as_deref(), self.filter_department.as_deref()] {
             filter(value)?;
         }
         Ok(())

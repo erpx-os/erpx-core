@@ -30,8 +30,7 @@ pub const SQL_OVERTIME_ROW: &str = "SELECT o.id,o.company_id,o.engagement_id,o.p
 
 /// Retained `rd_overtime_handoff` plan (binds: id, company), projected as
 /// one JSONB row so the raw handoff object is returned unchanged.
-pub const SQL_OVERTIME_HANDOFF: &str =
-    "SELECT to_jsonb(h) row_json FROM overtime_payroll_handoffs h WHERE h.request_id=$1 AND h.company_id=$2";
+pub const SQL_OVERTIME_HANDOFF: &str = "SELECT to_jsonb(h) row_json FROM overtime_payroll_handoffs h WHERE h.request_id=$1 AND h.company_id=$2";
 
 /// Narrow approval facts behind [`PgOvertimeApproval`]: the latest
 /// `overtime` instance, its current step and the step approver's People
@@ -43,14 +42,20 @@ fn text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, BusinessErr
 }
 
 fn opt_text(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>, BusinessError> {
-    row.try_get::<Option<String>, _>(column).map_err(|_| unavailable())
+    row.try_get::<Option<String>, _>(column)
+        .map_err(|_| unavailable())
 }
 
 fn integer(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64, BusinessError> {
     row.try_get::<Option<i64>, _>(column)
         .ok()
         .flatten()
-        .or_else(|| row.try_get::<Option<i32>, _>(column).ok().flatten().map(i64::from))
+        .or_else(|| {
+            row.try_get::<Option<i32>, _>(column)
+                .ok()
+                .flatten()
+                .map(i64::from)
+        })
         .ok_or_else(unavailable)
 }
 
@@ -119,7 +124,8 @@ impl OvertimeRead for PgOvertimeRead {
                 return Err(invalid());
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let (company, user, assignment) = (company.clone(), user.clone(), assignment.clone());
+                let (company, user, assignment) =
+                    (company.clone(), user.clone(), assignment.clone());
                 Box::pin(async move {
                     let rows = sqlx::query(SQL_OVERTIME_LIST)
                         .bind(company.as_str())
@@ -139,7 +145,11 @@ impl OvertimeRead for PgOvertimeRead {
         })
     }
 
-    fn row<'a>(&'a self, actor: &'a OvertimeActor, id: &'a str) -> OwnerFuture<'a, Option<OvertimeRow>> {
+    fn row<'a>(
+        &'a self,
+        actor: &'a OvertimeActor,
+        id: &'a str,
+    ) -> OwnerFuture<'a, Option<OvertimeRow>> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let bad = !actor_ok(actor) || !valid_id(id);
         let (company, user, assignment, id) = (
@@ -153,8 +163,12 @@ impl OvertimeRead for PgOvertimeRead {
                 return Err(invalid());
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let (company, user, assignment, id) =
-                    (company.clone(), user.clone(), assignment.clone(), id.clone());
+                let (company, user, assignment, id) = (
+                    company.clone(),
+                    user.clone(),
+                    assignment.clone(),
+                    id.clone(),
+                );
                 Box::pin(async move {
                     let row = sqlx::query(SQL_OVERTIME_ROW)
                         .bind(id.as_str())
@@ -176,7 +190,11 @@ impl OvertimeRead for PgOvertimeRead {
         })
     }
 
-    fn handoff<'a>(&'a self, company_id: &'a str, id: &'a str) -> OwnerFuture<'a, Option<serde_json::Value>> {
+    fn handoff<'a>(
+        &'a self,
+        company_id: &'a str,
+        id: &'a str,
+    ) -> OwnerFuture<'a, Option<serde_json::Value>> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let bad = !valid_id(company_id) || !valid_id(id);
         let (company, id) = (company_id.to_owned(), id.to_owned());
@@ -224,7 +242,11 @@ impl PgOvertimeApproval {
 }
 
 impl OvertimeApprovalPort for PgOvertimeApproval {
-    fn view<'a>(&'a self, actor: &'a OvertimeActor, record_id: &'a str) -> OwnerFuture<'a, ApprovalFact> {
+    fn view<'a>(
+        &'a self,
+        actor: &'a OvertimeActor,
+        record_id: &'a str,
+    ) -> OwnerFuture<'a, ApprovalFact> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let bad = !actor_ok(actor) || !valid_id(record_id);
         let (company, user, record_id) = (
@@ -292,7 +314,12 @@ mod tests {
         assert!(SQL_OVERTIME_ROW.contains("planned_snapshot::text"));
         assert!(SQL_OVERTIME_HANDOFF.contains("overtime_payroll_handoffs"));
         assert!(SQL_OVERTIME_APPROVAL.contains("i.record_type='overtime'"));
-        for sql in [SQL_OVERTIME_LIST, SQL_OVERTIME_ROW, SQL_OVERTIME_HANDOFF, SQL_OVERTIME_APPROVAL] {
+        for sql in [
+            SQL_OVERTIME_LIST,
+            SQL_OVERTIME_ROW,
+            SQL_OVERTIME_HANDOFF,
+            SQL_OVERTIME_APPROVAL,
+        ] {
             assert!(!sql.contains('?'));
         }
     }

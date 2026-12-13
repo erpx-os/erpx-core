@@ -13,9 +13,7 @@ mod http;
 mod postgres;
 mod preview;
 
-pub use application::{
-    LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead,
-};
+pub use application::{LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead};
 pub use backend::{
     LeaveActorResolver, LeaveApprovalOpenStep, LeaveEvidenceBindPort, LeaveEvidenceBinding,
     LeaveWorkflowApprovalPort, LeaveWorkflowCloseRequest, LeaveWorkflowDecisionOutcome,
@@ -28,9 +26,7 @@ pub use backend::{
     pg_leave_requests_backend_authorized_with_workflow,
     pg_leave_requests_backend_authorized_with_workflow_and_evidence_bind,
 };
-pub use domain::{
-    LeaveCommandKind, LeaveCursor, LeaveListEnvelope, LeaveListFilter, LeaveListRow,
-};
+pub use domain::{LeaveCommandKind, LeaveCursor, LeaveListEnvelope, LeaveListFilter, LeaveListRow};
 pub use http::{LeaveRequestsTarget, router, router_with_reader};
 pub use postgres::{PgLeaveRequestsRead, SQL_LEAVE_LIST_BASE, SQL_ORACLE_SHA256, list_sql};
 
@@ -42,7 +38,10 @@ mod tests {
     fn owner_ports_and_dto_are_pure() {
         let filter = LeaveListFilter::parse(Some("closed")).unwrap();
         assert!(filter.clause().contains("NOT IN"));
-        let cursor = LeaveCursor { at: 42, id: "leave-1".into() };
+        let cursor = LeaveCursor {
+            at: 42,
+            id: "leave-1".into(),
+        };
         assert_eq!(LeaveCursor::decode(&cursor.encode()).unwrap().id, "leave-1");
         let envelope = LeaveListEnvelope {
             data: Vec::<LeaveListRow>::new(),

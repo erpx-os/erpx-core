@@ -13,7 +13,11 @@ use super::domain::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, post}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -28,8 +32,7 @@ const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-d
 const CONTEXT_REVIEWER: HeaderName = HeaderName::from_static("x-erpx-context-expense-reviewer");
 const CONTEXT_ACCOUNT_READ: HeaderName =
     HeaderName::from_static("x-erpx-context-expense-account-read");
-const CONTEXT_PEOPLE_MANAGER: HeaderName =
-    HeaderName::from_static("x-erpx-context-people-manager");
+const CONTEXT_PEOPLE_MANAGER: HeaderName = HeaderName::from_static("x-erpx-context-people-manager");
 const CONTEXT_PAY: HeaderName = HeaderName::from_static("x-erpx-context-expense-pay");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 const BODY_LIMIT: usize = 64 * 1024;
@@ -64,7 +67,8 @@ fn error_response(error: BusinessError) -> Response {
     (
         status(error.kind),
         Json(json!({"error":{"code":error.code,"message":error.message}})),
-    ).into_response()
+    )
+        .into_response()
 }
 
 fn bounded(mut response: Response) -> Response {
@@ -73,7 +77,9 @@ fn bounded(mut response: Response) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -88,11 +94,15 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
     if values.next().is_some() {
         return Err(invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
 }
 
 fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
-    let value = unique(headers, name)?.filter(|v| valid_id(v)).ok_or_else(invalid)?;
+    let value = unique(headers, name)?
+        .filter(|v| valid_id(v))
+        .ok_or_else(invalid)?;
     Ok(value.to_owned())
 }
 
@@ -113,10 +123,7 @@ fn actor(headers: &HeaderMap) -> Result<ExpenseActor, BusinessError> {
         department_id: optional(headers, CONTEXT_DEPARTMENT)?,
         reviewer_read: matches!(unique(headers, CONTEXT_REVIEWER)?, Some("1" | "true")),
         account_read: matches!(unique(headers, CONTEXT_ACCOUNT_READ)?, Some("1" | "true")),
-        can_manage_people: matches!(
-            unique(headers, CONTEXT_PEOPLE_MANAGER)?,
-            Some("1" | "true")
-        ),
+        can_manage_people: matches!(unique(headers, CONTEXT_PEOPLE_MANAGER)?, Some("1" | "true")),
         can_pay: matches!(unique(headers, CONTEXT_PAY)?, Some("1" | "true")),
     })
 }
@@ -167,9 +174,16 @@ async fn body(request: Request) -> Result<Value, BusinessError> {
 /// Catch-all subpaths are derived from the URI so the axum handler needs only
 /// the `Request` extractor; path segments are never trusted as identifiers.
 fn catch_all(request: &Request) -> (&str, &str) {
-    let rest = request.uri().path().strip_prefix("/api/v1/holdings/").unwrap_or("");
+    let rest = request
+        .uri()
+        .path()
+        .strip_prefix("/api/v1/holdings/")
+        .unwrap_or("");
     let (slug, tail) = rest.split_once('/').unwrap_or((rest, ""));
-    let sub = tail.strip_prefix("expenses").unwrap_or("").trim_start_matches('/');
+    let sub = tail
+        .strip_prefix("expenses")
+        .unwrap_or("")
+        .trim_start_matches('/');
     (slug, sub)
 }
 
@@ -179,7 +193,9 @@ fn segments(path: &str) -> Result<Vec<String>, BusinessError> {
         .filter(|part| !part.is_empty())
         .map(|part| part.to_owned())
         .collect::<Vec<_>>();
-    if parts.len() > super::domain::MAX_PATH_SEGMENTS || parts.iter().any(|p| !super::domain::valid_segment(p)) {
+    if parts.len() > super::domain::MAX_PATH_SEGMENTS
+        || parts.iter().any(|p| !super::domain::valid_segment(p))
+    {
         return Err(invalid());
     }
     Ok(parts)
@@ -236,9 +252,7 @@ fn finish(targets: BTreeMap<(String, String), (String, Arc<ExpensePorts>)>) -> R
 
 /// Router for the lead to mount on the private native People Payroll axum
 /// service. Composition supplies a `PgExpenseOwnerRead` in `ExpensePorts`.
-pub fn router(
-    targets: Vec<(ExpenseTarget, Arc<ExpensePorts>)>,
-) -> Result<Router, BusinessError> {
+pub fn router(targets: Vec<(ExpenseTarget, Arc<ExpensePorts>)>) -> Result<Router, BusinessError> {
     Ok(finish(configure(targets)?))
 }
 
@@ -296,10 +310,7 @@ async fn root_post(
     }
 }
 
-async fn path_get(
-    State(state): State<Arc<AppState>>,
-    request: Request,
-) -> Response {
+async fn path_get(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let headers = request.headers().clone();
     let (slug, sub) = {
         let (slug, sub) = catch_all(&request);
@@ -311,7 +322,9 @@ async fn path_get(
         let parsed = ExpensePath::parse(&segments(&sub)?)?;
         match parsed {
             ExpensePath::Root => Err(not_found()),
-            ExpensePath::Detail(id) => Ok(ports.owner.detail_bundle(&who, &id, &ports.cross).await?),
+            ExpensePath::Detail(id) => {
+                Ok(ports.owner.detail_bundle(&who, &id, &ports.cross).await?)
+            }
             ExpensePath::AiStatus(id) => {
                 let payment = payment_query(request.uri().query())?;
                 Ok(ports.ai.status(&who, &id, payment.as_deref()).await?)
@@ -326,10 +339,7 @@ async fn path_get(
     }
 }
 
-async fn path_post(
-    State(state): State<Arc<AppState>>,
-    request: Request,
-) -> Response {
+async fn path_post(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let headers = request.headers().clone();
     let (slug, sub) = {
         let (slug, sub) = catch_all(&request);
@@ -396,13 +406,13 @@ fn payment_query(query: Option<&str>) -> Result<Option<String>, BusinessError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::{
-        ExpenseAiAllowedPort, ExpenseApprovalPort, ExpenseAttachmentsPort,
-        ExpenseDepartmentPort, ExpenseHeartbeatPort, ExpensePayersPort,
-        ExpensePreviewRoutePort, ExpenseProviderPort, ExpensePurchasePort, StaffFacts,
+        ExpenseAiAllowedPort, ExpenseApprovalPort, ExpenseAttachmentsPort, ExpenseDepartmentPort,
+        ExpenseHeartbeatPort, ExpensePayersPort, ExpensePreviewRoutePort, ExpenseProviderPort,
+        ExpensePurchasePort, StaffFacts,
     };
     use super::super::domain::Decision;
+    use super::*;
 
     fn row() -> Value {
         json!({"id": "e-1", "status": "draft", "claimant_user_id": "u-1", "created_by": "u-1"})
@@ -410,15 +420,29 @@ mod tests {
 
     struct OwnerProbe;
     impl ExpenseOwnerRead for OwnerProbe {
-        fn list<'a>(&'a self, _: &'a ExpenseActor, _: &'a ExpenseCrossPorts) -> OwnerFuture<'a, Vec<Value>> {
+        fn list<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a ExpenseCrossPorts,
+        ) -> OwnerFuture<'a, Vec<Value>> {
             Box::pin(async { Ok(vec![row()]) })
         }
-        fn detail<'a>(&'a self, _: &'a ExpenseActor, id: &'a str, _: &'a ExpenseCrossPorts) -> OwnerFuture<'a, Value> {
+        fn detail<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            id: &'a str,
+            _: &'a ExpenseCrossPorts,
+        ) -> OwnerFuture<'a, Value> {
             let mut value = row();
             value["id"] = json!(id);
             Box::pin(async move { Ok(value) })
         }
-        fn detail_bundle<'a>(&'a self, _: &'a ExpenseActor, id: &'a str, _: &'a ExpenseCrossPorts) -> OwnerFuture<'a, Value> {
+        fn detail_bundle<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            id: &'a str,
+            _: &'a ExpenseCrossPorts,
+        ) -> OwnerFuture<'a, Value> {
             let mut expense = row();
             expense["id"] = json!(id);
             Box::pin(async move {
@@ -454,7 +478,11 @@ mod tests {
     }
     struct DepartmentProbe;
     impl ExpenseDepartmentPort for DepartmentProbe {
-        fn blocked_reason<'a>(&'a self, _: &'a ExpenseActor, _: &'a Value) -> OwnerFuture<'a, Option<String>> {
+        fn blocked_reason<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a Value,
+        ) -> OwnerFuture<'a, Option<String>> {
             Box::pin(async { Ok(None) })
         }
     }
@@ -466,13 +494,22 @@ mod tests {
     }
     struct RouteProbe;
     impl ExpensePreviewRoutePort for RouteProbe {
-        fn route<'a>(&'a self, _: &'a ExpenseActor, _: &'a str, _: &'a [String], _: &'a str) -> OwnerFuture<'a, Value> {
+        fn route<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a str,
+            _: &'a [String],
+            _: &'a str,
+        ) -> OwnerFuture<'a, Value> {
             Box::pin(async { Ok(json!({"ok": true})) })
         }
     }
     struct ProviderProbe;
     impl ExpenseProviderPort for ProviderProbe {
-        fn configuration<'a>(&'a self, _: &'a ExpenseActor) -> OwnerFuture<'a, (Option<String>, Option<String>)> {
+        fn configuration<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+        ) -> OwnerFuture<'a, (Option<String>, Option<String>)> {
             Box::pin(async { Ok((None, Some("AI is unavailable. Continue manually.".into()))) })
         }
     }
@@ -484,7 +521,12 @@ mod tests {
     }
     struct AiAllowedProbe;
     impl ExpenseAiAllowedPort for AiAllowedProbe {
-        fn allowed<'a>(&'a self, _: &'a ExpenseActor, _: &'a Value, _: Option<&'a str>) -> OwnerFuture<'a, bool> {
+        fn allowed<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a Value,
+            _: Option<&'a str>,
+        ) -> OwnerFuture<'a, bool> {
             Box::pin(async { Ok(false) })
         }
     }
@@ -494,7 +536,6 @@ mod tests {
             Box::pin(async { Ok((false, false)) })
         }
     }
-
 
     macro_rules! probe {
         ($name:ident: $port:ident :: fn $method:ident<'a>($($arg:tt)*)) => {
@@ -512,10 +553,21 @@ mod tests {
     probe!(CommandProbe: ExpenseCommandPort::fn execute<'a>(&'a self, _: &'a str, _: &'a HeaderMap, _: &'a ExpenseActor, _: &'a ExpensePath, _: &'a Value, _: &'a str));
     struct AiProbe;
     impl ExpenseAiPort for AiProbe {
-        fn status<'a>(&'a self, _: &'a ExpenseActor, _: &'a str, _: Option<&'a str>) -> OwnerFuture<'a, Value> {
+        fn status<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> OwnerFuture<'a, Value> {
             Box::pin(async { Ok(json!({"ok": true})) })
         }
-        fn request<'a>(&'a self, _: &'a ExpenseActor, _: &'a str, _: &'a Value, _: &'a str) -> OwnerFuture<'a, Value> {
+        fn request<'a>(
+            &'a self,
+            _: &'a ExpenseActor,
+            _: &'a str,
+            _: &'a Value,
+            _: &'a str,
+        ) -> OwnerFuture<'a, Value> {
             Box::pin(async { Ok(json!({"ok": true})) })
         }
     }
@@ -571,7 +623,10 @@ mod tests {
             ExpensePath::Decision("e-1".into(), Decision::Approve)
         );
         assert!(ExpensePath::parse(&["e-1".to_owned(), "nope".to_owned()]).is_err());
-        assert_eq!(payment_query(Some("payment=p-1")).unwrap(), Some("p-1".into()));
+        assert_eq!(
+            payment_query(Some("payment=p-1")).unwrap(),
+            Some("p-1".into())
+        );
         assert!(payment_query(Some("payment=a&payment=b")).is_err());
     }
 
@@ -582,11 +637,18 @@ mod tests {
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.unwrap();
         let text = String::from_utf8_lossy(&bytes).to_string();
-        let status = text.lines().next()
+        let status = text
+            .lines()
+            .next()
             .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|v| v.parse().ok()).unwrap();
+            .and_then(|v| v.parse().ok())
+            .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
-        (status, text, serde_json::from_str(&body).unwrap_or(Value::Null))
+        (
+            status,
+            text,
+            serde_json::from_str(&body).unwrap_or(Value::Null),
+        )
     }
 
     #[tokio::test]
@@ -595,45 +657,95 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let headers = "Host: acme.test\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\n";
-        let req = |method: &str, path: &str, extra: &str, body: &str| format!(
-            "{method} {path} HTTP/1.1\r\n{headers}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
+        let req = |method: &str, path: &str, extra: &str, body: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\n{headers}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
 
-        let (code, text, body) = http(addr, req("GET", "/api/v1/holdings/acme/expenses", "", "")).await;
+        let (code, text, body) =
+            http(addr, req("GET", "/api/v1/holdings/acme/expenses", "", "")).await;
         assert_eq!(code, 200);
-        assert!(text.to_ascii_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         assert_eq!(body["data"]["expenses"][0]["id"], json!("e-1"));
         assert_eq!(body["data"]["options"]["ok"], json!(true));
 
-        let (code, _, body) = http(addr, req("GET", "/api/v1/holdings/acme/expenses/e-2", "", "")).await;
+        let (code, _, body) = http(
+            addr,
+            req("GET", "/api/v1/holdings/acme/expenses/e-2", "", ""),
+        )
+        .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["expense"]["id"], json!("e-2"));
         assert_eq!(body["data"]["permittedActions"], json!(["save"]));
 
-        let (code, _, body) = http(addr, req("GET", "/api/v1/holdings/acme/expenses/e-2/ai?payment=p-1", "", "")).await;
+        let (code, _, body) = http(
+            addr,
+            req(
+                "GET",
+                "/api/v1/holdings/acme/expenses/e-2/ai?payment=p-1",
+                "",
+                "",
+            ),
+        )
+        .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["ok"], json!(true));
 
-        let (code, _, body) = http(addr, req("GET", "/api/v1/holdings/acme/expenses/e-2/unknown", "", "")).await;
+        let (code, _, body) = http(
+            addr,
+            req("GET", "/api/v1/holdings/acme/expenses/e-2/unknown", "", ""),
+        )
+        .await;
         assert_eq!(code, 404);
         assert_eq!(body["error"]["code"], "NOT_FOUND");
 
-        let (code, _, body) = http(addr, req("POST", "/api/v1/holdings/acme/expenses", "", "{}")).await;
+        let (code, _, body) = http(
+            addr,
+            req("POST", "/api/v1/holdings/acme/expenses", "", "{}"),
+        )
+        .await;
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], "COMMAND_KEY_REQUIRED");
 
-        let (code, _, body) = http(addr, req("POST", "/api/v1/holdings/acme/expenses", "Idempotency-Key: k-1\r\n", "{}")).await;
+        let (code, _, body) = http(
+            addr,
+            req(
+                "POST",
+                "/api/v1/holdings/acme/expenses",
+                "Idempotency-Key: k-1\r\n",
+                "{}",
+            ),
+        )
+        .await;
         assert_eq!(code, 201);
         assert_eq!(body["data"]["ok"], json!(true));
 
-        let (code, _, _) = http(addr, req("POST", "/api/v1/holdings/acme/expenses/e-1/approve", "Idempotency-Key: k-1\r\n", "{}")).await;
+        let (code, _, _) = http(
+            addr,
+            req(
+                "POST",
+                "/api/v1/holdings/acme/expenses/e-1/approve",
+                "Idempotency-Key: k-1\r\n",
+                "{}",
+            ),
+        )
+        .await;
         assert_eq!(code, 200);
 
-        let (code, _, body) = http(addr, req("POST", "/api/v1/holdings/acme/expenses/preview", "", "{}")).await;
+        let (code, _, body) = http(
+            addr,
+            req("POST", "/api/v1/holdings/acme/expenses/preview", "", "{}"),
+        )
+        .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["ok"], json!(true));
 
@@ -646,7 +758,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let raw = "POST /api/v1/holdings/acme/expenses/preview HTTP/1.1\r\nHost: acme.test\r\nOrigin: https://evil.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
         let (code, _, body) = http(addr, raw.to_owned()).await;
@@ -654,5 +767,4 @@ mod tests {
         assert_eq!(body["error"]["code"], "ORIGIN_FORBIDDEN");
         server.abort();
     }
-
 }

@@ -15,15 +15,10 @@ pub type LeavePolicyFuture<'a, T> =
 /// Owner reader port. Composition injects the Pg-backed implementation; the
 /// router transports only a bounded Company identity and never sees a query.
 pub trait LeavePolicyRead: Send + Sync {
-    fn active<'a>(
-        &'a self,
-        company: &'a str,
-    ) -> LeavePolicyFuture<'a, Vec<LeavePolicySetting>>;
+    fn active<'a>(&'a self, company: &'a str) -> LeavePolicyFuture<'a, Vec<LeavePolicySetting>>;
 
-    fn history<'a>(
-        &'a self,
-        company: &'a str,
-    ) -> LeavePolicyFuture<'a, Vec<LeavePolicyHistoryRow>>;
+    fn history<'a>(&'a self, company: &'a str)
+    -> LeavePolicyFuture<'a, Vec<LeavePolicyHistoryRow>>;
 }
 
 /// Application handler: validate the bounded query, then shape the complete
@@ -111,7 +106,10 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        assert_eq!(hex, "612db4773b9afc880d2427b30b53308a75ccaea9c5ab7bdfe4bb622c6583efc2");
+        assert_eq!(
+            hex,
+            "612db4773b9afc880d2427b30b53308a75ccaea9c5ab7bdfe4bb622c6583efc2"
+        );
     }
 
     #[test]
@@ -145,7 +143,10 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        assert_eq!(hex, "c3739e2484c1a7b7062db0e404e39d2467b376e50d85ebb4885eb427dce28a33");
+        assert_eq!(
+            hex,
+            "c3739e2484c1a7b7062db0e404e39d2467b376e50d85ebb4885eb427dce28a33"
+        );
     }
 
     #[test]

@@ -103,7 +103,9 @@ fn finish(
             "/api/v1/holdings/{holding_slug}/people-payroll/leave-policy-history",
             get(leave_policy_history),
         )
-        .with_state(Arc::new(RouteState { targets: configured })))
+        .with_state(Arc::new(RouteState {
+            targets: configured,
+        })))
 }
 
 /// Public router contract for a single pool. The lead mounts it.
@@ -115,12 +117,14 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgLeavePolicyRead::new(pool)) as Arc<dyn LeavePolicyRead>,
-        )
-    }))?)
+    finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgLeavePolicyRead::new(pool)) as Arc<dyn LeavePolicyRead>,
+            )
+        },
+    ))?)
 }
 
 pub fn router_with_reader(
@@ -201,9 +205,9 @@ async fn leave_policy_history(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::LeavePolicyFuture;
     use super::super::domain::{LeavePolicyHistoryRow, LeavePolicySetting, unavailable};
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 
     struct Probe {
@@ -214,7 +218,10 @@ mod tests {
     }
 
     impl LeavePolicyRead for Probe {
-        fn active<'a>(&'a self, company: &'a str) -> LeavePolicyFuture<'a, Vec<LeavePolicySetting>> {
+        fn active<'a>(
+            &'a self,
+            company: &'a str,
+        ) -> LeavePolicyFuture<'a, Vec<LeavePolicySetting>> {
             let seen = self.seen.clone();
             let rows = self.rows.clone();
             let fail = self.fail;
@@ -277,14 +284,16 @@ mod tests {
         assert!(router_with_reader(reader.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(reader.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            reader,
-            vec![LaneTarget {
-                holding_slug: "Bad_Slug".into(),
-                ..target()
-            }]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader,
+                vec![LaneTarget {
+                    holding_slug: "Bad_Slug".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -341,7 +350,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |path: &str, company: &str| {
             format!(
@@ -352,28 +362,45 @@ mod tests {
         let path = "/api/v1/holdings/acme/people-payroll/active-leave-policies";
         let (status, body) = http(addr, get(path, "comp_1")).await;
         assert_eq!(status, 200);
-        assert_eq!(body, json!([{"name":"standard","status":"active","version":3}]));
+        assert_eq!(
+            body,
+            json!([{"name":"standard","status":"active","version":3}])
+        );
         let (status, _) = http(
             addr,
-            get("/api/v1/holdings/other/people-payroll/active-leave-policies", "comp_1"),
+            get(
+                "/api/v1/holdings/other/people-payroll/active-leave-policies",
+                "comp_1",
+            ),
         )
         .await;
         assert_eq!(status, 404);
         let (status, body) = http(addr, get(path, "bad id")).await;
         assert_eq!(status, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE10_REQUEST_INVALID");
-        assert_eq!(seen.lock().unwrap().last().cloned(), Some("comp_1".to_owned()));
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE10_REQUEST_INVALID"
+        );
+        assert_eq!(
+            seen.lock().unwrap().last().cloned(),
+            Some("comp_1".to_owned())
+        );
         server.abort();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, failing_router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, failing_router)
+                    .await;
         });
         let raw = "GET /api/v1/holdings/fail/people-payroll/active-leave-policies HTTP/1.1\r\nHost: fail.example.test\r\nConnection: close\r\nx-erpx-context-company: comp_1\r\n\r\n".to_owned();
         let (status, body) = http(addr, raw).await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE10_READ_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE10_READ_UNAVAILABLE"
+        );
         server.abort();
     }
 
@@ -397,7 +424,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |path: &str, company: &str| {
             format!(
@@ -416,14 +444,23 @@ mod tests {
         );
         let (status, _) = http(
             addr,
-            get("/api/v1/holdings/other/people-payroll/leave-policy-history", "comp_1"),
+            get(
+                "/api/v1/holdings/other/people-payroll/leave-policy-history",
+                "comp_1",
+            ),
         )
         .await;
         assert_eq!(status, 404);
         let (status, body) = http(addr, get(path, "bad id")).await;
         assert_eq!(status, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE10_REQUEST_INVALID");
-        assert_eq!(seen.lock().unwrap().last().cloned(), Some("comp_1".to_owned()));
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE10_REQUEST_INVALID"
+        );
+        assert_eq!(
+            seen.lock().unwrap().last().cloned(),
+            Some("comp_1".to_owned())
+        );
         server.abort();
     }
 }

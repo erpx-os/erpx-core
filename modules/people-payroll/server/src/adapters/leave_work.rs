@@ -364,7 +364,10 @@ fn narrow_facts(
             cancellation.approver_name.clone(),
             cancellation.blocked_reason.clone(),
         ),
-        None => (approval.approver_name.clone(), approval.blocked_reason.clone()),
+        None => (
+            approval.approver_name.clone(),
+            approval.blocked_reason.clone(),
+        ),
     };
     LeaveApprovalFacts {
         permitted_actions: actions,
@@ -404,9 +407,7 @@ impl LeaveApprovalPort for PgLeaveApproval {
             };
             let approval = narrow_approval(connection, actor, "leave", &row.id).await?;
             let cancellation = if row.cancellation_state.as_deref() == Some("pending_review") {
-                Some(
-                    narrow_approval(connection, actor, "leave_cancellation", &row.id).await?,
-                )
+                Some(narrow_approval(connection, actor, "leave_cancellation", &row.id).await?)
             } else {
                 None
             };
@@ -480,7 +481,12 @@ fn decorate(
     let actionable = actions.iter().any(|action| {
         matches!(
             action.as_str(),
-            "save" | "submit" | "approve" | "reject" | "approve_cancellation" | "reject_cancellation"
+            "save"
+                | "submit"
+                | "approve"
+                | "reject"
+                | "approve_cancellation"
+                | "reject_cancellation"
         )
     });
     let queue = if actionable {
@@ -556,11 +562,10 @@ pub async fn read_leave_work_rows<P: LeaveApprovalPort>(
         },
         1,
     )?;
-    let pending_ids: Vec<String> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(pending_sql))
-            .bind(&actor.company_id)
-            .fetch_all(&mut *connection)
-            .await?;
+    let pending_ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(pending_sql))
+        .bind(&actor.company_id)
+        .fetch_all(&mut *connection)
+        .await?;
     for id in &pending_ids {
         port.warm_pending(Some(&mut *connection), actor, id).await?;
     }
@@ -731,14 +736,10 @@ mod tests {
                 history: false,
                 enforced: true,
             };
-            let denied = read_leave_work_rows_pg(
-                &mut tx,
-                &actor("agent-user"),
-                Some(&historyless),
-                now,
-            )
-            .await
-            .unwrap();
+            let denied =
+                read_leave_work_rows_pg(&mut tx, &actor("agent-user"), Some(&historyless), now)
+                    .await
+                    .unwrap();
             assert!(denied.is_empty());
 
             // New-work=false filters save/submit out of the own draft.
@@ -748,14 +749,9 @@ mod tests {
                 history: true,
                 enforced: false,
             };
-            let rows = read_leave_work_rows_pg(
-                &mut tx,
-                &actor("agent-user"),
-                Some(&drained),
-                now,
-            )
-            .await
-            .unwrap();
+            let rows = read_leave_work_rows_pg(&mut tx, &actor("agent-user"), Some(&drained), now)
+                .await
+                .unwrap();
             assert!(rows.iter().all(|row| row.id == "leave-draft"));
             assert_eq!(rows[0].queue, "waiting");
             tx.rollback().await.unwrap();

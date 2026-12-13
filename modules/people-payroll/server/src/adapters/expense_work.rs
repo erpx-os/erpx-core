@@ -41,7 +41,9 @@
 //! Beta-skip and the production `people_payroll` module gate are
 //! Work Projection job-construction concerns; they are not
 //! re-decided here.
-use crate::adapters::expense_purchased_read::{ExpensePresentationFlags, decorate_expense_work_row};
+use crate::adapters::expense_purchased_read::{
+    ExpensePresentationFlags, decorate_expense_work_row,
+};
 use crate::adapters::expense_route::role_user_ids;
 use crate::adapters::native_read_sql::{
     RD_EXPENSE_ACTIVE_LEVEL, RD_EXPENSE_ATTACHMENT_V1, RD_EXPENSE_ATTACHMENT_V2,

@@ -11,9 +11,7 @@ mod postgres;
 
 pub use application::{PersonRouteRead, RouteFuture};
 pub use domain::{RoutePerson, valid_id, valid_slug, valid_users};
-pub use http::{
-    router, router_for_holdings, router_with_reader, router_with_readers,
-};
+pub use http::{router, router_for_holdings, router_with_reader, router_with_readers};
 pub use postgres::{PgPersonRouteRead, SQL_ROUTE_PEOPLE};
 
 #[cfg(test)]
@@ -32,14 +30,16 @@ mod tests {
         .map(|row| json!({"user_id": row.user_id, "legal_name": row.legal_name}))
         .collect::<Vec<_>>();
         let body = serde_json::to_string(&json!({"results": rows})).unwrap();
-        assert_eq!(body, r#"{"results":[{"legal_name":"Ada Lovelace","user_id":"user-1"}]}"#);
+        assert_eq!(
+            body,
+            r#"{"results":[{"legal_name":"Ada Lovelace","user_id":"user-1"}]}"#
+        );
         let hex = sha2::Sha256::digest(body.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "07600369a17612953f9810e031254acd20df6597dc6246ccdfe405767fed1dc2",
+            hex, "07600369a17612953f9810e031254acd20df6597dc6246ccdfe405767fed1dc2",
             "update this oracle in Rust and in tests/unit/people_payroll/native-lane-9.test.ts"
         );
     }

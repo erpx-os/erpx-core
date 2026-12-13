@@ -42,7 +42,9 @@ impl LeaveListFilter {
             Self::All => "TRUE",
             Self::Drafts => "r.state='draft'",
             Self::Review => "(r.state='pending_approval' OR r.cancellation_state='pending_review')",
-            Self::Approved => "(r.state='approved' AND r.cancellation_state IS DISTINCT FROM 'pending_review')",
+            Self::Approved => {
+                "(r.state='approved' AND r.cancellation_state IS DISTINCT FROM 'pending_review')"
+            }
             Self::Closed => "r.state NOT IN ('draft','pending_approval','approved')",
         }
     }
@@ -133,7 +135,11 @@ pub fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 pub fn not_found() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Leave request not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "NOT_FOUND",
+        "Leave request not found.",
+    )
 }
 
 pub fn origin_forbidden() -> BusinessError {
@@ -162,7 +168,9 @@ pub fn valid_id(value: &str) -> bool {
 /// The retired GET accepts `limit`, `cursor` and `filter` only for the paged
 /// branch: the presence of any one of them selects the paged read. A duplicate
 /// or unknown key fails closed before any SQL is issued.
-pub fn page_query(raw: Option<&str>) -> Result<Option<(LeaveListFilter, usize, Option<LeaveCursor>)>, BusinessError> {
+pub fn page_query(
+    raw: Option<&str>,
+) -> Result<Option<(LeaveListFilter, usize, Option<LeaveCursor>)>, BusinessError> {
     let mut found: Vec<(String, String)> = Vec::new();
     for pair in raw.unwrap_or("").split('&').filter(|part| !part.is_empty()) {
         match pair.split_once('=') {
@@ -210,7 +218,9 @@ pub fn page_query(raw: Option<&str>) -> Result<Option<(LeaveListFilter, usize, O
         }
         None => 10,
     };
-    let cursor = cursor.map(|value| LeaveCursor::decode(&value)).transpose()?;
+    let cursor = cursor
+        .map(|value| LeaveCursor::decode(&value))
+        .transpose()?;
     let filter = LeaveListFilter::parse(filter.as_deref())?;
     Ok(Some((filter, limit, cursor)))
 }
@@ -222,13 +232,19 @@ mod tests {
     #[test]
     fn filters_keep_the_retained_predicates() {
         assert_eq!(LeaveListFilter::parse(None).unwrap().clause(), "TRUE");
-        assert_eq!(LeaveListFilter::parse(Some("review")).unwrap().clause(), "(r.state='pending_approval' OR r.cancellation_state='pending_review')");
+        assert_eq!(
+            LeaveListFilter::parse(Some("review")).unwrap().clause(),
+            "(r.state='pending_approval' OR r.cancellation_state='pending_review')"
+        );
         assert!(LeaveListFilter::parse(Some("unknown")).is_err());
     }
 
     #[test]
     fn cursor_round_trips_as_base64url_json() {
-        let cursor = LeaveCursor { at: 1_700_000_000_000, id: "leave-1".into() };
+        let cursor = LeaveCursor {
+            at: 1_700_000_000_000,
+            id: "leave-1".into(),
+        };
         let encoded = cursor.encode();
         assert!(!encoded.contains('=') && !encoded.contains('+') && !encoded.contains('/'));
         let decoded = LeaveCursor::decode(&encoded).unwrap();
@@ -239,7 +255,11 @@ mod tests {
 
     #[test]
     fn page_query_rejects_unknown_and_duplicate_keys() {
-        assert!(page_query(Some("limit=10&filter=drafts")).unwrap().is_some());
+        assert!(
+            page_query(Some("limit=10&filter=drafts"))
+                .unwrap()
+                .is_some()
+        );
         assert!(page_query(Some("limit=1&limit=2")).is_err());
         assert!(page_query(Some("other=1")).is_err());
         assert!(page_query(Some("limit=51")).is_err());
@@ -247,8 +267,14 @@ mod tests {
 
     #[test]
     fn command_keys_match_each_retired_route() {
-        assert_eq!(LeaveCommandKind::Create.key_code(), Some("COMMAND_KEY_REQUIRED"));
+        assert_eq!(
+            LeaveCommandKind::Create.key_code(),
+            Some("COMMAND_KEY_REQUIRED")
+        );
         assert_eq!(LeaveCommandKind::Preview.key_code(), None);
-        assert_eq!(LeaveCommandKind::Approve.key_code(), Some("IDEMPOTENCY_KEY_REQUIRED"));
+        assert_eq!(
+            LeaveCommandKind::Approve.key_code(),
+            Some("IDEMPOTENCY_KEY_REQUIRED")
+        );
     }
 }

@@ -183,7 +183,8 @@ impl LeaveStaffPort for PgLeaveStaffPort {
         unit: Option<&'a mut PgConnection>,
         company_id: &'a str,
         user_id: &'a str,
-    ) -> crate::application::leave::LeaveCommandFuture<'a, Option<LeaveStaffFacts>, BusinessError> {
+    ) -> crate::application::leave::LeaveCommandFuture<'a, Option<LeaveStaffFacts>, BusinessError>
+    {
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(leave_staff_port_unavailable());
@@ -211,9 +212,15 @@ impl LeaveStaffPort for PgLeaveStaffPort {
                         branch_id: one.branch_id.clone(),
                         department_id: one.department_id.clone(),
                         legal_name: one.legal_name.clone(),
-                        worker_type: row.try_get("worker_type").map_err(|_| leave_staff_port_unavailable())?,
-                        start_date: row.try_get("start_date").map_err(|_| leave_staff_port_unavailable())?,
-                        end_date: row.try_get("end_date").map_err(|_| leave_staff_port_unavailable())?,
+                        worker_type: row
+                            .try_get("worker_type")
+                            .map_err(|_| leave_staff_port_unavailable())?,
+                        start_date: row
+                            .try_get("start_date")
+                            .map_err(|_| leave_staff_port_unavailable())?,
+                        end_date: row
+                            .try_get("end_date")
+                            .map_err(|_| leave_staff_port_unavailable())?,
                     }))
                 }
                 _ => Err(BusinessError::new(
@@ -307,11 +314,7 @@ impl LeaveRoutePort for PgLeaveRoutePort {
                 .map_err(|_| unavailable.clone())?;
             let appointed_user = appointed_person
                 .as_ref()
-                .and_then(|person_id| {
-                    people
-                        .iter()
-                        .find(|person| &person.person_id == person_id)
-                })
+                .and_then(|person_id| people.iter().find(|person| &person.person_id == person_id))
                 .map(|person| person.user_id.clone())
                 .filter(|candidate| !forbidden.contains(candidate));
             let (reviewer, reviewer_appointed_person) = match appointed_user {
@@ -625,11 +628,19 @@ async fn read_leave_source(
         number: row.try_get("number").map_err(|_| unavailable.clone())?,
         state: row.try_get("state").map_err(|_| unavailable.clone())?,
         start_date: row.try_get("start_date").map_err(|_| unavailable.clone())?,
-        days: row.try_get::<i32, _>("days").map(i64::from).or_else(|_| row.try_get::<i64, _>("days")).map_err(|_| unavailable.clone())?,
-        handover_note: row.try_get("handover_note").map_err(|_| unavailable.clone())?,
+        days: row
+            .try_get::<i32, _>("days")
+            .map(i64::from)
+            .or_else(|_| row.try_get::<i64, _>("days"))
+            .map_err(|_| unavailable.clone())?,
+        handover_note: row
+            .try_get("handover_note")
+            .map_err(|_| unavailable.clone())?,
         created_by: row.try_get("created_by").map_err(|_| unavailable.clone())?,
         updated_at: row.try_get("updated_at").map_err(|_| unavailable.clone())?,
-        cancellation_state: row.try_get("cancellation_state").map_err(|_| unavailable.clone())?,
+        cancellation_state: row
+            .try_get("cancellation_state")
+            .map_err(|_| unavailable.clone())?,
     }))
 }
 
@@ -654,8 +665,7 @@ fn workflow_open_request(
     for step in &route.steps {
         let snapshot_json = match step.snapshot.as_ref() {
             Some(snapshot) => Some(
-                serde_json::to_string(snapshot)
-                    .map_err(|_| leave_approval_port_unavailable())?,
+                serde_json::to_string(snapshot).map_err(|_| leave_approval_port_unavailable())?,
             ),
             None => None,
         };
@@ -739,7 +749,11 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
         version: i64,
         actor: &'a WorkforceCommandActor,
         now: TimestampMillis,
-    ) -> crate::application::leave::LeaveCommandFuture<'a, crate::application::leave::LeaveApprovalInstance, BusinessError> {
+    ) -> crate::application::leave::LeaveCommandFuture<
+        'a,
+        crate::application::leave::LeaveApprovalInstance,
+        BusinessError,
+    > {
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(leave_approval_port_unavailable());
@@ -775,7 +789,11 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
         override_decision: bool,
         actor: &'a WorkforceCommandActor,
         _now: TimestampMillis,
-    ) -> crate::application::leave::LeaveCommandFuture<'a, crate::application::leave::LeaveDecisionFact, BusinessError> {
+    ) -> crate::application::leave::LeaveCommandFuture<
+        'a,
+        crate::application::leave::LeaveDecisionFact,
+        BusinessError,
+    > {
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(leave_approval_port_unavailable());
@@ -829,14 +847,7 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
                 return Err(leave_approval_port_unavailable());
             };
             let cached = self.prepared.clone().filter(|prepared| {
-                prepared.matches(
-                    key,
-                    record_type,
-                    record_id,
-                    approve,
-                    note,
-                    expected_version,
-                )
+                prepared.matches(key, record_type, record_id, approve, note, expected_version)
             });
             let prepared = match cached {
                 Some(prepared) => prepared,
@@ -945,7 +956,8 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
         _record_type: &'a str,
         record_id: &'a str,
         actor: &'a WorkforceCommandActor,
-    ) -> crate::application::leave::LeaveCommandFuture<'a, Option<LeaveApprovalView>, BusinessError> {
+    ) -> crate::application::leave::LeaveCommandFuture<'a, Option<LeaveApprovalView>, BusinessError>
+    {
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(crate::domain::leave::leave_approval_port_unavailable());
@@ -960,12 +972,18 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
                 .await
                 .map_err(|e| match e {
                     PgTransactionError::Business(b) => b,
-                    PgTransactionError::Persistence(_) => crate::domain::leave::leave_approval_port_unavailable(),
+                    PgTransactionError::Persistence(_) => {
+                        crate::domain::leave::leave_approval_port_unavailable()
+                    }
                 })?;
             let has = |name: &str| facts.permitted_actions.iter().any(|a| a == name);
             Ok(Some(LeaveApprovalView {
-                can_view: !facts.permitted_actions.is_empty() || facts.current_approver_name.is_some(),
-                can_decide: has("approve") || has("reject") || has("approve_cancellation") || has("reject_cancellation"),
+                can_view: !facts.permitted_actions.is_empty()
+                    || facts.current_approver_name.is_some(),
+                can_decide: has("approve")
+                    || has("reject")
+                    || has("approve_cancellation")
+                    || has("reject_cancellation"),
                 can_override: has("override_approve") || has("override_reject"),
                 blocked_reason: facts.blocked_reason.clone(),
             }))
@@ -1152,10 +1170,7 @@ fn evidence_file(
     let media_type: String = row
         .try_get::<Option<String>, _>("detected_media_type")
         .map_err(|_| leave_evidence_policy_port_unavailable())?
-        .unwrap_or_else(|| {
-            row.try_get::<String, _>("media_type")
-                .unwrap_or_default()
-        });
+        .unwrap_or_else(|| row.try_get::<String, _>("media_type").unwrap_or_default());
     Ok(LeaveEvidenceFile {
         link_id,
         source_id,
@@ -1325,7 +1340,8 @@ impl<B: LeaveEvidenceBindPort> LeaveEvidencePort for PgLeaveEvidencePort<B> {
         unit: Option<&'a mut PgConnection>,
         company_id: &'a str,
         request_id: &'a str,
-    ) -> crate::application::leave::LeaveCommandFuture<'a, LeaveEvidenceManifest, BusinessError> {
+    ) -> crate::application::leave::LeaveCommandFuture<'a, LeaveEvidenceManifest, BusinessError>
+    {
         let canonical_attachments = self.canonical_attachments;
         Box::pin(async move {
             let Some(connection) = unit else {
@@ -1363,8 +1379,7 @@ impl<B: LeaveEvidenceBindPort> LeaveEvidencePort for PgLeaveEvidencePort<B> {
                     .await
                     .map_err(|_| unavailable.clone())?;
                 for row in &rows {
-                    let source_id: String =
-                        row.try_get("id").map_err(|_| unavailable.clone())?;
+                    let source_id: String = row.try_get("id").map_err(|_| unavailable.clone())?;
                     let purpose: String =
                         row.try_get("purpose").map_err(|_| unavailable.clone())?;
                     legacy.push(evidence_file(
@@ -1396,20 +1411,20 @@ impl<B: LeaveEvidenceBindPort> LeaveEvidencePort for PgLeaveEvidencePort<B> {
         unit: Option<&'a mut PgConnection>,
         request_id: &'a str,
         purpose_key: &'a str,
-    ) -> crate::application::leave::LeaveCommandFuture<'a, LeaveEvidenceRequirement, BusinessError> {
+    ) -> crate::application::leave::LeaveCommandFuture<'a, LeaveEvidenceRequirement, BusinessError>
+    {
         let canonical_attachments = self.canonical_attachments;
         Box::pin(async move {
             let Some(connection) = unit else {
                 return Err(leave_evidence_policy_port_unavailable());
             };
             let unavailable = leave_evidence_policy_port_unavailable();
-            let rows: Vec<(String, String)> =
-                sqlx::query_as(SQL_EVIDENCE_AVAILABLE_CANONICAL)
-                    .bind(request_id)
-                    .bind(purpose_key)
-                    .fetch_all(&mut *connection)
-                    .await
-                    .map_err(|_| unavailable.clone())?;
+            let rows: Vec<(String, String)> = sqlx::query_as(SQL_EVIDENCE_AVAILABLE_CANONICAL)
+                .bind(request_id)
+                .bind(purpose_key)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| unavailable.clone())?;
             let legacy_source_ids = if canonical_attachments {
                 Vec::new()
             } else {
@@ -1736,14 +1751,15 @@ fn purchase_operation(kind: LeaveCommandKind, body: &Value) -> (&'static str, Ca
                 (LEAVE_SUBMIT_OPERATION, CapabilityPurpose::NewWork)
             }
         }
-        LeaveCommandKind::Approve => {
-            (LEAVE_APPROVE_OPERATION, CapabilityPurpose::SettleExisting)
-        }
+        LeaveCommandKind::Approve => (LEAVE_APPROVE_OPERATION, CapabilityPurpose::SettleExisting),
         LeaveCommandKind::Transition => {
             if body.get("action").and_then(Value::as_str) == Some("reject") {
                 (LEAVE_REJECT_OPERATION, CapabilityPurpose::SettleExisting)
             } else {
-                (LEAVE_CANCELLATION_OPERATION, CapabilityPurpose::SettleExisting)
+                (
+                    LEAVE_CANCELLATION_OPERATION,
+                    CapabilityPurpose::SettleExisting,
+                )
             }
         }
         LeaveCommandKind::CancellationReview => {
@@ -2075,7 +2091,6 @@ fn detail_json(view: &crate::application::leave::LeaveRequestView) -> Result<Val
     Ok(value)
 }
 
-
 impl<S, R, A, E> LeaveRequestsBackend for PgLeaveRequestsBackend<S, R, A, E>
 where
     S: LeaveStaffPort + 'static,
@@ -2281,7 +2296,9 @@ mod tests {
         headers.insert(CONTEXT_ASSIGNMENT, HeaderValue::from_static("e-1"));
         assert_eq!(headers.get(header::HOST).is_none(), true);
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let err = rt.block_on(backend.actor("acme.test", "acme", &headers)).unwrap_err();
+        let err = rt
+            .block_on(backend.actor("acme.test", "acme", &headers))
+            .unwrap_err();
         assert_eq!(err.code, "LEAVE_CONTEXT_REQUIRED");
     }
 
@@ -2332,14 +2349,20 @@ mod tests {
                 LeaveCommandKind::CancellationReview,
                 &json!({"decision": "approve"})
             ),
-            ("leave.cancellation.approve", CapabilityPurpose::SettleExisting)
+            (
+                "leave.cancellation.approve",
+                CapabilityPurpose::SettleExisting
+            )
         );
         assert_eq!(
             purchase_operation(
                 LeaveCommandKind::CancellationReview,
                 &json!({"decision": "reject"})
             ),
-            ("leave.cancellation.reject", CapabilityPurpose::SettleExisting)
+            (
+                "leave.cancellation.reject",
+                CapabilityPurpose::SettleExisting
+            )
         );
     }
 
@@ -2431,8 +2454,7 @@ mod tests {
         let error = rt.block_on(port.bind(None, &request)).unwrap_err();
         assert_eq!(error.code, "LEAVE_EVIDENCE_PORT_UNAVAILABLE");
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut port =
-            PgLeaveEvidencePort::with_bind(true, RecordingBindPort(seen.clone()));
+        let mut port = PgLeaveEvidencePort::with_bind(true, RecordingBindPort(seen.clone()));
         let error = rt.block_on(port.bind(None, &request)).unwrap_err();
         assert_eq!(error.code, "LEAVE_EVIDENCE_PORT_UNAVAILABLE");
         assert!(seen.lock().unwrap().is_empty());
@@ -2538,15 +2560,7 @@ mod tests {
         let route = LeaveRoute::default();
         let error = rt
             .block_on(adapter.open(
-                None,
-                "key-1",
-                "leave",
-                "leave-1",
-                "owner",
-                &route,
-                1,
-                &actor,
-                now,
+                None, "key-1", "leave", "leave-1", "owner", &route, 1, &actor, now,
             ))
             .unwrap_err();
         assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
@@ -2563,9 +2577,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
         let error = rt
-            .block_on(adapter.close(
-                None, "key-1", "leave", "leave-1", "cancel", 2, &actor, now,
-            ))
+            .block_on(adapter.close(None, "key-1", "leave", "leave-1", "cancel", 2, &actor, now))
             .unwrap_err();
         assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
         // Recorded decision is a real read: no connection fails closed
@@ -2609,10 +2621,9 @@ mod tests {
             department_id: Some("dept-1".into()),
             blocked_reason: None,
         };
-        let request = workflow_open_request(
-            "key-1", "leave", "leave-1", "owner", &route, 2, &actor, 42,
-        )
-        .unwrap();
+        let request =
+            workflow_open_request("key-1", "leave", "leave-1", "owner", &route, 2, &actor, 42)
+                .unwrap();
         assert_eq!(request.key, "key-1");
         assert_eq!(request.company_id, "company");
         assert_eq!(request.branch_id.as_deref(), Some("branch-1"));
@@ -2637,8 +2648,7 @@ mod tests {
     #[test]
     fn workflow_close_request_passes_actor_and_version_through() {
         let actor = approval_actor();
-        let request =
-            workflow_close_request("key-1", "leave", "leave-1", "cancel", 7, &actor, 99);
+        let request = workflow_close_request("key-1", "leave", "leave-1", "cancel", 7, &actor, 99);
         assert_eq!(request.key, "key-1");
         assert_eq!(request.company_id, "company");
         assert_eq!(request.record_id, "leave-1");
@@ -2666,14 +2676,7 @@ mod tests {
         };
         assert!(cached.matches("key-1", "leave", "leave-1", true, "ok", 2));
         assert!(!cached.matches("key-2", "leave", "leave-1", true, "ok", 2));
-        assert!(!cached.matches(
-            "key-1",
-            "leave_cancellation",
-            "leave-1",
-            true,
-            "ok",
-            2
-        ));
+        assert!(!cached.matches("key-1", "leave_cancellation", "leave-1", true, "ok", 2));
         assert!(!cached.matches("key-1", "leave", "leave-2", true, "ok", 2));
         assert!(!cached.matches("key-1", "leave", "leave-1", false, "ok", 2));
         assert!(!cached.matches("key-1", "leave", "leave-1", true, "no", 2));

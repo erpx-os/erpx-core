@@ -6,8 +6,7 @@ use super::domain::{NextShift, SummaryActor, SummaryResult};
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
-pub type OwnerFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type OwnerFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// People-owned next Shift selection: published week, assigned engagement,
 /// active shift, ending after `now`, earliest start. One row at most.

@@ -26,7 +26,11 @@ impl PgPersonRouteRead {
 }
 
 impl PersonRouteRead for PgPersonRouteRead {
-    fn route<'a>(&'a self, company: &'a str, users: &'a [String]) -> RouteFuture<'a, Vec<RoutePerson>> {
+    fn route<'a>(
+        &'a self,
+        company: &'a str,
+        users: &'a [String],
+    ) -> RouteFuture<'a, Vec<RoutePerson>> {
         let pool = self.pool.clone();
         let company = company.to_owned();
         let users = users.to_vec();
@@ -44,8 +48,12 @@ impl PersonRouteRead for PgPersonRouteRead {
             rows.into_iter()
                 .map(|row| {
                     Ok(RoutePerson {
-                        user_id: row.try_get::<String, _>("user_id").map_err(|_| unavailable())?,
-                        legal_name: row.try_get::<String, _>("legal_name").map_err(|_| unavailable())?,
+                        user_id: row
+                            .try_get::<String, _>("user_id")
+                            .map_err(|_| unavailable())?,
+                        legal_name: row
+                            .try_get::<String, _>("legal_name")
+                            .map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, BusinessError>>()
@@ -61,7 +69,9 @@ mod tests {
     fn statement_keeps_owner_scope_and_guard() {
         assert!(SQL_ROUTE_PEOPLE.starts_with("SELECT user_id,legal_name FROM hr_people"));
         assert!(SQL_ROUTE_PEOPLE.contains("company_id=$1"));
-        assert!(SQL_ROUTE_PEOPLE.contains("user_id IN (SELECT jsonb_array_elements_text($2::jsonb))"));
+        assert!(
+            SQL_ROUTE_PEOPLE.contains("user_id IN (SELECT jsonb_array_elements_text($2::jsonb))")
+        );
         assert!(SQL_ROUTE_PEOPLE.contains("merged_into_id IS NULL"));
         assert!(!SQL_ROUTE_PEOPLE.contains('?'));
     }
@@ -73,8 +83,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "0acbcc7c016d3d0aa05fc555575bc458ad4af3759fb51fc7fb677e841df7a589",
+            hex, "0acbcc7c016d3d0aa05fc555575bc458ad4af3759fb51fc7fb677e841df7a589",
             "update the oracle in Rust and in native-lane-9/person-route-client.ts"
         );
     }

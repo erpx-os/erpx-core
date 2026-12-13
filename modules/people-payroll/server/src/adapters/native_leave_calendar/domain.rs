@@ -95,7 +95,11 @@ pub fn valid_month(value: &str) -> bool {
     if bytes.len() != 7 || bytes[4] != b'-' {
         return false;
     }
-    if !bytes[0..4].iter().chain(&bytes[5..7]).all(u8::is_ascii_digit) {
+    if !bytes[0..4]
+        .iter()
+        .chain(&bytes[5..7])
+        .all(u8::is_ascii_digit)
+    {
         return false;
     }
     let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
@@ -153,7 +157,14 @@ mod tests {
             assert!(valid_month(valid), "{valid}");
         }
         for invalid_month in [
-            "", "2026", "2026-1", "2026-00", "2026-13", "2026/11", "26-11-01", "abcd-11",
+            "",
+            "2026",
+            "2026-1",
+            "2026-00",
+            "2026-13",
+            "2026/11",
+            "26-11-01",
+            "abcd-11",
             "2026-11-01",
         ] {
             assert!(!valid_month(invalid_month), "{invalid_month}");
@@ -162,10 +173,22 @@ mod tests {
 
     #[test]
     fn month_bounds_cover_leap_years() {
-        assert_eq!(month_bounds("2026-11"), ("2026-11-01".into(), "2026-11-30".into()));
-        assert_eq!(month_bounds("2024-02"), ("2024-02-01".into(), "2024-02-29".into()));
-        assert_eq!(month_bounds("2026-02"), ("2026-02-01".into(), "2026-02-28".into()));
-        assert_eq!(month_bounds("2026-12"), ("2026-12-01".into(), "2026-12-31".into()));
+        assert_eq!(
+            month_bounds("2026-11"),
+            ("2026-11-01".into(), "2026-11-30".into())
+        );
+        assert_eq!(
+            month_bounds("2024-02"),
+            ("2024-02-01".into(), "2024-02-29".into())
+        );
+        assert_eq!(
+            month_bounds("2026-02"),
+            ("2026-02-01".into(), "2026-02-28".into())
+        );
+        assert_eq!(
+            month_bounds("2026-12"),
+            ("2026-12-01".into(), "2026-12-31".into())
+        );
     }
 
     #[test]

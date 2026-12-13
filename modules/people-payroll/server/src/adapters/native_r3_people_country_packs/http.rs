@@ -7,8 +7,8 @@ use super::application::CountryPacksRead;
 use super::domain::{CountryPackRow, invalid, valid_id, valid_slug};
 use super::postgres::PgCountryPacksRead;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, header, routing::get, serde_json,
+    HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -102,19 +102,21 @@ fn finish(configured: BTreeMap<(String, String), Arc<dyn CountryPacksRead>>) -> 
             "/api/v1/holdings/{holding_slug}/people/country-packs",
             get(country_packs),
         )
-        .with_state(Arc::new(PacksState { targets: configured }))
+        .with_state(Arc::new(PacksState {
+            targets: configured,
+        }))
 }
 
 /// Native router with one Pg owner reader per registered Holding pool.
-pub fn router(
-    targets: Vec<(CountryPacksTarget, DatabasePool)>,
-) -> Result<Router, BusinessError> {
-    Ok(finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgCountryPacksRead::new(pool)) as Arc<dyn CountryPacksRead>,
-        )
-    }))?))
+pub fn router(targets: Vec<(CountryPacksTarget, DatabasePool)>) -> Result<Router, BusinessError> {
+    Ok(finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgCountryPacksRead::new(pool)) as Arc<dyn CountryPacksRead>,
+            )
+        },
+    ))?))
 }
 
 /// Reader-injection path used by owner-local contract tests.
@@ -153,9 +155,9 @@ async fn country_packs(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::CountryPackFuture;
     use super::super::domain::unavailable;
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 
     struct Probe {
@@ -207,11 +209,13 @@ mod tests {
             fail: false,
         });
         assert!(router_with_reader(vec![(target("acme.test", "acme"), reader.clone())]).is_ok());
-        assert!(router_with_reader(vec![
-            (target("acme.test", "acme"), reader.clone()),
-            (target("acme.test", "acme"), reader.clone()),
-        ])
-        .is_err());
+        assert!(
+            router_with_reader(vec![
+                (target("acme.test", "acme"), reader.clone()),
+                (target("acme.test", "acme"), reader.clone()),
+            ])
+            .is_err()
+        );
         assert!(router_with_reader(vec![]).is_err());
         assert!(router_with_reader(vec![(target("acme.test", "Acme"), reader)]).is_err());
     }
@@ -255,7 +259,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str, company: &str| {
             format!(
@@ -265,8 +270,14 @@ mod tests {
         let ok = http(addr, get("acme.test", "acme", "acme-co")).await;
         assert_eq!(ok.0, 200);
         assert_eq!(ok.1["data"][0]["country_code"], json!("TH"));
-        assert_eq!(http(addr, get("other.test", "acme", "acme-co")).await.0, 404);
-        assert_eq!(http(addr, get("acme.test", "other", "acme-co")).await.0, 404);
+        assert_eq!(
+            http(addr, get("other.test", "acme", "acme-co")).await.0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "other", "acme-co")).await.0,
+            404
+        );
         assert_eq!(http(addr, get("acme.test", "acme", "bad id")).await.0, 422);
         server.abort();
 
@@ -274,12 +285,12 @@ mod tests {
             rows: vec![],
             fail: true,
         });
-        let router =
-            router_with_reader(vec![(target("acme.test", "acme"), failing)]).unwrap();
+        let router = router_with_reader(vec![(target("acme.test", "acme"), failing)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let failed = http(addr, get("acme.test", "acme", "acme-co")).await;
         assert_eq!(failed.0, 503);

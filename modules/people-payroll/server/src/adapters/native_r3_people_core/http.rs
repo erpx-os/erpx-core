@@ -3,12 +3,11 @@
 //! owned here; every statement is executed by the Postgres adapter.
 
 use super::application::{
-    HrInput, PeopleCorePorts, PeopleCoreRead, hire_pay_group_workspace,
-    hr_settings_data_with_ports,
+    HrInput, PeopleCorePorts, PeopleCoreRead, hire_pay_group_workspace, hr_settings_data_with_ports,
 };
 use super::domain::{
-    HR_SETTINGS_PATH, PAY_GROUPS_PATH, command_key_required, configuration_invalid,
-    invalid, missing, origin_forbidden, valid_id, valid_impact, valid_slug, valid_topic,
+    HR_SETTINGS_PATH, PAY_GROUPS_PATH, command_key_required, configuration_invalid, invalid,
+    missing, origin_forbidden, valid_id, valid_impact, valid_slug, valid_topic,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -19,12 +18,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 pub const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
-pub const CONTEXT_PERMISSIONS: HeaderName =
-    HeaderName::from_static("x-erpx-context-permissions");
-pub const WORKSPACE_BRANCH: HeaderName =
-    HeaderName::from_static("x-erpx-workspace-branch");
-pub const WORKSPACE_DEPARTMENT: HeaderName =
-    HeaderName::from_static("x-erpx-workspace-department");
+pub const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
+pub const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
+pub const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
 
 const MAX_QUERY: usize = 4096;
 const MAX_IMPACT_PARAM: usize = 18_099;
@@ -184,10 +180,7 @@ fn hr_input(
     if topic.as_deref().is_some_and(|value| !valid_topic(value)) {
         return Err(invalid());
     }
-    if pairs
-        .get("editor")
-        .is_some_and(|value| value != "person")
-    {
+    if pairs.get("editor").is_some_and(|value| value != "person") {
         return Err(invalid());
     }
     let engagement = pairs.get("engagement").cloned();
@@ -268,10 +261,7 @@ pub fn router(targets: Vec<PeopleCoreTarget>) -> Result<Router, BusinessError> {
             || target.origin.strip_prefix("https://") != Some(target.host.as_str())
             || !valid_slug(&target.holding_slug)
             || registered
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    target,
-                )
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -300,9 +290,7 @@ fn resolve<'a>(
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
-    if unique_header(headers, header::ORIGIN)?
-        .is_some_and(|origin| origin != target.origin)
-    {
+    if unique_header(headers, header::ORIGIN)?.is_some_and(|origin| origin != target.origin) {
         return Err(origin_forbidden());
     }
     Ok(target)
@@ -408,7 +396,11 @@ mod tests {
         fn calendars(&self, _: &str) -> CoreFuture<'_, Vec<super::super::domain::HrCalendar>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn eligibility(&self, _: &str, _: &str) -> CoreFuture<'_, Option<super::super::domain::HrEligibility>> {
+        fn eligibility(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Option<super::super::domain::HrEligibility>> {
             Box::pin(async { Ok(None) })
         }
         fn affected_people(
@@ -420,10 +412,20 @@ mod tests {
         ) -> CoreFuture<'_, Vec<super::super::domain::HrAffectedPerson>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn future_shifts(&self, _: &str, _: &str, _: i64) -> CoreFuture<'_, Vec<super::super::domain::HrShiftTotal>> {
+        fn future_shifts(
+            &self,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> CoreFuture<'_, Vec<super::super::domain::HrShiftTotal>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn future_leaves(&self, _: &str, _: &str, _: &str) -> CoreFuture<'_, Vec<super::super::domain::HrPersonTotal>> {
+        fn future_leaves(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Vec<super::super::domain::HrPersonTotal>> {
             Box::pin(async { Ok(vec![]) })
         }
         fn current_policies(
@@ -441,16 +443,28 @@ mod tests {
         ) -> CoreFuture<'_, Vec<super::super::domain::HrEngagementGroup>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn hire_source(&self, _: &str, _: &str) -> CoreFuture<'_, Option<super::super::domain::HireSource>> {
+        fn hire_source(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Option<super::super::domain::HireSource>> {
             Box::pin(async { Err(unavailable()) })
         }
-        fn hire_receipt(&self, _: &str, _: &str) -> CoreFuture<'_, Option<super::super::domain::HireReceipt>> {
+        fn hire_receipt(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Option<super::super::domain::HireReceipt>> {
             Box::pin(async { Err(unavailable()) })
         }
         fn same_currency_groups(&self, _: &str, _: &str) -> CoreFuture<'_, Vec<PayGroupOption>> {
             Box::pin(async { Ok(vec![]) })
         }
-        fn matching_people(&self, _: &str, _: &str) -> CoreFuture<'_, Vec<super::super::domain::HirePerson>> {
+        fn matching_people(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> CoreFuture<'_, Vec<super::super::domain::HirePerson>> {
             Box::pin(async { Ok(vec![]) })
         }
         fn offer_application(&self, _: &str, _: &str) -> CoreFuture<'_, Option<String>> {
@@ -473,7 +487,10 @@ mod tests {
 
     #[test]
     fn path_constants_match_the_shared_handlers() {
-        assert_eq!(HR_SETTINGS_PATH, "/api/v1/holdings/{holding_slug}/people/hr-settings");
+        assert_eq!(
+            HR_SETTINGS_PATH,
+            "/api/v1/holdings/{holding_slug}/people/hr-settings"
+        );
         assert_eq!(
             PAY_GROUPS_PATH,
             "/api/v1/holdings/{holding_slug}/people/hire-handoffs/{id}/pay-groups"
@@ -483,7 +500,13 @@ mod tests {
     #[test]
     fn targets_are_exact_and_distinct() {
         assert!(router(vec![target("acme.test", "acme")]).is_ok());
-        assert!(router(vec![target("acme.test", "acme"), target("acme.test", "acme")]).is_err());
+        assert!(
+            router(vec![
+                target("acme.test", "acme"),
+                target("acme.test", "acme")
+            ])
+            .is_err()
+        );
         assert!(router(vec![]).is_err());
         assert!(router(vec![target("acme.test", "Acme")]).is_err());
     }
@@ -499,7 +522,14 @@ mod tests {
             vec![],
         );
         assert!(input.is_err());
-        input = hr_input(Some("topic=unknown"), "acme-co", "usr-1", None, None, vec![]);
+        input = hr_input(
+            Some("topic=unknown"),
+            "acme-co",
+            "usr-1",
+            None,
+            None,
+            vec![],
+        );
         assert!(input.is_err());
         input = hr_input(Some("impact=e-1"), "acme-co", "usr-1", None, None, vec![]);
         assert!(input.is_ok());
@@ -533,7 +563,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str, query: &str| {
             format!(
@@ -544,12 +575,23 @@ mod tests {
         };
         let ok = http(addr, get("acme.test", "acme", "?topic=pay-groups")).await;
         assert_eq!(ok.0, 200);
-        assert!(ok.1.to_ascii_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            ok.1.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         assert_eq!(ok.2["data"]["topic"], json!("pay-groups"));
         assert_eq!(ok.2["data"]["groups"][0]["id"], json!("pg-1"));
         assert_eq!(ok.2["data"]["canManage"], json!(true));
-        assert_eq!(http(addr, get("other.test", "acme", "?topic=pay-groups")).await.0, 404);
-        assert_eq!(http(addr, get("acme.test", "acme", "?topic=x")).await.0, 422);
+        assert_eq!(
+            http(addr, get("other.test", "acme", "?topic=pay-groups"))
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "acme", "?topic=x")).await.0,
+            422
+        );
         server.abort();
     }
 }

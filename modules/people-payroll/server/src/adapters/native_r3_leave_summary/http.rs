@@ -6,13 +6,13 @@
 use super::application::{LeaveSummaryQuery, LeaveSummaryRead, leave_summary};
 use super::domain::{LeaveSummary, invalid, missing, valid_id};
 use super::postgres::PgLeaveSummaryRead;
+use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use std::{
     collections::BTreeMap,
     sync::Arc,
@@ -172,11 +172,7 @@ pub fn router_with_reader(
     targets: Vec<LeaveSummaryTarget>,
 ) -> Result<Router, BusinessError> {
     Ok(finish(
-        configure(
-            targets
-                .into_iter()
-                .map(|target| (target, reader.clone())),
-        )?,
+        configure(targets.into_iter().map(|target| (target, reader.clone())))?,
         PackageEnforcementMode::Disabled,
     ))
 }
@@ -241,7 +237,7 @@ mod tests {
     use super::*;
     use crate::adapters::native_r3_leave_summary::application::SummaryFuture;
     use crate::adapters::native_r3_leave_summary::domain::{
-        fixture_row, fixture_type, Balance, BalanceView, HolidayRow, LeaveSummaryFacts, PolicyFact,
+        Balance, BalanceView, HolidayRow, LeaveSummaryFacts, PolicyFact, fixture_row, fixture_type,
         unavailable,
     };
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
@@ -315,11 +311,13 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
         assert!(router_with_reader(reader.clone(), vec![target("acme.test", "acme")]).is_ok());
-        assert!(router_with_reader(
-            reader.clone(),
-            vec![target("acme.test", "acme"), target("acme.test", "acme")],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader.clone(),
+                vec![target("acme.test", "acme"), target("acme.test", "acme")],
+            )
+            .is_err()
+        );
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
         assert!(router_with_reader(reader, vec![target("acme.test", "Acme")]).is_err());
     }
@@ -351,7 +349,10 @@ mod tests {
         assert!(body.contains(r#""balances":[{"type":{"id":"type-1","#));
     }
 
-    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, String, serde_json::Value, String) {
+    async fn http(
+        addr: std::net::SocketAddr,
+        raw: String,
+    ) -> (u16, String, serde_json::Value, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(raw.as_bytes()).await.unwrap();
@@ -381,7 +382,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str, company: &str, user: &str| {
             format!(
@@ -391,25 +393,37 @@ mod tests {
         };
         let ok = http(addr, get("acme.test", "acme", "acme-co", "usr-1")).await;
         assert_eq!(ok.0, 200);
-        assert!(ok.1.to_ascii_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            ok.1.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         assert_eq!(ok.2["data"]["policy"]["name"], json!("Standard"));
         assert_eq!(ok.2["data"]["balances"][0]["available"], json!(8.0));
-        assert_eq!(ok.2["data"]["holidays"][0]["holiday_date"], json!("2099-11-25"));
+        assert_eq!(
+            ok.2["data"]["holidays"][0]["holiday_date"],
+            json!("2099-11-25")
+        );
         let bound = seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(bound.company_id, "acme-co");
         assert_eq!(bound.user_id, "usr-1");
         assert!(ok.3.starts_with("{\"data\":{\"asOf\":"));
 
         assert_eq!(
-            http(addr, get("other.test", "acme", "acme-co", "usr-1")).await.0,
+            http(addr, get("other.test", "acme", "acme-co", "usr-1"))
+                .await
+                .0,
             404
         );
         assert_eq!(
-            http(addr, get("acme.test", "other", "acme-co", "usr-1")).await.0,
+            http(addr, get("acme.test", "other", "acme-co", "usr-1"))
+                .await
+                .0,
             404
         );
         assert_eq!(
-            http(addr, get("acme.test", "acme", "bad company", "usr-1")).await.0,
+            http(addr, get("acme.test", "acme", "bad company", "usr-1"))
+                .await
+                .0,
             422
         );
         server.abort();
@@ -423,7 +437,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let failed = http(
             addr,

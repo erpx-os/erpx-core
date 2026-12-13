@@ -134,7 +134,9 @@ fn finish(
             "/api/v1/holdings/{holding_slug}/people-payroll/pay-group-options",
             get(options),
         )
-        .with_state(Arc::new(OptionsState { targets: configured })))
+        .with_state(Arc::new(OptionsState {
+            targets: configured,
+        })))
 }
 
 /// Native router with one Pg owner reader per registered Holding pool. The lead
@@ -142,12 +144,14 @@ fn finish(
 pub fn router(
     targets: Vec<(PayGroupOptionsTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgPayGroupOptionsRead::new(pool)) as Arc<dyn PayGroupOptionsRead>,
-        )
-    }))?)
+    finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgPayGroupOptionsRead::new(pool)) as Arc<dyn PayGroupOptionsRead>,
+            )
+        },
+    ))?)
 }
 
 /// Reader-injection path used by owner-local contract tests.
@@ -199,9 +203,9 @@ async fn options(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::OptionsFuture;
     use super::super::domain::unavailable;
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 
     struct Probe {
@@ -258,11 +262,13 @@ mod tests {
             seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
         assert!(router_with_reader(vec![(target("acme.test", "acme"), reader.clone())]).is_ok());
-        assert!(router_with_reader(vec![
-            (target("acme.test", "acme"), reader.clone()),
-            (target("acme.test", "acme"), reader.clone()),
-        ])
-        .is_err());
+        assert!(
+            router_with_reader(vec![
+                (target("acme.test", "acme"), reader.clone()),
+                (target("acme.test", "acme"), reader.clone()),
+            ])
+            .is_err()
+        );
         assert!(router_with_reader(vec![]).is_err());
         assert!(router_with_reader(vec![(target("acme.test", "Acme"), reader)]).is_err());
     }
@@ -292,7 +298,10 @@ mod tests {
     #[test]
     fn payload_matches_the_retired_typescript_output() {
         use sha2::Digest;
-        let body = serde_json::to_string(&OptionsResponse { groups: group_rows() }).unwrap();
+        let body = serde_json::to_string(&OptionsResponse {
+            groups: group_rows(),
+        })
+        .unwrap();
         assert_eq!(
             body,
             r#"{"groups":[{"id":"pg-1","name":"Monthly","currency":"THB","frequency":"monthly"}]}"#
@@ -302,8 +311,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "dce62e6f1ebac21b311cd31edd02c69b8e6f2c8e62d0d7104718a378e692a29d",
+            hex, "dce62e6f1ebac21b311cd31edd02c69b8e6f2c8e62d0d7104718a378e692a29d",
             "update this oracle in Rust and in tests/unit/people_payroll/native-pay-group-options.test.ts"
         );
     }
@@ -320,7 +328,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str, company: &str, query: &str| {
             format!(
@@ -335,14 +344,22 @@ mod tests {
             seen.lock().unwrap().last().cloned(),
             Some("acme-co".to_owned())
         );
-        assert_eq!(http(addr, get("other.test", "acme", "acme-co", "")).await.0, 404);
-        assert_eq!(http(addr, get("acme.test", "other", "acme-co", "")).await.0, 404);
+        assert_eq!(
+            http(addr, get("other.test", "acme", "acme-co", "")).await.0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "other", "acme-co", "")).await.0,
+            404
+        );
         assert_eq!(
             http(addr, get("acme.test", "acme", "bad id", "")).await.0,
             422
         );
         assert_eq!(
-            http(addr, get("acme.test", "acme", "acme-co", "?x=1")).await.0,
+            http(addr, get("acme.test", "acme", "acme-co", "?x=1"))
+                .await
+                .0,
             422
         );
         server.abort();
@@ -356,11 +373,15 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let failed = http(addr, get("acme.test", "acme", "acme-co", "")).await;
         assert_eq!(failed.0, 503);
-        assert_eq!(failed.1["error"]["code"], "PEOPLE_PAYROLL_PGO_READ_UNAVAILABLE");
+        assert_eq!(
+            failed.1["error"]["code"],
+            "PEOPLE_PAYROLL_PGO_READ_UNAVAILABLE"
+        );
         server.abort();
     }
 }

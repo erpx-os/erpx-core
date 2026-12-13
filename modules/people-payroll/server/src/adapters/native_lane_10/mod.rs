@@ -17,7 +17,5 @@ pub use domain::{
     ActiveLeavePolicies, LeavePolicyHistory, LeavePolicyHistoryRow, LeavePolicySetting, valid_id,
     valid_slug,
 };
-pub use http::{
-    router, router_for_holdings, router_with_reader, router_with_readers,
-};
+pub use http::{router, router_for_holdings, router_with_reader, router_with_readers};
 pub use postgres::{PgLeavePolicyRead, SQL_ACTIVE_LEAVE_POLICIES, SQL_LEAVE_POLICY_HISTORY};

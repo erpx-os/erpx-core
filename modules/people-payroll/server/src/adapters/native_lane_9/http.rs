@@ -5,11 +5,11 @@
 use super::application::PersonImageRead;
 use super::domain::{invalid, valid_id};
 use super::postgres::PgPersonImageRead;
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
 };
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -138,12 +138,14 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgPersonImageRead::new(pool)) as Arc<dyn PersonImageRead>,
-        )
-    }))?)
+    finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgPersonImageRead::new(pool)) as Arc<dyn PersonImageRead>,
+            )
+        },
+    ))?)
 }
 
 /// Reader-injection path retained for tests and composition supply.

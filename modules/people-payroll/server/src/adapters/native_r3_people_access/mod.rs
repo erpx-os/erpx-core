@@ -19,9 +19,9 @@ mod postgres;
 
 pub use application::{AccessFuture, PeopleAccessDataPort, PeopleAccessPeopleRead};
 pub use domain::{
-    AccessActor, AccessData, AccessTarget, access_comparison, access_detail, access_entries,
-    access_metadata, configuration_invalid, descendants, entry_key, invalid, missing, not_found,
-    unavailable, valid_id, valid_slug, PAGE_SIZE,
+    AccessActor, AccessData, AccessTarget, PAGE_SIZE, access_comparison, access_detail,
+    access_entries, access_metadata, configuration_invalid, descendants, entry_key, invalid,
+    missing, not_found, unavailable, valid_id, valid_slug,
 };
 pub use http::{AccessPorts, router, router_with_ports};
 pub use postgres::{PgPeopleAccessPeopleRead, SQL_PEOPLE_ACCESS_PEOPLE};

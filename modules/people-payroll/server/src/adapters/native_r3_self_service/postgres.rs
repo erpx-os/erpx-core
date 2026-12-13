@@ -103,10 +103,7 @@ impl NextShiftRead for PgNextShiftRead {
                         .fetch_optional(&mut *connection)
                         .await
                         .map_err(|_| unavailable())?;
-                    row.as_ref()
-                        .map(pack)
-                        .transpose()
-                        .map_err(Into::into)
+                    row.as_ref().map(pack).transpose().map_err(Into::into)
                 })
             })
             .await
@@ -159,7 +156,10 @@ mod tests {
             next_shift_sql(PackageEnforcementMode::Disabled),
             SQL_NEXT_SHIFT
         );
-        assert_eq!(next_shift_sql(PackageEnforcementMode::Shadow), SQL_NEXT_SHIFT);
+        assert_eq!(
+            next_shift_sql(PackageEnforcementMode::Shadow),
+            SQL_NEXT_SHIFT
+        );
         assert_eq!(
             next_shift_sql(PackageEnforcementMode::Enforced),
             SQL_NEXT_SHIFT_ENFORCED

@@ -194,9 +194,9 @@ pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
         && RecordId::new(value).is_ok()
-        && value.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':'
-        })
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
 }
 
 /// UTC calendar date for an epoch-millisecond instant, matching the retired

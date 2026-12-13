@@ -30,7 +30,14 @@ pub struct OvertimeActor {
 
 /// Retained `overtimeCommandSchema` actions.
 pub const COMMAND_ACTIONS: [&str; 9] = [
-    "save", "submit", "authorize", "actuals", "verify", "approve", "return", "reject",
+    "save",
+    "submit",
+    "authorize",
+    "actuals",
+    "verify",
+    "approve",
+    "return",
+    "reject",
     "withdraw",
 ];
 
@@ -106,8 +113,14 @@ pub fn valid_details(body: &Value) -> bool {
     let shift_ok = body
         .get("rosterShiftId")
         .is_none_or(|v| v.is_null() || v.as_str().is_some_and(|s| s.len() <= 180));
-    mode_ok && local_ok("startLocal") && local_ok("endLocal") && timezone_ok && reason_ok && late_ok
-        && break_ok && shift_ok
+    mode_ok
+        && local_ok("startLocal")
+        && local_ok("endLocal")
+        && timezone_ok
+        && reason_ok
+        && late_ok
+        && break_ok
+        && shift_ok
 }
 
 /// Bounded `overtimeCommandSchema` gate.
@@ -145,7 +158,8 @@ pub fn valid_command(body: &Value) -> bool {
 /// Bounded eligibility-object gate (`engagementId`, `eligible`,
 /// `reason` 3..500 trimmed, `expectedVersion` &ge; 0, `topLevel` bool).
 pub fn valid_eligibility(body: &Value) -> bool {
-    let engagement_ok = str_field(body, "engagementId").is_some_and(|v| !v.is_empty() && v.len() <= 200);
+    let engagement_ok =
+        str_field(body, "engagementId").is_some_and(|v| !v.is_empty() && v.len() <= 200);
     let eligible_ok = body.get("eligible").and_then(Value::as_bool).is_some();
     let reason_ok = str_field(body, "reason").is_some_and(|v| (3..=500).contains(&trimmed_len(v)));
     // Both fields default when absent; present values must be an
@@ -256,13 +270,25 @@ mod tests {
         bad["breakMinutes"] = json!(1440);
         assert!(!valid_details(&bad));
 
-        assert!(valid_command(&json!({"action": "submit", "expectedVersion": 1})));
-        assert!(!valid_command(&json!({"action": "delete", "expectedVersion": 1})));
-        assert!(!valid_command(&json!({"action": "submit", "expectedVersion": 0})));
-        assert!(valid_command(&json!({"action": "save", "expectedVersion": 2, "details": details()})));
+        assert!(valid_command(
+            &json!({"action": "submit", "expectedVersion": 1})
+        ));
+        assert!(!valid_command(
+            &json!({"action": "delete", "expectedVersion": 1})
+        ));
+        assert!(!valid_command(
+            &json!({"action": "submit", "expectedVersion": 0})
+        ));
+        assert!(valid_command(
+            &json!({"action": "save", "expectedVersion": 2, "details": details()})
+        ));
 
-        assert!(valid_eligibility(&json!({"engagementId": "e-1", "expectedVersion": 0, "eligible": true, "topLevel": false, "reason": "Promoted"})));
-        assert!(!valid_eligibility(&json!({"engagementId": "e-1", "eligible": true, "reason": "no"})));
+        assert!(valid_eligibility(
+            &json!({"engagementId": "e-1", "expectedVersion": 0, "eligible": true, "topLevel": false, "reason": "Promoted"})
+        ));
+        assert!(!valid_eligibility(
+            &json!({"engagementId": "e-1", "eligible": true, "reason": "no"})
+        ));
     }
 
     #[test]
@@ -293,13 +319,27 @@ mod tests {
         bad["lateExplanation"] = json!(7);
         assert!(!valid_details(&bad));
 
-        assert!(!valid_command(&json!({"action": "submit", "expectedVersion": 1, "override": "yes"})));
-        assert!(!valid_command(&json!({"action": "submit", "expectedVersion": 1, "note": 7})));
-        assert!(!valid_command(&json!({"action": "submit", "expectedVersion": 1, "attachmentSetIds": "set-1"})));
-        assert!(valid_command(&json!({"action": "withdraw", "expectedVersion": 1, "override": true, "attachmentSetIds": ["s-1"]})));
+        assert!(!valid_command(
+            &json!({"action": "submit", "expectedVersion": 1, "override": "yes"})
+        ));
+        assert!(!valid_command(
+            &json!({"action": "submit", "expectedVersion": 1, "note": 7})
+        ));
+        assert!(!valid_command(
+            &json!({"action": "submit", "expectedVersion": 1, "attachmentSetIds": "set-1"})
+        ));
+        assert!(valid_command(
+            &json!({"action": "withdraw", "expectedVersion": 1, "override": true, "attachmentSetIds": ["s-1"]})
+        ));
 
-        assert!(!valid_eligibility(&json!({"engagementId": "e-1", "eligible": true, "topLevel": "yes", "reason": "Promoted"})));
-        assert!(!valid_eligibility(&json!({"engagementId": "e-1", "expectedVersion": 0.5, "eligible": true, "reason": "Promoted"})));
-        assert!(valid_eligibility(&json!({"engagementId": "e-1", "eligible": true, "reason": "Promoted"})));
+        assert!(!valid_eligibility(
+            &json!({"engagementId": "e-1", "eligible": true, "topLevel": "yes", "reason": "Promoted"})
+        ));
+        assert!(!valid_eligibility(
+            &json!({"engagementId": "e-1", "expectedVersion": 0.5, "eligible": true, "reason": "Promoted"})
+        ));
+        assert!(valid_eligibility(
+            &json!({"engagementId": "e-1", "eligible": true, "reason": "Promoted"})
+        ));
     }
 }

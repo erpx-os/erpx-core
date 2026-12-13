@@ -30,7 +30,9 @@ use crate::adapters::expense_route::{
 use crate::adapters::spending_users::SpendingScope;
 use crate::adapters::staff_facts::{StaffPersonFact, staff_people};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, RecordId, UserId,
+};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 
@@ -59,20 +61,16 @@ fn department_unavailable() -> BusinessError {
 
 /// Organization `staff_department_route` policy read (inline SQL in
 /// `organization/adapters/staff_department_route.rs::read_policy`).
-const SQL_DEPARTMENT_POLICY: &str =
-    "SELECT id,version::bigint,steps_json FROM department_flow_versions \
+const SQL_DEPARTMENT_POLICY: &str = "SELECT id,version::bigint,steps_json FROM department_flow_versions \
      WHERE company_id=$1 AND department_id=$2 ORDER BY version DESC LIMIT 1";
 /// Organization head-seat read (`read_head_seat`, ibid.).
-const SQL_HEAD_SEAT: &str =
-    "SELECT person_id FROM authority_seats \
+const SQL_HEAD_SEAT: &str = "SELECT person_id FROM authority_seats \
      WHERE company_id=$1 AND kind='head' AND scope_id=$2";
 /// Organization legacy-head read (`read_legacy_head`, ibid.).
-const SQL_LEGACY_HEAD: &str =
-    "SELECT person_id FROM department_heads \
+const SQL_LEGACY_HEAD: &str = "SELECT person_id FROM department_heads \
      WHERE company_id=$1 AND department_id=$2";
 /// Organization CEO-seat read (`read_ceo_person`, ibid.).
-const SQL_CEO_SEAT: &str =
-    "SELECT person_id FROM authority_seats \
+const SQL_CEO_SEAT: &str = "SELECT person_id FROM authority_seats \
      WHERE company_id=$1 AND kind='ceo' AND scope_id=$1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -151,12 +149,13 @@ async fn read_policy(
     company: &str,
     department_id: &str,
 ) -> Result<Option<Policy>, RouteFailure> {
-    let row: Option<(String, i64, sqlx::types::Json<Value>)> = sqlx::query_as(SQL_DEPARTMENT_POLICY)
-        .bind(company)
-        .bind(department_id)
-        .fetch_optional(c)
-        .await
-        .map_err(|_| RouteFailure::Sql)?;
+    let row: Option<(String, i64, sqlx::types::Json<Value>)> =
+        sqlx::query_as(SQL_DEPARTMENT_POLICY)
+            .bind(company)
+            .bind(department_id)
+            .fetch_optional(c)
+            .await
+            .map_err(|_| RouteFailure::Sql)?;
     match row {
         None => Ok(None),
         Some((id, version, sqlx::types::Json(steps))) => {
@@ -196,12 +195,11 @@ async fn read_ceo_person(
     c: &mut PgConnection,
     company: &str,
 ) -> Result<Option<String>, RouteFailure> {
-    let seat: Option<Option<String>> =
-        sqlx::query_scalar::<_, Option<String>>(SQL_CEO_SEAT)
-            .bind(company)
-            .fetch_optional(c)
-            .await
-            .map_err(|_| RouteFailure::Sql)?;
+    let seat: Option<Option<String>> = sqlx::query_scalar::<_, Option<String>>(SQL_CEO_SEAT)
+        .bind(company)
+        .fetch_optional(c)
+        .await
+        .map_err(|_| RouteFailure::Sql)?;
     Ok(seat.flatten())
 }
 
@@ -356,8 +354,7 @@ const SQL_DEPT_AUTH_READ_LEGACY_HEAD: &str =
     "SELECT person_id FROM department_heads WHERE company_id=$1 AND department_id=$2";
 /// Registry plan `profile_active_department` (ibid.), renumbered.
 /// Binds: department, company.
-const SQL_PROFILE_ACTIVE_DEPARTMENT: &str =
-    "SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$2 AND kind='department' AND status='active'";
+const SQL_PROFILE_ACTIVE_DEPARTMENT: &str = "SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$2 AND kind='department' AND status='active'";
 
 fn truthy(snapshot: &Value, key: &str) -> bool {
     match snapshot.get(key) {
@@ -526,8 +523,7 @@ impl ExpenseDepartmentPort for PgExpenseDepartmentPort {
         snapshot: &'a Value,
     ) -> ExpensePortFuture<'a, bool> {
         Box::pin(async move {
-            let (Ok(company), Ok(user)) = (CompanyId::new(company_id), UserId::new(user_id))
-            else {
+            let (Ok(company), Ok(user)) = (CompanyId::new(company_id), UserId::new(user_id)) else {
                 return Ok(false);
             };
             let people = staff_people(connection, company.as_str())
@@ -550,15 +546,13 @@ impl ExpenseDepartmentPort for PgExpenseDepartmentPort {
                     Some(row) => row
                         .try_get::<Option<String>, _>("person_id")
                         .map_err(|_| dept_err())?,
-                    None => sqlx::query_scalar::<_, Option<String>>(
-                        SQL_DEPT_AUTH_READ_LEGACY_HEAD,
-                    )
-                    .bind(company.as_str())
-                    .bind(&department)
-                    .fetch_optional(&mut *connection)
-                    .await
-                    .map_err(|_| dept_err())?
-                    .flatten(),
+                    None => sqlx::query_scalar::<_, Option<String>>(SQL_DEPT_AUTH_READ_LEGACY_HEAD)
+                        .bind(company.as_str())
+                        .bind(&department)
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| dept_err())?
+                        .flatten(),
                 };
             }
             Ok(department_step_still_eligible(
@@ -617,7 +611,8 @@ fn valid_company(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
         && value.len() <= 200
-        && value.bytes()
+        && value
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
 }
 
@@ -625,7 +620,9 @@ fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
         && value.len() <= 200
-        && value.bytes().all(|b| !b.is_ascii_control() && b != b'\'' && b != b'"')
+        && value
+            .bytes()
+            .all(|b| !b.is_ascii_control() && b != b'\'' && b != b'"')
 }
 
 fn numbered(start: usize, count: usize) -> String {
@@ -672,9 +669,10 @@ impl ExpenseIdentityPort for PgExpenseIdentityPort {
                 .await
                 .map_err(|_| identity_err())?;
             let mut seen: Vec<String> = Vec::with_capacity(ids.len() + rows.len());
-            for id in ids.iter().cloned().chain(rows.iter().filter_map(|row| {
-                row.try_get::<String, _>("user_id").ok()
-            })) {
+            for id in ids.iter().cloned().chain(
+                rows.iter()
+                    .filter_map(|row| row.try_get::<String, _>("user_id").ok()),
+            ) {
                 if !seen.contains(&id) {
                     seen.push(id);
                 }
@@ -772,9 +770,23 @@ mod tests {
             let mut identities = PgExpenseIdentityPort;
 
             // Active department fact (registered plan).
-            assert!(dept.active_department(&mut tx, "company", "dept-a").await.unwrap());
-            assert!(!dept.active_department(&mut tx, "company", "dept-missing").await.unwrap());
-            assert!(!dept.active_department(&mut tx, "foreign-co", "dept-a").await.unwrap());
+            assert!(
+                dept.active_department(&mut tx, "company", "dept-a")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !dept
+                    .active_department(&mut tx, "company", "dept-missing")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !dept
+                    .active_department(&mut tx, "foreign-co", "dept-a")
+                    .await
+                    .unwrap()
+            );
 
             // Legacy-branch snapshot: selected == original == current
             // head seat person.
@@ -790,7 +802,8 @@ mod tests {
                     .unwrap()
             );
             assert!(
-                !dept.department_step_eligible(&mut tx, "company", "mgr-user", &legacy)
+                !dept
+                    .department_step_eligible(&mut tx, "company", "mgr-user", &legacy)
                     .await
                     .unwrap()
             );
@@ -845,13 +858,19 @@ mod tests {
 
             // Identity aliases: both user ids of the head person, input
             // order first, unknown preserved, empty short-circuits.
-            assert!(identities
-                .identity_ids(&mut tx, "company", &[])
-                .await
-                .unwrap()
-                .is_empty());
+            assert!(
+                identities
+                    .identity_ids(&mut tx, "company", &[])
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             let ids = identities
-                .identity_ids(&mut tx, "company", &["alias-user".into(), "ghost-user".into()])
+                .identity_ids(
+                    &mut tx,
+                    "company",
+                    &["alias-user".into(), "ghost-user".into()],
+                )
                 .await
                 .unwrap();
             assert_eq!(ids, vec!["alias-user", "ghost-user", "head-user"]);

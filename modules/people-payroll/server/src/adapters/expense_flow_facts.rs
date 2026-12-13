@@ -440,9 +440,9 @@ impl ExpenseApprovalOpenPort for NoExpenseApprovalOpenPort {
         _connection: &'a mut PgConnection,
         _request: &'a ExpenseSubmissionOpenRequest,
     ) -> PgWorkFuture<'a, String, BusinessError> {
-        Box::pin(async move {
-            Err(crate::domain::expense::expense_approval_port_unavailable().into())
-        })
+        Box::pin(
+            async move { Err(crate::domain::expense::expense_approval_port_unavailable().into()) },
+        )
     }
 }
 
@@ -507,8 +507,7 @@ pub fn expense_submit_decision(
     problems: &[String],
     route_blocked_reason: Option<&str>,
 ) -> ExpenseSubmitDecision {
-    if !own || !["draft", "rejected"].contains(&row.status.as_str()) || row.cancelled_at.is_some()
-    {
+    if !own || !["draft", "rejected"].contains(&row.status.as_str()) || row.cancelled_at.is_some() {
         return ExpenseSubmitDecision::Denied(BusinessError::new(
             FailureKind::Forbidden,
             "EXPENSE_OWNER_REQUIRED",
@@ -771,9 +770,9 @@ impl ExpenseApprovalClosePort for NoExpenseApprovalClosePort {
         _connection: &'a mut PgConnection,
         _request: &'a ExpenseCloseRequest,
     ) -> PgWorkFuture<'a, (), BusinessError> {
-        Box::pin(async move {
-            Err(crate::domain::expense::expense_approval_port_unavailable().into())
-        })
+        Box::pin(
+            async move { Err(crate::domain::expense::expense_approval_port_unavailable().into()) },
+        )
     }
 }
 
@@ -961,9 +960,9 @@ impl ExpenseApprovalPreparePort for NoExpenseApprovalPreparePort {
         _connection: &'a mut PgConnection,
         _request: &'a ExpensePrepareRequest,
     ) -> PgWorkFuture<'a, ExpensePrepareOutcome, BusinessError> {
-        Box::pin(async move {
-            Err(crate::domain::expense::expense_approval_port_unavailable().into())
-        })
+        Box::pin(
+            async move { Err(crate::domain::expense::expense_approval_port_unavailable().into()) },
+        )
     }
 }
 
@@ -1070,8 +1069,13 @@ impl PgExpenseFlowFacts {
         match expense_decision_pre_gates(row, reason, approve)? {
             ExpenseDecisionPre::GlReturn => {
                 let plan = crate::domain::expense::plan_gl_return(&input, row)?;
-                Self::guard_expense_version(connection, &actor.company_id, &row.id, expected_version)
-                    .await?;
+                Self::guard_expense_version(
+                    connection,
+                    &actor.company_id,
+                    &row.id,
+                    expected_version,
+                )
+                .await?;
                 let stmt = expense_stmt("pp_expense_workflow_stmt_4");
                 sqlx::query(sqlx::AssertSqlSafe(stmt.sql))
                     .bind(reason)
@@ -1110,8 +1114,13 @@ impl PgExpenseFlowFacts {
                     prepared.final_decision,
                     prepared.next_stage.as_deref(),
                 )?;
-                Self::guard_expense_version(connection, &actor.company_id, &row.id, expected_version)
-                    .await?;
+                Self::guard_expense_version(
+                    connection,
+                    &actor.company_id,
+                    &row.id,
+                    expected_version,
+                )
+                .await?;
 
                 let (arm, status, stage) = if plan.status == "approved" {
                     let stmt = expense_stmt("pp_expense_workflow_stmt_5");
@@ -1909,12 +1918,11 @@ mod tests {
             Box::pin(async move {
                 self.calls.lock().unwrap().push(request.clone());
                 let instance_id = format!("approval-{}", request.key);
-                let existing: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM approval_instances WHERE id=$1",
-                )
-                .bind(&instance_id)
-                .fetch_optional(&mut *connection)
-                .await?;
+                let existing: Option<String> =
+                    sqlx::query_scalar("SELECT id FROM approval_instances WHERE id=$1")
+                        .bind(&instance_id)
+                        .fetch_optional(&mut *connection)
+                        .await?;
                 if existing.is_some() {
                     return Ok(instance_id);
                 }
@@ -2200,12 +2208,11 @@ mod tests {
         ) -> PgWorkFuture<'a, (), BusinessError> {
             Box::pin(async move {
                 self.calls.lock().unwrap().push(request.clone());
-                let status: String = sqlx::query_scalar(
-                    "SELECT status FROM finance_expenses WHERE id=$1",
-                )
-                .bind(&request.record_id)
-                .fetch_one(&mut *connection)
-                .await?;
+                let status: String =
+                    sqlx::query_scalar("SELECT status FROM finance_expenses WHERE id=$1")
+                        .bind(&request.record_id)
+                        .fetch_one(&mut *connection)
+                        .await?;
                 self.status_at_call.lock().unwrap().push(status);
                 let prior: Option<String> = sqlx::query_scalar(
                     "SELECT action FROM approval_decisions WHERE command_id=$1 ORDER BY insertion_order DESC LIMIT 1",
@@ -2452,15 +2459,17 @@ mod tests {
                 .bind(instance.1)
                 .fetch_one(&mut *connection)
                 .await?;
-                let step_state = if request.approve { "approved" } else { "rejected" };
-                sqlx::query(
-                    "UPDATE approval_steps SET state=$1,approver_user_id=$2 WHERE id=$3",
-                )
-                .bind(step_state)
-                .bind(&request.user_id)
-                .bind(&step_id)
-                .execute(&mut *connection)
-                .await?;
+                let step_state = if request.approve {
+                    "approved"
+                } else {
+                    "rejected"
+                };
+                sqlx::query("UPDATE approval_steps SET state=$1,approver_user_id=$2 WHERE id=$3")
+                    .bind(step_state)
+                    .bind(&request.user_id)
+                    .bind(&step_id)
+                    .execute(&mut *connection)
+                    .await?;
                 let (instance_state, current_step) = if !request.approve {
                     ("rejected", instance.1)
                 } else if self.outcome.final_decision {
@@ -2496,7 +2505,11 @@ mod tests {
         }
     }
 
-    fn decision_row(state: &str, stage: &str, accounting: Value) -> crate::domain::expense::ExpenseRow {
+    fn decision_row(
+        state: &str,
+        stage: &str,
+        accounting: Value,
+    ) -> crate::domain::expense::ExpenseRow {
         let mut row = submit_row(state, None);
         row.id = "exp-pending".into();
         row.workflow_stage = stage.into();

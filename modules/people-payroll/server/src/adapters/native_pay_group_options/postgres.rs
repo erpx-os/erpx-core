@@ -3,9 +3,7 @@
 //! on a Company-scoped `PgUnitOfWork`, with no TypeScript prepare/batch fallback.
 
 use super::application::{OptionsFuture, PayGroupOptionsRead};
-use super::domain::{
-    MAX_GROUPS, PayGroupOption, invalid, unavailable, valid_id,
-};
+use super::domain::{MAX_GROUPS, PayGroupOption, invalid, unavailable, valid_id};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -15,8 +13,7 @@ use sqlx::Row;
 /// Byte-identical successor of the TypeScript literal behind
 /// `PEOPLE_PAYROLL_RD_PAYROLL_OPTIONS_GROUPS` in `adapters/people-payroll.ts`.
 /// Only `?` is renumbered to `$1` for sqlx; columns, order and bind order match.
-pub const SQL_PAY_GROUP_OPTIONS: &str =
-    "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND status='active' ORDER BY name";
+pub const SQL_PAY_GROUP_OPTIONS: &str = "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND status='active' ORDER BY name";
 
 /// SHA-256 of the executed statement, pinned in the TS transport oracle.
 pub const SQL_ORACLE_SHA256: &str =
@@ -55,10 +52,18 @@ impl PayGroupOptionsRead for PgPayGroupOptionsRead {
                         rows.into_iter()
                             .map(|row| {
                                 Ok(PayGroupOption {
-                                    id: row.try_get::<String, _>("id").map_err(|_| unavailable())?,
-                                    name: row.try_get::<String, _>("name").map_err(|_| unavailable())?,
-                                    currency: row.try_get::<String, _>("currency").map_err(|_| unavailable())?,
-                                    frequency: row.try_get::<String, _>("frequency").map_err(|_| unavailable())?,
+                                    id: row
+                                        .try_get::<String, _>("id")
+                                        .map_err(|_| unavailable())?,
+                                    name: row
+                                        .try_get::<String, _>("name")
+                                        .map_err(|_| unavailable())?,
+                                    currency: row
+                                        .try_get::<String, _>("currency")
+                                        .map_err(|_| unavailable())?,
+                                    frequency: row
+                                        .try_get::<String, _>("frequency")
+                                        .map_err(|_| unavailable())?,
                                 })
                             })
                             .collect::<Result<Vec<_>, BusinessError>>()

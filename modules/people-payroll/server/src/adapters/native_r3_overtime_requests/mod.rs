@@ -12,12 +12,10 @@ mod domain;
 mod http;
 mod postgres;
 
-pub use application::{
-    ApprovalFact, OvertimeApprovalPort, OvertimeRead, OwnerFuture,
-};
+pub use application::{ApprovalFact, OvertimeApprovalPort, OvertimeRead, OwnerFuture};
 pub use domain::{
-    OvertimeActor, OvertimeRow, OvertimeTarget, details_of, invalid, not_found,
-    overtime_not_found, permitted_actions, unavailable, valid_id, valid_slug,
+    OvertimeActor, OvertimeRow, OvertimeTarget, details_of, invalid, not_found, overtime_not_found,
+    permitted_actions, unavailable, valid_id, valid_slug,
 };
 pub use http::{OvertimePorts, router, router_with_reader};
 pub use postgres::{

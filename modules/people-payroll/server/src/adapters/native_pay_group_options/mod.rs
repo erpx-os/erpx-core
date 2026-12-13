@@ -13,9 +13,7 @@ mod postgres;
 
 pub use application::{OptionsFuture, PayGroupOptionsRead};
 pub use domain::{MAX_GROUPS, PayGroupOption, invalid, unavailable, valid_id};
-pub use http::{
-    PayGroupOptionsTarget, router, router_with_reader,
-};
+pub use http::{PayGroupOptionsTarget, router, router_with_reader};
 pub use postgres::{PgPayGroupOptionsRead, SQL_ORACLE_SHA256, SQL_PAY_GROUP_OPTIONS};
 
 #[cfg(test)]

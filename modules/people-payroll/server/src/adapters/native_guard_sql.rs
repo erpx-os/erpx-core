@@ -112,10 +112,12 @@ pub const PP_GUARD_EXPENSE_POSTED_VERSION: &str = "pp_guard_expense_posted_versi
 pub const PP_GUARD_EXPENSE_CANCEL_VERSION: &str = "pp_guard_expense_cancel_version";
 pub const PP_GUARD_EXPENSE_ACCOUNTING_VERSION: &str = "pp_guard_expense_accounting_version";
 pub const PP_GUARD_EXPENSE_PAYMENT_DRAFT_VERSION: &str = "pp_guard_expense_payment_draft_version";
-pub const PP_GUARD_EXPENSE_PAYMENT_DRAFT_COMPANY_VERSION: &str = "pp_guard_expense_payment_draft_company_version";
+pub const PP_GUARD_EXPENSE_PAYMENT_DRAFT_COMPANY_VERSION: &str =
+    "pp_guard_expense_payment_draft_company_version";
 pub const PP_GUARD_EXPENSE_PAYMENT_CLAIM_VERSION: &str = "pp_guard_expense_payment_claim_version";
 pub const PP_GUARD_EXPENSE_GL_RETURN_VERSION: &str = "pp_guard_expense_gl_return_version";
-pub const PP_GUARD_EXPENSE_ACCOUNTING_APPROVAL_VERSION: &str = "pp_guard_expense_accounting_approval_version";
+pub const PP_GUARD_EXPENSE_ACCOUNTING_APPROVAL_VERSION: &str =
+    "pp_guard_expense_accounting_approval_version";
 pub const PP_GUARD_EXPENSE_DECISION_VERSION: &str = "pp_guard_expense_decision_version";
 pub const PP_GUARD_RECOVERY_REVIEW_VERSION: &str = "pp_guard_recovery_review_version";
 pub const PP_GUARD_RECOVERY_CURRENT_MAPPING: &str = "pp_guard_recovery_current_mapping";
@@ -140,8 +142,10 @@ pub const PP_GUARD_EXPENSE_PAYMENT_TREASURY: &str = "pp_guard_expense_payment_tr
 pub const PP_GUARD_EXPENSE_PAYMENT_INDEPENDENT: &str = "pp_guard_expense_payment_independent";
 pub const PP_GUARD_EXPENSE_PAYMENT_SLIP_EXISTS_V2: &str = "pp_guard_expense_payment_slip_exists_v2";
 pub const PP_GUARD_EXPENSE_PAYMENT_SLIP_EXISTS_V1: &str = "pp_guard_expense_payment_slip_exists_v1";
-pub const PP_GUARD_EXPENSE_PAYMENT_UNIQUE_V2_BOUND: &str = "pp_guard_expense_payment_unique_v2_bound";
-pub const PP_GUARD_EXPENSE_PAYMENT_UNIQUE_V2_DRAFT: &str = "pp_guard_expense_payment_unique_v2_draft";
+pub const PP_GUARD_EXPENSE_PAYMENT_UNIQUE_V2_BOUND: &str =
+    "pp_guard_expense_payment_unique_v2_bound";
+pub const PP_GUARD_EXPENSE_PAYMENT_UNIQUE_V2_DRAFT: &str =
+    "pp_guard_expense_payment_unique_v2_draft";
 pub const PP_GUARD_EXPENSE_PAYMENT_UNIQUE_V1: &str = "pp_guard_expense_payment_unique_v1";
 pub const PP_GUARD_WORKFORCE_SOURCE_TIME: &str = "pp_guard_workforce_source_time";
 pub const PP_GUARD_WORKFORCE_SOURCE_LEAVE: &str = "pp_guard_workforce_source_leave";
@@ -155,7 +159,8 @@ pub const PP_GUARD_EXPENSE_OPEN_PERIOD: &str = "pp_guard_expense_open_period";
 pub const PP_GUARD_EXPENSE_RECEIPT_V2: &str = "pp_guard_expense_receipt_v2";
 pub const PP_GUARD_EXPENSE_RECEIPT_V1: &str = "pp_guard_expense_receipt_v1";
 pub const PP_GUARD_EXPENSE_ACCOUNTING_CATEGORY: &str = "pp_guard_expense_accounting_category";
-pub const PP_GUARD_EXPENSE_ACCOUNTING_CATEGORY_BOTH: &str = "pp_guard_expense_accounting_category_both";
+pub const PP_GUARD_EXPENSE_ACCOUNTING_CATEGORY_BOTH: &str =
+    "pp_guard_expense_accounting_category_both";
 pub const PP_GUARD_EXPENSE_JOURNAL_POSTED: &str = "pp_guard_expense_journal_posted";
 pub const PP_GUARD_EXPENSE_CLAIM_SLIP_OWNER: &str = "pp_guard_expense_claim_slip_owner";
 pub const PP_GUARD_EXPENSE_CLAIM_DRAFT_LINK: &str = "pp_guard_expense_claim_draft_link";
@@ -187,13 +192,19 @@ pub const PP_GUARD_EXPENSE_AI_EVIDENCE_V2_BOUND: &str = "pp_guard_expense_ai_evi
 pub const PP_GUARD_EXPENSE_AI_EVIDENCE_V2_DRAFT: &str = "pp_guard_expense_ai_evidence_v2_draft";
 pub const PP_GUARD_EXPENSE_PAYMENT_CANCEL_PARENT: &str = "pp_guard_expense_payment_cancel_parent";
 pub const PP_GUARD_EXPENSE_PAYMENT_CANCEL_DRAFT: &str = "pp_guard_expense_payment_cancel_draft";
-pub const PP_GUARD_EXPENSE_PAYMENT_CANCEL_NATIVE_SOURCE: &str = "pp_guard_expense_payment_cancel_native_source";
-pub const PP_GUARD_EXPENSE_PAYMENT_CANCEL_TREASURY: &str = "pp_guard_expense_payment_cancel_treasury";
+pub const PP_GUARD_EXPENSE_PAYMENT_CANCEL_NATIVE_SOURCE: &str =
+    "pp_guard_expense_payment_cancel_native_source";
+pub const PP_GUARD_EXPENSE_PAYMENT_CANCEL_TREASURY: &str =
+    "pp_guard_expense_payment_cancel_treasury";
 pub const PP_GUARD_ATTACHMENT_SOURCE_PAYROLL_RUN: &str = "pp_guard_attachment_source_payroll_run";
-pub const PP_GUARD_ATTACHMENT_SOURCE_PAYROLL_ADVANCE: &str = "pp_guard_attachment_source_payroll_advance";
-pub const PP_GUARD_ATTACHMENT_SOURCE_PAYROLL_FINAL_PAY: &str = "pp_guard_attachment_source_payroll_final_pay";
-pub const PP_GUARD_ATTACHMENT_SOURCE_EXPENSE_CLAIM: &str = "pp_guard_attachment_source_expense_claim";
-pub const PP_GUARD_ATTACHMENT_SOURCE_EXPENSE_PAYMENT: &str = "pp_guard_attachment_source_expense_payment";
+pub const PP_GUARD_ATTACHMENT_SOURCE_PAYROLL_ADVANCE: &str =
+    "pp_guard_attachment_source_payroll_advance";
+pub const PP_GUARD_ATTACHMENT_SOURCE_PAYROLL_FINAL_PAY: &str =
+    "pp_guard_attachment_source_payroll_final_pay";
+pub const PP_GUARD_ATTACHMENT_SOURCE_EXPENSE_CLAIM: &str =
+    "pp_guard_attachment_source_expense_claim";
+pub const PP_GUARD_ATTACHMENT_SOURCE_EXPENSE_PAYMENT: &str =
+    "pp_guard_attachment_source_expense_payment";
 pub const PP_GUARD_COMMERCE_EXPENSE_CLAIMANT: &str = "pp_guard_commerce_expense_claimant";
 pub const PP_GUARD_COMMERCE_EXPENSE_VERSION: &str = "pp_guard_commerce_expense_version";
 pub const PP_GUARD_COMMERCE_EXPENSE_UNCLAIMED: &str = "pp_guard_commerce_expense_unclaimed";
@@ -217,15 +228,23 @@ pub const PP_GUARD_ADJUSTMENT_TIME_APPROVED: &str = "pp_guard_adjustment_time_ap
 pub const PP_GUARD_ADJUSTMENT_EDIT_VERSION: &str = "pp_guard_adjustment_edit_version";
 
 pub const PP_GUARD_EVAL_ENGAGEMENT_VERSION: &str = "pp_guard_eval_engagement_version";
-pub const PP_GUARD_EVAL_ENGAGEMENT_COMPANY_VERSION: &str = "pp_guard_eval_engagement_company_version";
-pub const PP_GUARD_BASE_ATTACHMENT_ASSESSMENT_SCOPED: &str = "pp_guard_base_attachment_assessment_scoped";
-pub const PP_GUARD_BASE_ATTACHMENT_ASSESSMENT_UNSCOPED: &str = "pp_guard_base_attachment_assessment_unscoped";
+pub const PP_GUARD_EVAL_ENGAGEMENT_COMPANY_VERSION: &str =
+    "pp_guard_eval_engagement_company_version";
+pub const PP_GUARD_BASE_ATTACHMENT_ASSESSMENT_SCOPED: &str =
+    "pp_guard_base_attachment_assessment_scoped";
+pub const PP_GUARD_BASE_ATTACHMENT_ASSESSMENT_UNSCOPED: &str =
+    "pp_guard_base_attachment_assessment_unscoped";
 pub const PP_GUARD_BASE_ATTACHMENT_PERSON_SCOPED: &str = "pp_guard_base_attachment_person_scoped";
-pub const PP_GUARD_BASE_ATTACHMENT_PERSON_UNSCOPED: &str = "pp_guard_base_attachment_person_unscoped";
-pub const PP_GUARD_BASE_ATTACHMENT_LIFECYCLE_SCOPED: &str = "pp_guard_base_attachment_lifecycle_scoped";
-pub const PP_GUARD_BASE_ATTACHMENT_LIFECYCLE_UNSCOPED: &str = "pp_guard_base_attachment_lifecycle_unscoped";
-pub const PP_GUARD_BASE_ATTACHMENT_CLEARANCE_SCOPED: &str = "pp_guard_base_attachment_clearance_scoped";
-pub const PP_GUARD_BASE_ATTACHMENT_CLEARANCE_UNSCOPED: &str = "pp_guard_base_attachment_clearance_unscoped";
+pub const PP_GUARD_BASE_ATTACHMENT_PERSON_UNSCOPED: &str =
+    "pp_guard_base_attachment_person_unscoped";
+pub const PP_GUARD_BASE_ATTACHMENT_LIFECYCLE_SCOPED: &str =
+    "pp_guard_base_attachment_lifecycle_scoped";
+pub const PP_GUARD_BASE_ATTACHMENT_LIFECYCLE_UNSCOPED: &str =
+    "pp_guard_base_attachment_lifecycle_unscoped";
+pub const PP_GUARD_BASE_ATTACHMENT_CLEARANCE_SCOPED: &str =
+    "pp_guard_base_attachment_clearance_scoped";
+pub const PP_GUARD_BASE_ATTACHMENT_CLEARANCE_UNSCOPED: &str =
+    "pp_guard_base_attachment_clearance_unscoped";
 pub const PP_GUARD_EVAL_ACTIVE_ENGAGEMENT: &str = "pp_guard_eval_active_engagement";
 pub const PP_GUARD_EVAL_DEF_OPEN: &str = "pp_guard_eval_def_open";
 pub const PP_GUARD_EVAL_ASSESSMENT_VERSION_STATUS: &str = "pp_guard_eval_assessment_version_status";
@@ -255,7 +274,8 @@ pub const PP_GUARD_WORKFORCE_ATTACHMENT_OVERTIME: &str = "pp_guard_workforce_att
 pub const PP_GUARD_WORKFORCE_ATTACHMENT_TIME: &str = "pp_guard_workforce_attachment_time";
 pub const PP_GUARD_ATTACHMENT_OWNER_LEAVE_REQUEST: &str = "pp_guard_attachment_owner_leave_request";
 pub const PP_GUARD_ATTACHMENT_OWNER_EXPENSE_CLAIM: &str = "pp_guard_attachment_owner_expense_claim";
-pub const PP_GUARD_ATTACHMENT_OWNER_EXPENSE_PAYMENT: &str = "pp_guard_attachment_owner_expense_payment";
+pub const PP_GUARD_ATTACHMENT_OWNER_EXPENSE_PAYMENT: &str =
+    "pp_guard_attachment_owner_expense_payment";
 
 const GUARDS: &[NativeGuardStatement] = &[
     NativeGuardStatement {
@@ -429,7 +449,8 @@ const GUARDS: &[NativeGuardStatement] = &[
         kind: PP_GUARD_READINESS_ADVANCE_COUNT,
         condition: "(SELECT COUNT(*) FROM hr_payroll_advance_repayments r JOIN hr_payroll_advances a ON a.id=r.advance_id WHERE r.company_id=? AND a.engagement_id=? AND a.status='approved' AND r.status IN ('open','reserved') AND r.due_period_start<=? AND r.due_period_end>=? AND (r.payroll_run_id IS NULL OR r.payroll_run_id=?))=?",
         bind_count: 6,
-    },    NativeGuardStatement {
+    },
+    NativeGuardStatement {
         kind: PP_GUARD_COST_ASSIGNMENT_VERSION,
         condition: "EXISTS(SELECT 1 FROM hr_payroll_cost_assignments a JOIN hr_engagements e ON e.id=a.engagement_id AND e.company_id=a.company_id WHERE a.id=? AND a.company_id=? AND a.status='active' AND a.evidence_status='legacy_unverified' AND a.source='migration' AND a.version=? AND a.branch_id IS NOT DISTINCT FROM e.branch_id AND a.department_id IS NOT DISTINCT FROM e.department_id AND NOT EXISTS(SELECT 1 FROM staff_organization_history h WHERE h.engagement_id=a.engagement_id AND h.company_id=a.company_id))",
         bind_count: 3,
@@ -1436,7 +1457,10 @@ mod tests {
             assert!(!upper.contains("FOR UPDATE"));
             assert!(!upper.contains("FOR SHARE"));
             assert_eq!(guard.condition.matches('?').count(), guard.bind_count);
-            assert_eq!(guard_statement(guard.kind).map(|item| item.kind), Some(guard.kind));
+            assert_eq!(
+                guard_statement(guard.kind).map(|item| item.kind),
+                Some(guard.kind)
+            );
         }
         assert!(guard_statement("not_a_guard").is_none());
     }
@@ -1444,11 +1468,31 @@ mod tests {
     #[test]
     fn r23_retired_guard_conditions_match_retired_literals_and_binds() {
         let cases = [
-            (PP_GUARD_EXPENSE_DRAFT_REJECTED, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('draft','rejected'))", 3usize),
-            (PP_GUARD_RECOVERY_FIRST_PERIOD, "NOT EXISTS(SELECT 1 FROM hr_payroll_runs WHERE company_id=? AND pay_group_id=? AND adjustment_of_run_id IS NULL AND status='posted' AND period_start<=? AND period_end>=?)", 4usize),
-            (PP_GUARD_EXPENSE_INDEPENDENT_CLAIMANT, "EXISTS(SELECT 1 FROM finance_expenses x JOIN hr_people p ON p.id=x.employee_id WHERE x.id=? AND p.user_id IS DISTINCT FROM ?)", 2usize),
-            (PP_GUARD_EXPENSE_REQUIRED_INPUTS, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND length(business_purpose)>=5 AND length(receipt_reference)>=2)", 1usize),
-            (PP_GUARD_EXPENSE_UNCLAIMED, "NOT EXISTS(SELECT 1 FROM hr_payment_batches WHERE source_type='expense' AND source_id=? AND status!='cancelled')", 1usize),
+            (
+                PP_GUARD_EXPENSE_DRAFT_REJECTED,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('draft','rejected'))",
+                3usize,
+            ),
+            (
+                PP_GUARD_RECOVERY_FIRST_PERIOD,
+                "NOT EXISTS(SELECT 1 FROM hr_payroll_runs WHERE company_id=? AND pay_group_id=? AND adjustment_of_run_id IS NULL AND status='posted' AND period_start<=? AND period_end>=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_INDEPENDENT_CLAIMANT,
+                "EXISTS(SELECT 1 FROM finance_expenses x JOIN hr_people p ON p.id=x.employee_id WHERE x.id=? AND p.user_id IS DISTINCT FROM ?)",
+                2usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_REQUIRED_INPUTS,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND length(business_purpose)>=5 AND length(receipt_reference)>=2)",
+                1usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_UNCLAIMED,
+                "NOT EXISTS(SELECT 1 FROM hr_payment_batches WHERE source_type='expense' AND source_id=? AND status!='cancelled')",
+                1usize,
+            ),
         ];
         for (kind, literal, binds) in cases {
             let guard = guard_statement(kind).expect("guard kind");
@@ -1462,27 +1506,111 @@ mod tests {
     #[test]
     fn r67_retired_recovery_expense_and_readiness_guards_match_retired_literals() {
         let cases = [
-            (PP_GUARD_RECOVERY_SOURCE_BOUND, "?+(SELECT COALESCE(SUM(amount_minor),0) FROM hr_payroll_recoveries WHERE original_item_id=? AND status NOT IN ('declined','rejected','cancelled'))<=(SELECT net_minor FROM hr_payroll_items WHERE id=? AND status='posted')", 3usize),
-            (PP_GUARD_RECOVERY_OWN_CONSENT, "EXISTS(SELECT 1 FROM hr_payroll_recoveries WHERE id=? AND company_id=? AND version=? AND status='consent_pending' AND employee_user_id=?)", 4usize),
-            (PP_GUARD_RECOVERY_RECOGNITION_VERSION, "EXISTS(SELECT 1 FROM hr_payroll_recoveries WHERE id=? AND company_id=? AND version=? AND status='approved' AND consent_sha256=?)", 4usize),
-            (PP_GUARD_EXPENSE_REVIEW_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('in_review'))", 3usize),
-            (PP_GUARD_EXPENSE_APPROVED_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('approved'))", 3usize),
-            (PP_GUARD_EXPENSE_POSTED_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('posted'))", 3usize),
-            (PP_GUARD_EXPENSE_CANCEL_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('draft','rejected','in_review'))", 3usize),
-            (PP_GUARD_EXPENSE_ACCOUNTING_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND workflow_stage='accounts_review' AND cancelled_at IS NULL)", 3usize),
-            (PP_GUARD_EXPENSE_PAYMENT_DRAFT_VERSION, "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND version=? AND status='draft')", 2usize),
-            (PP_GUARD_EXPENSE_PAYMENT_DRAFT_COMPANY_VERSION, "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND company_id=? AND version=? AND status='draft')", 3usize),
-            (PP_GUARD_EXPENSE_PAYMENT_CLAIM_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='posted' AND workflow_stage='payment')", 3usize),
-            (PP_GUARD_EXPENSE_GL_RETURN_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='approved' AND workflow_stage='gl_posting' AND journal_id IS NULL)", 3usize),
-            (PP_GUARD_EXPENSE_ACCOUNTING_APPROVAL_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='in_review' AND workflow_stage='accounts_approval' AND cancelled_at IS NULL)", 3usize),
-            (PP_GUARD_EXPENSE_DECISION_VERSION, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='in_review' AND cancelled_at IS NULL)", 3usize),
-            (PP_GUARD_RECOVERY_REVIEW_VERSION, "EXISTS(SELECT 1 FROM hr_payroll_recoveries WHERE id=? AND company_id=? AND version=? AND status=?)", 4usize),
-            (PP_GUARD_RECOVERY_CURRENT_MAPPING, "EXISTS(SELECT 1 FROM hr_payroll_account_mappings WHERE id=? AND company_id=? AND version=? AND status='approved')", 3usize),
-            (PP_GUARD_READINESS_PAY_GROUP_VERSION, "EXISTS(SELECT 1 FROM hr_pay_groups WHERE id=? AND company_id=? AND status='active' AND overtime_multiplier_bps=? AND proration_method=?)", 4usize),
-            (PP_GUARD_READINESS_ENGAGEMENT_VERSION, "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND pay_group_id=? AND currency=? AND worker_type='employee' AND version=? AND status IN ('active','ended'))", 5usize),
-            (PP_GUARD_READINESS_TIME_ENTRY_ROW, "EXISTS(SELECT 1 FROM hr_time_entries WHERE id=? AND engagement_id=? AND version=? AND status='approved' AND work_date=? AND regular_hours=? AND overtime_hours=? AND cost_assignment_id IS NOT DISTINCT FROM ? AND cost_branch_id IS NOT DISTINCT FROM ? AND cost_department_id IS NOT DISTINCT FROM ?)", 9usize),
-            (PP_GUARD_READINESS_ADVANCE_REPAYMENT, "EXISTS(SELECT 1 FROM hr_payroll_advance_repayments WHERE id=? AND version=? AND status IN ('open','reserved'))", 2usize),
-            (PP_GUARD_READINESS_RUN_PREVIEW, "EXISTS(SELECT 1 FROM hr_payroll_runs WHERE id=? AND company_id=? AND status='preview' AND version=? AND input_digest=?)", 4usize),
+            (
+                PP_GUARD_RECOVERY_SOURCE_BOUND,
+                "?+(SELECT COALESCE(SUM(amount_minor),0) FROM hr_payroll_recoveries WHERE original_item_id=? AND status NOT IN ('declined','rejected','cancelled'))<=(SELECT net_minor FROM hr_payroll_items WHERE id=? AND status='posted')",
+                3usize,
+            ),
+            (
+                PP_GUARD_RECOVERY_OWN_CONSENT,
+                "EXISTS(SELECT 1 FROM hr_payroll_recoveries WHERE id=? AND company_id=? AND version=? AND status='consent_pending' AND employee_user_id=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_RECOVERY_RECOGNITION_VERSION,
+                "EXISTS(SELECT 1 FROM hr_payroll_recoveries WHERE id=? AND company_id=? AND version=? AND status='approved' AND consent_sha256=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_REVIEW_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('in_review'))",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_APPROVED_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('approved'))",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_POSTED_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('posted'))",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_CANCEL_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND cancelled_at IS NULL AND status IN ('draft','rejected','in_review'))",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_ACCOUNTING_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND workflow_stage='accounts_review' AND cancelled_at IS NULL)",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_PAYMENT_DRAFT_VERSION,
+                "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND version=? AND status='draft')",
+                2usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_PAYMENT_DRAFT_COMPANY_VERSION,
+                "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND company_id=? AND version=? AND status='draft')",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_PAYMENT_CLAIM_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='posted' AND workflow_stage='payment')",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_GL_RETURN_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='approved' AND workflow_stage='gl_posting' AND journal_id IS NULL)",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_ACCOUNTING_APPROVAL_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='in_review' AND workflow_stage='accounts_approval' AND cancelled_at IS NULL)",
+                3usize,
+            ),
+            (
+                PP_GUARD_EXPENSE_DECISION_VERSION,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status='in_review' AND cancelled_at IS NULL)",
+                3usize,
+            ),
+            (
+                PP_GUARD_RECOVERY_REVIEW_VERSION,
+                "EXISTS(SELECT 1 FROM hr_payroll_recoveries WHERE id=? AND company_id=? AND version=? AND status=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_RECOVERY_CURRENT_MAPPING,
+                "EXISTS(SELECT 1 FROM hr_payroll_account_mappings WHERE id=? AND company_id=? AND version=? AND status='approved')",
+                3usize,
+            ),
+            (
+                PP_GUARD_READINESS_PAY_GROUP_VERSION,
+                "EXISTS(SELECT 1 FROM hr_pay_groups WHERE id=? AND company_id=? AND status='active' AND overtime_multiplier_bps=? AND proration_method=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_READINESS_ENGAGEMENT_VERSION,
+                "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND pay_group_id=? AND currency=? AND worker_type='employee' AND version=? AND status IN ('active','ended'))",
+                5usize,
+            ),
+            (
+                PP_GUARD_READINESS_TIME_ENTRY_ROW,
+                "EXISTS(SELECT 1 FROM hr_time_entries WHERE id=? AND engagement_id=? AND version=? AND status='approved' AND work_date=? AND regular_hours=? AND overtime_hours=? AND cost_assignment_id IS NOT DISTINCT FROM ? AND cost_branch_id IS NOT DISTINCT FROM ? AND cost_department_id IS NOT DISTINCT FROM ?)",
+                9usize,
+            ),
+            (
+                PP_GUARD_READINESS_ADVANCE_REPAYMENT,
+                "EXISTS(SELECT 1 FROM hr_payroll_advance_repayments WHERE id=? AND version=? AND status IN ('open','reserved'))",
+                2usize,
+            ),
+            (
+                PP_GUARD_READINESS_RUN_PREVIEW,
+                "EXISTS(SELECT 1 FROM hr_payroll_runs WHERE id=? AND company_id=? AND status='preview' AND version=? AND input_digest=?)",
+                4usize,
+            ),
         ];
         for (kind, literal, binds) in cases {
             let guard = guard_statement(kind).expect("guard kind");
@@ -1496,13 +1624,41 @@ mod tests {
     #[test]
     fn r26_retired_statutory_guard_conditions_match_retired_literals_and_binds() {
         let cases = [
-            (PP_GUARD_THAI_ENGAGEMENT_VERSION, "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND version=? AND currency='THB' AND worker_type='employee')", 3usize),
-            (PP_GUARD_THAI_PROFILE_VERSION, "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?)", 4usize),
-            (PP_GUARD_THAI_PROFILE_OVERLAP, "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=?)", 5usize),
-            (PP_GUARD_THAI_PACK_EFFECTIVE, "EXISTS(SELECT 1 FROM hr_country_packs WHERE id=? AND status='active' AND record_version=? AND source_digest=? AND rules_json=?)", 4usize),
-            (PP_GUARD_THAI_PROFILE_APPROVED, "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND engagement_id=? AND status='approved' AND version=?)", 4usize),
-            (PP_GUARD_THAI_RETAINED_YTD_COUNT, "(SELECT COUNT(*) FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE r.company_id=? AND i.engagement_id=? AND r.status='posted' AND r.currency='THB' AND r.pay_date>? AND r.pay_date<=? AND r.id<>? AND r.pay_date>=?)=?", 7usize),
-            (PP_GUARD_THAI_RETAINED_YTD_ITEM, "EXISTS(SELECT 1 FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE i.id=? AND i.run_id=? AND r.version=? AND r.status='posted' AND r.input_digest=? AND i.result_json=?)", 5usize),
+            (
+                PP_GUARD_THAI_ENGAGEMENT_VERSION,
+                "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND version=? AND currency='THB' AND worker_type='employee')",
+                3usize,
+            ),
+            (
+                PP_GUARD_THAI_PROFILE_VERSION,
+                "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_THAI_PROFILE_OVERLAP,
+                "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=?)",
+                5usize,
+            ),
+            (
+                PP_GUARD_THAI_PACK_EFFECTIVE,
+                "EXISTS(SELECT 1 FROM hr_country_packs WHERE id=? AND status='active' AND record_version=? AND source_digest=? AND rules_json=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_THAI_PROFILE_APPROVED,
+                "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND engagement_id=? AND status='approved' AND version=?)",
+                4usize,
+            ),
+            (
+                PP_GUARD_THAI_RETAINED_YTD_COUNT,
+                "(SELECT COUNT(*) FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE r.company_id=? AND i.engagement_id=? AND r.status='posted' AND r.currency='THB' AND r.pay_date>? AND r.pay_date<=? AND r.id<>? AND r.pay_date>=?)=?",
+                7usize,
+            ),
+            (
+                PP_GUARD_THAI_RETAINED_YTD_ITEM,
+                "EXISTS(SELECT 1 FROM hr_payroll_items i JOIN hr_payroll_runs r ON r.id=i.run_id WHERE i.id=? AND i.run_id=? AND r.version=? AND r.status='posted' AND r.input_digest=? AND i.result_json=?)",
+                5usize,
+            ),
         ];
         for (kind, literal, binds) in cases {
             let guard = guard_statement(kind).expect("guard kind");
@@ -1523,10 +1679,26 @@ mod tests {
     #[test]
     fn r31_retired_status_guards_keep_their_original_exists_polarity() {
         let cases = [
-            (PP_GUARD_EVAL_DRAFT_NOT_DRAFT, "NOT EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE assessment_id=? AND status='draft')", 1usize),
-            (PP_GUARD_EVAL_COMPENSATION_UNAPPROVED, "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=? AND status='draft')", 1usize),
-            (PP_GUARD_ADVANCE_NO_PENDING, "NOT EXISTS(SELECT 1 FROM hr_payroll_advances WHERE engagement_id=? AND status='pending')", 1usize),
-            (PP_GUARD_BATCH_RETRY_ITEMS, "EXISTS(SELECT 1 FROM hr_payment_batch_items WHERE batch_id=? AND status='failed')", 1usize),
+            (
+                PP_GUARD_EVAL_DRAFT_NOT_DRAFT,
+                "NOT EXISTS(SELECT 1 FROM hr_evaluation_compensation_drafts WHERE assessment_id=? AND status='draft')",
+                1usize,
+            ),
+            (
+                PP_GUARD_EVAL_COMPENSATION_UNAPPROVED,
+                "EXISTS(SELECT 1 FROM hr_compensation_revisions WHERE id=? AND status='draft')",
+                1usize,
+            ),
+            (
+                PP_GUARD_ADVANCE_NO_PENDING,
+                "NOT EXISTS(SELECT 1 FROM hr_payroll_advances WHERE engagement_id=? AND status='pending')",
+                1usize,
+            ),
+            (
+                PP_GUARD_BATCH_RETRY_ITEMS,
+                "EXISTS(SELECT 1 FROM hr_payment_batch_items WHERE batch_id=? AND status='failed')",
+                1usize,
+            ),
         ];
         for (kind, literal, binds) in cases {
             let guard = guard_statement(kind).expect("guard kind");
@@ -1539,16 +1711,31 @@ mod tests {
     #[test]
     fn pp_six_slice_leave_state_guard_matches_any_rewrite() {
         let guard = guard_statement(PP_GUARD_LEAVE_STATE_VERSION).expect("guard kind");
-        assert_eq!(guard.condition, "EXISTS(SELECT 1 FROM leave_requests WHERE id=? AND version=? AND state = ANY(string_to_array(?::text,',')))");
+        assert_eq!(
+            guard.condition,
+            "EXISTS(SELECT 1 FROM leave_requests WHERE id=? AND version=? AND state = ANY(string_to_array(?::text,',')))"
+        );
         assert_eq!(guard.bind_count, 3usize);
         assert_eq!(guard.condition.matches('?').count(), 3usize);
     }
     #[test]
     fn pp_onesite10_attachment_owner_guards_match_retired_literals() {
         for (kind, literal, binds) in [
-            (PP_GUARD_ATTACHMENT_OWNER_LEAVE_REQUEST, "EXISTS(SELECT 1 FROM leave_requests WHERE id=? AND company_id=? AND version=?)", 3usize),
-            (PP_GUARD_ATTACHMENT_OWNER_EXPENSE_CLAIM, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=?)", 3usize),
-            (PP_GUARD_ATTACHMENT_OWNER_EXPENSE_PAYMENT, "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND company_id=? AND version=?)", 3usize),
+            (
+                PP_GUARD_ATTACHMENT_OWNER_LEAVE_REQUEST,
+                "EXISTS(SELECT 1 FROM leave_requests WHERE id=? AND company_id=? AND version=?)",
+                3usize,
+            ),
+            (
+                PP_GUARD_ATTACHMENT_OWNER_EXPENSE_CLAIM,
+                "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=?)",
+                3usize,
+            ),
+            (
+                PP_GUARD_ATTACHMENT_OWNER_EXPENSE_PAYMENT,
+                "EXISTS(SELECT 1 FROM expense_payment_drafts WHERE id=? AND company_id=? AND version=?)",
+                3usize,
+            ),
         ] {
             let guard = guard_statement(kind).expect("guard kind");
             assert_eq!(guard.kind, kind);
@@ -1561,9 +1748,21 @@ mod tests {
     #[test]
     fn expense_ai_evidence_guards_are_bounded_select_conditions() {
         for (kind, binds, needle) in [
-            (PP_GUARD_EXPENSE_AI_EVIDENCE_V1, 3usize, "))  ORDER BY id) a)=?"),
-            (PP_GUARD_EXPENSE_AI_EVIDENCE_V2_BOUND, 4usize, "l.state='bound'"),
-            (PP_GUARD_EXPENSE_AI_EVIDENCE_V2_DRAFT, 4usize, "l.state IN ('draft','bound')"),
+            (
+                PP_GUARD_EXPENSE_AI_EVIDENCE_V1,
+                3usize,
+                "))  ORDER BY id) a)=?",
+            ),
+            (
+                PP_GUARD_EXPENSE_AI_EVIDENCE_V2_BOUND,
+                4usize,
+                "l.state='bound'",
+            ),
+            (
+                PP_GUARD_EXPENSE_AI_EVIDENCE_V2_DRAFT,
+                4usize,
+                "l.state IN ('draft','bound')",
+            ),
         ] {
             let guard = guard_statement(kind).expect("guard kind");
             assert_eq!(guard.kind, kind);
@@ -1581,5 +1780,4 @@ mod tests {
         }
         assert_eq!(GUARDS.len(), 211);
     }
-
 }

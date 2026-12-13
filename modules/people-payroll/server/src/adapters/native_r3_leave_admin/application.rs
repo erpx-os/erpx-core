@@ -14,10 +14,7 @@ pub type LeaveAdminFuture<'a, T> =
 /// People-owned administration reads (`rd_leave_report_10..15` plans):
 /// types, policies, calendars, engagements, assignments, eligibilities.
 pub trait LeaveAdminRead: Send + Sync {
-    fn administration<'a>(
-        &'a self,
-        company_id: &'a str,
-    ) -> LeaveAdminFuture<'a, Value>;
+    fn administration<'a>(&'a self, company_id: &'a str) -> LeaveAdminFuture<'a, Value>;
 }
 
 /// The retained `administerLeave` command behind `POST .../leave/admin`.

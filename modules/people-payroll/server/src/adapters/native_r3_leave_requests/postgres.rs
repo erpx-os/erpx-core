@@ -7,7 +7,7 @@
 //! reader in `adapters/leave.rs`. No Workflow, IAM, commercial, session or
 //! command write happens here.
 
-use super::application::{LeaveFuture, LeaveActor, LeaveRequestsRead};
+use super::application::{LeaveActor, LeaveFuture, LeaveRequestsRead};
 use super::domain::{LeaveCursor, LeaveListFilter, LeaveListRow, invalid};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -34,10 +34,7 @@ pub const SQL_ORACLE_SHA256: &str =
 /// The caller-supplied filter is a closed enum; only its fixed predicate text
 /// reaches SQL. Cursor predicates use three bound values, never interpolation.
 pub fn list_sql(filter: LeaveListFilter, cursor: bool) -> String {
-    let mut sql = format!(
-        "{SQL_LEAVE_LIST_BASE} AND {}",
-        filter.clause()
-    );
+    let mut sql = format!("{SQL_LEAVE_LIST_BASE} AND {}", filter.clause());
     if cursor {
         sql.push_str(" AND (r.created_at<$4 OR (r.created_at=$4 AND r.id<$5))");
     }
@@ -64,7 +61,8 @@ fn pack(row: &sqlx::postgres::PgRow) -> Result<LeaveListRow, BusinessError> {
         row.try_get::<String, _>(column).map_err(|_| unavailable())
     };
     let optional = |column: &str| -> Result<Option<String>, BusinessError> {
-        row.try_get::<Option<String>, _>(column).map_err(|_| unavailable())
+        row.try_get::<Option<String>, _>(column)
+            .map_err(|_| unavailable())
     };
     Ok(LeaveListRow {
         id: text("id")?,
@@ -118,7 +116,9 @@ impl LeaveRequestsRead for PgLeaveRequestsRead {
                         || !super::domain::valid_id(&actor.user)
                         || !super::domain::valid_id(&actor.engagement)
                     {
-                        return Err(invalid("VALIDATION_FAILED", "Invalid leave actor scope.").into());
+                        return Err(
+                            invalid("VALIDATION_FAILED", "Invalid leave actor scope.").into()
+                        );
                     }
                     let mut query = sqlx::query(AssertSqlSafe(list_sql(filter, cursor.is_some())))
                         .bind(actor.company.as_str())
@@ -133,8 +133,14 @@ impl LeaveRequestsRead for PgLeaveRequestsRead {
                     } else {
                         query = query.bind(fetch);
                     }
-                    let rows = query.fetch_all(&mut *connection).await.map_err(|_| unavailable())?;
-                    rows.iter().map(pack).collect::<Result<Vec<_>, BusinessError>>().map_err(Into::into)
+                    let rows = query
+                        .fetch_all(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    rows.iter()
+                        .map(pack)
+                        .collect::<Result<Vec<_>, BusinessError>>()
+                        .map_err(Into::into)
                 })
             })
             .await

@@ -146,10 +146,12 @@ pub fn router_with_reader(
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish_router(build_state(targets.into_iter().map(|(target, pool)| {
-        let reader: Arc<dyn AppEntrypointRead> = Arc::new(PgAppEntrypointRead::new(pool));
-        (target, reader)
-    }))?))
+    Ok(finish_router(build_state(targets.into_iter().map(
+        |(target, pool)| {
+            let reader: Arc<dyn AppEntrypointRead> = Arc::new(PgAppEntrypointRead::new(pool));
+            (target, reader)
+        },
+    ))?))
 }
 
 async fn entrypoint(
@@ -195,9 +197,11 @@ async fn entrypoint(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::LaneReadFuture;
-    use super::super::domain::{ApproverName, PayGroup, PersonOption, RosterShift, READ_PAY_GROUPS};
+    use super::super::domain::{
+        ApproverName, PayGroup, PersonOption, READ_PAY_GROUPS, RosterShift,
+    };
+    use super::*;
 
     struct Noop;
     impl AppEntrypointRead for Noop {
@@ -208,12 +212,17 @@ mod tests {
             Box::pin(async { Ok(vec![]) })
         }
         fn approver_name<'a>(
-            &'a self, _company: &'a str, _user: &'a str,
+            &'a self,
+            _company: &'a str,
+            _user: &'a str,
         ) -> LaneReadFuture<'a, Option<ApproverName>> {
             Box::pin(async { Ok(None) })
         }
         fn roster_shift<'a>(
-            &'a self, _company: &'a str, _shift: &'a str, _engagement: &'a str,
+            &'a self,
+            _company: &'a str,
+            _shift: &'a str,
+            _engagement: &'a str,
         ) -> LaneReadFuture<'a, Option<RosterShift>> {
             Box::pin(async { Ok(None) })
         }
@@ -223,23 +232,36 @@ mod tests {
         Arc::new(Noop)
     }
     fn target() -> LaneTarget {
-        LaneTarget { host: "acme.example.com".into(), holding_slug: "acme".into() }
+        LaneTarget {
+            host: "acme.example.com".into(),
+            holding_slug: "acme".into(),
+        }
     }
 
     #[test]
     fn router_rejects_empty_duplicate_and_malformed_targets() {
         assert!(router_with_reader(reader(), vec![]).is_err());
         assert!(router_with_reader(reader(), vec![target()]).is_ok());
-        assert!(router_with_reader(
-            reader(),
-            vec![LaneTarget { host: "".into(), holding_slug: "acme".into() }],
-        )
-        .is_err());
-        assert!(router_with_reader(
-            reader(),
-            vec![LaneTarget { host: "acme.example.com".into(), holding_slug: "Acme".into() }],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader(),
+                vec![LaneTarget {
+                    host: "".into(),
+                    holding_slug: "acme".into()
+                }],
+            )
+            .is_err()
+        );
+        assert!(
+            router_with_reader(
+                reader(),
+                vec![LaneTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "Acme".into()
+                }],
+            )
+            .is_err()
+        );
         assert!(router_with_reader(reader(), vec![target(), target()]).is_err());
     }
 
@@ -247,9 +269,15 @@ mod tests {
     fn header_helpers_fail_closed_on_duplicates_and_bad_values() {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("acme.example.com"));
-        assert_eq!(unique_header(&headers, header::HOST).unwrap(), Some("acme.example.com"));
+        assert_eq!(
+            unique_header(&headers, header::HOST).unwrap(),
+            Some("acme.example.com")
+        );
         headers.append(header::HOST, HeaderValue::from_static("evil.example.com"));
-        assert_eq!(unique_header(&headers, header::HOST).unwrap_err().code, "PEOPLE_PAYROLL_LANE8_REQUEST_INVALID");
+        assert_eq!(
+            unique_header(&headers, header::HOST).unwrap_err().code,
+            "PEOPLE_PAYROLL_LANE8_REQUEST_INVALID"
+        );
     }
 
     struct Named(&'static str);
@@ -269,12 +297,17 @@ mod tests {
             Box::pin(async { Ok(vec![]) })
         }
         fn approver_name<'a>(
-            &'a self, _company: &'a str, _user: &'a str,
+            &'a self,
+            _company: &'a str,
+            _user: &'a str,
         ) -> LaneReadFuture<'a, Option<ApproverName>> {
             Box::pin(async { Ok(None) })
         }
         fn roster_shift<'a>(
-            &'a self, _company: &'a str, _shift: &'a str, _engagement: &'a str,
+            &'a self,
+            _company: &'a str,
+            _shift: &'a str,
+            _engagement: &'a str,
         ) -> LaneReadFuture<'a, Option<RosterShift>> {
             Box::pin(async { Ok(None) })
         }
@@ -286,22 +319,36 @@ mod tests {
         let north: Arc<dyn AppEntrypointRead> = Arc::new(Named("northstar-group"));
         let state = build_state(vec![
             (
-                LaneTarget { host: "acme.example.com".into(), holding_slug: "acme".into() },
+                LaneTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
                 acme.clone(),
             ),
             (
-                LaneTarget { host: "northstar.example.com".into(), holding_slug: "northstar".into() },
+                LaneTarget {
+                    host: "northstar.example.com".into(),
+                    holding_slug: "northstar".into(),
+                },
                 north.clone(),
             ),
         ])
         .unwrap();
         assert_eq!(state.len(), 2);
-        let a = state.get(&("acme.example.com".into(), "acme".into())).unwrap();
-        let b = state.get(&("northstar.example.com".into(), "northstar".into())).unwrap();
+        let a = state
+            .get(&("acme.example.com".into(), "acme".into()))
+            .unwrap();
+        let b = state
+            .get(&("northstar.example.com".into(), "northstar".into()))
+            .unwrap();
         assert!(!Arc::ptr_eq(a, b));
 
-        let ra = read(a.as_ref(), "company", READ_PAY_GROUPS, &[]).await.unwrap();
-        let rb = read(b.as_ref(), "company", READ_PAY_GROUPS, &[]).await.unwrap();
+        let ra = read(a.as_ref(), "company", READ_PAY_GROUPS, &[])
+            .await
+            .unwrap();
+        let rb = read(b.as_ref(), "company", READ_PAY_GROUPS, &[])
+            .await
+            .unwrap();
         assert_eq!(ra[0]["id"], "acme-group");
         assert_eq!(rb[0]["id"], "northstar-group");
         assert_ne!(ra, rb);

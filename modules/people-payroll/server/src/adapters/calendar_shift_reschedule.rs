@@ -154,10 +154,7 @@ fn check_future(starts_at: i64, now: i64) -> Result<(), BusinessError> {
 }
 
 /// TS `publishedReason(weekOrShift, reason)`.
-fn check_published_reason(
-    week_state: &str,
-    reason: &str,
-) -> Result<(), BusinessError> {
+fn check_published_reason(week_state: &str, reason: &str) -> Result<(), BusinessError> {
     if week_state == "published" && reason.trim().chars().count() < 3 {
         return Err(unprocessable(
             "ROSTER_REASON",
@@ -244,17 +241,39 @@ fn conflict_message(issues: &[&str]) -> &'static str {
         issues.contains(&LEAVE_ISSUE),
         issues.contains(&OVERLAP_ISSUE),
     ) {
-        (true, true, true, true) => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time.",
-        (true, true, true, false) => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift.",
-        (true, true, false, true) => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Another assigned shift overlaps this time.",
-        (true, false, true, true) => "The staff engagement changed; reassign this shift. Approved leave overlaps this shift. Another assigned shift overlaps this time.",
-        (false, true, true, true) => "Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time.",
-        (true, true, false, false) => "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates.",
-        (true, false, true, false) => "The staff engagement changed; reassign this shift. Approved leave overlaps this shift.",
-        (true, false, false, true) => "The staff engagement changed; reassign this shift. Another assigned shift overlaps this time.",
-        (false, true, true, false) => "Shift falls outside the staff engagement dates. Approved leave overlaps this shift.",
-        (false, true, false, true) => "Shift falls outside the staff engagement dates. Another assigned shift overlaps this time.",
-        (false, false, true, true) => "Approved leave overlaps this shift. Another assigned shift overlaps this time.",
+        (true, true, true, true) => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
+        (true, true, true, false) => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Approved leave overlaps this shift."
+        }
+        (true, true, false, true) => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates. Another assigned shift overlaps this time."
+        }
+        (true, false, true, true) => {
+            "The staff engagement changed; reassign this shift. Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
+        (false, true, true, true) => {
+            "Shift falls outside the staff engagement dates. Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
+        (true, true, false, false) => {
+            "The staff engagement changed; reassign this shift. Shift falls outside the staff engagement dates."
+        }
+        (true, false, true, false) => {
+            "The staff engagement changed; reassign this shift. Approved leave overlaps this shift."
+        }
+        (true, false, false, true) => {
+            "The staff engagement changed; reassign this shift. Another assigned shift overlaps this time."
+        }
+        (false, true, true, false) => {
+            "Shift falls outside the staff engagement dates. Approved leave overlaps this shift."
+        }
+        (false, true, false, true) => {
+            "Shift falls outside the staff engagement dates. Another assigned shift overlaps this time."
+        }
+        (false, false, true, true) => {
+            "Approved leave overlaps this shift. Another assigned shift overlaps this time."
+        }
         (true, false, false, false) => ENGAGEMENT_ISSUE,
         (false, true, false, false) => DATES_ISSUE,
         (false, false, true, false) => LEAVE_ISSUE,
@@ -403,9 +422,7 @@ fn opt_text_field(row: &Value, key: &str) -> Result<Option<String>, BusinessErro
 }
 
 fn int_field(row: &Value, key: &str) -> Result<i64, BusinessError> {
-    row.get(key)
-        .and_then(Value::as_i64)
-        .ok_or_else(unavailable)
+    row.get(key).and_then(Value::as_i64).ok_or_else(unavailable)
 }
 
 fn shift_from(row: &Value) -> Result<ShiftRow, BusinessError> {
@@ -614,9 +631,7 @@ async fn read_assignments_locked(
         out.push(AssignmentRow {
             id: row.try_get("id").map_err(|_| unavailable())?,
             person_id: row.try_get("person_id").map_err(|_| unavailable())?,
-            engagement_id: row
-                .try_get("engagement_id")
-                .map_err(|_| unavailable())?,
+            engagement_id: row.try_get("engagement_id").map_err(|_| unavailable())?,
         });
     }
     Ok(out)
@@ -938,10 +953,7 @@ pub async fn reschedule_roster_shift_on(
     check_future(current.starts_at, now)?;
     check_published_reason(&current.week_state, &input.reason)?;
     if current.state != "active" {
-        return Err(conflict(
-            "ROSTER_CHANGED",
-            "The shift is no longer active.",
-        ));
+        return Err(conflict("ROSTER_CHANGED", "The shift is no longer active."));
     }
     if input.date < current.week_start || input.date > add_days(&current.week_start, 6) {
         return Err(unprocessable(
@@ -966,8 +978,7 @@ pub async fn reschedule_roster_shift_on(
     next.version += 1;
     check_future(next.starts_at, now)?;
     let assignments = read_assignments_locked(connection, &current.id).await?;
-    let assignment_ids: Vec<String> =
-        assignments.iter().map(|a| a.id.clone()).collect();
+    let assignment_ids: Vec<String> = assignments.iter().map(|a| a.id.clone()).collect();
     for assignment in &assignments {
         validate_assignment(
             connection,
@@ -1020,10 +1031,7 @@ pub async fn reschedule_roster_shift_on(
     )
     .await?;
     if current.week_state == "published" {
-        let people: Vec<String> = assignments
-            .iter()
-            .map(|a| a.person_id.clone())
-            .collect();
+        let people: Vec<String> = assignments.iter().map(|a| a.person_id.clone()).collect();
         let message = format!(
             "A published shift changed: {}, {}.",
             next.name, next.local_date
@@ -1064,7 +1072,10 @@ mod tests {
         let error = unavailable();
         assert_eq!(error.code, "ROSTER_RESCHEDULE_UNAVAILABLE");
         assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(error.message, "Roster shift reschedule is not available yet.");
+        assert_eq!(
+            error.message,
+            "Roster shift reschedule is not available yet."
+        );
     }
 
     #[test]
@@ -1128,10 +1139,7 @@ mod tests {
             "{\"from\":{\"date\":\"2026-01-26\",\"startTime\":\"09:00\",\"endTime\":\"17:00\"},\"to\":{\"date\":\"2026-01-27\",\"startTime\":\"10:00\",\"endTime\":\"18:00\"}}"
         );
         assert_eq!(id_list(&[]), "{}");
-        assert_eq!(
-            id_list(&["a".to_owned(), "b".to_owned()]),
-            "{a,b}"
-        );
+        assert_eq!(id_list(&["a".to_owned(), "b".to_owned()]), "{a,b}");
     }
 
     #[test]

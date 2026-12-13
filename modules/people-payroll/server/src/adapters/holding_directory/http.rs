@@ -248,12 +248,12 @@ async fn directory(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::HoldingDirectoryFuture;
     use super::super::domain::{
         DirectoryCompany, DirectoryLevel, DirectoryNode, DirectoryPerson, DirectoryPosition,
         HoldingDirectoryFacts,
     };
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
     use sha2::Digest;
 
@@ -323,11 +323,13 @@ mod tests {
     fn targets_must_be_exact_and_distinct() {
         let reader: Arc<dyn HoldingDirectoryRead> = Arc::new(Reader { active: true });
         assert!(router_with_reader(vec![(target("acme.test", "acme"), reader.clone())]).is_ok());
-        assert!(router_with_reader(vec![
-            (target("acme.test", "acme"), reader.clone()),
-            (target("acme.test", "acme"), reader.clone()),
-        ])
-        .is_err());
+        assert!(
+            router_with_reader(vec![
+                (target("acme.test", "acme"), reader.clone()),
+                (target("acme.test", "acme"), reader.clone()),
+            ])
+            .is_err()
+        );
         assert!(router_with_reader(vec![]).is_err());
         assert!(router_with_reader(vec![(target("acme.test", "Acme"), reader)]).is_err());
     }
@@ -362,7 +364,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str| {
             format!(
@@ -392,7 +395,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         assert_eq!(http(addr, get("acme.test", "acme")).await.0, 403);
         server.abort();
@@ -405,7 +409,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let inactive = http(addr, get("acme.test", "acme")).await;
         assert_eq!(inactive.0, 403);
@@ -473,14 +478,16 @@ mod tests {
             people: facts.people,
         };
         let body = serde_json::to_string(&HoldingDirectoryResponse { data }).unwrap();
-        assert_eq!(body, "{\"data\":{\"companies\":[{\"id\":\"c1\",\"slug\":\"acme\",\"name\":\"Acme\"}],\"nodes\":[{\"id\":\"n1\",\"companyId\":\"c1\",\"kind\":\"company\",\"slug\":\"acme\",\"name\":\"Acme HQ\",\"parentId\":null,\"branchId\":null}],\"levels\":[{\"id\":\"l1\",\"companyId\":\"c1\",\"code\":\"L1\",\"name\":\"One\",\"number\":1}],\"positions\":[{\"id\":\"p1\",\"companyId\":\"c1\",\"branchId\":null,\"departmentId\":null,\"title\":\"CEO\",\"levelId\":\"l1\",\"reportsToPositionId\":null,\"isCeo\":true}],\"people\":[{\"id\":\"e1\",\"personId\":\"person-1\",\"userId\":\"user-1\",\"engagementId\":\"e1\",\"companyId\":\"c1\",\"branchId\":null,\"departmentId\":null,\"positionId\":\"p1\",\"legalName\":\"Ada Lovelace\",\"jobTitle\":\"CEO\",\"workEmail\":\"ada@example.test\",\"workPhone\":null}]}}");
+        assert_eq!(
+            body,
+            "{\"data\":{\"companies\":[{\"id\":\"c1\",\"slug\":\"acme\",\"name\":\"Acme\"}],\"nodes\":[{\"id\":\"n1\",\"companyId\":\"c1\",\"kind\":\"company\",\"slug\":\"acme\",\"name\":\"Acme HQ\",\"parentId\":null,\"branchId\":null}],\"levels\":[{\"id\":\"l1\",\"companyId\":\"c1\",\"code\":\"L1\",\"name\":\"One\",\"number\":1}],\"positions\":[{\"id\":\"p1\",\"companyId\":\"c1\",\"branchId\":null,\"departmentId\":null,\"title\":\"CEO\",\"levelId\":\"l1\",\"reportsToPositionId\":null,\"isCeo\":true}],\"people\":[{\"id\":\"e1\",\"personId\":\"person-1\",\"userId\":\"user-1\",\"engagementId\":\"e1\",\"companyId\":\"c1\",\"branchId\":null,\"departmentId\":null,\"positionId\":\"p1\",\"legalName\":\"Ada Lovelace\",\"jobTitle\":\"CEO\",\"workEmail\":\"ada@example.test\",\"workPhone\":null}]}}"
+        );
         let hex = sha2::Sha256::digest(body.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "7fdd3261202ff75d9822102d8d7e7ecba59990a6793a542342ee564804a101dc",
+            hex, "7fdd3261202ff75d9822102d8d7e7ecba59990a6793a542342ee564804a101dc",
             "update this oracle and tests/unit/organization/holding-people-directory-parity.test.ts"
         );
     }

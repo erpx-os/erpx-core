@@ -13,10 +13,7 @@ pub type OwnerFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessErro
 /// People-owned overtime reads: visible-id list (`rd_overtime_list`), the
 /// single visible row (`rd_overtime_row`) and its payroll handoff.
 pub trait OvertimeRead: Send + Sync {
-    fn list_ids<'a>(
-        &'a self,
-        actor: &'a OvertimeActor,
-    ) -> OwnerFuture<'a, Vec<String>>;
+    fn list_ids<'a>(&'a self, actor: &'a OvertimeActor) -> OwnerFuture<'a, Vec<String>>;
 
     fn row<'a>(
         &'a self,
@@ -24,11 +21,7 @@ pub trait OvertimeRead: Send + Sync {
         id: &'a str,
     ) -> OwnerFuture<'a, Option<OvertimeRow>>;
 
-    fn handoff<'a>(
-        &'a self,
-        company_id: &'a str,
-        id: &'a str,
-    ) -> OwnerFuture<'a, Option<Value>>;
+    fn handoff<'a>(&'a self, company_id: &'a str, id: &'a str) -> OwnerFuture<'a, Option<Value>>;
 }
 
 /// The approval facts the retained detail needs: whether the actor may

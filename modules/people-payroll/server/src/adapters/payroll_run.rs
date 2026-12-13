@@ -5,9 +5,8 @@
 //! standard command receipt/audit/outbox ledger. Finance accounting rows are
 //! written exclusively by the composed Finance journal port.
 use crate::application::payroll_run::{
-    ApproveRunCommand, CancelRunCommand, CommitPostCommand, CreateRunCommand,
-    PayrollCommandFuture, PayrollCommandRepository, PayrollJournalPort, SaveCalculationCommand,
-    StoredPayrollReceipt,
+    ApproveRunCommand, CancelRunCommand, CommitPostCommand, CreateRunCommand, PayrollCommandFuture,
+    PayrollCommandRepository, PayrollJournalPort, SaveCalculationCommand, StoredPayrollReceipt,
 };
 use crate::domain::payroll_run::{
     CountryPackFact, CreatePayrollRunInput, PayGroupFact, PayrollAdvanceRepayment,
@@ -1175,7 +1174,9 @@ impl<'a> PayrollCommandRepository for PgPayrollCommand<'a> {
             .ok_or_else(readback_invalid)?;
             if readback.try_get::<String, _>("status")? != "approved"
                 || readback.try_get::<i64, _>("version")? != command.input.expected_version + 1
-                || readback.try_get::<Option<String>, _>("approved_by")?.as_deref()
+                || readback
+                    .try_get::<Option<String>, _>("approved_by")?
+                    .as_deref()
                     != Some(self.user_id.as_str())
             {
                 return Err(readback_invalid().into());

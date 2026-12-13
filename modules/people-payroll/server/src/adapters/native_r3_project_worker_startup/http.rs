@@ -10,18 +10,20 @@
 //! engine behind composition ports; the four People-owned statements
 //! execute in `postgres`. There is no TypeScript SQL or fallback here.
 
-use super::application::{
-    WorkerStartupEnginePort, WorkerStartupStorePort,
-};
+use super::application::{WorkerStartupEnginePort, WorkerStartupStorePort};
 use super::domain::{
-    WorkerStartupActor, WorkerStartupSelection, WorkerStartupTarget, configuration_invalid,
-    invalid, not_found, origin_forbidden, valid_cancel, valid_id,
-    valid_origin, valid_placement, valid_prepare, valid_slug, MAX_BODY, MAX_KEY,
+    MAX_BODY, MAX_KEY, WorkerStartupActor, WorkerStartupSelection, WorkerStartupTarget,
+    configuration_invalid, invalid, not_found, origin_forbidden, valid_cancel, valid_id,
+    valid_origin, valid_placement, valid_prepare, valid_slug,
 };
 use super::postgres::PgWorkerStartupStore;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::{get, post}, serde_json,
+    StatusCode,
+    body::to_bytes,
+    header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -81,7 +83,11 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
         return Err(invalid("VALIDATION_FAILED", "Duplicate header."));
     }
     first
-        .map(|value| value.to_str().map_err(|_| invalid("VALIDATION_FAILED", "Invalid header.")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid header."))
+        })
         .transpose()
 }
 
@@ -111,7 +117,8 @@ fn actor(headers: &HeaderMap) -> Result<WorkerStartupActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
-) -> Result<BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>, BusinessError> {
+) -> Result<BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>, BusinessError>
+{
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -119,7 +126,10 @@ fn configure(
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), (target, ports))
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    (target, ports),
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -140,8 +150,14 @@ fn finish(
         .route(base, post(post_missing))
         .route(&format!("{base}/accounts"), get(accounts_get))
         .route(&format!("{base}/prepare"), post(prepare))
-        .route(&format!("{base}/{{person_id}}/placement/preview"), post(preview))
-        .route(&format!("{base}/{{person_id}}/placement/submit"), post(submit))
+        .route(
+            &format!("{base}/{{person_id}}/placement/preview"),
+            post(preview),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placement/submit"),
+            post(submit),
+        )
         .route(
             &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
             post(cancel),
@@ -229,12 +245,16 @@ fn decode(value: &str) -> Result<String, BusinessError> {
                 index += 1;
             }
             b'%' => {
-                let high = bytes.get(index + 1).copied().and_then(hex).ok_or_else(|| {
-                    invalid("VALIDATION_FAILED", "Invalid query encoding.")
-                })?;
-                let low = bytes.get(index + 2).copied().and_then(hex).ok_or_else(|| {
-                    invalid("VALIDATION_FAILED", "Invalid query encoding.")
-                })?;
+                let high = bytes
+                    .get(index + 1)
+                    .copied()
+                    .and_then(hex)
+                    .ok_or_else(|| invalid("VALIDATION_FAILED", "Invalid query encoding."))?;
+                let low = bytes
+                    .get(index + 2)
+                    .copied()
+                    .and_then(hex)
+                    .ok_or_else(|| invalid("VALIDATION_FAILED", "Invalid query encoding."))?;
                 out.push(high * 16 + low);
                 index += 3;
             }
@@ -249,13 +269,23 @@ fn decode(value: &str) -> Result<String, BusinessError> {
 
 /// Strict decoded query pairs: unknown or duplicate keys fail closed,
 /// matching the retired route's `getAll(key).length!==1` guard.
-fn query_pairs(query: Option<&str>, allowed: &[&str]) -> Result<Vec<(String, String)>, BusinessError> {
+fn query_pairs(
+    query: Option<&str>,
+    allowed: &[&str],
+) -> Result<Vec<(String, String)>, BusinessError> {
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for part in query.unwrap_or("").split('&').filter(|part| !part.is_empty()) {
+    for part in query
+        .unwrap_or("")
+        .split('&')
+        .filter(|part| !part.is_empty())
+    {
         let (name, value) = part.split_once('=').unwrap_or((part, ""));
         let name = decode(name)?;
         if !allowed.contains(&name.as_str()) || pairs.iter().any(|(seen, _)| *seen == name) {
-            return Err(invalid("VALIDATION_FAILED", "Use one exact Account or Person selection."));
+            return Err(invalid(
+                "VALIDATION_FAILED",
+                "Use one exact Account or Person selection.",
+            ));
         }
         pairs.push((name, decode(value)?));
     }
@@ -266,7 +296,10 @@ fn selection_from(query: Option<&str>) -> Result<WorkerStartupSelection, Busines
     let mut selection = WorkerStartupSelection::default();
     for (name, value) in query_pairs(query, &["accountId", "personId"])? {
         if !valid_id(&value) {
-            return Err(invalid("VALIDATION_FAILED", "Use one exact Account or Person selection."));
+            return Err(invalid(
+                "VALIDATION_FAILED",
+                "Use one exact Account or Person selection.",
+            ));
         }
         if name == "accountId" {
             selection.account_id = Some(value);
@@ -294,8 +327,7 @@ async fn body_value(request: Request) -> Result<Value, BusinessError> {
     let bytes = to_bytes(request.into_body(), MAX_BODY)
         .await
         .map_err(|_| invalid("VALIDATION_FAILED", "Invalid worker-startup request body."))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("INVALID_JSON", "Use valid JSON."))
+    serde_json::from_slice(&bytes).map_err(|_| invalid("INVALID_JSON", "Use valid JSON."))
 }
 
 fn no_post_query(request: &Request) -> Result<(), BusinessError> {
@@ -419,7 +451,10 @@ async fn submit(
         let key = command_key(&headers)?;
         let body = body_value(request).await?;
         if !valid_id(&person_id) || !valid_placement(&body, true) {
-            return Err(invalid("VALIDATION_FAILED", "Invalid placement submission."));
+            return Err(invalid(
+                "VALIDATION_FAILED",
+                "Invalid placement submission.",
+            ));
         }
         ports.engine.submit(&who, &person_id, &body, &key).await
     }
@@ -445,7 +480,10 @@ async fn cancel(
         let key = command_key(&headers)?;
         let body = body_value(request).await?;
         if !valid_id(&person_id) || !valid_id(&case_id) || !valid_cancel(&body) {
-            return Err(invalid("VALIDATION_FAILED", "Invalid placement cancellation."));
+            return Err(invalid(
+                "VALIDATION_FAILED",
+                "Invalid placement cancellation.",
+            ));
         }
         ports
             .engine
@@ -468,9 +506,9 @@ async fn post_missing() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::WorkerStartupFuture;
     use super::super::domain::{unavailable, valid_context_key};
+    use super::*;
 
     struct FakeEngine {
         down: bool,
@@ -496,7 +534,9 @@ mod tests {
                 if down {
                     return Err(unavailable());
                 }
-                Ok(json!({"companyId": "acme-co", "readiness": "selection-required", "available": true}))
+                Ok(
+                    json!({"companyId": "acme-co", "readiness": "selection-required", "available": true}),
+                )
             })
         }
 
@@ -511,7 +551,9 @@ mod tests {
                 if down {
                     return Err(unavailable());
                 }
-                Ok(json!({"companyId": "acme-co", "accounts": [{"id": "acct-1", "name": "Ada", "email": "ada@example.com"}], "query": query}))
+                Ok(
+                    json!({"companyId": "acme-co", "accounts": [{"id": "acct-1", "name": "Ada", "email": "ada@example.com"}], "query": query}),
+                )
             })
         }
 
@@ -565,7 +607,9 @@ mod tests {
                 if down {
                     return Err(unavailable());
                 }
-                Ok(json!({"id": format!("lifecycle-{key}"), "version": 1, "status": "scheduled", "personId": person_id}))
+                Ok(
+                    json!({"id": format!("lifecycle-{key}"), "version": 1, "status": "scheduled", "personId": person_id}),
+                )
             })
         }
 
@@ -590,11 +634,7 @@ mod tests {
 
     struct FakeWrites;
     impl WorkerStartupStorePort for FakeWrites {
-        fn execute<'a>(
-            &'a self,
-            _: &'a str,
-            _: &'a [Value],
-        ) -> WorkerStartupFuture<'a, u64> {
+        fn execute<'a>(&'a self, _: &'a str, _: &'a [Value]) -> WorkerStartupFuture<'a, u64> {
             Box::pin(async move { Ok(1) })
         }
     }
@@ -639,7 +679,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let result = http(addr, raw).await;
         server.abort();
@@ -651,7 +692,10 @@ mod tests {
     }
 
     fn get(path: &str) -> String {
-        format!("GET {path} HTTP/1.1\r\n{}Connection: close\r\n\r\n", headers())
+        format!(
+            "GET {path} HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        )
     }
 
     fn post(path: &str, body: &str, extra: &str) -> String {
@@ -699,7 +743,9 @@ mod tests {
     #[test]
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_ports(vec![(target(), ports(false))]).is_ok());
-        assert!(router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err());
+        assert!(
+            router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err()
+        );
     }
 
     #[test]
@@ -731,15 +777,26 @@ mod tests {
         assert_eq!(body["data"]["readiness"], json!("selection-required"));
         let (code, body) = serve(ports(false), get(&format!("{base}?accountId=acct-1"))).await;
         assert_eq!(code, 200);
-        let (code, _) = serve(ports(false), get(&format!("{base}?accountId=a&accountId=b"))).await;
+        let (code, _) = serve(
+            ports(false),
+            get(&format!("{base}?accountId=a&accountId=b")),
+        )
+        .await;
         assert_eq!(code, 422);
         let (code, _) = serve(ports(false), get(&format!("{base}?query=x"))).await;
         assert_eq!(code, 422);
 
         // Accounts.
-        let (code, body) = serve(ports(false), get(&format!("{base}/accounts?query=%20Ada%20"))).await;
+        let (code, body) = serve(
+            ports(false),
+            get(&format!("{base}/accounts?query=%20Ada%20")),
+        )
+        .await;
         assert_eq!(code, 200);
-        assert_eq!(body["data"]["accounts"][0]["email"], json!("ada@example.com"));
+        assert_eq!(
+            body["data"]["accounts"][0]["email"],
+            json!("ada@example.com")
+        );
         assert_eq!(body["data"]["query"], json!("Ada"));
 
         // POST on the bare collection is NOT_FOUND, as retired.
@@ -747,12 +804,20 @@ mod tests {
         assert_eq!(code, 404);
 
         // Prepare needs a key and answers 201.
-        let (code, body) = serve(ports(false), post(&format!("{base}/prepare"), &prepare_body(), "")).await;
+        let (code, body) = serve(
+            ports(false),
+            post(&format!("{base}/prepare"), &prepare_body(), ""),
+        )
+        .await;
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("COMMAND_KEY_REQUIRED"));
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/prepare"), &prepare_body(), "Idempotency-Key: k1\r\n"),
+            post(
+                &format!("{base}/prepare"),
+                &prepare_body(),
+                "Idempotency-Key: k1\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 201);
@@ -761,7 +826,11 @@ mod tests {
         // POST query string is NOT_FOUND.
         let (code, _) = serve(
             ports(false),
-            post(&format!("{base}/prepare?x=1"), &prepare_body(), "Idempotency-Key: k1\r\n"),
+            post(
+                &format!("{base}/prepare?x=1"),
+                &prepare_body(),
+                "Idempotency-Key: k1\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 404);
@@ -769,7 +838,11 @@ mod tests {
         // Bad Origin is forbidden before the key/body.
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/prepare"), &prepare_body(), "Origin: https://evil.test\r\nIdempotency-Key: k1\r\n"),
+            post(
+                &format!("{base}/prepare"),
+                &prepare_body(),
+                "Origin: https://evil.test\r\nIdempotency-Key: k1\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 403);
@@ -778,20 +851,32 @@ mod tests {
         // Preview needs no key; submit needs one and answers 201.
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/p-1/placement/preview"), &placement_body(false), ""),
+            post(
+                &format!("{base}/p-1/placement/preview"),
+                &placement_body(false),
+                "",
+            ),
         )
         .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["ready"], json!(true));
         let (code, _) = serve(
             ports(false),
-            post(&format!("{base}/p-1/placement/submit"), &placement_body(true), ""),
+            post(
+                &format!("{base}/p-1/placement/submit"),
+                &placement_body(true),
+                "",
+            ),
         )
         .await;
         assert_eq!(code, 422);
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/p-1/placement/submit"), &placement_body(true), "Idempotency-Key: k2\r\n"),
+            post(
+                &format!("{base}/p-1/placement/submit"),
+                &placement_body(true),
+                "Idempotency-Key: k2\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 201);
@@ -800,7 +885,11 @@ mod tests {
         // Literal person segments are route-not-found.
         let (code, _) = serve(
             ports(false),
-            post(&format!("{base}/prepare/placement/preview"), &placement_body(false), ""),
+            post(
+                &format!("{base}/prepare/placement/preview"),
+                &placement_body(false),
+                "",
+            ),
         )
         .await;
         assert_eq!(code, 404);
@@ -821,7 +910,11 @@ mod tests {
         // Invalid JSON maps to INVALID_JSON; engine down maps to 503.
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/prepare"), "not-json", "Idempotency-Key: k1\r\n"),
+            post(
+                &format!("{base}/prepare"),
+                "not-json",
+                "Idempotency-Key: k1\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 422);

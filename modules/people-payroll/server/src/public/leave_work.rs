@@ -10,8 +10,7 @@
 //! the Holding transaction; the retained presentation is the WP
 //! `leave_items` mapper over [`LeaveWorkRow`].
 pub use crate::adapters::leave_work::{
-    CONTRACT_VERSION, LEAVE_WORK_TYPE, LeaveApprovalFacts, LeaveApprovalFuture,
-    LeaveApprovalPort, LeaveWorkActor, LeaveWorkPurchase, LeaveWorkRow, LeaveWorkSourceRow,
-    NoLeaveApprovalPort, PgLeaveApproval, purchase_visible, read_leave_work_rows,
-    read_leave_work_rows_pg,
+    CONTRACT_VERSION, LEAVE_WORK_TYPE, LeaveApprovalFacts, LeaveApprovalFuture, LeaveApprovalPort,
+    LeaveWorkActor, LeaveWorkPurchase, LeaveWorkRow, LeaveWorkSourceRow, NoLeaveApprovalPort,
+    PgLeaveApproval, purchase_visible, read_leave_work_rows, read_leave_work_rows_pg,
 };

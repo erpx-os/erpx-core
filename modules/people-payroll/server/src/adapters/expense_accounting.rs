@@ -121,10 +121,7 @@ pub(crate) fn parse_tax_minor(value: &str) -> Result<i64, BusinessError> {
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(invalid(
-            "INVALID_MONEY",
-            "Money must be a decimal string.",
-        ));
+        return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
     if fraction.len() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
@@ -132,9 +129,9 @@ pub(crate) fn parse_tax_minor(value: &str) -> Result<i64, BusinessError> {
             "Money supports at most 2 decimal places.",
         ));
     }
-    let whole_minor: i64 = whole.parse().map_err(|_| {
-        invalid("MONEY_OVERFLOW", "Money amount is too large.")
-    })?;
+    let whole_minor: i64 = whole
+        .parse()
+        .map_err(|_| invalid("MONEY_OVERFLOW", "Money amount is too large."))?;
     let cents: i64 = match fraction.len() {
         0 => 0,
         1 => fraction.parse::<i64>().unwrap_or(0) * 10,
@@ -298,7 +295,8 @@ pub async fn save_expense_accounting<P: ExpenseAccountingPorts>(
     // 2. Approval facts.
     let approval = ports.approval_view(connection, actor, &row.id).await?;
     // 3. Pure gates.
-    let (tax_minor, net_minor) = match expense_accounting_decision(row, approval.can_decide, input) {
+    let (tax_minor, net_minor) = match expense_accounting_decision(row, approval.can_decide, input)
+    {
         ExpenseAccountingDecision::Ready {
             tax_minor,
             net_minor,
@@ -383,8 +381,14 @@ pub async fn save_expense_accounting<P: ExpenseAccountingPorts>(
             Value::String(actor.assignment_id.clone()),
             Value::Number(now_ms.into()),
             Value::Number(now_ms.into()),
-            row.branch_id.clone().map(Value::String).unwrap_or(Value::Null),
-            row.department_id.clone().map(Value::String).unwrap_or(Value::Null),
+            row.branch_id
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+            row.department_id
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
         ],
     )
     .await?;
@@ -556,7 +560,9 @@ mod tests {
     fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         match error {
             PgTransactionError::Business(error) => error,
-            PgTransactionError::Persistence(error) => panic!("business error must stay business: {error:?}"),
+            PgTransactionError::Persistence(error) => {
+                panic!("business error must stay business: {error:?}")
+            }
         }
     }
 
@@ -565,7 +571,10 @@ mod tests {
         // Happy: zero tax parses (schema allows "0.00").
         assert_eq!(
             expense_accounting_decision(&row(), true, &input()),
-            ExpenseAccountingDecision::Ready { tax_minor: 0, net_minor: 10000 }
+            ExpenseAccountingDecision::Ready {
+                tax_minor: 0,
+                net_minor: 10000
+            }
         );
         // Stage gate precedes violation checks.
         let mut wrong_stage = row();

@@ -14,9 +14,9 @@
 //! authority: the composition supplies the authorized Holding actor and
 //! enforces the purchase capability (retained `payroll.prepare`).
 use crate::domain::payroll_schedule::{
-    PayrollScheduleInput, PayrollScheduleView, ScheduleFrequency, ScheduleRefusal, SCHEDULE_OPERATION,
-    check_anchor, group_missing, group_missing_read, holding_required, validate_schedule,
-    version_conflict,
+    PayrollScheduleInput, PayrollScheduleView, SCHEDULE_OPERATION, ScheduleFrequency,
+    ScheduleRefusal, check_anchor, group_missing, group_missing_read, holding_required,
+    validate_schedule, version_conflict,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -98,14 +98,23 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 fn hash(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
 
-fn fingerprint(actor: &PayrollScheduleCommandActor, operation: &str, record: &str, input: &str) -> String {
+fn fingerprint(
+    actor: &PayrollScheduleCommandActor,
+    operation: &str,
+    record: &str,
+    input: &str,
+) -> String {
     hash(&format!(
         "{{\"actor\":{},\"assignment\":{},\"role\":{},\"company\":{},\"holding\":{},\"operation\":{},\"recordId\":{},\"input\":{}}}",
         string(&actor.user_id),
@@ -375,7 +384,9 @@ pub async fn get_payroll_schedule(
         currency: row.try_get("currency").map_err(|_| unavailable())?,
         enabled: row.try_get("schedule_enabled").map_err(|_| unavailable())?,
         pay_delay_days: i64::from(pay_delay_days),
-        anchor_date: row.try_get("schedule_anchor_date").map_err(|_| unavailable())?,
+        anchor_date: row
+            .try_get("schedule_anchor_date")
+            .map_err(|_| unavailable())?,
         version: row.try_get("schedule_version").map_err(|_| unavailable())?,
     })
 }
@@ -399,11 +410,19 @@ mod tests {
     fn fingerprint_is_stable_and_input_sensitive() {
         let actor = actor();
         let first = fingerprint(&actor, "people.payroll.schedule", "grp-1", "{}");
-        assert_eq!(first, fingerprint(&actor, "people.payroll.schedule", "grp-1", "{}"));
+        assert_eq!(
+            first,
+            fingerprint(&actor, "people.payroll.schedule", "grp-1", "{}")
+        );
         assert_eq!(first.len(), 64);
         assert_ne!(
             first,
-            fingerprint(&actor, "people.payroll.schedule", "grp-1", r#"{"enabled":true}"#)
+            fingerprint(
+                &actor,
+                "people.payroll.schedule",
+                "grp-1",
+                r#"{"enabled":true}"#
+            )
         );
     }
 }

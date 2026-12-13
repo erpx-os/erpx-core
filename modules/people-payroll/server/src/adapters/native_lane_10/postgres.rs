@@ -32,10 +32,7 @@ impl PgLeavePolicyRead {
 }
 
 impl LeavePolicyRead for PgLeavePolicyRead {
-    fn active<'a>(
-        &'a self,
-        company: &'a str,
-    ) -> LeavePolicyFuture<'a, Vec<LeavePolicySetting>> {
+    fn active<'a>(&'a self, company: &'a str) -> LeavePolicyFuture<'a, Vec<LeavePolicySetting>> {
         let pool = self.pool.clone();
         let company = company.to_owned();
         Box::pin(async move {
@@ -47,9 +44,16 @@ impl LeavePolicyRead for PgLeavePolicyRead {
             rows.into_iter()
                 .map(|row| {
                     Ok(LeavePolicySetting {
-                        name: row.try_get::<String, _>("name").map_err(|_| unavailable())?,
-                        version: i64::from(row.try_get::<i32, _>("version").map_err(|_| unavailable())?),
-                        status: row.try_get::<String, _>("status").map_err(|_| unavailable())?,
+                        name: row
+                            .try_get::<String, _>("name")
+                            .map_err(|_| unavailable())?,
+                        version: i64::from(
+                            row.try_get::<i32, _>("version")
+                                .map_err(|_| unavailable())?,
+                        ),
+                        status: row
+                            .try_get::<String, _>("status")
+                            .map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, BusinessError>>()
@@ -71,11 +75,20 @@ impl LeavePolicyRead for PgLeavePolicyRead {
             rows.into_iter()
                 .map(|row| {
                     Ok(LeavePolicyHistoryRow {
-                        title: row.try_get::<String, _>("title").map_err(|_| unavailable())?,
-                        version: i64::from(row.try_get::<i32, _>("version").map_err(|_| unavailable())?),
-                        actor: row.try_get::<String, _>("actor").map_err(|_| unavailable())?,
+                        title: row
+                            .try_get::<String, _>("title")
+                            .map_err(|_| unavailable())?,
+                        version: i64::from(
+                            row.try_get::<i32, _>("version")
+                                .map_err(|_| unavailable())?,
+                        ),
+                        actor: row
+                            .try_get::<String, _>("actor")
+                            .map_err(|_| unavailable())?,
                         at: row.try_get::<i64, _>("at").map_err(|_| unavailable())?,
-                        kind: row.try_get::<String, _>("kind").map_err(|_| unavailable())?,
+                        kind: row
+                            .try_get::<String, _>("kind")
+                            .map_err(|_| unavailable())?,
                     })
                 })
                 .collect::<Result<Vec<_>, BusinessError>>()
@@ -89,7 +102,10 @@ mod tests {
 
     #[test]
     fn statement_keeps_owner_scope_and_active_filter() {
-        assert!(SQL_ACTIVE_LEAVE_POLICIES.starts_with("SELECT name,version,status FROM leave_policy_versions"));
+        assert!(
+            SQL_ACTIVE_LEAVE_POLICIES
+                .starts_with("SELECT name,version,status FROM leave_policy_versions")
+        );
         assert!(SQL_ACTIVE_LEAVE_POLICIES.contains("company_id=$1"));
         assert!(SQL_ACTIVE_LEAVE_POLICIES.contains("status='active'"));
         assert!(SQL_ACTIVE_LEAVE_POLICIES.contains("ORDER BY name,version DESC"));
@@ -103,8 +119,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "b42d6e6c68076be9bd3bc8f9dbc0d5da378ad9e3de5928f6d395d8ad76b3eaca",
+            hex, "b42d6e6c68076be9bd3bc8f9dbc0d5da378ad9e3de5928f6d395d8ad76b3eaca",
             "update the oracle in native-lane-10 active-leave-policies client"
         );
     }
@@ -127,8 +142,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "2a2a58a0aa1b8b2d79f733b9e369c7c91ec72272089fe08f366741311dd3102b",
+            hex, "2a2a58a0aa1b8b2d79f733b9e369c7c91ec72272089fe08f366741311dd3102b",
             "update the oracle in native-lane-10 leave-policy-history client"
         );
     }

@@ -117,8 +117,18 @@ fn encode_component(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => out.push(byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -209,7 +219,12 @@ pub fn access_entries(
             let in_tree = entry
                 .get("nodes")
                 .and_then(Value::as_array)
-                .is_some_and(|nodes| nodes.iter().filter_map(Value::as_str).any(|n| subtree.contains(n)));
+                .is_some_and(|nodes| {
+                    nodes
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|n| subtree.contains(n))
+                });
             let haystack = format!(
                 "{} {}",
                 text(entry, "label").unwrap_or_default(),
@@ -228,7 +243,10 @@ pub fn access_entries(
         if decoded.get("node").and_then(Value::as_str) != Some(node.as_str())
             || decoded.get("q").and_then(Value::as_str) != Some(q.as_str())
         {
-            return Err(invalid("INVALID_CURSOR", "Restart this search to load results."));
+            return Err(invalid(
+                "INVALID_CURSOR",
+                "Restart this search to load results.",
+            ));
         }
         after = decoded
             .get("id")
@@ -238,9 +256,17 @@ pub fn access_entries(
     }
     let remaining: Vec<&&Value> = rows
         .iter()
-        .filter(|entry| text(entry, "id").as_deref().is_some_and(|id| id > after.as_str()))
+        .filter(|entry| {
+            text(entry, "id")
+                .as_deref()
+                .is_some_and(|id| id > after.as_str())
+        })
         .collect();
-    let items: Vec<Value> = remaining.iter().take(PAGE_SIZE).map(|row| (**row).clone()).collect();
+    let items: Vec<Value> = remaining
+        .iter()
+        .take(PAGE_SIZE)
+        .map(|row| (**row).clone())
+        .collect();
     let next_cursor = if remaining.len() > PAGE_SIZE {
         let last = text(&items[items.len() - 1], "id").unwrap_or_default();
         let raw = json!({"node": node, "q": q, "id": last}).to_string();
@@ -281,17 +307,14 @@ pub fn access_detail(data: &AccessData, id: &str) -> Result<Value, BusinessError
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .filter(|row| {
-            text(row, "assignmentId").is_some_and(|a| assignment_ids.contains(&a))
-        })
+        .filter(|row| text(row, "assignmentId").is_some_and(|a| assignment_ids.contains(&a)))
         .collect();
     let linked: Vec<Value> = data
         .entries
         .iter()
         .filter(|row| {
             text(row, "kind").as_deref() == Some("identity")
-                && ((user_id.is_some()
-                    && text(row, "userId") == user_id)
+                && ((user_id.is_some() && text(row, "userId") == user_id)
                     || (person_id.is_some() && text(row, "personId") == person_id))
         })
         .cloned()
@@ -329,7 +352,9 @@ pub fn access_detail(data: &AccessData, id: &str) -> Result<Value, BusinessError
         }
         if let Some(groups_json) = identity.get("groups_json").and_then(Value::as_array) {
             for group in groups_json {
-                let Some(group) = group.as_str() else { continue };
+                let Some(group) = group.as_str() else {
+                    continue;
+                };
                 let label = if data.full_directory {
                     data.overview
                         .get("groups")
@@ -362,8 +387,7 @@ pub fn access_detail(data: &AccessData, id: &str) -> Result<Value, BusinessError
             .unwrap_or_default()
             .into_iter()
             .filter(|row| {
-                text(row, "connection_id") == connection_id
-                    && text(row, "group_id") == external_id
+                text(row, "connection_id") == connection_id && text(row, "group_id") == external_id
             })
             .collect()
     } else {

@@ -105,8 +105,7 @@ pub fn reporting_issues(
     if let Some(position) = position {
         if position.company_id != person.company_id
             || (position.branch_id.is_some() && position.branch_id != person.branch_id)
-            || (position.department_id.is_some()
-                && position.department_id != person.department_id)
+            || (position.department_id.is_some() && position.department_id != person.department_id)
         {
             issues.push("Position does not match staff placement.");
         }
@@ -458,8 +457,20 @@ mod tests {
         let today = "2026-01-15";
         let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
         let boss = person("p-boss", Some("boss"), Some(1), None, Some("pos-ceo"));
-        let fin = person("p-fin", Some("fin"), Some(3), Some("p-boss"), Some("pos-staff"));
-        let junior = person("p-jun", Some("jun"), Some(3), Some("p-fin"), Some("pos-staff"));
+        let fin = person(
+            "p-fin",
+            Some("fin"),
+            Some(3),
+            Some("p-boss"),
+            Some("pos-staff"),
+        );
+        let junior = person(
+            "p-jun",
+            Some("jun"),
+            Some(3),
+            Some("p-fin"),
+            Some("pos-staff"),
+        );
         let people = vec![boss.clone(), fin.clone(), junior.clone()];
 
         // Clean chain: no issues.
@@ -489,7 +500,13 @@ mod tests {
         );
 
         // Manager at the same level is not more senior.
-        let peer = person("p-peer", Some("peer"), Some(3), Some("p-fin"), Some("pos-staff"));
+        let peer = person(
+            "p-peer",
+            Some("peer"),
+            Some(3),
+            Some("p-fin"),
+            Some("pos-staff"),
+        );
         let mut with_peer = people.clone();
         with_peer.push(peer.clone());
         assert_eq!(
@@ -498,7 +515,13 @@ mod tests {
         );
 
         // Missing manager engagement.
-        let orphan = person("p-or", Some("or"), Some(4), Some("p-ghost"), Some("pos-staff"));
+        let orphan = person(
+            "p-or",
+            Some("or"),
+            Some(4),
+            Some("p-ghost"),
+            Some("pos-staff"),
+        );
         let mut with_orphan = people.clone();
         with_orphan.push(orphan.clone());
         assert_eq!(
@@ -510,8 +533,10 @@ mod tests {
         let a = person("p-a", Some("a"), Some(2), Some("p-b"), Some("pos-staff"));
         let b = person("p-b", Some("b"), Some(1), Some("p-a"), Some("pos-ceo"));
         let cyclic = vec![a.clone(), b];
-        assert!(reporting_issues(&a, &cyclic, &positions, today)
-            .contains(&"Correct the circular reporting relationship."));
+        assert!(
+            reporting_issues(&a, &cyclic, &positions, today)
+                .contains(&"Correct the circular reporting relationship.")
+        );
     }
 
     #[test]
@@ -519,19 +544,48 @@ mod tests {
         let today = "2026-01-15";
         let positions = vec![position("pos-ceo", 1), position("pos-staff", 0)];
         let boss = person("p-boss", Some("boss"), Some(1), None, Some("pos-ceo"));
-        let fin = person("p-fin", Some("fin"), Some(3), Some("p-boss"), Some("pos-staff"));
-        let senior = person("p-sen", Some("sen"), Some(5), Some("p-boss"), Some("pos-staff"));
-        let treasurer =
-            person("p-tre", Some("tre"), Some(6), Some("p-boss"), Some("pos-staff"));
+        let fin = person(
+            "p-fin",
+            Some("fin"),
+            Some(3),
+            Some("p-boss"),
+            Some("pos-staff"),
+        );
+        let senior = person(
+            "p-sen",
+            Some("sen"),
+            Some(5),
+            Some("p-boss"),
+            Some("pos-staff"),
+        );
+        let treasurer = person(
+            "p-tre",
+            Some("tre"),
+            Some(6),
+            Some("p-boss"),
+            Some("pos-staff"),
+        );
         let bare = person("p-bare", Some("bare"), Some(3), None, Some("pos-staff"));
         let people = vec![boss, fin, senior, treasurer, bare];
-        let accounts: HashSet<String> = ["fin", "sen", "tre", "bare"].iter().map(|s| s.to_string()).collect();
+        let accounts: HashSet<String> = ["fin", "sen", "tre", "bare"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
 
         // finance_approver: Level 5 is excluded, the managerless
         // person is excluded by reporting issues.
-        let approvers = filter_spending_users(&people, &positions, &accounts, Some("finance_approver"), today);
+        let approvers = filter_spending_users(
+            &people,
+            &positions,
+            &accounts,
+            Some("finance_approver"),
+            today,
+        );
         assert_eq!(
-            approvers.iter().map(|f| f.user_id.as_str()).collect::<Vec<_>>(),
+            approvers
+                .iter()
+                .map(|f| f.user_id.as_str())
+                .collect::<Vec<_>>(),
             ["fin"]
         );
         assert_eq!(approvers[0].level_number, Some(3));
@@ -541,19 +595,34 @@ mod tests {
         // scoped role read supplies the treasury accounts.)
         let payers = filter_spending_users(&people, &positions, &accounts, Some("treasury"), today);
         assert_eq!(
-            payers.iter().map(|f| f.user_id.as_str()).collect::<Vec<_>>(),
+            payers
+                .iter()
+                .map(|f| f.user_id.as_str())
+                .collect::<Vec<_>>(),
             ["fin", "sen", "tre"]
         );
 
         // Null role: same roster rules without the level cap.
         let everyone = filter_spending_users(&people, &positions, &accounts, None, today);
         assert_eq!(
-            everyone.iter().map(|f| f.user_id.as_str()).collect::<Vec<_>>(),
+            everyone
+                .iter()
+                .map(|f| f.user_id.as_str())
+                .collect::<Vec<_>>(),
             ["fin", "sen", "tre"]
         );
 
         // Empty account set reads empty.
-        assert!(filter_spending_users(&people, &positions, &HashSet::new(), Some("treasury"), today).is_empty());
+        assert!(
+            filter_spending_users(
+                &people,
+                &positions,
+                &HashSet::new(),
+                Some("treasury"),
+                today
+            )
+            .is_empty()
+        );
     }
 
     async fn setup(pool: &DatabasePool) {
@@ -627,7 +696,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                approvers.iter().map(|f| f.user_id.as_str()).collect::<Vec<_>>(),
+                approvers
+                    .iter()
+                    .map(|f| f.user_id.as_str())
+                    .collect::<Vec<_>>(),
                 ["fin-user"]
             );
             assert_eq!(approvers[0].level_number, Some(3));
@@ -637,24 +709,31 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                payers.iter().map(|f| f.user_id.as_str()).collect::<Vec<_>>(),
+                payers
+                    .iter()
+                    .map(|f| f.user_id.as_str())
+                    .collect::<Vec<_>>(),
                 ["senior-user", "treasury-user"]
             );
 
             // Unknown role and foreign company read empty.
-            assert!(spending_users(&mut transaction, &scope, Some("no_such_role"), now)
-                .await
-                .unwrap()
-                .is_empty());
+            assert!(
+                spending_users(&mut transaction, &scope, Some("no_such_role"), now)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             let foreign = SpendingScope {
                 company_id: "other-co".into(),
                 branch_id: None,
                 department_id: None,
             };
-            assert!(spending_users(&mut transaction, &foreign, Some("treasury"), now)
-                .await
-                .unwrap()
-                .is_empty());
+            assert!(
+                spending_users(&mut transaction, &foreign, Some("treasury"), now)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             transaction.rollback().await.unwrap();
         })
         .await;
@@ -714,28 +793,25 @@ mod tests {
             );
 
             // Unknown branch and empty scope read empty.
-            assert!(spending_user_ids(
-                &mut transaction,
-                "company",
-                Some("branch-missing"),
-                None,
-                "treasury",
-                now,
-            )
-            .await
-            .unwrap()
-            .is_empty());
-            assert!(spending_user_ids(
-                &mut transaction,
-                "other-co",
-                None,
-                None,
-                "treasury",
-                now,
-            )
-            .await
-            .unwrap()
-            .is_empty());
+            assert!(
+                spending_user_ids(
+                    &mut transaction,
+                    "company",
+                    Some("branch-missing"),
+                    None,
+                    "treasury",
+                    now,
+                )
+                .await
+                .unwrap()
+                .is_empty()
+            );
+            assert!(
+                spending_user_ids(&mut transaction, "other-co", None, None, "treasury", now,)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
             transaction.rollback().await.unwrap();
         })
         .await;

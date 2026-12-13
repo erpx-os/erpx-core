@@ -20,9 +20,7 @@ use super::domain::{
     self, AUTHORITY_READ_KIND, AUTHORITY_ROUTE, AuthorityPerson, AuthorityPersonQuery,
     PAYMENTS_READ_KIND, PAYMENTS_ROUTE, READ_KIND, ROUTE, WorkspacePaymentRow,
 };
-use super::postgres::{
-    PgAuthorityPersonLookup, PgLegacyPeopleClock, PgWorkspacePeoplePayments,
-};
+use super::postgres::{PgAuthorityPersonLookup, PgLegacyPeopleClock, PgWorkspacePeoplePayments};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_OBSERVED_AT: HeaderName = HeaderName::from_static("x-erpx-observed-at");
@@ -131,7 +129,9 @@ fn bounded(body: serde_json::Value) -> Response {
 /// its own reader, so a Holding never observes another Holding's pool.
 fn build_state<P>(
     targets: Vec<(LaneTarget, P)>,
-    factory: impl Fn(P) -> (
+    factory: impl Fn(
+        P,
+    ) -> (
         Arc<dyn LegacyPeopleClock>,
         Arc<dyn WorkspacePeoplePayments>,
         Arc<dyn AuthorityPersonLookup>,

@@ -65,9 +65,7 @@ pub enum ExpensePath {
 impl ExpensePath {
     /// `segments` are the decoded `[[...path]]` segments after `/expenses`.
     pub fn parse(segments: &[String]) -> Result<Self, BusinessError> {
-        if segments.len() > MAX_PATH_SEGMENTS
-            || segments.iter().any(|s| !valid_segment(s))
-        {
+        if segments.len() > MAX_PATH_SEGMENTS || segments.iter().any(|s| !valid_segment(s)) {
             return Err(not_found());
         }
         let parts: Vec<&str> = segments.iter().map(String::as_str).collect();
@@ -137,14 +135,15 @@ pub fn invalid() -> BusinessError {
 }
 
 pub fn not_found() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Expense route not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "NOT_FOUND",
+        "Expense route not found.",
+    )
 }
 
 pub fn command_key_required() -> BusinessError {
-    BusinessError::invalid(
-        "COMMAND_KEY_REQUIRED",
-        "Idempotency-Key is required.",
-    )
+    BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
 }
 
 pub fn origin_forbidden() -> BusinessError {
@@ -174,7 +173,11 @@ pub fn expense_not_found_workspace() -> BusinessError {
 
 /// Exact retired `createExpenseAiClaim` failure.
 pub fn expense_not_found_claim() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "EXPENSE_NOT_FOUND", "Expense claim not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "EXPENSE_NOT_FOUND",
+        "Expense claim not found.",
+    )
 }
 
 /// Exact retired AI source payment race failure.
@@ -222,7 +225,9 @@ pub fn vnum(row: &serde_json::Value, key: &str) -> Option<i64> {
 }
 
 pub fn vbool(row: &serde_json::Value, key: &str) -> bool {
-    row.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
+    row.get(key)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn vflag(row: &serde_json::Value, key: &str) -> bool {
@@ -243,9 +248,13 @@ pub fn may_review_value(user_id: &str, row: &serde_json::Value) -> bool {
         && (vnum(row, "workflow_version") == Some(2)
             || vstr(row, "current_approver_id") == Some(user_id))
         && vstr(row, "status") == Some("in_review")
-        && ![vstr(row, "created_by"), vstr(row, "prepared_by"), vstr(row, "claimant_user_id")]
-            .iter()
-            .any(|value| *value == Some(user_id))
+        && ![
+            vstr(row, "created_by"),
+            vstr(row, "prepared_by"),
+            vstr(row, "claimant_user_id"),
+        ]
+        .iter()
+        .any(|value| *value == Some(user_id))
 }
 
 /// Exact retained `expensePermittedActions` order, duplicates included.
@@ -265,7 +274,10 @@ pub fn ts_permitted_actions(user_id: &str, expense: &serde_json::Value) -> Vec<S
     }
     if (vstr(expense, "claimant_user_id") == Some(user_id)
         || vstr(expense, "created_by") == Some(user_id))
-        && matches!(vstr(expense, "status"), Some("draft" | "rejected" | "in_review"))
+        && matches!(
+            vstr(expense, "status"),
+            Some("draft" | "rejected" | "in_review")
+        )
     {
         actions.push("cancel".to_owned());
     }
@@ -304,10 +316,7 @@ pub fn apply_purchase_presentation(
 }
 
 /// Retained detail wrapper filter over `permittedActions`.
-pub fn filter_permitted_actions(
-    actions: Vec<String>,
-    access: Option<(bool, bool)>,
-) -> Vec<String> {
+pub fn filter_permitted_actions(actions: Vec<String>, access: Option<(bool, bool)>) -> Vec<String> {
     let Some((new_work, settle_existing)) = access else {
         return actions;
     };
@@ -351,7 +360,11 @@ pub fn apply_workflow_fields(
         .get("blocker")
         .filter(|value| !value.is_null())
         .cloned()
-        .or_else(|| view.get("blockedReason").filter(|value| !value.is_null()).cloned())
+        .or_else(|| {
+            view.get("blockedReason")
+                .filter(|value| !value.is_null())
+                .cloned()
+        })
         .unwrap_or_else(|| {
             if vstr(&row, "workflow_stage") == Some("payment") && payers.is_empty() {
                 serde_json::json!("An independent Treasury operator is required to record payment.")
@@ -363,7 +376,10 @@ pub fn apply_workflow_fields(
     let object = row.as_object_mut().expect("expense rows are objects");
     object.insert(
         "spending_template_version".to_owned(),
-        snapshot.get("templateVersion").cloned().unwrap_or(serde_json::Value::Null),
+        snapshot
+            .get("templateVersion")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
     );
     object.insert(
         "can_post".to_owned(),
@@ -401,7 +417,9 @@ pub fn apply_workflow_fields(
     );
     object.insert("approval_blocked_reason".to_owned(), blocked);
     let eligible = match view.get("eligibleApproverIds") {
-        Some(value) if value.is_array() => serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned()),
+        Some(value) if value.is_array() => {
+            serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned())
+        }
         _ => "[]".to_owned(),
     };
     object.insert("eligible_approvers_json".to_owned(), eligible.into());
@@ -421,18 +439,27 @@ pub fn apply_legacy_fields(
     blocked_reason: Option<String>,
 ) -> serde_json::Value {
     let cancelled = !row.get("cancelled_at").is_none_or(|value| value.is_null());
-    let approver = view.get("currentApprover").cloned().unwrap_or(serde_json::Value::Null);
+    let approver = view
+        .get("currentApprover")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let object = row.as_object_mut().expect("expense rows are objects");
     if cancelled {
         object.insert("status".to_owned(), serde_json::json!("cancelled"));
     }
     object.insert(
         "current_approver_id".to_owned(),
-        approver.get("approver_user_id").cloned().unwrap_or(serde_json::Value::Null),
+        approver
+            .get("approver_user_id")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
     );
     object.insert(
         "current_approver_name".to_owned(),
-        approver.get("approver_name").cloned().unwrap_or(serde_json::Value::Null),
+        approver
+            .get("approver_name")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
     );
     object.insert(
         "approval_stage".to_owned(),
@@ -443,7 +470,9 @@ pub fn apply_legacy_fields(
     );
     object.insert(
         "approval_blocked_reason".to_owned(),
-        blocked_reason.map(|text| serde_json::json!(text)).unwrap_or(serde_json::Value::Null),
+        blocked_reason
+            .map(|text| serde_json::json!(text))
+            .unwrap_or(serde_json::Value::Null),
     );
     object.insert(
         "can_decide".to_owned(),
@@ -453,18 +482,20 @@ pub fn apply_legacy_fields(
 }
 
 /// Retained editable-draft setup merge.
-pub fn apply_setup_fields(
-    mut row: serde_json::Value,
-    missing: &[String],
-) -> serde_json::Value {
+pub fn apply_setup_fields(mut row: serde_json::Value, missing: &[String]) -> serde_json::Value {
     let object = row.as_object_mut().expect("expense rows are objects");
     object.insert(
         "setup_requirements_json".to_owned(),
-        serde_json::to_string(missing).unwrap_or_else(|_| "[]".to_owned()).into(),
+        serde_json::to_string(missing)
+            .unwrap_or_else(|_| "[]".to_owned())
+            .into(),
     );
     object.insert(
         "approval_blocked_reason".to_owned(),
-        missing.first().map(|text| serde_json::json!(text)).unwrap_or(serde_json::Value::Null),
+        missing
+            .first()
+            .map(|text| serde_json::json!(text))
+            .unwrap_or(serde_json::Value::Null),
     );
     object.insert("can_decide".to_owned(), serde_json::json!(0));
     row
@@ -486,15 +517,25 @@ pub fn missing_requirements(row: &serde_json::Value, employment: &EmploymentFact
     let mut missing: Vec<String> = Vec::new();
     match employment {
         EmploymentFacts::Unavailable(message) => missing.push(message.clone()),
-        EmploymentFacts::Available { start_date, end_date, active_level } => {
+        EmploymentFacts::Available {
+            start_date,
+            end_date,
+            active_level,
+        } => {
             if !active_level {
-                missing.push("Ask an administrator to set your active staff level in People.".to_owned());
+                missing.push(
+                    "Ask an administrator to set your active staff level in People.".to_owned(),
+                );
             }
             if let Some(expense_date) = vstr(row, "expense_date") {
-                let before_start = start_date.as_deref().is_some_and(|start| expense_date < start);
+                let before_start = start_date
+                    .as_deref()
+                    .is_some_and(|start| expense_date < start);
                 let after_end = end_date.as_deref().is_some_and(|end| expense_date > end);
                 if before_start || after_end {
-                    missing.push("The expense date must fall within your engagement dates.".to_owned());
+                    missing.push(
+                        "The expense date must fall within your engagement dates.".to_owned(),
+                    );
                 }
             }
         }
@@ -511,7 +552,8 @@ pub fn missing_requirements(row: &serde_json::Value, employment: &EmploymentFact
     if vstr(row, "business_purpose").unwrap_or("").chars().count() < 5 {
         missing.push("Explain the business purpose.".to_owned());
     }
-    if vnum(row, "amount_minor").is_none_or(|amount| amount == 0) || vstr(row, "currency").is_none() {
+    if vnum(row, "amount_minor").is_none_or(|amount| amount == 0) || vstr(row, "currency").is_none()
+    {
         missing.push("Add a positive amount and currency.".to_owned());
     }
     if vstr(row, "category_account_id").is_none() {
@@ -535,14 +577,20 @@ pub fn ai_documents<'a>(
     payment_id: Option<&str>,
 ) -> Vec<&'a serde_json::Value> {
     match payment_id {
-        Some(_) => evidence.iter().filter(|doc| vstr(doc, "purpose") == Some("expense_payment")).collect(),
+        Some(_) => evidence
+            .iter()
+            .filter(|doc| vstr(doc, "purpose") == Some("expense_payment"))
+            .collect(),
         None => evidence.iter().collect(),
     }
 }
 
 /// Retained `incompleteExpenseAiDocuments` predicate.
 pub fn is_incomplete_document(document: &serde_json::Value) -> bool {
-    let pages = document.get("pages").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+    let pages = document
+        .get("pages")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
     let kind = vstr(document, "type").unwrap_or("");
     (kind == "application/pdf"
         && (vnum(document, "pageCount").is_none_or(|count| count == 0)
@@ -561,7 +609,9 @@ pub fn current_ai_proposal<'a>(
 ) -> Option<&'a serde_json::Value> {
     let snapshot = snapshot?;
     rows.iter().find(|proposal| {
-        (proposal.get("finance_policy_version").is_none_or(|value| value.is_null())
+        (proposal
+            .get("finance_policy_version")
+            .is_none_or(|value| value.is_null())
             || vnum(proposal, "finance_policy_version") == finance_policy_version)
             && vstr(proposal, "stage") == Some(stage)
             && vnum(proposal, "source_version") == Some(version)
@@ -578,7 +628,11 @@ pub struct PreviewInput {
     pub request_kind: String,
 }
 
-fn preview_text(raw: &serde_json::Value, key: &str, max: usize) -> Result<Option<String>, BusinessError> {
+fn preview_text(
+    raw: &serde_json::Value,
+    key: &str,
+    max: usize,
+) -> Result<Option<String>, BusinessError> {
     match raw.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(value)) => {
@@ -597,16 +651,36 @@ fn valid_iso_date(value: &str) -> bool {
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
-    if ![0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| bytes[i].is_ascii_digit()) {
+    if ![0, 1, 2, 3, 5, 6, 8, 9]
+        .iter()
+        .all(|&i| bytes[i].is_ascii_digit())
+    {
         return false;
     }
     let number = |slice: &str| slice.parse::<i64>().unwrap_or(0);
-    let (year, month, day) = (number(&value[0..4]), number(&value[5..7]), number(&value[8..10]));
+    let (year, month, day) = (
+        number(&value[0..4]),
+        number(&value[5..7]),
+        number(&value[8..10]),
+    );
     if !(1..=12).contains(&month) {
         return false;
     }
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days = [31, i64::from(leap) + 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(month - 1) as usize];
+    let days = [
+        31,
+        i64::from(leap) + 28,
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(month - 1) as usize];
     (1..=days).contains(&day)
 }
 
@@ -654,13 +728,18 @@ pub fn validate_preview_input(raw: &serde_json::Value) -> Result<PreviewInput, B
     preview_text(raw, "businessPurpose", 2000)?;
     match raw.get("currency") {
         None | Some(serde_json::Value::Null) => {}
-        Some(serde_json::Value::String(value)) if value.is_empty() || (value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase())) => {}
+        Some(serde_json::Value::String(value))
+            if value.is_empty()
+                || (value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase())) => {}
         _ => return Err(invalid()),
     }
     preview_money(raw, "amount")?;
     preview_money(raw, "tax")?;
     preview_text(raw, "categoryAccountId", 160)?;
-    Ok(PreviewInput { person_id, request_kind })
+    Ok(PreviewInput {
+        person_id,
+        request_kind,
+    })
 }
 
 #[cfg(test)]
@@ -674,7 +753,10 @@ mod tests {
     #[test]
     fn catch_all_shapes_are_bounded() {
         assert_eq!(ExpensePath::parse(&seg(&[])).unwrap(), ExpensePath::Root);
-        assert_eq!(ExpensePath::parse(&seg(&["e-1"])).unwrap(), ExpensePath::Detail("e-1".into()));
+        assert_eq!(
+            ExpensePath::parse(&seg(&["e-1"])).unwrap(),
+            ExpensePath::Detail("e-1".into())
+        );
         assert_eq!(
             ExpensePath::parse(&seg(&["e-1", "ai"])).unwrap(),
             ExpensePath::AiStatus("e-1".into())
@@ -685,7 +767,12 @@ mod tests {
         );
         assert_eq!(
             ExpensePath::parse(&seg(&[
-                "e-1", "payments", "p-1", "attachments", "a-1", "revoke"
+                "e-1",
+                "payments",
+                "p-1",
+                "attachments",
+                "a-1",
+                "revoke"
             ]))
             .unwrap(),
             ExpensePath::PaymentSlipRevoke("e-1".into(), "p-1".into(), "a-1".into())
@@ -701,11 +788,18 @@ mod tests {
         use serde_json::json;
         assert_eq!(
             validate_preview_input(&json!({})).unwrap(),
-            PreviewInput { person_id: None, request_kind: "expense".to_owned() }
+            PreviewInput {
+                person_id: None,
+                request_kind: "expense".to_owned()
+            }
         );
         assert_eq!(
-            validate_preview_input(&json!({"personId": " p-1 ", "requestKind": "payment"})).unwrap(),
-            PreviewInput { person_id: Some("p-1".to_owned()), request_kind: "payment".to_owned() }
+            validate_preview_input(&json!({"personId": " p-1 ", "requestKind": "payment"}))
+                .unwrap(),
+            PreviewInput {
+                person_id: Some("p-1".to_owned()),
+                request_kind: "payment".to_owned()
+            }
         );
         assert!(validate_preview_input(&json!({"personId": "x".repeat(161)})).is_err());
         assert!(validate_preview_input(&json!({"requestKind": "other"})).is_err());
@@ -720,7 +814,9 @@ mod tests {
         assert!(validate_preview_input(&json!({"merchant": 3})).is_err());
         assert!(validate_preview_input(&json!("text")).is_err());
         assert_eq!(
-            validate_preview_input(&json!({"personId": "   ", "unknown": 1})).unwrap().person_id,
+            validate_preview_input(&json!({"personId": "   ", "unknown": 1}))
+                .unwrap()
+                .person_id,
             None
         );
     }
@@ -729,9 +825,15 @@ mod tests {
     fn permitted_actions_and_purchase_presentation_mirror_ts() {
         use serde_json::json;
         let draft = json!({"status": "draft", "created_by": "u-1", "claimant_user_id": "u-2", "workflow_version": 2});
-        assert_eq!(ts_permitted_actions("u-1", &draft), vec!["save", "submit", "cancel"]);
+        assert_eq!(
+            ts_permitted_actions("u-1", &draft),
+            vec!["save", "submit", "cancel"]
+        );
         let review = json!({"status": "in_review", "created_by": "u-9", "claimant_user_id": "u-8", "workflow_version": 2, "can_decide": 1, "can_post": 1});
-        assert_eq!(ts_permitted_actions("u-1", &review), vec!["approve", "reject", "post", "reject"]);
+        assert_eq!(
+            ts_permitted_actions("u-1", &review),
+            vec!["approve", "reject", "post", "reject"]
+        );
         let presented = apply_purchase_presentation(vec![review], Some((true, false)));
         assert_eq!(presented[0]["expense_purchase_new_work"], json!(1));
         assert_eq!(presented[0]["expense_purchase_settle_existing"], json!(0));
@@ -745,20 +847,30 @@ mod tests {
             filter_permitted_actions(vec!["save".into(), "post".into()], Some((false, true))),
             vec!["post"]
         );
-        assert_eq!(filter_permitted_actions(vec!["save".into()], None), vec!["save"]);
+        assert_eq!(
+            filter_permitted_actions(vec!["save".into()], None),
+            vec!["save"]
+        );
     }
 
     #[test]
     fn setup_and_workflow_fields_mirror_ts() {
         use serde_json::json;
         let row = json!({"status": "draft", "request_kind": "expense", "expense_date": null, "merchant": null, "amount_minor": 0});
-        let missing = missing_requirements(&row, &EmploymentFacts::Unavailable("Staff unavailable.".into()));
+        let missing = missing_requirements(
+            &row,
+            &EmploymentFacts::Unavailable("Staff unavailable.".into()),
+        );
         assert_eq!(missing[0], "Staff unavailable.");
         assert!(missing.iter().any(|m| m == "Add the expense date."));
         let setup = apply_setup_fields(row, &missing);
         assert_eq!(setup["can_decide"], json!(0));
-        assert_eq!(setup["approval_blocked_reason"], json!("Staff unavailable."));
-        let payment_row = json!({"status": "posted", "workflow_stage": "payment", "cancelled_at": null});
+        assert_eq!(
+            setup["approval_blocked_reason"],
+            json!("Staff unavailable.")
+        );
+        let payment_row =
+            json!({"status": "posted", "workflow_stage": "payment", "cancelled_at": null});
         let view = json!({"canDecide": true, "blockedReason": null, "instance": {"state": "payment"}, "currentApprover": null, "eligibleApproverIds": ["u-2"], "steps": [{"route_snapshot_json": "{\"templateVersion\":3}"}]});
         let flow = json!({"canAct": true, "blocker": null, "current": {"primary": {"name": "Tina Treasury"}}});
         let decorated = apply_workflow_fields(payment_row, "u-1", &view, &[], &flow);
@@ -767,9 +879,18 @@ mod tests {
         assert_eq!(decorated["current_approver_name"], json!("Tina Treasury"));
         assert_eq!(decorated["spending_template_version"], json!(3));
         assert_eq!(decorated["eligible_approvers_json"], json!("[\"u-2\"]"));
-        assert_eq!(decorated["approval_blocked_reason"], json!("An independent Treasury operator is required to record payment."));
+        assert_eq!(
+            decorated["approval_blocked_reason"],
+            json!("An independent Treasury operator is required to record payment.")
+        );
         assert_eq!(decorated["can_pay"], json!(0));
-        let cancelled = apply_workflow_fields(json!({"status": "posted", "cancelled_at": 5}), "u-1", &view, &[], &flow);
+        let cancelled = apply_workflow_fields(
+            json!({"status": "posted", "cancelled_at": 5}),
+            "u-1",
+            &view,
+            &[],
+            &flow,
+        );
         assert_eq!(cancelled["status"], json!("cancelled"));
         assert_eq!(cancelled["workflow_stage"], json!("cancelled"));
     }
@@ -790,7 +911,10 @@ mod tests {
             json!({"id": "a1", "stage": "draft", "source_version": 2, "evidence_digest": "dg", "provider_json": "snap", "finance_policy_version": 7}),
             json!({"id": "a2", "stage": "draft", "source_version": 2, "evidence_digest": "dg", "provider_json": "snap", "finance_policy_version": null}),
         ];
-        assert_eq!(current_ai_proposal(&proposals, "draft", 2, "dg", Some("snap"), Some(9)).unwrap()["id"], json!("a2"));
+        assert_eq!(
+            current_ai_proposal(&proposals, "draft", 2, "dg", Some("snap"), Some(9)).unwrap()["id"],
+            json!("a2")
+        );
         assert!(current_ai_proposal(&proposals, "draft", 2, "dg", None, Some(7)).is_none());
         assert!(current_ai_proposal(&proposals, "draft", 3, "dg", Some("snap"), Some(7)).is_none());
     }

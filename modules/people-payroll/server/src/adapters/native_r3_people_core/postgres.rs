@@ -5,72 +5,56 @@
 
 use super::application::{CoreFuture, PeopleCoreRead};
 use super::domain::{
-    HrAffectedPerson, HrAssignment, HrCalendar, HrCurrentPolicy, HrEligibility,
-    HrEngagement, HrEngagementGroup, HrHoliday, HrPersonTotal, HrPolicy, HrShiftTotal,
-    HirePerson, HireReceipt, HireSource, PayGroupOption, unavailable, valid_id,
+    HirePerson, HireReceipt, HireSource, HrAffectedPerson, HrAssignment, HrCalendar,
+    HrCurrentPolicy, HrEligibility, HrEngagement, HrEngagementGroup, HrHoliday, HrPersonTotal,
+    HrPolicy, HrShiftTotal, PayGroupOption, unavailable, valid_id,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use sqlx::Row;
 
-pub const SQL_TODAY: &str =
-    "SELECT to_char(now() AT TIME ZONE 'Asia/Bangkok','YYYY-MM-DD') day";
+pub const SQL_TODAY: &str = "SELECT to_char(now() AT TIME ZONE 'Asia/Bangkok','YYYY-MM-DD') day";
 
-pub const SQL_PAY_GROUPS: &str =
-    "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND status='active' ORDER BY name";
+pub const SQL_PAY_GROUPS: &str = "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND status='active' ORDER BY name";
 
-pub const SQL_ENGAGEMENT: &str =
-    "SELECT id,person_id,branch_id,department_id FROM hr_engagements WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)";
+pub const SQL_ENGAGEMENT: &str = "SELECT id,person_id,branch_id,department_id FROM hr_engagements WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)";
 
-pub const SQL_ASSIGNMENTS: &str =
-    "SELECT a.id,a.policy_version_id,a.holiday_calendar_id,a.effective_from,a.effective_to,a.version,p.name policy,p.workweek_json,p.timezone,c.name calendar FROM leave_policy_assignments a JOIN leave_policy_versions p ON p.id=a.policy_version_id LEFT JOIN leave_holiday_calendars c ON c.id=a.holiday_calendar_id WHERE a.company_id=$1 AND a.engagement_id=$2 ORDER BY a.effective_from DESC";
+pub const SQL_ASSIGNMENTS: &str = "SELECT a.id,a.policy_version_id,a.holiday_calendar_id,a.effective_from,a.effective_to,a.version,p.name policy,p.workweek_json,p.timezone,c.name calendar FROM leave_policy_assignments a JOIN leave_policy_versions p ON p.id=a.policy_version_id LEFT JOIN leave_holiday_calendars c ON c.id=a.holiday_calendar_id WHERE a.company_id=$1 AND a.engagement_id=$2 ORDER BY a.effective_from DESC";
 
-pub const SQL_POLICIES: &str =
-    "SELECT id,name,version,effective_from FROM leave_policy_versions WHERE company_id=$1 AND status='active' ORDER BY name,version DESC";
+pub const SQL_POLICIES: &str = "SELECT id,name,version,effective_from FROM leave_policy_versions WHERE company_id=$1 AND status='active' ORDER BY name,version DESC";
 
 pub const SQL_CALENDARS: &str =
     "SELECT id,name FROM leave_holiday_calendars WHERE company_id=$1 AND active=true ORDER BY name";
 
-pub const SQL_ELIGIBILITY: &str =
-    "SELECT o.eligible,o.version,e.self_service_top_level top_level FROM hr_engagements e LEFT JOIN overtime_eligibility o ON o.engagement_id=e.id AND o.company_id=e.company_id WHERE e.id=$1 AND e.company_id=$2";
+pub const SQL_ELIGIBILITY: &str = "SELECT o.eligible,o.version,e.self_service_top_level top_level FROM hr_engagements e LEFT JOIN overtime_eligibility o ON o.engagement_id=e.id AND o.company_id=e.company_id WHERE e.id=$1 AND e.company_id=$2";
 
-pub const SQL_AFFECTED_PEOPLE: &str =
-    "SELECT e.id engagement_id,e.person_id,p.legal_name name FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE e.company_id=$1 AND e.id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND ($3::text IS NULL OR e.branch_id=$3) AND ($4::text IS NULL OR e.department_id=$4) ORDER BY p.legal_name,e.id";
+pub const SQL_AFFECTED_PEOPLE: &str = "SELECT e.id engagement_id,e.person_id,p.legal_name name FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE e.company_id=$1 AND e.id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND ($3::text IS NULL OR e.branch_id=$3) AND ($4::text IS NULL OR e.department_id=$4) ORDER BY p.legal_name,e.id";
 
-pub const SQL_FUTURE_SHIFTS: &str =
-    "SELECT a.engagement_id,count(*)::int total FROM people_roster_assignments a JOIN people_roster_shifts s ON s.id=a.shift_id JOIN people_roster_weeks w ON w.id=s.week_id WHERE w.company_id=$1 AND a.engagement_id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND a.state='assigned' AND s.state='active' AND s.ends_at>$3 GROUP BY a.engagement_id";
+pub const SQL_FUTURE_SHIFTS: &str = "SELECT a.engagement_id,count(*)::int total FROM people_roster_assignments a JOIN people_roster_shifts s ON s.id=a.shift_id JOIN people_roster_weeks w ON w.id=s.week_id WHERE w.company_id=$1 AND a.engagement_id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND a.state='assigned' AND s.state='active' AND s.ends_at>$3 GROUP BY a.engagement_id";
 
-pub const SQL_FUTURE_LEAVES: &str =
-    "SELECT coalesce(l.person_id,e.person_id) person_id,count(*)::int total FROM leave_requests l LEFT JOIN employees e ON e.id=l.employee_id AND e.company_id=l.company_id WHERE l.company_id=$1 AND l.state='approved' AND coalesce(l.end_date::date,l.start_date::date+(l.days::int-1))>=$2::date AND coalesce(l.person_id,e.person_id) IN (SELECT person_id FROM hr_engagements WHERE company_id=$3 AND id IN (SELECT jsonb_array_elements_text($4::jsonb))) GROUP BY coalesce(l.person_id,e.person_id)";
+pub const SQL_FUTURE_LEAVES: &str = "SELECT coalesce(l.person_id,e.person_id) person_id,count(*)::int total FROM leave_requests l LEFT JOIN employees e ON e.id=l.employee_id AND e.company_id=l.company_id WHERE l.company_id=$1 AND l.state='approved' AND coalesce(l.end_date::date,l.start_date::date+(l.days::int-1))>=$2::date AND coalesce(l.person_id,e.person_id) IN (SELECT person_id FROM hr_engagements WHERE company_id=$3 AND id IN (SELECT jsonb_array_elements_text($4::jsonb))) GROUP BY coalesce(l.person_id,e.person_id)";
 
-pub const SQL_CURRENT_POLICIES: &str =
-    "SELECT DISTINCT ON (a.engagement_id) a.engagement_id,p.name policy,c.name calendar FROM leave_policy_assignments a JOIN leave_policy_versions p ON p.id=a.policy_version_id LEFT JOIN leave_holiday_calendars c ON c.id=a.holiday_calendar_id WHERE a.company_id=$1 AND a.engagement_id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND a.effective_from<=$3 AND coalesce(a.effective_to,'9999-12-31')>=$4 ORDER BY a.engagement_id,a.effective_from DESC";
+pub const SQL_CURRENT_POLICIES: &str = "SELECT DISTINCT ON (a.engagement_id) a.engagement_id,p.name policy,c.name calendar FROM leave_policy_assignments a JOIN leave_policy_versions p ON p.id=a.policy_version_id LEFT JOIN leave_holiday_calendars c ON c.id=a.holiday_calendar_id WHERE a.company_id=$1 AND a.engagement_id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND a.effective_from<=$3 AND coalesce(a.effective_to,'9999-12-31')>=$4 ORDER BY a.engagement_id,a.effective_from DESC";
 
-pub const SQL_ENGAGEMENT_GROUPS: &str =
-    "SELECT e.id engagement_id,g.name FROM hr_engagements e LEFT JOIN hr_pay_groups g ON g.id=e.pay_group_id AND g.company_id=e.company_id WHERE e.company_id=$1 AND e.id IN (SELECT jsonb_array_elements_text($2::jsonb))";
+pub const SQL_ENGAGEMENT_GROUPS: &str = "SELECT e.id engagement_id,g.name FROM hr_engagements e LEFT JOIN hr_pay_groups g ON g.id=e.pay_group_id AND g.company_id=e.company_id WHERE e.company_id=$1 AND e.id IN (SELECT jsonb_array_elements_text($2::jsonb))";
 
 /// Accepted hire source row. Date columns are cast to text so the owner DTO
 /// carries the same `YYYY-MM-DD` strings the TypeScript adapter returned.
-pub const SQL_HIRE_SOURCE: &str =
-    "SELECT h.id,h.offer_id,o.version offer_version,o.status offer_status,c.version candidate_version,c.legal_name,c.email,r.job_title,o.currency,o.base_amount_minor,o.start_date::text start_date,o.source_offer_version,c.status candidate_status,c.retention_until::text retention_until,c.consent_evidence,o.accepted_evidence FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id AND o.company_id=h.company_id JOIN talent_applications a ON a.id=o.application_id AND a.company_id=h.company_id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=h.company_id JOIN talent_candidates c ON c.id=h.candidate_id AND c.id=a.candidate_id AND c.company_id=h.company_id WHERE h.id=$1 AND h.company_id=$2";
+pub const SQL_HIRE_SOURCE: &str = "SELECT h.id,h.offer_id,o.version offer_version,o.status offer_status,c.version candidate_version,c.legal_name,c.email,r.job_title,o.currency,o.base_amount_minor,o.start_date::text start_date,o.source_offer_version,c.status candidate_status,c.retention_until::text retention_until,c.consent_evidence,o.accepted_evidence FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id AND o.company_id=h.company_id JOIN talent_applications a ON a.id=o.application_id AND a.company_id=h.company_id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=h.company_id JOIN talent_candidates c ON c.id=h.candidate_id AND c.id=a.candidate_id AND c.company_id=h.company_id WHERE h.id=$1 AND h.company_id=$2";
 
-pub const SQL_HIRE_RECEIPT: &str =
-    "SELECT id,person_id,engagement_id,compensation_id,source_offer_version,source_candidate_version,created_at FROM talent_hire_consumption_receipts WHERE handoff_id=$1 AND company_id=$2";
+pub const SQL_HIRE_RECEIPT: &str = "SELECT id,person_id,engagement_id,compensation_id,source_offer_version,source_candidate_version,created_at FROM talent_hire_consumption_receipts WHERE handoff_id=$1 AND company_id=$2";
 
-pub const SQL_SAME_CURRENCY_GROUPS: &str =
-    "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND currency=$2 AND status='active' ORDER BY name,id";
+pub const SQL_SAME_CURRENCY_GROUPS: &str = "SELECT id,name,currency,frequency FROM hr_pay_groups WHERE company_id=$1 AND currency=$2 AND status='active' ORDER BY name,id";
 
-pub const SQL_MATCHING_PEOPLE: &str =
-    "SELECT id,legal_name,version,status,merged_into_id FROM hr_people WHERE company_id=$1 AND lower(email)=lower($2) ORDER BY id";
+pub const SQL_MATCHING_PEOPLE: &str = "SELECT id,legal_name,version,status,merged_into_id FROM hr_people WHERE company_id=$1 AND lower(email)=lower($2) ORDER BY id";
 
 pub const SQL_OFFER_APPLICATION: &str =
     "SELECT application_id FROM talent_offers WHERE id=$1 AND company_id=$2";
 
 /// Retained `people_payroll_rd_hr_holidays` registry statement (`?` → `$1`);
 /// the date is cast to text so the DTO carries the TypeScript string shape.
-pub const SQL_HR_HOLIDAYS: &str =
-    "SELECT h.id,h.calendar_id,h.holiday_date::text holiday_date,h.name FROM leave_holidays h JOIN leave_holiday_calendars c ON c.id=h.calendar_id WHERE c.company_id=$1 ORDER BY h.holiday_date,h.name";
+pub const SQL_HR_HOLIDAYS: &str = "SELECT h.id,h.calendar_id,h.holiday_date::text holiday_date,h.name FROM leave_holidays h JOIN leave_holiday_calendars c ON c.id=h.calendar_id WHERE c.company_id=$1 ORDER BY h.holiday_date,h.name";
 
 fn text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, BusinessError> {
     row.try_get::<String, _>(column).map_err(|_| unavailable())
@@ -113,9 +97,7 @@ fn workweek(row: &sqlx::postgres::PgRow) -> Result<Vec<i64>, BusinessError> {
             Value::Array(items) => {
                 return items
                     .into_iter()
-                    .map(|item| {
-                        item.as_i64().ok_or_else(unavailable)
-                    })
+                    .map(|item| item.as_i64().ok_or_else(unavailable))
                     .collect();
             }
             Value::String(raw) => {
@@ -205,11 +187,7 @@ impl PeopleCoreRead for PgPeopleCoreRead {
         })
     }
 
-    fn assignments(
-        &self,
-        company: &str,
-        engagement: &str,
-    ) -> CoreFuture<'_, Vec<HrAssignment>> {
+    fn assignments(&self, company: &str, engagement: &str) -> CoreFuture<'_, Vec<HrAssignment>> {
         let (company, engagement) = (company.to_owned(), engagement.to_owned());
         Box::pin(async move {
             let rows = sqlx::query(SQL_ASSIGNMENTS)
@@ -368,11 +346,7 @@ impl PeopleCoreRead for PgPeopleCoreRead {
         today: &str,
         ids: &str,
     ) -> CoreFuture<'_, Vec<HrPersonTotal>> {
-        let (company, today, ids) = (
-            company.to_owned(),
-            today.to_owned(),
-            ids.to_owned(),
-        );
+        let (company, today, ids) = (company.to_owned(), today.to_owned(), ids.to_owned());
         Box::pin(async move {
             let rows = sqlx::query(SQL_FUTURE_LEAVES)
                 .bind(company.as_str())
@@ -399,11 +373,7 @@ impl PeopleCoreRead for PgPeopleCoreRead {
         ids: &str,
         today: &str,
     ) -> CoreFuture<'_, Vec<HrCurrentPolicy>> {
-        let (company, ids, today) = (
-            company.to_owned(),
-            ids.to_owned(),
-            today.to_owned(),
-        );
+        let (company, ids, today) = (company.to_owned(), ids.to_owned(), today.to_owned());
         Box::pin(async move {
             let rows = sqlx::query(SQL_CURRENT_POLICIES)
                 .bind(company.as_str())
@@ -449,11 +419,7 @@ impl PeopleCoreRead for PgPeopleCoreRead {
         })
     }
 
-    fn hire_source(
-        &self,
-        company: &str,
-        handoff: &str,
-    ) -> CoreFuture<'_, Option<HireSource>> {
+    fn hire_source(&self, company: &str, handoff: &str) -> CoreFuture<'_, Option<HireSource>> {
         let (company, handoff) = (company.to_owned(), handoff.to_owned());
         Box::pin(async move {
             let row = sqlx::query(SQL_HIRE_SOURCE)
@@ -487,11 +453,7 @@ impl PeopleCoreRead for PgPeopleCoreRead {
         })
     }
 
-    fn hire_receipt(
-        &self,
-        company: &str,
-        handoff: &str,
-    ) -> CoreFuture<'_, Option<HireReceipt>> {
+    fn hire_receipt(&self, company: &str, handoff: &str) -> CoreFuture<'_, Option<HireReceipt>> {
         let (company, handoff) = (company.to_owned(), handoff.to_owned());
         Box::pin(async move {
             let row = sqlx::query(SQL_HIRE_RECEIPT)
@@ -532,11 +494,7 @@ impl PeopleCoreRead for PgPeopleCoreRead {
         })
     }
 
-    fn matching_people(
-        &self,
-        company: &str,
-        email: &str,
-    ) -> CoreFuture<'_, Vec<HirePerson>> {
+    fn matching_people(&self, company: &str, email: &str) -> CoreFuture<'_, Vec<HirePerson>> {
         let (company, email) = (company.to_owned(), email.to_owned());
         Box::pin(async move {
             let rows = sqlx::query(SQL_MATCHING_PEOPLE)
@@ -624,7 +582,10 @@ mod tests {
         ] {
             assert!(sql.starts_with("SELECT "));
             assert!(!sql.contains('?'), "owner SQL must use $n binds: {sql}");
-            assert!(sql.contains("company_id"), "owner SQL must be Company scoped: {sql}");
+            assert!(
+                sql.contains("company_id"),
+                "owner SQL must be Company scoped: {sql}"
+            );
         }
         assert!(SQL_HIRE_SOURCE.contains("o.status offer_status"));
         assert!(SQL_HIRE_SOURCE.contains("c.retention_until::text"));

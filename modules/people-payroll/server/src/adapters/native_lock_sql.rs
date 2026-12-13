@@ -15,10 +15,13 @@ pub struct NativeLockStatement {
 
 pub const PP_LOCK_ENGAGEMENT: &str = "pp_lock_engagement";
 pub const PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_RUN: &str = "pp_lock_attachment_source_payroll_run";
-pub const PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_ADVANCE: &str = "pp_lock_attachment_source_payroll_advance";
-pub const PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_FINAL_PAY: &str = "pp_lock_attachment_source_payroll_final_pay";
+pub const PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_ADVANCE: &str =
+    "pp_lock_attachment_source_payroll_advance";
+pub const PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_FINAL_PAY: &str =
+    "pp_lock_attachment_source_payroll_final_pay";
 pub const PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_CLAIM: &str = "pp_lock_attachment_source_expense_claim";
-pub const PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_PAYMENT: &str = "pp_lock_attachment_source_expense_payment";
+pub const PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_PAYMENT: &str =
+    "pp_lock_attachment_source_expense_payment";
 pub const PP_LOCK_LEARNING_WORKER_SOURCES: &str = "pp_lock_learning_worker_sources";
 pub const PP_LOCK_PAYROLL_DEDUCTION_ADVANCES: &str = "pp_lock_payroll_deduction_advances";
 pub const PP_LOCK_PAYROLL_DEDUCTION_REPAYMENTS: &str = "pp_lock_payroll_deduction_repayments";
@@ -62,7 +65,8 @@ pub const PP_LOCK_OVERTIME_REQUEST_ROW: &str = "pp_lock_overtime_request_row";
 pub const PP_LOCK_OVERTIME_ENGAGEMENT_ROW: &str = "pp_lock_overtime_engagement_row";
 pub const PP_LOCK_PAYROLL_BATCH_SHARE: &str = "pp_lock_payroll_batch_share";
 pub const PP_LOCK_PAYROLL_RUN_COMPANY_ROW: &str = "pp_lock_payroll_run_company_row";
-pub const PP_LOCK_PAYROLL_AUTHORITY_ASSIGNMENT_SHARE: &str = "pp_lock_payroll_authority_assignment_share";
+pub const PP_LOCK_PAYROLL_AUTHORITY_ASSIGNMENT_SHARE: &str =
+    "pp_lock_payroll_authority_assignment_share";
 pub const PP_LOCK_PAYROLL_OTHER_SHARE: &str = "pp_lock_payroll_other_share";
 pub const PP_LOCK_PAYROLL_OTHER_SRE: &str = "pp_lock_payroll_other_sre";
 pub const PP_LOCK_PERFORMANCE_SOURCE_TABLES: &str = "pp_lock_performance_source_tables";
@@ -115,7 +119,8 @@ pub const PP_LOCK_ADJUSTMENT_BY_RUN: &str = "pp_lock_adjustment_by_run";
 pub const PP_LOCK_PAYROLL_RUN_ROW: &str = "pp_lock_payroll_run_row";
 pub const PP_LOCK_TIME_ENTRY_SHARE: &str = "pp_lock_time_entry_share";
 pub const PP_LOCK_ADVISORY: &str = "pp_lock_advisory";
-pub const PP_LOCK_TABLE_PAYROLL_POSTING_PREREQUISITES: &str = "pp_lock_table_payroll_posting_prerequisites";
+pub const PP_LOCK_TABLE_PAYROLL_POSTING_PREREQUISITES: &str =
+    "pp_lock_table_payroll_posting_prerequisites";
 pub const PP_LOCK_PAYROLL_FINANCE_RECORD_SOURCES: &str = "pp_lock_payroll_finance_record_sources";
 
 const LOCKS: &[NativeLockStatement] = &[
@@ -526,21 +531,81 @@ const LOCKS: &[NativeLockStatement] = &[
         sql: "ROLLBACK",
         bind_count: 0,
     },
-    NativeLockStatement { kind: PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_RUN, sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at')::text image FROM hr_payroll_runs t WHERE t.id=? AND t.company_id=? FOR SHARE OF t", bind_count: 2 },
-    NativeLockStatement { kind: PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_ADVANCE, sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at', 'engagement',jsonb_build_object('id',e.id,'personId',e.person_id,'companyId',e.company_id,'branchId',e.branch_id,'departmentId',e.department_id,'status',e.status),'person',jsonb_build_object('id',p.id,'companyId',p.company_id,'userId',p.user_id,'status',p.status,'mergedIntoId',p.merged_into_id))::text image FROM hr_payroll_advances t JOIN hr_engagements e ON e.id=t.engagement_id AND e.company_id=t.company_id JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE t.id=? AND t.company_id=? FOR SHARE OF t,e,p", bind_count: 2 },
-    NativeLockStatement { kind: PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_FINAL_PAY, sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at', 'engagement',jsonb_build_object('id',e.id,'personId',e.person_id,'companyId',e.company_id,'branchId',e.branch_id,'departmentId',e.department_id,'status',e.status),'person',jsonb_build_object('id',p.id,'companyId',p.company_id,'userId',p.user_id,'status',p.status,'mergedIntoId',p.merged_into_id),'task',jsonb_build_object('id',task.id,'companyId',task.company_id,'status',task.status,'assigneeId',task.assignee_id,'completedBy',task.completed_by,'clearanceType',task.clearance_type))::text image FROM hr_payroll_final_pay_preparations t JOIN hr_engagements e ON e.id=t.engagement_id AND e.company_id=t.company_id JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id JOIN people_preparation_tasks task ON task.id=t.task_id AND task.company_id=t.company_id WHERE t.id=? AND t.company_id=? FOR SHARE OF t,e,p,task", bind_count: 2 },
-    NativeLockStatement { kind: PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_CLAIM, sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at')::text image FROM finance_expenses t WHERE t.id=? AND t.company_id=? FOR SHARE OF t", bind_count: 2 },
-    NativeLockStatement { kind: PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_PAYMENT, sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at','claim',to_jsonb(e)-'version'-'updated_at')::text image FROM expense_payment_drafts t JOIN finance_expenses e ON e.id=t.expense_id AND e.company_id=t.company_id WHERE t.id=? AND t.company_id=? FOR SHARE OF t,e", bind_count: 2 },
-    NativeLockStatement { kind: PP_LOCK_LEARNING_WORKER_SOURCES, sql: "LOCK TABLE hr_people,hr_engagements IN SHARE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_PAYROLL_DEDUCTION_ADVANCES, sql: "SELECT a.id FROM hr_payroll_advances a WHERE a.id IN (SELECT advance_id FROM hr_payroll_advance_repayments WHERE id = ANY(string_to_array(?::text,','))) ORDER BY a.id FOR UPDATE", bind_count: 1 },
-    NativeLockStatement { kind: PP_LOCK_PAYROLL_DEDUCTION_REPAYMENTS, sql: "SELECT id FROM hr_payroll_advance_repayments WHERE id = ANY(string_to_array(?::text,',')) ORDER BY id FOR UPDATE", bind_count: 1 },
-    NativeLockStatement { kind: PP_LOCK_PEOPLE_FILE_SOURCES, sql: "LOCK TABLE hr_people,hr_engagements,people_lifecycle_cases,people_preparation_tasks IN SHARE ROW EXCLUSIVE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_PROJECT_WORKER_RECEIPTS_SHARE, sql: "LOCK TABLE command_receipts IN SHARE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_PROJECT_WORKER_RECEIPTS_WRITER, sql: "LOCK TABLE command_receipts IN SHARE ROW EXCLUSIVE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_PROJECT_WORKER_SOURCES_SHARE, sql: "LOCK TABLE hr_people,hr_engagements,employees,people_lifecycle_cases,people_preparation_tasks,staff_notifications,audit_events,outbox_events,iam_audit IN SHARE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_PROJECT_WORKER_SOURCES_WRITER, sql: "LOCK TABLE hr_people,hr_engagements,employees,people_lifecycle_cases,people_preparation_tasks,staff_notifications,audit_events,outbox_events,iam_audit IN SHARE ROW EXCLUSIVE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_TABLE_PAYROLL_POSTING_PREREQUISITES, sql: "LOCK TABLE hr_pay_groups,hr_payroll_account_mappings IN SHARE MODE", bind_count: 0 },
-    NativeLockStatement { kind: PP_LOCK_PAYROLL_FINANCE_RECORD_SOURCES, sql: "LOCK TABLE hr_payroll_postings,hr_payroll_runs,hr_payroll_payment_settlements,hr_payment_batches,hr_payment_batch_items,hr_payroll_statutory_remittances,hr_payroll_recoveries,hr_payroll_items IN SHARE ROW EXCLUSIVE MODE", bind_count: 0 },
+    NativeLockStatement {
+        kind: PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_RUN,
+        sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at')::text image FROM hr_payroll_runs t WHERE t.id=? AND t.company_id=? FOR SHARE OF t",
+        bind_count: 2,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_ADVANCE,
+        sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at', 'engagement',jsonb_build_object('id',e.id,'personId',e.person_id,'companyId',e.company_id,'branchId',e.branch_id,'departmentId',e.department_id,'status',e.status),'person',jsonb_build_object('id',p.id,'companyId',p.company_id,'userId',p.user_id,'status',p.status,'mergedIntoId',p.merged_into_id))::text image FROM hr_payroll_advances t JOIN hr_engagements e ON e.id=t.engagement_id AND e.company_id=t.company_id JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE t.id=? AND t.company_id=? FOR SHARE OF t,e,p",
+        bind_count: 2,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_ATTACHMENT_SOURCE_PAYROLL_FINAL_PAY,
+        sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at', 'engagement',jsonb_build_object('id',e.id,'personId',e.person_id,'companyId',e.company_id,'branchId',e.branch_id,'departmentId',e.department_id,'status',e.status),'person',jsonb_build_object('id',p.id,'companyId',p.company_id,'userId',p.user_id,'status',p.status,'mergedIntoId',p.merged_into_id),'task',jsonb_build_object('id',task.id,'companyId',task.company_id,'status',task.status,'assigneeId',task.assignee_id,'completedBy',task.completed_by,'clearanceType',task.clearance_type))::text image FROM hr_payroll_final_pay_preparations t JOIN hr_engagements e ON e.id=t.engagement_id AND e.company_id=t.company_id JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id JOIN people_preparation_tasks task ON task.id=t.task_id AND task.company_id=t.company_id WHERE t.id=? AND t.company_id=? FOR SHARE OF t,e,p,task",
+        bind_count: 2,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_CLAIM,
+        sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at')::text image FROM finance_expenses t WHERE t.id=? AND t.company_id=? FOR SHARE OF t",
+        bind_count: 2,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_ATTACHMENT_SOURCE_EXPENSE_PAYMENT,
+        sql: "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at','claim',to_jsonb(e)-'version'-'updated_at')::text image FROM expense_payment_drafts t JOIN finance_expenses e ON e.id=t.expense_id AND e.company_id=t.company_id WHERE t.id=? AND t.company_id=? FOR SHARE OF t,e",
+        bind_count: 2,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_LEARNING_WORKER_SOURCES,
+        sql: "LOCK TABLE hr_people,hr_engagements IN SHARE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PAYROLL_DEDUCTION_ADVANCES,
+        sql: "SELECT a.id FROM hr_payroll_advances a WHERE a.id IN (SELECT advance_id FROM hr_payroll_advance_repayments WHERE id = ANY(string_to_array(?::text,','))) ORDER BY a.id FOR UPDATE",
+        bind_count: 1,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PAYROLL_DEDUCTION_REPAYMENTS,
+        sql: "SELECT id FROM hr_payroll_advance_repayments WHERE id = ANY(string_to_array(?::text,',')) ORDER BY id FOR UPDATE",
+        bind_count: 1,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PEOPLE_FILE_SOURCES,
+        sql: "LOCK TABLE hr_people,hr_engagements,people_lifecycle_cases,people_preparation_tasks IN SHARE ROW EXCLUSIVE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PROJECT_WORKER_RECEIPTS_SHARE,
+        sql: "LOCK TABLE command_receipts IN SHARE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PROJECT_WORKER_RECEIPTS_WRITER,
+        sql: "LOCK TABLE command_receipts IN SHARE ROW EXCLUSIVE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PROJECT_WORKER_SOURCES_SHARE,
+        sql: "LOCK TABLE hr_people,hr_engagements,employees,people_lifecycle_cases,people_preparation_tasks,staff_notifications,audit_events,outbox_events,iam_audit IN SHARE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PROJECT_WORKER_SOURCES_WRITER,
+        sql: "LOCK TABLE hr_people,hr_engagements,employees,people_lifecycle_cases,people_preparation_tasks,staff_notifications,audit_events,outbox_events,iam_audit IN SHARE ROW EXCLUSIVE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_TABLE_PAYROLL_POSTING_PREREQUISITES,
+        sql: "LOCK TABLE hr_pay_groups,hr_payroll_account_mappings IN SHARE MODE",
+        bind_count: 0,
+    },
+    NativeLockStatement {
+        kind: PP_LOCK_PAYROLL_FINANCE_RECORD_SOURCES,
+        sql: "LOCK TABLE hr_payroll_postings,hr_payroll_runs,hr_payroll_payment_settlements,hr_payment_batches,hr_payment_batch_items,hr_payroll_statutory_remittances,hr_payroll_recoveries,hr_payroll_items IN SHARE ROW EXCLUSIVE MODE",
+        bind_count: 0,
+    },
 ];
 
 pub fn lock_statement(kind: &str) -> Option<&'static NativeLockStatement> {
@@ -575,18 +640,24 @@ mod tests {
             assert!(!upper.contains("DELETE"));
             assert!(!lock.sql.contains(';'));
             assert_eq!(lock.sql.matches('?').count(), lock.bind_count);
-            assert_eq!(lock_statement(lock.kind).map(|item| item.kind), Some(lock.kind));
+            assert_eq!(
+                lock_statement(lock.kind).map(|item| item.kind),
+                Some(lock.kind)
+            );
         }
         assert!(lock_statement("not_a_lock").is_none());
     }
     #[test]
     fn public_lock_accessor_matches_internal_registry_for_legacy_access() {
         use crate::public::native_command::{
-            lock_statement as public_lock_statement, PP_LOCK_TABLE_LEGACY_ACCESS as PUBLIC_KIND,
+            PP_LOCK_TABLE_LEGACY_ACCESS as PUBLIC_KIND, lock_statement as public_lock_statement,
         };
         assert_eq!(PUBLIC_KIND, PP_LOCK_TABLE_LEGACY_ACCESS);
         assert_eq!(PUBLIC_KIND, "pp_lock_table_legacy_access");
-        assert_eq!(public_lock_statement(PUBLIC_KIND), lock_statement(PP_LOCK_TABLE_LEGACY_ACCESS));
+        assert_eq!(
+            public_lock_statement(PUBLIC_KIND),
+            lock_statement(PP_LOCK_TABLE_LEGACY_ACCESS)
+        );
         let planned = public_lock_statement(PUBLIC_KIND).expect("legacy access lock plan");
         assert_eq!(
             planned.sql,
@@ -594,5 +665,4 @@ mod tests {
         );
         assert_eq!(planned.bind_count, 0);
     }
-
 }

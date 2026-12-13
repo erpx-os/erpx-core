@@ -100,7 +100,11 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 /// the TypeScript `URLSearchParams.get` call ignored them.
 fn query_value(query: Option<&str>, key: &str) -> Result<Option<String>, BusinessError> {
     let mut found = None;
-    for pair in query.unwrap_or("").split('&').filter(|part| !part.is_empty()) {
+    for pair in query
+        .unwrap_or("")
+        .split('&')
+        .filter(|part| !part.is_empty())
+    {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         if name == key {
             if found.replace(value.to_owned()).is_some() {
@@ -145,12 +149,14 @@ fn finish(targets: BTreeMap<(String, String), Arc<dyn PeopleListRead>>) -> Route
 pub fn router_for_holdings(
     targets: Vec<(PeopleListTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish(configure(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgPeopleListRead::new(pool)) as Arc<dyn PeopleListRead>,
-        )
-    }))?))
+    Ok(finish(configure(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgPeopleListRead::new(pool)) as Arc<dyn PeopleListRead>,
+            )
+        },
+    ))?))
 }
 
 /// Reader-injection path used by owner-local contract tests.
@@ -258,11 +264,13 @@ mod tests {
             seen: Arc::new(Mutex::new(Vec::new())),
         });
         assert!(router_with_reader(reader.clone(), vec![target("acme.test", "acme")]).is_ok());
-        assert!(router_with_reader(
-            reader.clone(),
-            vec![target("acme.test", "acme"), target("acme.test", "acme")],
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader.clone(),
+                vec![target("acme.test", "acme"), target("acme.test", "acme")],
+            )
+            .is_err()
+        );
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
         assert!(router_with_reader(reader, vec![target("acme.test", "Acme")]).is_err());
     }
@@ -278,8 +286,7 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(
-            hex,
-            "d9b65f42da52f75dfb1bc00945a66b972ee0f5906ae59c798612c5a8534084e0",
+            hex, "d9b65f42da52f75dfb1bc00945a66b972ee0f5906ae59c798612c5a8534084e0",
             "update this oracle in Rust and tests/unit/people_payroll/native-people-list.test.ts"
         );
         assert_eq!(SQL_ORACLE_SHA256.len(), 64);
@@ -317,7 +324,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, slug: &str, company: &str, query: &str| {
             format!(
@@ -345,10 +353,18 @@ mod tests {
         assert_eq!(bound.level.as_deref(), Some("unset"));
         assert_eq!(bound.filter_department.as_deref(), Some("dept-2"));
 
-        assert_eq!(http(addr, get("other.test", "acme", "acme-co", "")).await.0, 404);
-        assert_eq!(http(addr, get("acme.test", "other", "acme-co", "")).await.0, 404);
         assert_eq!(
-            http(addr, get("acme.test", "acme", "bad company", "")).await.0,
+            http(addr, get("other.test", "acme", "acme-co", "")).await.0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "other", "acme-co", "")).await.0,
+            404
+        );
+        assert_eq!(
+            http(addr, get("acme.test", "acme", "bad company", ""))
+                .await
+                .0,
             422
         );
         assert_eq!(
@@ -376,12 +392,12 @@ mod tests {
             fail: true,
             seen: Arc::new(Mutex::new(Vec::new())),
         });
-        let router =
-            router_with_reader(failing, vec![target("fail.test", "fail")]).unwrap();
+        let router = router_with_reader(failing, vec![target("fail.test", "fail")]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let failed = http(
             addr,

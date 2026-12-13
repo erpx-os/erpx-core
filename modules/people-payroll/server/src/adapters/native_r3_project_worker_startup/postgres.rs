@@ -21,7 +21,8 @@ use serde_json::Value;
 /// Schema witness, binds `[starterTable, placementTable]` (fixed
 /// `people_project_worker_starters`, `people_project_worker_placements`
 /// for the projects consumer).
-pub const SQL_WORKER_STARTUP_SCHEMA: &str = "SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL ready";
+pub const SQL_WORKER_STARTUP_SCHEMA: &str =
+    "SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL ready";
 /// Own-receipt history read, binds `[key, operation, actorId, companyId]`.
 pub const SQL_WORKER_STARTUP_RECEIPT: &str = "SELECT record_id,result_json,request_hash FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4";
 /// Starter proof insert, binds `[personId, companyId, accountId,
@@ -107,14 +108,22 @@ impl WorkerStartupStorePort for PgWorkerStartupStore {
         let binds = binds.to_vec();
         Box::pin(async move {
             let Some(kind) = kind else {
-                return Err(invalid("VALIDATION_FAILED", "Unknown worker-startup statement."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Unknown worker-startup statement.",
+                ));
             };
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let binds = binds.clone();
                 Box::pin(async move {
                     macro_rules! need {
                         ($value:expr) => {
-                            $value.ok_or_else(|| PgTransactionError::Business(invalid("VALIDATION_FAILED", "Invalid worker-startup bind.")))
+                            $value.ok_or_else(|| {
+                                PgTransactionError::Business(invalid(
+                                    "VALIDATION_FAILED",
+                                    "Invalid worker-startup bind.",
+                                ))
+                            })
                         };
                     }
                     let result = match kind {
@@ -163,7 +172,9 @@ impl WorkerStartupStorePort for PgWorkerStartupStore {
                                 .await
                         }
                     };
-                    result.map(|done| done.rows_affected()).map_err(|_| PgTransactionError::Business(unavailable()))
+                    result
+                        .map(|done| done.rows_affected())
+                        .map_err(|_| PgTransactionError::Business(unavailable()))
                 })
             })
             .await
@@ -179,8 +190,13 @@ mod tests {
 
     #[test]
     fn statements_keep_owner_scope_and_shape() {
-        assert!(SQL_WORKER_STARTUP_SCHEMA.contains("to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL ready"));
-        assert!(SQL_WORKER_STARTUP_RECEIPT.contains("command_id=$1 AND operation=$2 AND actor_id=$3"));
+        assert!(
+            SQL_WORKER_STARTUP_SCHEMA
+                .contains("to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL ready")
+        );
+        assert!(
+            SQL_WORKER_STARTUP_RECEIPT.contains("command_id=$1 AND operation=$2 AND actor_id=$3")
+        );
         assert!(SQL_WORKER_STARTUP_RECEIPT.contains("authority_json::jsonb->>'companyId'=$4"));
         assert!(SQL_WORKER_STARTER_INSERT.contains("INSERT INTO people_project_worker_starters(person_id,company_id,account_id,engagement_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,request_hash,$6::jsonb FROM command_receipts WHERE command_id=$7 AND operation=$8 AND record_id=$9"));
         assert!(SQL_WORKER_PLACEMENT_INSERT.contains("INSERT INTO people_project_worker_placements(case_id,company_id,person_id,engagement_id,starter_command_id,command_id,request_hash,proof_json) SELECT $1,$2,$3,$4,$5,$6,request_hash,$7::jsonb FROM command_receipts WHERE command_id=$8 AND operation='people.lifecycle.submit' AND record_id=$9"));

@@ -11,10 +11,8 @@ mod postgres;
 
 pub use application::{BatchFuture, PaymentBatchRead};
 pub use domain::{PaymentBatch, PaymentBatchDetail, valid_id};
-pub use http::{
-    router, router_for_holdings, router_with_reader, router_with_readers,
-};
-pub use postgres::{PgPaymentBatchRead, SQL_PAYMENT_BATCHES, SQL_PAYMENT_BATCH_BY_SOURCE};
+pub use http::{router, router_for_holdings, router_with_reader, router_with_readers};
+pub use postgres::{PgPaymentBatchRead, SQL_PAYMENT_BATCH_BY_SOURCE, SQL_PAYMENT_BATCHES};
 
 #[cfg(test)]
 mod tests {
@@ -27,7 +25,8 @@ mod tests {
     use sha2::Digest;
     use std::sync::{Arc, Mutex};
 
-    const LIST: &str = r#"[{"source_id":"payroll-1","id":"batch-1","status":"exported","created_by":"user-1"}]"#;
+    const LIST: &str =
+        r#"[{"source_id":"payroll-1","id":"batch-1","status":"exported","created_by":"user-1"}]"#;
     const DETAIL: &str = r#"{"id":"batch-1","status":"exported","created_by":"user-1"}"#;
 
     struct Probe {
@@ -36,14 +35,13 @@ mod tests {
     }
 
     impl PaymentBatchRead for Probe {
-        fn batches<'a>(
-            &'a self,
-            company: &'a str,
-        ) -> BatchFuture<'a, Vec<PaymentBatch>> {
+        fn batches<'a>(&'a self, company: &'a str) -> BatchFuture<'a, Vec<PaymentBatch>> {
             let seen = self.seen.clone();
             let fail = self.fail;
             Box::pin(async move {
-                seen.lock().unwrap().push((company.to_owned(), String::new()));
+                seen.lock()
+                    .unwrap()
+                    .push((company.to_owned(), String::new()));
                 if fail {
                     return Err(BusinessError::new(
                         FailureKind::Unavailable,
@@ -68,7 +66,9 @@ mod tests {
             let seen = self.seen.clone();
             let fail = self.fail;
             Box::pin(async move {
-                seen.lock().unwrap().push((company.to_owned(), source.to_owned()));
+                seen.lock()
+                    .unwrap()
+                    .push((company.to_owned(), source.to_owned()));
                 if fail {
                     return Err(BusinessError::new(
                         FailureKind::Unavailable,
@@ -96,7 +96,10 @@ mod tests {
 
     #[test]
     fn response_shapes_match_the_client_contract_oracle() {
-        let list = serde_json::to_string(&json!({"batches": serde_json::from_str::<serde_json::Value>(LIST).unwrap()})).unwrap();
+        let list = serde_json::to_string(
+            &json!({"batches": serde_json::from_str::<serde_json::Value>(LIST).unwrap()}),
+        )
+        .unwrap();
         assert_eq!(
             sha2::Sha256::digest(list.as_bytes())
                 .iter()
@@ -104,7 +107,10 @@ mod tests {
                 .collect::<String>(),
             "0b8fcb3eb183bb535b183dcd6022793405fee2f790d497f2aada8797da45f1f5"
         );
-        let detail = serde_json::to_string(&json!({"batch": serde_json::from_str::<serde_json::Value>(DETAIL).unwrap()})).unwrap();
+        let detail = serde_json::to_string(
+            &json!({"batch": serde_json::from_str::<serde_json::Value>(DETAIL).unwrap()}),
+        )
+        .unwrap();
         assert_eq!(
             sha2::Sha256::digest(detail.as_bytes())
                 .iter()
@@ -127,11 +133,16 @@ mod tests {
         assert!(router_with_reader(reader.clone(), vec![target()]).is_ok());
         assert!(router_with_reader(reader.clone(), vec![target(), target()]).is_err());
         assert!(router_with_reader(reader.clone(), vec![]).is_err());
-        assert!(router_with_reader(
-            reader,
-            vec![LaneTarget { holding_slug: "Bad_Slug".into(), ..target() }]
-        )
-        .is_err());
+        assert!(
+            router_with_reader(
+                reader,
+                vec![LaneTarget {
+                    holding_slug: "Bad_Slug".into(),
+                    ..target()
+                }]
+            )
+            .is_err()
+        );
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -158,17 +169,36 @@ mod tests {
     async fn two_holdings_route_to_two_distinct_readers() {
         let seen_a = Arc::new(Mutex::new(Vec::new()));
         let seen_b = Arc::new(Mutex::new(Vec::new()));
-        let reader_a: Arc<dyn PaymentBatchRead> = Arc::new(Probe { fail: false, seen: seen_a.clone() });
-        let reader_b: Arc<dyn PaymentBatchRead> = Arc::new(Probe { fail: true, seen: seen_b.clone() });
+        let reader_a: Arc<dyn PaymentBatchRead> = Arc::new(Probe {
+            fail: false,
+            seen: seen_a.clone(),
+        });
+        let reader_b: Arc<dyn PaymentBatchRead> = Arc::new(Probe {
+            fail: true,
+            seen: seen_b.clone(),
+        });
         let router = router_with_readers(vec![
-            (LaneTarget { host: "acme.example.test".into(), holding_slug: "acme".into() }, reader_a),
-            (LaneTarget { host: "northstar.example.test".into(), holding_slug: "northstar".into() }, reader_b),
+            (
+                LaneTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                },
+                reader_a,
+            ),
+            (
+                LaneTarget {
+                    host: "northstar.example.test".into(),
+                    holding_slug: "northstar".into(),
+                },
+                reader_b,
+            ),
         ])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let get = |host: &str, path: &str| {
             format!(
@@ -178,18 +208,27 @@ mod tests {
         };
         let (status, body) = http(
             addr,
-            get("acme.example.test", "/api/v1/holdings/acme/people-payroll/payment-batches"),
+            get(
+                "acme.example.test",
+                "/api/v1/holdings/acme/people-payroll/payment-batches",
+            ),
         )
         .await;
         assert_eq!(status, 200);
         assert_eq!(body["batches"][0]["source_id"], "payroll-1");
         let (status, body) = http(
             addr,
-            get("northstar.example.test", "/api/v1/holdings/northstar/people-payroll/payment-batch"),
+            get(
+                "northstar.example.test",
+                "/api/v1/holdings/northstar/people-payroll/payment-batch",
+            ),
         )
         .await;
         assert_eq!(status, 503);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_LANE9_FLOW_TEST_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_LANE9_FLOW_TEST_UNAVAILABLE"
+        );
         assert_eq!(seen_a.lock().unwrap().len(), 1);
         assert_eq!(seen_b.lock().unwrap().len(), 1);
         server.abort();

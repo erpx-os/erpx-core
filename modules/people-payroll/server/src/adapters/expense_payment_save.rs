@@ -272,11 +272,18 @@ pub async fn save_expense_payment<P: ExpensePaymentSavePorts>(
     now: TimestampMillis,
 ) -> TxResult<ExpensePaymentSaveOutcome> {
     let payers = ports.payers(connection, expense, now).await?;
-    let amount_minor =
-        match expense_payment_save_decision(expense, draft, &payers, &actor.user_id, expense_id, &input.amount, outstanding_minor) {
-            ExpensePaymentSaveDecision::Ready { amount_minor } => amount_minor,
-            ExpensePaymentSaveDecision::Denied(error) => return Err(error.into()),
-        };
+    let amount_minor = match expense_payment_save_decision(
+        expense,
+        draft,
+        &payers,
+        &actor.user_id,
+        expense_id,
+        &input.amount,
+        outstanding_minor,
+    ) {
+        ExpensePaymentSaveDecision::Ready { amount_minor } => amount_minor,
+        ExpensePaymentSaveDecision::Denied(error) => return Err(error.into()),
+    };
     let evidence = ports
         .prepare_payment_evidence(
             connection,
@@ -457,7 +464,10 @@ mod tests {
         DatabasePool, MigrationTrack, load_migrations, migrate_database,
     };
     use sqlx::Connection as _;
-    use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     const NOW: i64 = 1_768_478_400_000;
 
@@ -644,7 +654,9 @@ mod tests {
     fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         match error {
             PgTransactionError::Business(error) => error,
-            PgTransactionError::Persistence(error) => panic!("business error must stay business: {error:?}"),
+            PgTransactionError::Persistence(error) => {
+                panic!("business error must stay business: {error:?}")
+            }
         }
     }
 
@@ -652,24 +664,59 @@ mod tests {
     fn pure_save_and_revoke_decisions_match_retained_codes() {
         let payers = vec!["acct-user".to_owned()];
         assert!(matches!(
-            expense_payment_save_decision(&expense(), &draft(), &payers, "acct-user", "exp-1", "50.00", 10000),
+            expense_payment_save_decision(
+                &expense(),
+                &draft(),
+                &payers,
+                "acct-user",
+                "exp-1",
+                "50.00",
+                10000
+            ),
             ExpensePaymentSaveDecision::Ready { amount_minor: 5000 }
         ));
         // Treasury gate precedes mismatch and amount.
-        let denied = match expense_payment_save_decision(&expense(), &draft(), &[], "acct-user", "other", "99999.00", 0) {
+        let denied = match expense_payment_save_decision(
+            &expense(),
+            &draft(),
+            &[],
+            "acct-user",
+            "other",
+            "99999.00",
+            0,
+        ) {
             ExpensePaymentSaveDecision::Denied(error) => error,
             ExpensePaymentSaveDecision::Ready { .. } => panic!("must deny"),
         };
         assert_eq!(denied.code, "TREASURY_REQUIRED");
-        assert_eq!(denied.message, "An independent Treasury operator must prepare this payment.");
-        let denied = match expense_payment_save_decision(&expense(), &draft(), &payers, "acct-user", "other", "1.00", 10000) {
+        assert_eq!(
+            denied.message,
+            "An independent Treasury operator must prepare this payment."
+        );
+        let denied = match expense_payment_save_decision(
+            &expense(),
+            &draft(),
+            &payers,
+            "acct-user",
+            "other",
+            "1.00",
+            10000,
+        ) {
             ExpensePaymentSaveDecision::Denied(error) => error,
             ExpensePaymentSaveDecision::Ready { .. } => panic!("must deny"),
         };
         assert_eq!(denied.code, "PAYMENT_DRAFT_NOT_FOUND");
         assert_eq!(denied.kind, FailureKind::NotFound);
         for amount in ["0.00", "100.01"] {
-            let denied = match expense_payment_save_decision(&expense(), &draft(), &payers, "acct-user", "exp-1", amount, 10000) {
+            let denied = match expense_payment_save_decision(
+                &expense(),
+                &draft(),
+                &payers,
+                "acct-user",
+                "exp-1",
+                amount,
+                10000,
+            ) {
                 ExpensePaymentSaveDecision::Denied(error) => error,
                 ExpensePaymentSaveDecision::Ready { .. } => panic!("must deny: {amount}"),
             };
@@ -678,21 +725,49 @@ mod tests {
         }
 
         // Revoke: read-only precedes everything else.
-        let denied = match expense_payment_revoke_decision(true, &expense(), &draft(), &[], "acct-user", "other", None) {
+        let denied = match expense_payment_revoke_decision(
+            true,
+            &expense(),
+            &draft(),
+            &[],
+            "acct-user",
+            "other",
+            None,
+        ) {
             ExpensePaymentRevokeDecision::Denied(error) => error,
             ExpensePaymentRevokeDecision::Ready => panic!("must deny"),
         };
         assert_eq!(denied.code, "ATTACHMENTS_READ_ONLY");
         assert_eq!(denied.kind, FailureKind::Unavailable);
-        let bound = ExpensePaymentLinkFact { id: "link-1".into(), state: "bound".into(), set_id: "set-1".into() };
-        let denied = match expense_payment_revoke_decision(false, &expense(), &draft(), &payers, "acct-user", "exp-1", Some(&bound)) {
+        let bound = ExpensePaymentLinkFact {
+            id: "link-1".into(),
+            state: "bound".into(),
+            set_id: "set-1".into(),
+        };
+        let denied = match expense_payment_revoke_decision(
+            false,
+            &expense(),
+            &draft(),
+            &payers,
+            "acct-user",
+            "exp-1",
+            Some(&bound),
+        ) {
             ExpensePaymentRevokeDecision::Denied(error) => error,
             ExpensePaymentRevokeDecision::Ready => panic!("must deny"),
         };
         assert_eq!(denied.code, "BOUND_ATTACHMENT_IMMUTABLE");
         assert_eq!(denied.kind, FailureKind::Conflict);
         assert!(matches!(
-            expense_payment_revoke_decision(false, &expense(), &draft(), &payers, "acct-user", "exp-1", None),
+            expense_payment_revoke_decision(
+                false,
+                &expense(),
+                &draft(),
+                &payers,
+                "acct-user",
+                "exp-1",
+                None
+            ),
             ExpensePaymentRevokeDecision::Ready
         ));
     }

@@ -133,10 +133,13 @@ mod tests {
     fn fixture_pins_the_retired_row_shape() {
         let row = fixture_row();
         assert_eq!(row.manager_person_id, None);
-        assert_eq!(serde_json::to_string(&row).unwrap(), concat!(
-            r#"{"id":"person-1","user_id":"usr-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","country_code":"TH","status":"active","version":1,"#,
-            r#""engagement_id":"eng-1","job_title":"Engineer","worker_type":"employee","employment_type":"salaried","engagement_status":"active","start_date":"2026-01-05","#,
-            r#""currency":"THB","level_id":"level-1","department_id":"dept-1","position_id":"pos-1","manager_person_id":null,"level_name":"L1","branch_name":"Bangkok"}"#
-        ));
+        assert_eq!(
+            serde_json::to_string(&row).unwrap(),
+            concat!(
+                r#"{"id":"person-1","user_id":"usr-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","country_code":"TH","status":"active","version":1,"#,
+                r#""engagement_id":"eng-1","job_title":"Engineer","worker_type":"employee","employment_type":"salaried","engagement_status":"active","start_date":"2026-01-05","#,
+                r#""currency":"THB","level_id":"level-1","department_id":"dept-1","position_id":"pos-1","manager_person_id":null,"level_name":"L1","branch_name":"Bangkok"}"#
+            )
+        );
     }
 }

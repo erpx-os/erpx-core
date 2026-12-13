@@ -20,20 +20,17 @@ mod domain;
 mod http;
 mod postgres;
 
-pub use application::{
-    WorkerStartupEnginePort, WorkerStartupFuture, WorkerStartupStorePort,
-};
+pub use application::{WorkerStartupEnginePort, WorkerStartupFuture, WorkerStartupStorePort};
 pub use domain::{
     MAX_BODY, MAX_ID, MAX_KEY, WorkerStartupActor, WorkerStartupSelection, WorkerStartupTarget,
     configuration_invalid, conflict, context_changed, invalid, not_found, origin_forbidden,
-    source_changed,
-    unavailable, valid_cancel, valid_context_key, valid_id, valid_origin, valid_placement,
-    valid_prepare, valid_profile, valid_slug,
+    source_changed, unavailable, valid_cancel, valid_context_key, valid_id, valid_origin,
+    valid_placement, valid_prepare, valid_profile, valid_slug,
 };
 pub use http::{WorkerStartupPorts, router, router_with_ports};
 pub use postgres::{
     ALL_STATEMENTS, PgWorkerStartupStore, SQL_ORACLE_SHA256, SQL_WORKER_PLACEMENT_INSERT,
-    SQL_WORKER_STARTUP_RECEIPT, SQL_WORKER_STARTUP_SCHEMA, SQL_WORKER_STARTER_INSERT,
+    SQL_WORKER_STARTER_INSERT, SQL_WORKER_STARTUP_RECEIPT, SQL_WORKER_STARTUP_SCHEMA,
 };
 
 #[cfg(test)]

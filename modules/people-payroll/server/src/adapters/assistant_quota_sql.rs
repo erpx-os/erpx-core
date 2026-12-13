@@ -17,23 +17,17 @@ pub const EXPENSE_MONTHLY_USAGE_COUNT_SQL: &str =
     "SELECT count(*) FROM expense_ai_usage WHERE company_id=$1 AND month=$2";
 
 #[cfg(test)]
-const ORG_NODES: &str =
-    "SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes";
+const ORG_NODES: &str = "SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes";
 #[cfg(test)]
-const ORG_POSITIONS: &str =
-    "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"level_id\",\"reports_to_position_id\",\"is_ceo\",\"active\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"requirements\",\"roster_required\" FROM organization_positions";
+const ORG_POSITIONS: &str = "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"level_id\",\"reports_to_position_id\",\"is_ceo\",\"active\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"requirements\",\"roster_required\" FROM organization_positions";
 #[cfg(test)]
-const STAFF_LEVELS_INNER: &str =
-    "SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM staff_levels";
+const STAFF_LEVELS_INNER: &str = "SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM staff_levels";
 #[cfg(test)]
-const STAFF_LEVELS: &str =
-    "SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM (SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM staff_levels) staff_levels";
+const STAFF_LEVELS: &str = "SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM (SELECT \"id\",\"company_id\",\"code\",\"name\",\"rank\",\"active\",\"version\",\"created_at\",\"updated_at\",\"level_number\" FROM staff_levels) staff_levels";
 #[cfg(test)]
-const SPENDING_TEMPLATE: &str =
-    "SELECT \"company_id\",\"version\",\"exceptions_json\",\"reason\",\"updated_by\",\"updated_at\" FROM spending_approval_templates";
+const SPENDING_TEMPLATE: &str = "SELECT \"company_id\",\"version\",\"exceptions_json\",\"reason\",\"updated_by\",\"updated_at\" FROM spending_approval_templates";
 #[cfg(test)]
-const ASSIGNMENTS: &str =
-    "SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments";
+const ASSIGNMENTS: &str = "SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments";
 
 /// Exact retained `authoritySnapshotSql`, with its `?` binds in original order.
 /// The caller owns connection, transaction and assertion staging.
@@ -121,8 +115,10 @@ mod tests {
             EXPENSE_MONTHLY_USAGE_COUNT_SQL,
             "SELECT count(*) FROM expense_ai_usage WHERE company_id=$1 AND month=$2"
         );
-        assert!(include_str!("pp-read-tail-r32-sources.ts")
-            .contains("SELECT ${cols} FROM ${table} WHERE ${c1}=? AND ${c2}=?"));
+        assert!(
+            include_str!("pp-read-tail-r32-sources.ts")
+                .contains("SELECT ${cols} FROM ${table} WHERE ${c1}=? AND ${c2}=?")
+        );
     }
 
     #[test]
@@ -131,7 +127,9 @@ mod tests {
         assert!(source.contains("'organization',(SELECT erpx_json_array_agg(jsonb_build_object('id',id,'status',status,'parent',parent_id,'branch',branch_id))"));
         assert!(source.contains("'assignments',(SELECT erpx_json_array_agg(jsonb_build_object('id',id,'user',user_id,'role',role,'scope',scope_kind,'node',scope_node_id))"));
         let caller = include_str!("expense-workflow.ts");
-        assert!(caller.contains("authority: actor => expenseAuthoritySnapshot(write, actor.companyId)"));
+        assert!(
+            caller.contains("authority: actor => expenseAuthoritySnapshot(write, actor.companyId)")
+        );
         assert_eq!(EXPENSE_AUTHORITY_SNAPSHOT_SQL.matches('?').count(), 7);
         assert_eq!(expense_authority_condition().matches('?').count(), 8);
         assert!(EXPENSE_AUTHORITY_SNAPSHOT_SQL.contains(ORG_NODES));
@@ -204,7 +202,11 @@ mod tests {
         for arg in &capture.args {
             query = query.bind(arg);
         }
-        query.bind(&capture.snapshot).fetch_one(&mut *connection).await.unwrap()
+        query
+            .bind(&capture.snapshot)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -252,5 +254,4 @@ mod tests {
         })
         .await;
     }
-
 }

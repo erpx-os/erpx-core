@@ -85,7 +85,11 @@ fn bounded(body: serde_json::Value) -> Response {
     response
 }
 
-fn reader(headers: &HeaderMap, slug: &str, state: &FlowState) -> Result<Arc<dyn PaymentBatchRead>, BusinessError> {
+fn reader(
+    headers: &HeaderMap,
+    slug: &str,
+    state: &FlowState,
+) -> Result<Arc<dyn PaymentBatchRead>, BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|host| !host.is_empty())
         .ok_or_else(missing)?;
@@ -134,7 +138,9 @@ fn finish(
             "/api/v1/holdings/{holding_slug}/people-payroll/payment-batch",
             get(by_source),
         )
-        .with_state(Arc::new(FlowState { targets: configured })))
+        .with_state(Arc::new(FlowState {
+            targets: configured,
+        })))
 }
 
 /// Public router contract for a single pool.
@@ -146,12 +152,14 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    finish(configure_readers(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgPaymentBatchRead::new(pool)) as Arc<dyn PaymentBatchRead>,
-        )
-    }))?)
+    finish(configure_readers(targets.into_iter().map(
+        |(target, pool)| {
+            (
+                target,
+                Arc::new(PgPaymentBatchRead::new(pool)) as Arc<dyn PaymentBatchRead>,
+            )
+        },
+    ))?)
 }
 
 pub fn router_with_reader(

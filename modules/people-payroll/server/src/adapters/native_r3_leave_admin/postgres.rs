@@ -71,16 +71,16 @@ impl PgLeaveAdminRead {
 }
 
 impl LeaveAdminRead for PgLeaveAdminRead {
-    fn administration<'a>(
-        &'a self,
-        company_id: &'a str,
-    ) -> LeaveAdminFuture<'a, Value> {
+    fn administration<'a>(&'a self, company_id: &'a str) -> LeaveAdminFuture<'a, Value> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let bad = !valid_id(company_id);
         let company = company_id.to_owned();
         Box::pin(async move {
             if bad {
-                return Err(invalid("VALIDATION_FAILED", "Use one bounded Company identity."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Use one bounded Company identity.",
+                ));
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let company = company.clone();
@@ -93,9 +93,10 @@ impl LeaveAdminRead for PgLeaveAdminRead {
                     let policies = read_json(&mut *connection, SQL_LEAVE_ADMIN_POLICIES, &company)
                         .await
                         .map_err(PgTransactionError::Business)?;
-                    let calendars = read_json(&mut *connection, SQL_LEAVE_ADMIN_CALENDARS, &company)
-                        .await
-                        .map_err(PgTransactionError::Business)?;
+                    let calendars =
+                        read_json(&mut *connection, SQL_LEAVE_ADMIN_CALENDARS, &company)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
                     let engagements =
                         read_json(&mut *connection, SQL_LEAVE_ADMIN_ENGAGEMENTS, &company)
                             .await

@@ -85,10 +85,7 @@ impl LeaveSummaryQuery {
 /// identities and one bounded clock instant; no SQL and no TypeScript fallback
 /// is part of this port.
 pub trait LeaveSummaryRead: Send + Sync {
-    fn read<'a>(
-        &'a self,
-        query: &'a LeaveSummaryQuery,
-    ) -> SummaryFuture<'a, LeaveSummaryFacts>;
+    fn read<'a>(&'a self, query: &'a LeaveSummaryQuery) -> SummaryFuture<'a, LeaveSummaryFacts>;
 }
 
 fn setup_payload(as_of: i64, message: &str, purchase: Option<PurchaseControls>) -> LeaveSummary {
@@ -198,7 +195,10 @@ pub async fn leave_summary<R: LeaveSummaryRead + ?Sized>(
 
 /// The retired `policyFor` ambiguity invariant: two assignments with different
 /// ids for the same engagement and date must fail closed.
-pub fn assert_unambiguous(policy: Option<&PolicyFact>, second: Option<&PolicyFact>) -> Result<(), BusinessError> {
+pub fn assert_unambiguous(
+    policy: Option<&PolicyFact>,
+    second: Option<&PolicyFact>,
+) -> Result<(), BusinessError> {
     if let (Some(first), Some(other)) = (policy, second) {
         if first.assignment_id != other.assignment_id {
             return Err(super::domain::policy_ambiguous());
@@ -377,7 +377,9 @@ mod tests {
         let mut second = first.clone();
         second.assignment_id = "a2".into();
         assert_eq!(
-            assert_unambiguous(Some(&first), Some(&second)).unwrap_err().code,
+            assert_unambiguous(Some(&first), Some(&second))
+                .unwrap_err()
+                .code,
             policy_ambiguous().code
         );
         assert!(assert_unambiguous(Some(&first), Some(&first)).is_ok());

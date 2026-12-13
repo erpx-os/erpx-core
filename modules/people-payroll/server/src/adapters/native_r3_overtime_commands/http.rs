@@ -9,9 +9,9 @@ use super::application::{
     OvertimeCommandPort, OvertimeFuture, OvertimePreviewPort, OvertimeWritePort,
 };
 use super::domain::{
-    OvertimeActor, OvertimeTarget, configuration_invalid, invalid, not_found, origin_forbidden,
-    overtime_not_found, unavailable, valid_command, valid_details, valid_eligibility, valid_id,
-    valid_origin, valid_slug, MAX_BODY, MAX_KEY,
+    MAX_BODY, MAX_KEY, OvertimeActor, OvertimeTarget, configuration_invalid, invalid, not_found,
+    origin_forbidden, overtime_not_found, unavailable, valid_command, valid_details,
+    valid_eligibility, valid_id, valid_origin, valid_slug,
 };
 use super::postgres::PgOvertimeWriteStore;
 use erpx_platform_runtime_server::public::http_support::{
@@ -83,7 +83,11 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
         return Err(invalid("VALIDATION_FAILED", "Duplicate header."));
     }
     first
-        .map(|value| value.to_str().map_err(|_| invalid("VALIDATION_FAILED", "Invalid header.")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid header."))
+        })
         .transpose()
 }
 
@@ -113,7 +117,8 @@ fn actor(headers: &HeaderMap) -> Result<OvertimeActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (OvertimeTarget, Arc<OvertimeCommandPorts>)>,
-) -> Result<BTreeMap<(String, String), (OvertimeTarget, Arc<OvertimeCommandPorts>)>, BusinessError> {
+) -> Result<BTreeMap<(String, String), (OvertimeTarget, Arc<OvertimeCommandPorts>)>, BusinessError>
+{
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -121,7 +126,10 @@ fn configure(
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), (target, ports))
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    (target, ports),
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -187,7 +195,9 @@ fn ok(data: Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -274,7 +284,10 @@ async fn command(
         let key = command_key(&headers)?;
         if id == "eligibility" {
             if !valid_eligibility(&body) {
-                return Err(invalid("VALIDATION_FAILED", "Invalid overtime eligibility."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Invalid overtime eligibility.",
+                ));
             }
             return ports.command.eligibility(&who, &body, &key).await;
         }
@@ -311,7 +324,9 @@ mod tests {
         ) -> OvertimeFuture<'a, Value> {
             let exclude = exclude_id.map(str::to_owned);
             Box::pin(async move {
-                Ok(json!({"minutes": 120, "canSubmit": true, "actual": actual, "excludeId": exclude}))
+                Ok(
+                    json!({"minutes": 120, "canSubmit": true, "actual": actual, "excludeId": exclude}),
+                )
             })
         }
     }
@@ -325,7 +340,9 @@ mod tests {
             key: &'a str,
         ) -> OvertimeFuture<'a, Value> {
             let key = key.to_owned();
-            Box::pin(async move { Ok(json!({"id": format!("ot-{key}"), "state": "draft", "version": 1})) })
+            Box::pin(async move {
+                Ok(json!({"id": format!("ot-{key}"), "state": "draft", "version": 1}))
+            })
         }
         fn command<'a>(
             &'a self,
@@ -393,11 +410,7 @@ mod tests {
 
     struct FakeWrites;
     impl OvertimeWritePort for FakeWrites {
-        fn execute<'a>(
-            &'a self,
-            _: &'a str,
-            _: &'a [Value],
-        ) -> OvertimeFuture<'a, u64> {
+        fn execute<'a>(&'a self, _: &'a str, _: &'a [Value]) -> OvertimeFuture<'a, u64> {
             Box::pin(async move { Ok(1) })
         }
     }
@@ -448,7 +461,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let result = http(addr, raw).await;
         server.abort();
@@ -474,7 +488,9 @@ mod tests {
     #[test]
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_ports(vec![(target(), ports(false))]).is_ok());
-        assert!(router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err());
+        assert!(
+            router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err()
+        );
     }
 
     #[tokio::test]
@@ -485,7 +501,8 @@ mod tests {
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("COMMAND_KEY_REQUIRED"));
 
-        let (code, body) = serve(ports(false), post(base, DETAILS, "Idempotency-Key: k1\r\n")).await;
+        let (code, body) =
+            serve(ports(false), post(base, DETAILS, "Idempotency-Key: k1\r\n")).await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["id"], json!("ot-k1"));
 
@@ -517,7 +534,11 @@ mod tests {
         let elig = r#"{"engagementId":"e-1","expectedVersion":0,"eligible":true,"reason":"Promoted staff"}"#;
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/eligibility"), elig, "Idempotency-Key: k3\r\n"),
+            post(
+                &format!("{base}/eligibility"),
+                elig,
+                "Idempotency-Key: k3\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 200);
@@ -528,7 +549,11 @@ mod tests {
         assert_eq!(code, 422);
         let (code, body) = serve(
             ports(false),
-            post(base, DETAILS, "Origin: https://evil.test\r\nIdempotency-Key: k1\r\n"),
+            post(
+                base,
+                DETAILS,
+                "Origin: https://evil.test\r\nIdempotency-Key: k1\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 403);
@@ -556,7 +581,11 @@ mod tests {
         let cmd_body = r#"{"action":"withdraw","expectedVersion":1}"#;
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/ot-1/extra/deep"), cmd_body, "Idempotency-Key: k2\r\n"),
+            post(
+                &format!("{base}/ot-1/extra/deep"),
+                cmd_body,
+                "Idempotency-Key: k2\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 200);
@@ -575,7 +604,11 @@ mod tests {
         assert_eq!(body["data"]["excludeId"], json!("ot-9"));
 
         let numeric_id = r#"{"id":9,"mode":"advance","startLocal":"2026-11-28T08:00","endLocal":"2026-11-28T10:00","timezone":"Asia/Bangkok","reason":"Release work"}"#;
-        let (code, body) = serve(ports(false), post(&format!("{base}/preview/extra"), numeric_id, "")).await;
+        let (code, body) = serve(
+            ports(false),
+            post(&format!("{base}/preview/extra"), numeric_id, ""),
+        )
+        .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["excludeId"], Value::Null);
 
@@ -583,16 +616,27 @@ mod tests {
         // command on an unresolvable id surfaces the retained 404.
         let (code, _) = serve(
             ports(false),
-            post(&format!("{base}/bad%20id"), r#"{"action":"delete","expectedVersion":1}"#, "Idempotency-Key: k2\r\n"),
+            post(
+                &format!("{base}/bad%20id"),
+                r#"{"action":"delete","expectedVersion":1}"#,
+                "Idempotency-Key: k2\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 422);
         let (code, body) = serve(
             ports(false),
-            post(&format!("{base}/bad%20id"), cmd_body, "Idempotency-Key: k2\r\n"),
+            post(
+                &format!("{base}/bad%20id"),
+                cmd_body,
+                "Idempotency-Key: k2\r\n",
+            ),
         )
         .await;
         assert_eq!(code, 404);
-        assert_eq!(body["error"]["message"], json!("Overtime request not found."));
+        assert_eq!(
+            body["error"]["message"],
+            json!("Overtime request not found.")
+        );
     }
 }

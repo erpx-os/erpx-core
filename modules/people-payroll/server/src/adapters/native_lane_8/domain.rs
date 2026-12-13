@@ -124,8 +124,13 @@ impl ReadKind {
             Self::IssuableRun | Self::IssuableItems | Self::ExportBytes => 1,
             Self::Payment => 2,
             Self::OwnSlips | Self::Slip => 3,
-            Self::CountryPack | Self::PayGroupFacts | Self::StatutoryRun | Self::StatutoryItems
-            | Self::RetainedPack | Self::HrEligibility | Self::HrPayGroups => 1,
+            Self::CountryPack
+            | Self::PayGroupFacts
+            | Self::StatutoryRun
+            | Self::StatutoryItems
+            | Self::RetainedPack
+            | Self::HrEligibility
+            | Self::HrPayGroups => 1,
             Self::HrFutureShifts => 2,
             Self::HrCurrentPolicies => 3,
             Self::HrEngagement | Self::HrAffectedPeople => 5,
@@ -135,7 +140,10 @@ impl ReadKind {
     /// Optional payslip filters use an empty-string sentinel; all other values
     /// must be bounded identifiers. The Company never travels in `values`.
     pub fn accepts_absent(self) -> bool {
-        matches!(self, Self::OwnSlips | Self::Slip | Self::HrEngagement | Self::HrAffectedPeople)
+        matches!(
+            self,
+            Self::OwnSlips | Self::Slip | Self::HrEngagement | Self::HrAffectedPeople
+        )
     }
 }
 
@@ -358,8 +366,9 @@ pub fn valid_values(kind: ReadKind, values: &[String]) -> bool {
     if encoded {
         return first_ok && values[1..].iter().all(|item| valid_id(item));
     }
-    first_ok && ((values[1].is_empty() && values[2].is_empty())
-        || (valid_id(&values[1]) && valid_id(&values[2])))
+    first_ok
+        && ((values[1].is_empty() && values[2].is_empty())
+            || (valid_id(&values[1]) && valid_id(&values[2])))
 }
 
 pub fn invalid() -> BusinessError {
@@ -403,7 +412,9 @@ pub fn valid_slug(slug: &str) -> bool {
 }
 
 pub fn envelope(value: Value) -> Result<Value, BusinessError> {
-    serde_json::to_value(value).map(|data| json!({ "data": data })).map_err(|_| unavailable())
+    serde_json::to_value(value)
+        .map(|data| json!({ "data": data }))
+        .map_err(|_| unavailable())
 }
 
 pub fn value<T: Serialize>(item: T) -> Result<Value, BusinessError> {
@@ -427,7 +438,10 @@ mod tests {
             assert!(kind.arity() <= 2);
         }
         for raw in ["", "SELECT 1", "hire_handoff_pay_groups ", "drop_table"] {
-            assert_eq!(ReadKind::parse(raw).unwrap_err().code, "PEOPLE_PAYROLL_LANE8_REQUEST_INVALID");
+            assert_eq!(
+                ReadKind::parse(raw).unwrap_err().code,
+                "PEOPLE_PAYROLL_LANE8_REQUEST_INVALID"
+            );
         }
     }
 
@@ -445,12 +459,27 @@ mod tests {
 
     #[test]
     fn hr_encoded_sets_are_bounded_json_id_arrays() {
-        assert!(valid_values(ReadKind::HrPayGroups, &[r#"["eng-1"]"#.to_owned()]));
-        assert!(valid_values(ReadKind::HrFutureShifts, &[r#"["eng-1"]"#.to_owned(), "3".to_owned()]));
+        assert!(valid_values(
+            ReadKind::HrPayGroups,
+            &[r#"["eng-1"]"#.to_owned()]
+        ));
+        assert!(valid_values(
+            ReadKind::HrFutureShifts,
+            &[r#"["eng-1"]"#.to_owned(), "3".to_owned()]
+        ));
         assert!(!valid_values(ReadKind::HrPayGroups, &["[1]".to_owned()]));
-        assert!(!valid_values(ReadKind::HrPayGroups, &["../other".to_owned()]));
-        assert!(!valid_values(ReadKind::HrPayGroups, &[format!("[{}]", "\"x\"".repeat(5000))]));
-        assert!(!valid_values(ReadKind::HrFutureShifts, &[r#"["eng-1"]"#.to_owned(), "../other".to_owned()]));
+        assert!(!valid_values(
+            ReadKind::HrPayGroups,
+            &["../other".to_owned()]
+        ));
+        assert!(!valid_values(
+            ReadKind::HrPayGroups,
+            &[format!("[{}]", "\"x\"".repeat(5000))]
+        ));
+        assert!(!valid_values(
+            ReadKind::HrFutureShifts,
+            &[r#"["eng-1"]"#.to_owned(), "../other".to_owned()]
+        ));
     }
 
     #[test]
@@ -471,9 +500,16 @@ mod tests {
             })
         );
         assert_eq!(
-            envelope(value(PayGroup {
-                id: "g1".into(), name: "Monthly".into(), currency: "THB".into(), frequency: "monthly".into(),
-            }).unwrap()).unwrap(),
+            envelope(
+                value(PayGroup {
+                    id: "g1".into(),
+                    name: "Monthly".into(),
+                    currency: "THB".into(),
+                    frequency: "monthly".into(),
+                })
+                .unwrap()
+            )
+            .unwrap(),
             json!({"data":{"id":"g1","name":"Monthly","currency":"THB","frequency":"monthly"}})
         );
     }

@@ -33,11 +33,11 @@
 //! legacy id before the visible read; get initializes only when
 //! the row is legacy. The workflow init write itself is
 //! composition/workflow-owned and never invented here.
-use crate::adapters::expense_work::ExpenseWorkRow;
 use crate::adapters::expense_route::{
     ExpensePurchaseAuthorityActor, ExpensePurchasedAccess, expense_purchase_authority_image,
     expense_purchased_access,
 };
+use crate::adapters::expense_work::ExpenseWorkRow;
 use crate::adapters::leave_flow_guard::people_enforcement_mode;
 use crate::adapters::native_read_sql::{
     RD_EXPENSE_LEGACY_IDS, RD_EXPENSE_LEGACY_VERSION_ROW, read_statement,
@@ -307,7 +307,6 @@ pub(crate) async fn with_expense_purchased_read_with_mode<R, P: ExpensePurchased
     Ok(result)
 }
 
-
 // ---------------------------------------------------------------------------
 // Presentation decoration execution (retained `expensePresentationRows` +
 // `canEditExpense`/`canReviewExpense` purchase terms)
@@ -320,7 +319,10 @@ pub(crate) async fn with_expense_purchased_read_with_mode<R, P: ExpensePurchased
 /// zeroes decide/post/pay, exactly as retained. (The expense-work
 /// read path carries an inline copy of this post-map; this fn is
 /// the shared owner-local form for composition-assembled reads.)
-pub fn decorate_expense_work_row(row: &mut ExpenseWorkRow, flags: Option<ExpensePresentationFlags>) {
+pub fn decorate_expense_work_row(
+    row: &mut ExpenseWorkRow,
+    flags: Option<ExpensePresentationFlags>,
+) {
     let Some(flags) = flags else {
         return;
     };
@@ -334,7 +336,10 @@ pub fn decorate_expense_work_row(row: &mut ExpenseWorkRow, flags: Option<Expense
 }
 
 /// Batch form of [`decorate_expense_work_row`].
-pub fn decorate_expense_work_rows(rows: &mut [ExpenseWorkRow], flags: Option<ExpensePresentationFlags>) {
+pub fn decorate_expense_work_rows(
+    rows: &mut [ExpenseWorkRow],
+    flags: Option<ExpensePresentationFlags>,
+) {
     for row in rows.iter_mut() {
         decorate_expense_work_row(row, flags);
     }
@@ -391,7 +396,10 @@ mod tests {
         DatabasePool, MigrationTrack, load_migrations, migrate_database,
     };
     use sqlx::Connection as _;
-    use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     const NOW: i64 = 1_768_478_400_000;
 
@@ -486,23 +494,34 @@ mod tests {
     #[test]
     fn gate_matrix_matches_retained_check_semantics() {
         // Disabled and shadow admit regardless of the decision.
-        for mode in [PackageEnforcementMode::Disabled, PackageEnforcementMode::Shadow] {
+        for mode in [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+        ] {
             assert!(expense_purchased_history_gate(mode, false, "PACKAGE_REQUIRED").is_ok());
             assert!(expense_purchased_history_gate(mode, true, "PACKAGE_REQUIRED").is_ok());
         }
         // Enforced admits only allowed; denial keeps the catalogue code.
-        assert!(expense_purchased_history_gate(
+        assert!(
+            expense_purchased_history_gate(
+                PackageEnforcementMode::Enforced,
+                true,
+                "PACKAGE_REQUIRED"
+            )
+            .is_ok()
+        );
+        let error = expense_purchased_history_gate(
             PackageEnforcementMode::Enforced,
-            true,
-            "PACKAGE_REQUIRED"
+            false,
+            "PACKAGE_REQUIRED",
         )
-        .is_ok());
-        let error =
-            expense_purchased_history_gate(PackageEnforcementMode::Enforced, false, "PACKAGE_REQUIRED")
-                .unwrap_err();
+        .unwrap_err();
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "PACKAGE_REQUIRED");
-        assert_eq!(error.message, "This package does not permit the requested work.");
+        assert_eq!(
+            error.message,
+            "This package does not permit the requested work."
+        );
     }
 
     #[test]
@@ -685,10 +704,25 @@ mod tests {
 
             // Legacy triggers over the registered plans.
             let mut tx = connection.begin().await.unwrap();
-            assert_eq!(expense_legacy_ids(&mut tx, "company").await.unwrap(), ["exp-legacy"]);
-            assert!(expense_is_legacy(&mut tx, "company", "exp-legacy").await.unwrap());
-            assert!(!expense_is_legacy(&mut tx, "company", "exp-modern").await.unwrap());
-            assert!(!expense_is_legacy(&mut tx, "other-company", "exp-legacy").await.unwrap());
+            assert_eq!(
+                expense_legacy_ids(&mut tx, "company").await.unwrap(),
+                ["exp-legacy"]
+            );
+            assert!(
+                expense_is_legacy(&mut tx, "company", "exp-legacy")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !expense_is_legacy(&mut tx, "company", "exp-modern")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !expense_is_legacy(&mut tx, "other-company", "exp-legacy")
+                    .await
+                    .unwrap()
+            );
 
             let ports = StubPorts::default();
             initialize_legacy_approvals_for_list(&mut tx, &ports, &actor(), "company")
@@ -702,19 +736,33 @@ mod tests {
             initialize_legacy_approval_for_get(&mut tx, &ports, &actor(), "company", "exp-legacy")
                 .await
                 .unwrap();
-            assert_eq!(ports.init_calls.lock().unwrap().as_slice(), ["exp-legacy", "exp-legacy"]);
+            assert_eq!(
+                ports.init_calls.lock().unwrap().as_slice(),
+                ["exp-legacy", "exp-legacy"]
+            );
 
             // Unbound legacy-init port fails loud when a trigger fires.
             let error = business(
-                initialize_legacy_approval_for_get(&mut tx, &DefaultPorts, &actor(), "company", "exp-legacy")
-                    .await
-                    .unwrap_err(),
+                initialize_legacy_approval_for_get(
+                    &mut tx,
+                    &DefaultPorts,
+                    &actor(),
+                    "company",
+                    "exp-legacy",
+                )
+                .await
+                .unwrap_err(),
             );
             assert_eq!(error.kind, FailureKind::Unavailable);
             assert_eq!(error.code, "EXPENSE_PURCHASED_READ_UNAVAILABLE");
 
             // Sanity: authority image helper agrees the seeded actor resolves.
-            assert!(expense_purchase_authority_image(&mut tx, &actor()).await.unwrap().is_some());
+            assert!(
+                expense_purchase_authority_image(&mut tx, &actor())
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
             tx.rollback().await.unwrap();
         })
         .await;
@@ -760,7 +808,11 @@ mod tests {
             &mut row,
             expense_presentation_flags(
                 PackageEnforcementMode::Enforced,
-                Some(&ExpensePurchasedAccess { new_work: true, settle_existing: true, history: true }),
+                Some(&ExpensePurchasedAccess {
+                    new_work: true,
+                    settle_existing: true,
+                    history: true,
+                }),
             ),
         );
         assert_eq!(row.expense_purchase_new_work, Some(1));
@@ -773,7 +825,11 @@ mod tests {
             std::slice::from_mut(&mut row),
             expense_presentation_flags(
                 PackageEnforcementMode::Enforced,
-                Some(&ExpensePurchasedAccess { new_work: true, settle_existing: false, history: true }),
+                Some(&ExpensePurchasedAccess {
+                    new_work: true,
+                    settle_existing: false,
+                    history: true,
+                }),
             ),
         );
         assert_eq!(row.expense_purchase_new_work, Some(1));
@@ -790,11 +846,18 @@ mod tests {
             &mut map,
             expense_presentation_flags(
                 PackageEnforcementMode::Shadow,
-                Some(&ExpensePurchasedAccess { new_work: false, settle_existing: false, history: true }),
+                Some(&ExpensePurchasedAccess {
+                    new_work: false,
+                    settle_existing: false,
+                    history: true,
+                }),
             ),
         );
         assert_eq!(map["expense_purchase_new_work"], serde_json::json!(0));
-        assert_eq!(map["expense_purchase_settle_existing"], serde_json::json!(0));
+        assert_eq!(
+            map["expense_purchase_settle_existing"],
+            serde_json::json!(0)
+        );
         assert_eq!(map["can_decide"], serde_json::json!(0));
         assert_eq!(map["can_post"], serde_json::json!(0));
         assert_eq!(map["can_pay"], serde_json::json!(0));
@@ -844,7 +907,11 @@ mod tests {
             .unwrap();
             let flags = expense_presentation_flags(
                 PackageEnforcementMode::Shadow,
-                Some(&ExpensePurchasedAccess { new_work: true, settle_existing: true, history: true }),
+                Some(&ExpensePurchasedAccess {
+                    new_work: true,
+                    settle_existing: true,
+                    history: true,
+                }),
             );
             decorate_expense_work_rows(&mut rows, flags);
             assert_eq!(rows[0].expense_purchase_new_work, Some(1));
@@ -872,5 +939,4 @@ mod tests {
         })
         .await;
     }
-
 }

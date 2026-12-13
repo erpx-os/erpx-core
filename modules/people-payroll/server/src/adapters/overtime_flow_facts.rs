@@ -88,16 +88,16 @@
 //! only — it is not expense-style revalidation and must not be
 //! wired as one.
 use crate::adapters::expense_approval::{SQL_ELIGIBLE_ROLE_USERS, SQL_HR_SEAT};
+use crate::adapters::expense_flow_facts::ExpenseFlowFactsActor;
+use crate::adapters::expense_ports::{PgExpenseDepartmentPort, PgExpenseIdentityPort};
+use crate::adapters::expense_route::{ExpenseDepartmentPort, ExpenseIdentityPort, RouteStepFact};
 use crate::adapters::native_read_sql::{
     RD_OVERTIME_ELIGIBILITY, RD_OVERTIME_OVERLAP, RD_OVERTIME_PREVIEW_TIME, RD_OVERTIME_REVIEWER,
     RD_OVERTIME_ROSTER_SHIFT_EFFECT, RD_OVERTIME_TIME_CONFLICT, read_statement,
 };
-use erpx_platform_shared_server::public::FailureKind;
-use crate::adapters::expense_flow_facts::ExpenseFlowFactsActor;
-use crate::adapters::expense_ports::{PgExpenseDepartmentPort, PgExpenseIdentityPort};
-use crate::adapters::expense_route::{ExpenseDepartmentPort, ExpenseIdentityPort, RouteStepFact};
 use crate::adapters::staff_facts::staff_people;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::FailureKind;
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
@@ -553,8 +553,7 @@ const MSG_ELIGIBILITY: &str =
     "Ask HR to configure explicit overtime eligibility for your engagement in People settings.";
 const MSG_INTERVAL_DATES: &str = "The interval must fall within your engagement dates.";
 const MSG_FUTURE_ACTUAL: &str = "Actual hours cannot be in the future.";
-const MSG_LATE_EXPLANATION: &str =
-    "Explain why these hours are being submitted retrospectively.";
+const MSG_LATE_EXPLANATION: &str = "Explain why these hours are being submitted retrospectively.";
 const MSG_ALREADY_STARTED: &str = "Use a retrospective claim for work that has already started.";
 const MSG_OVERLAP: &str = "Another overtime request overlaps this interval.";
 const MSG_ROSTER_SHIFT: &str =
@@ -677,8 +676,11 @@ impl PgOvertimeFlowFacts {
                 now,
             )
             .await?;
-        let mut blockers =
-            overtime_setup_blockers(eligible, &staff.worker_type, route.blocked_reason.as_deref());
+        let mut blockers = overtime_setup_blockers(
+            eligible,
+            &staff.worker_type,
+            route.blocked_reason.as_deref(),
+        );
 
         let time_row = sqlx::query(sqlx::AssertSqlSafe(preview_plan_sql(
             RD_OVERTIME_PREVIEW_TIME,
@@ -720,10 +722,7 @@ impl PgOvertimeFlowFacts {
         let start_date = input.start_local.get(..10).unwrap_or(&input.start_local);
         let end_date = input.end_local.get(..10).unwrap_or(&input.end_local);
         if start_date < staff.start_date.as_str()
-            || staff
-                .end_date
-                .as_deref()
-                .is_some_and(|end| end_date > end)
+            || staff.end_date.as_deref().is_some_and(|end| end_date > end)
         {
             blockers.push(MSG_INTERVAL_DATES.to_owned());
         }
@@ -1157,9 +1156,7 @@ impl PgOvertimeFlowFacts {
         );
 
         if next_state == "approved" {
-            if !prepared.final_decision
-                || !row.actuals_snapshot_present
-                || row.ends_at > now.get()
+            if !prepared.final_decision || !row.actuals_snapshot_present || row.ends_at > now.get()
             {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
@@ -1337,8 +1334,7 @@ pub fn overtime_actuals_decision(
     route: &OvertimeFlowRouteFact,
     blockers: &[String],
 ) -> OvertimeSubmitDecision {
-    if row.created_by != actor_user_id
-        || !["authorized", "returned"].contains(&row.state.as_str())
+    if row.created_by != actor_user_id || !["authorized", "returned"].contains(&row.state.as_str())
     {
         return OvertimeSubmitDecision::Denied(actuals_action_denied());
     }
@@ -1408,21 +1404,11 @@ impl PgOvertimeFlowFacts {
         }
 
         let preview = self
-            .overtime_preview(
-                connection,
-                actor,
-                staff,
-                input,
-                true,
-                Some(record_id),
-                now,
-            )
+            .overtime_preview(connection, actor, staff, input, true, Some(record_id), now)
             .await?;
 
         if staff.engagement_id != row.engagement_id {
-            return Err(OvertimeActualsError::Tx(
-                actuals_engagement_denied().into(),
-            ));
+            return Err(OvertimeActualsError::Tx(actuals_engagement_denied().into()));
         }
         if !preview.blockers.is_empty() {
             return Err(OvertimeActualsError::Blocked(preview.blockers.clone()));
@@ -1638,7 +1624,10 @@ mod tests {
         assert_eq!(verdict.next_state, "pending_authorization");
         assert_eq!(verdict.steps.len(), 1);
         assert_eq!(verdict.steps[0].user_id, "head-user");
-        assert_eq!(verdict.steps[0].stage.as_deref(), Some("department_approval"));
+        assert_eq!(
+            verdict.steps[0].stage.as_deref(),
+            Some("department_approval")
+        );
 
         // Rejected rows submit through the same authorization arm.
         let verdict = ready(overtime_submit_decision(
@@ -1782,10 +1771,10 @@ mod tests {
         assert_eq!(overtime_minutes(0, 120 * 60_000, 30).unwrap(), 90);
         assert_eq!(overtime_minutes(0, 1440 * 60_000, 0).unwrap(), 1440);
         for (starts, ends, break_minutes) in [
-            (0, 90_000, 0),            // not a whole minute
-            (60_000, 60_000, 0),       // zero elapsed
-            (0, 1441 * 60_000, 0),     // over 24h
-            (0, 60 * 60_000, 60),      // break not shorter than interval
+            (0, 90_000, 0),        // not a whole minute
+            (60_000, 60_000, 0),   // zero elapsed
+            (0, 1441 * 60_000, 0), // over 24h
+            (0, 60 * 60_000, 60),  // break not shorter than interval
         ] {
             let error = overtime_minutes(starts, ends, break_minutes).unwrap_err();
             assert_eq!(error.kind, FailureKind::InvalidInput);
@@ -2256,12 +2245,7 @@ mod tests {
         );
         // Verification/HR arms.
         assert_eq!(
-            overtime_decision_next_state(
-                "pending_verification",
-                true,
-                false,
-                Some("hr_approval")
-            ),
+            overtime_decision_next_state("pending_verification", true, false, Some("hr_approval")),
             "pending_hr"
         );
         assert_eq!(
@@ -2388,7 +2372,10 @@ mod tests {
         assert_eq!(request.now, NOW);
         assert_eq!(request.steps.len(), 1);
         assert_eq!(request.steps[0].user_id, "head-user");
-        assert_eq!(request.steps[0].stage.as_deref(), Some("department_approval"));
+        assert_eq!(
+            request.steps[0].stage.as_deref(),
+            Some("department_approval")
+        );
         assert_eq!(request.steps[0].snapshot_json, None);
     }
 
@@ -2429,12 +2416,11 @@ mod tests {
                     .into());
                 }
                 let instance_id = format!("approval-{}", request.key);
-                let existing: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM approval_instances WHERE id=$1",
-                )
-                .bind(&instance_id)
-                .fetch_optional(&mut *connection)
-                .await?;
+                let existing: Option<String> =
+                    sqlx::query_scalar("SELECT id FROM approval_instances WHERE id=$1")
+                        .bind(&instance_id)
+                        .fetch_optional(&mut *connection)
+                        .await?;
                 if existing.is_some() {
                     return Ok(instance_id);
                 }
@@ -2751,7 +2737,11 @@ mod tests {
                 .bind(instance.1)
                 .fetch_one(&mut *connection)
                 .await?;
-                let step_state = if request.approve { "approved" } else { "rejected" };
+                let step_state = if request.approve {
+                    "approved"
+                } else {
+                    "rejected"
+                };
                 sqlx::query(
                     "UPDATE approval_steps SET state=$1,approver_user_id=$2 WHERE instance_id=$3 AND ordinal=$4",
                 )

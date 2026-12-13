@@ -46,10 +46,18 @@ impl PaymentBatchRead for PgPaymentBatchRead {
                         rows.into_iter()
                             .map(|row| {
                                 Ok(PaymentBatch {
-                                    source_id: row.try_get::<String, _>("source_id").map_err(|_| unavailable())?,
-                                    id: row.try_get::<String, _>("id").map_err(|_| unavailable())?,
-                                    status: row.try_get::<String, _>("status").map_err(|_| unavailable())?,
-                                    created_by: row.try_get::<String, _>("created_by").map_err(|_| unavailable())?,
+                                    source_id: row
+                                        .try_get::<String, _>("source_id")
+                                        .map_err(|_| unavailable())?,
+                                    id: row
+                                        .try_get::<String, _>("id")
+                                        .map_err(|_| unavailable())?,
+                                    status: row
+                                        .try_get::<String, _>("status")
+                                        .map_err(|_| unavailable())?,
+                                    created_by: row
+                                        .try_get::<String, _>("created_by")
+                                        .map_err(|_| unavailable())?,
                                 })
                             })
                             .collect::<Result<Vec<_>, BusinessError>>()
@@ -88,9 +96,15 @@ impl PaymentBatchRead for PgPaymentBatchRead {
                         let detail: Option<PaymentBatchDetail> = row
                             .map(|row| -> Result<PaymentBatchDetail, BusinessError> {
                                 Ok(PaymentBatchDetail {
-                                    id: row.try_get::<String, _>("id").map_err(|_| unavailable())?,
-                                    status: row.try_get::<String, _>("status").map_err(|_| unavailable())?,
-                                    created_by: row.try_get::<String, _>("created_by").map_err(|_| unavailable())?,
+                                    id: row
+                                        .try_get::<String, _>("id")
+                                        .map_err(|_| unavailable())?,
+                                    status: row
+                                        .try_get::<String, _>("status")
+                                        .map_err(|_| unavailable())?,
+                                    created_by: row
+                                        .try_get::<String, _>("created_by")
+                                        .map_err(|_| unavailable())?,
                                 })
                             })
                             .transpose()?;

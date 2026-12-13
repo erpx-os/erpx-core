@@ -1,7 +1,9 @@
 //! Current employment reference for operational owners. This is not a login,
 //! selected assignment, permission, purchase or stock-mutation capability.
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, TimestampMillis, UserId,
+};
 use sqlx::{Connection, PgConnection};
 type Error = PgTransactionError<BusinessError>;
 type Transaction = (String, i32, String, String);

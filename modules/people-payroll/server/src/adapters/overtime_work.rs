@@ -39,7 +39,9 @@
 //! not re-decided here.
 use crate::adapters::native_read_sql::{RD_OVERTIME_LIST, RD_OVERTIME_ROW, read_statement};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CompanyId, FailureKind, UserId};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, CompanyId, FailureKind, UserId,
+};
 use sqlx::{PgConnection, Row};
 use std::future::Future;
 use std::pin::Pin;
@@ -419,7 +421,9 @@ pub fn overtime_work_item(row: &OvertimeWorkRow, actor_user_id: &str) -> Overtim
         title: "Overtime request",
         detail: format!(
             "{} · {:.2} hours",
-            row.start_local.get(..10).unwrap_or(row.start_local.as_str()),
+            row.start_local
+                .get(..10)
+                .unwrap_or(row.start_local.as_str()),
             row.minutes as f64 / 60.0
         ),
         href: format!("/overtime/{}", row.id),
@@ -477,7 +481,11 @@ fn numbered(sql: &str) -> String {
     out
 }
 
-fn map_row(row: sqlx::postgres::PgRow, fact: OvertimeApprovalFact, purchase: Option<&OvertimeWorkPurchase>) -> Result<OvertimeWorkRow, Error> {
+fn map_row(
+    row: sqlx::postgres::PgRow,
+    fact: OvertimeApprovalFact,
+    purchase: Option<&OvertimeWorkPurchase>,
+) -> Result<OvertimeWorkRow, Error> {
     Ok(OvertimeWorkRow {
         id: row.try_get("id")?,
         state: row.try_get("state")?,
@@ -531,15 +539,14 @@ pub async fn read_overtime_work_rows<A: OvertimeApprovalPort>(
     if list.bind_count != 4 || row_plan.bind_count != 5 {
         return Err(Error::from(work_unavailable()));
     }
-    let ids: Vec<String> = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(
-        numbered(list.sql).as_str(),
-    ))
-    .bind(&actor.company_id)
-    .bind(&actor.user_id)
-    .bind(&actor.user_id)
-    .bind(&actor.assignment_id)
-    .fetch_all(&mut *connection)
-    .await?;
+    let ids: Vec<String> =
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(numbered(list.sql).as_str()))
+            .bind(&actor.company_id)
+            .bind(&actor.user_id)
+            .bind(&actor.user_id)
+            .bind(&actor.assignment_id)
+            .fetch_all(&mut *connection)
+            .await?;
 
     let row_sql = numbered(row_plan.sql);
     let mut rows = Vec::with_capacity(ids.len());
@@ -651,9 +658,17 @@ mod tests {
             ("withdrawn", &[]),
         ];
         for (state, expected) in cases {
-            assert_eq!(actions(&row(state, "requester"), "requester"), *expected, "{state}");
+            assert_eq!(
+                actions(&row(state, "requester"), "requester"),
+                *expected,
+                "{state}"
+            );
             // A non-requester without a deciding approval may do nothing.
-            assert_eq!(actions(&row(state, "requester"), "stranger"), Vec::<&str>::new(), "{state} stranger");
+            assert_eq!(
+                actions(&row(state, "requester"), "stranger"),
+                Vec::<&str>::new(),
+                "{state} stranger"
+            );
         }
     }
 
@@ -665,11 +680,23 @@ mod tests {
             row.current_approver_name = Some("Approver One".into());
             row
         };
-        assert_eq!(actions(&pending("pending_authorization"), "approver"), ["authorize", "reject"]);
-        assert_eq!(actions(&pending("pending_verification"), "approver"), ["verify", "return"]);
-        assert_eq!(actions(&pending("pending_hr"), "approver"), ["approve", "return"]);
+        assert_eq!(
+            actions(&pending("pending_authorization"), "approver"),
+            ["authorize", "reject"]
+        );
+        assert_eq!(
+            actions(&pending("pending_verification"), "approver"),
+            ["verify", "return"]
+        );
+        assert_eq!(
+            actions(&pending("pending_hr"), "approver"),
+            ["approve", "return"]
+        );
         // Deciding facts on a non-pending state grant no actions.
-        assert_eq!(actions(&pending("authorized"), "approver"), Vec::<&str>::new());
+        assert_eq!(
+            actions(&pending("authorized"), "approver"),
+            Vec::<&str>::new()
+        );
 
         // The retained pending presentation for the decider.
         let item = overtime_work_item(&pending("pending_authorization"), "approver");
@@ -733,15 +760,27 @@ mod tests {
     fn detail_uses_the_retained_date_and_two_decimal_hours() {
         let mut one = row("draft", "requester");
         one.minutes = 1;
-        assert_eq!(overtime_work_item(&one, "requester").detail, "2026-01-05 · 0.02 hours");
+        assert_eq!(
+            overtime_work_item(&one, "requester").detail,
+            "2026-01-05 · 0.02 hours"
+        );
         one.minutes = 45;
-        assert_eq!(overtime_work_item(&one, "requester").detail, "2026-01-05 · 0.75 hours");
+        assert_eq!(
+            overtime_work_item(&one, "requester").detail,
+            "2026-01-05 · 0.75 hours"
+        );
         one.minutes = 7;
-        assert_eq!(overtime_work_item(&one, "requester").detail, "2026-01-05 · 0.12 hours");
+        assert_eq!(
+            overtime_work_item(&one, "requester").detail,
+            "2026-01-05 · 0.12 hours"
+        );
         // A short persisted start_local is kept whole, never panics.
         one.start_local = "2026".into();
         one.minutes = 60;
-        assert_eq!(overtime_work_item(&one, "requester").detail, "2026 · 1.00 hours");
+        assert_eq!(
+            overtime_work_item(&one, "requester").detail,
+            "2026 · 1.00 hours"
+        );
     }
 
     #[test]
@@ -939,7 +978,10 @@ mod tests {
             let approved = overtime_work_item(&rows[3], "requester-user");
             assert_eq!(approved.queue.as_str(), "completed");
             assert!(!approved.can_act);
-            assert_eq!(approved.next_action, Some("Approved · payroll handoff ready"));
+            assert_eq!(
+                approved.next_action,
+                Some("Approved · payroll handoff ready")
+            );
 
             // Approver scope (policy-step participation): pending +
             // blocked rows only, deciding presentation on the live step.
@@ -1008,7 +1050,9 @@ mod tests {
             assert_eq!(rows[0].purchase_new_work, Some(false));
             assert!(!overtime_work_item(&rows[0], "requester-user").can_act);
             assert_eq!(
-                overtime_work_item(&rows[0], "requester-user").queue.as_str(),
+                overtime_work_item(&rows[0], "requester-user")
+                    .queue
+                    .as_str(),
                 "waiting"
             );
 

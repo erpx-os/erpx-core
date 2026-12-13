@@ -5,8 +5,8 @@
 
 use super::application::{NextShiftRead, OwnerFuture, SummaryAggregatePort};
 use super::domain::{
-    NextShift, SummaryActor, SummaryResult, SummaryTarget, invalid, not_found, unavailable, valid_id,
-    valid_slug,
+    NextShift, SummaryActor, SummaryResult, SummaryTarget, invalid, not_found, unavailable,
+    valid_id, valid_slug,
 };
 use super::postgres::PgNextShiftRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -49,7 +49,8 @@ fn error_response(error: BusinessError) -> Response {
     (
         status(error.kind),
         Json(json!({"error":{"code":error.code,"message":error.message}})),
-    ).into_response()
+    )
+        .into_response()
 }
 
 fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -58,11 +59,15 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
     if values.next().is_some() {
         return Err(invalid());
     }
-    first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| invalid()))
+        .transpose()
 }
 
 fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
-    let value = unique(headers, name)?.filter(|v| valid_id(v)).ok_or_else(invalid)?;
+    let value = unique(headers, name)?
+        .filter(|v| valid_id(v))
+        .ok_or_else(invalid)?;
     Ok(value.to_owned())
 }
 
@@ -118,9 +123,7 @@ fn finish(targets: BTreeMap<(String, String), Arc<SummaryPorts>>) -> Router {
 
 /// Router for the lead to mount on the private native People Payroll axum
 /// service with `PgNextShiftRead` in `SummaryPorts`.
-pub fn router(
-    targets: Vec<(SummaryTarget, Arc<SummaryPorts>)>,
-) -> Result<Router, BusinessError> {
+pub fn router(targets: Vec<(SummaryTarget, Arc<SummaryPorts>)>) -> Result<Router, BusinessError> {
     Ok(finish(configure(targets)?))
 }
 
@@ -139,7 +142,9 @@ fn ensure_no_query(request: &Request) -> Result<(), BusinessError> {
 }
 
 async fn ensure_empty_body(request: Request) -> Result<(), BusinessError> {
-    let bytes = to_bytes(request.into_body(), 0).await.map_err(|_| invalid())?;
+    let bytes = to_bytes(request.into_body(), 0)
+        .await
+        .map_err(|_| invalid())?;
     if bytes.is_empty() {
         Ok(())
     } else {
@@ -171,7 +176,10 @@ async fn summary(
             .unwrap_or(0);
         let shift = match &who.engagement_id {
             Some(engagement) => {
-                ports.shifts.next_shift(&who.company_id, engagement, now).await?
+                ports
+                    .shifts
+                    .next_shift(&who.company_id, engagement, now)
+                    .await?
             }
             None => None,
         };
@@ -186,7 +194,9 @@ async fn summary(
                 (header::REFERRER_POLICY, "no-referrer"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ] {
-                response.headers_mut().insert(name, HeaderValue::from_static(value));
+                response
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_static(value));
             }
             let count = work_count
                 .map(|value| value.to_string())
@@ -245,13 +255,18 @@ mod tests {
     }
 
     fn target() -> SummaryTarget {
-        SummaryTarget { host: "acme.test".into(), holding_slug: "acme".into() }
+        SummaryTarget {
+            host: "acme.test".into(),
+            holding_slug: "acme".into(),
+        }
     }
 
     #[test]
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_reader(vec![(target(), ports(Some(2)))]).is_ok());
-        assert!(router_with_reader(vec![(target(), ports(None)), (target(), ports(None))]).is_err());
+        assert!(
+            router_with_reader(vec![(target(), ports(None)), (target(), ports(None))]).is_err()
+        );
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, String, Value) {
@@ -261,11 +276,18 @@ mod tests {
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.unwrap();
         let text = String::from_utf8_lossy(&bytes).to_string();
-        let status = text.lines().next()
+        let status = text
+            .lines()
+            .next()
             .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|v| v.parse().ok()).unwrap();
+            .and_then(|v| v.parse().ok())
+            .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
-        (status, text, serde_json::from_str(&body).unwrap_or(Value::Null))
+        (
+            status,
+            text,
+            serde_json::from_str(&body).unwrap_or(Value::Null),
+        )
     }
 
     async fn serve(count: Option<i64>, raw: String) -> (u16, String, Value) {
@@ -273,7 +295,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let result = http(addr, raw).await;
         server.abort();
@@ -292,7 +315,10 @@ mod tests {
 
         let (code, text, _) = serve(None, "GET /api/v1/holdings/acme/self-service/summary HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nConnection: close\r\n\r\n".to_owned()).await;
         assert_eq!(code, 200);
-        assert!(text.to_ascii_lowercase().contains("x-erpx-work-count: unknown"));
+        assert!(
+            text.to_ascii_lowercase()
+                .contains("x-erpx-work-count: unknown")
+        );
 
         let (code, _, body) = serve(Some(1), "GET /api/v1/holdings/other/self-service/summary HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nConnection: close\r\n\r\n".to_owned()).await;
         assert_eq!(code, 404);
@@ -305,7 +331,10 @@ mod tests {
         )
         .await;
         assert_eq!(code, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_SELF_SERVICE_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_SELF_SERVICE_REQUEST_INVALID"
+        );
 
         let (code, _, body) = serve(
             Some(1),
@@ -313,11 +342,16 @@ mod tests {
         )
         .await;
         assert_eq!(code, 422);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_SELF_SERVICE_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_SELF_SERVICE_REQUEST_INVALID"
+        );
     }
 
     #[allow(dead_code)]
-    fn pg_reader(pool: erpx_platform_runtime_server::public::postgres::DatabasePool) -> Arc<dyn NextShiftRead> {
+    fn pg_reader(
+        pool: erpx_platform_runtime_server::public::postgres::DatabasePool,
+    ) -> Arc<dyn NextShiftRead> {
         Arc::new(PgNextShiftRead::new(pool))
     }
 }

@@ -51,8 +51,8 @@
 //! of the sealed actor are not captured.
 
 use super::application::{
-    ExpenseAiAllowedPort, ExpenseApprovalPort, ExpenseAttachmentsPort,
-    ExpenseCrossPorts, ExpenseHeartbeatPort, ExpensePayersPort, ExpenseProviderPort, OwnerFuture,
+    ExpenseAiAllowedPort, ExpenseApprovalPort, ExpenseAttachmentsPort, ExpenseCrossPorts,
+    ExpenseHeartbeatPort, ExpensePayersPort, ExpenseProviderPort, OwnerFuture,
 };
 use super::domain::{
     ExpenseActor, ai_documents, expense_not_found_claim, invalid, payment_changed, unavailable,
@@ -61,7 +61,6 @@ use super::domain::{
 use super::postgres::renumber;
 use crate::adapters::expense_approval::approval_view_value;
 use crate::adapters::expense_route::{expense_purchased_access, role_user_ids};
-use crate::adapters::spending_users::SpendingScope;
 use crate::adapters::expense_work::{
     ExpenseApprovalPort as WorkApprovalPort, ExpenseWorkActor, ExpenseWorkSourceRow,
     PgExpenseApproval as NarrowPgApproval,
@@ -69,6 +68,7 @@ use crate::adapters::expense_work::{
 use crate::adapters::native_command_sql as cmd;
 use crate::adapters::native_guard_sql as grd;
 use crate::adapters::native_read_sql as rd;
+use crate::adapters::spending_users::SpendingScope;
 use crate::domain::expense::{command_incomplete, idempotency_conflict};
 use erpx_platform_runtime_server::public::native_r3_ready::{FRESH_MILLIS, READY_HEARTBEAT_SQL};
 use erpx_platform_runtime_server::public::postgres::{
@@ -165,11 +165,17 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 .try_get::<Option<i64>, _>(index)
                 .ok()
                 .flatten()
-                .or_else(|| row.try_get::<Option<i32>, _>(index).ok().flatten().map(i64::from));
+                .or_else(|| {
+                    row.try_get::<Option<i32>, _>(index)
+                        .ok()
+                        .flatten()
+                        .map(i64::from)
+                });
             match value {
                 Some(number) => Ok(json!(number)),
                 None => {
-                    row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())?;
+                    row.try_get::<Option<i64>, _>(index)
+                        .map_err(|_| unavailable())?;
                     Ok(Value::Null)
                 }
             }
@@ -192,8 +198,7 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 row.try_get::<Option<String>, _>(index)
                     .map_err(|_| unavailable())?
                     .map(|raw| {
-                        serde_json::from_str::<Value>(&raw)
-                            .unwrap_or_else(|_| Value::String(raw))
+                        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::String(raw))
                     }),
             ))
         }
@@ -306,7 +311,11 @@ async fn load_auth(
         .and_then(|found| found.try_get::<String, _>("pj").ok())
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
-    Ok(Some(ActorAuth { role, version, permissions }))
+    Ok(Some(ActorAuth {
+        role,
+        version,
+        permissions,
+    }))
 }
 
 /// Work-row source shape from a decorated expense row value. Only
@@ -415,7 +424,10 @@ impl ExpenseProviderPort for PgExpenseProvider {
         let checked = check_actor(actor);
         Box::pin(async move {
             checked?;
-            Ok((None, Some("AI is unavailable. Continue manually.".to_owned())))
+            Ok((
+                None,
+                Some("AI is unavailable. Continue manually.".to_owned()),
+            ))
         })
     }
 }
@@ -442,7 +454,9 @@ async fn approval_view_on(
     actor: &ExpenseActor,
     id: &str,
 ) -> Result<Value, BusinessError> {
-    let auth = load_auth(connection, actor).await?.ok_or_else(unavailable)?;
+    let auth = load_auth(connection, actor)
+        .await?
+        .ok_or_else(unavailable)?;
     approval_view_value(
         connection,
         &actor.user_id,
@@ -476,9 +490,7 @@ impl ExpenseApprovalPort for PgExpenseApproval {
                     .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                         let actor = unit_actor.clone();
                         let id = unit_id.clone();
-                        Box::pin(async move {
-                            tx(approval_view_on(connection, &actor, &id).await)
-                        })
+                        Box::pin(async move { tx(approval_view_on(connection, &actor, &id).await) })
                     })
                     .await,
             )
@@ -503,34 +515,35 @@ impl ExpenseApprovalPort for PgExpenseApproval {
                         let id = unit_id.clone();
                         Box::pin(async move {
                             tx(async move {
-                            let work = ExpenseWorkActor {
-                                user_id: actor.user_id.clone(),
-                                company_id: actor.company_id.clone(),
-                                branch_id: actor.branch_id.clone(),
-                                department_id: actor.department_id.clone(),
-                                assignment_id: actor.assignment_id.clone(),
-                                role: String::new(),
-                                permissions: Vec::new(),
-                            };
-                            let row = source_row(&json!({"id": id}), &actor.company_id);
-                            let mut narrow = NarrowPgApproval;
-                            let fact = narrow
-                                .flow(Some(connection), &work, &row)
-                                .await
-                                .map_err(|error| match error {
-                                    PgTransactionError::Business(inner) => inner,
-                                    PgTransactionError::Persistence(_) => unavailable(),
-                                })?;
-                            let current = fact
-                                .primary_name
-                                .map(|name| json!({"primary": {"name": name}}))
-                                .unwrap_or(Value::Null);
-                            Ok(json!({
-                                "canAct": fact.can_act,
-                                "blocker": fact.blocker,
-                                "current": current,
-                            }))
-                            }.await)
+                                let work = ExpenseWorkActor {
+                                    user_id: actor.user_id.clone(),
+                                    company_id: actor.company_id.clone(),
+                                    branch_id: actor.branch_id.clone(),
+                                    department_id: actor.department_id.clone(),
+                                    assignment_id: actor.assignment_id.clone(),
+                                    role: String::new(),
+                                    permissions: Vec::new(),
+                                };
+                                let row = source_row(&json!({"id": id}), &actor.company_id);
+                                let mut narrow = NarrowPgApproval;
+                                let fact = narrow
+                                    .flow(Some(connection), &work, &row)
+                                    .await
+                                    .map_err(|error| match error {
+                                        PgTransactionError::Business(inner) => inner,
+                                        PgTransactionError::Persistence(_) => unavailable(),
+                                    })?;
+                                let current = fact
+                                    .primary_name
+                                    .map(|name| json!({"primary": {"name": name}}))
+                                    .unwrap_or(Value::Null);
+                                Ok(json!({
+                                    "canAct": fact.can_act,
+                                    "blocker": fact.blocker,
+                                    "current": current,
+                                }))
+                            }
+                            .await)
                         })
                     })
                     .await,
@@ -571,30 +584,31 @@ impl ExpensePayersPort for PgExpensePayers {
                         let row = unit_row.clone();
                         Box::pin(async move {
                             tx(async move {
-                            let work = ExpenseWorkActor {
-                                user_id: actor.user_id.clone(),
-                                company_id: actor.company_id.clone(),
-                                branch_id: actor.branch_id.clone(),
-                                department_id: actor.department_id.clone(),
-                                assignment_id: actor.assignment_id.clone(),
-                                role: String::new(),
-                                permissions: Vec::new(),
-                            };
-                            let source = source_row(&row, &actor.company_id);
-                            let mut narrow = NarrowPgApproval;
-                            narrow
-                                .payers(
-                                    Some(connection),
-                                    &work,
-                                    &source,
-                                    TimestampMillis::new(now_ms()),
-                                )
-                                .await
-                                .map_err(|error| match error {
-                                    PgTransactionError::Business(inner) => inner,
-                                    PgTransactionError::Persistence(_) => unavailable(),
-                                })
-                            }.await)
+                                let work = ExpenseWorkActor {
+                                    user_id: actor.user_id.clone(),
+                                    company_id: actor.company_id.clone(),
+                                    branch_id: actor.branch_id.clone(),
+                                    department_id: actor.department_id.clone(),
+                                    assignment_id: actor.assignment_id.clone(),
+                                    role: String::new(),
+                                    permissions: Vec::new(),
+                                };
+                                let source = source_row(&row, &actor.company_id);
+                                let mut narrow = NarrowPgApproval;
+                                narrow
+                                    .payers(
+                                        Some(connection),
+                                        &work,
+                                        &source,
+                                        TimestampMillis::new(now_ms()),
+                                    )
+                                    .await
+                                    .map_err(|error| match error {
+                                        PgTransactionError::Business(inner) => inner,
+                                        PgTransactionError::Persistence(_) => unavailable(),
+                                    })
+                            }
+                            .await)
                         })
                     })
                     .await,
@@ -660,7 +674,13 @@ async fn ai_allowed_on(
             && (same_person(actor, vstr(claim, "claimant_user_id"))
                 || same_person(actor, vstr(claim, "created_by"))));
     }
-    if ["department_approval", "accounts_review", "accounts_approval"].contains(&stage) {
+    if [
+        "department_approval",
+        "accounts_review",
+        "accounts_approval",
+    ]
+    .contains(&stage)
+    {
         if payment.is_some() {
             return Ok(false);
         }
@@ -812,7 +832,12 @@ fn parse_ai_input(body: &Value) -> Result<AiInput, BusinessError> {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_i64().ok_or_else(invalid)?),
     };
-    Ok(AiInput { payment, expected_version, retry, finance_policy_version })
+    Ok(AiInput {
+        payment,
+        expected_version,
+        retry,
+        finance_policy_version,
+    })
 }
 
 async fn guard_ok(
@@ -909,22 +934,22 @@ async fn ai_request_on(
             "financePolicyVersion": input.finance_policy_version,
         },
     });
-    let request_hash = sha256_hex(
-        &serde_json::to_string(&identity).map_err(|_| invalid())?,
-    );
-    let receipt = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-    )
-    .bind(key)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|_| unavailable())?;
+    let request_hash = sha256_hex(&serde_json::to_string(&identity).map_err(|_| invalid())?);
+    let receipt =
+        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
+            .bind(key)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
     if let Some(row) = receipt {
         let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
         if stored != request_hash {
             return Err(idempotency_conflict());
         }
-        return match row.try_get::<Option<String>, _>("result_json").map_err(|_| unavailable())? {
+        return match row
+            .try_get::<Option<String>, _>("result_json")
+            .map_err(|_| unavailable())?
+        {
             Some(raw) => serde_json::from_str(&raw).map_err(|_| {
                 biz(
                     FailureKind::Unavailable,
@@ -944,9 +969,10 @@ async fn ai_request_on(
                 &[text(&actor.company_id), int(version)],
             )
             .await?;
-            let row = rows.into_iter().next().ok_or_else(|| {
-                biz(FailureKind::Conflict, AI_STALE_POLICY.0, AI_STALE_POLICY.1)
-            })?;
+            let row = rows
+                .into_iter()
+                .next()
+                .ok_or_else(|| biz(FailureKind::Conflict, AI_STALE_POLICY.0, AI_STALE_POLICY.1))?;
             Some((
                 vstr(&row, "timezone").unwrap_or_default().to_owned(),
                 vnum(&row, "daily_limit").unwrap_or(0),
@@ -960,7 +986,10 @@ async fn ai_request_on(
         &[text(id), text(&actor.company_id)],
     )
     .await?;
-    let claim = claim_rows.into_iter().next().ok_or_else(expense_not_found_claim)?;
+    let claim = claim_rows
+        .into_iter()
+        .next()
+        .ok_or_else(expense_not_found_claim)?;
     let payment_version = match &input.payment {
         Some(payment_id) => {
             let rows = fetch(
@@ -983,12 +1012,20 @@ async fn ai_request_on(
     } else if read_only_v2 {
         (
             rd::RD_EXPENSE_AI_EVIDENCE_V2_BOUND,
-            vec![text(id), opt_text(input.payment.as_deref()), text(&actor.company_id)],
+            vec![
+                text(id),
+                opt_text(input.payment.as_deref()),
+                text(&actor.company_id),
+            ],
         )
     } else {
         (
             rd::RD_EXPENSE_AI_EVIDENCE_V2_DRAFT,
-            vec![text(id), opt_text(input.payment.as_deref()), text(&actor.company_id)],
+            vec![
+                text(id),
+                opt_text(input.payment.as_deref()),
+                text(&actor.company_id),
+            ],
         )
     };
     let manifest_rows = fetch(connection, evidence_kind, &evidence_binds).await?;
@@ -997,18 +1034,20 @@ async fn ai_request_on(
         .and_then(|row| vstr(row, "manifest"))
         .ok_or_else(unavailable)?
         .to_owned();
-    let evidence: Vec<Value> =
-        serde_json::from_str(&raw).map_err(|_| unavailable())?;
+    let evidence: Vec<Value> = serde_json::from_str(&raw).map_err(|_| unavailable())?;
     let claim_version = vnum(&claim, "version").unwrap_or(0);
     let payment_json = payment_version
         .map(|version| version.to_string())
         .unwrap_or_else(|| "null".to_owned());
     let raw_json = serde_json::to_string(&raw).map_err(|_| unavailable())?;
-    let digest_input =
-        format!("{{\"raw\":{raw_json},\"version\":{claim_version},\"paymentVersion\":{payment_json}}}");
+    let digest_input = format!(
+        "{{\"raw\":{raw_json},\"version\":{claim_version},\"paymentVersion\":{payment_json}}}"
+    );
     let digest = sha256_hex(&digest_input);
     let source_version = payment_version.unwrap_or(claim_version);
-    let stage = vstr(&claim, "workflow_stage").unwrap_or_default().to_owned();
+    let stage = vstr(&claim, "workflow_stage")
+        .unwrap_or_default()
+        .to_owned();
     if source_version != input.expected_version {
         return Err(biz(
             FailureKind::Conflict,
@@ -1063,9 +1102,7 @@ async fn ai_request_on(
             .and_then(Value::as_array)
             .map_or(0, Vec::len) as i64;
         let declared = vnum(doc, "pageCount");
-        if kind == "application/pdf"
-            && declared.is_none_or(|count| count == 0 || pages != count)
-        {
+        if kind == "application/pdf" && declared.is_none_or(|count| count == 0 || pages != count) {
             return Err(biz(
                 FailureKind::InvalidInput,
                 "PDF_PREPARATION_REQUIRED",
@@ -1133,16 +1170,12 @@ async fn ai_request_on(
             "Two company preparations are already running. Continue editing and retry shortly.",
         ));
     }
-    let access = expense_purchased_access(
-        connection,
-        &actor.company_id,
-        TimestampMillis::new(now),
-    )
-    .await
-    .map_err(|error| match error {
-        PgTransactionError::Business(inner) => inner,
-        PgTransactionError::Persistence(_) => unavailable(),
-    })?;
+    let access = expense_purchased_access(connection, &actor.company_id, TimestampMillis::new(now))
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(inner) => inner,
+            PgTransactionError::Persistence(_) => unavailable(),
+        })?;
     if access.is_some_and(|fact| !fact.new_work) {
         return Err(biz(
             FailureKind::Forbidden,
@@ -1150,7 +1183,11 @@ async fn ai_request_on(
             "This package does not permit the requested work.",
         ));
     }
-    lock_tx(connection, &format!("ai-request-budget:{}", actor.company_id)).await?;
+    lock_tx(
+        connection,
+        &format!("ai-request-budget:{}", actor.company_id),
+    )
+    .await?;
     if let Some((timezone, daily_limit, monthly_limit)) = &policy {
         let local_date: String = sqlx::query_scalar(
             "SELECT to_char(to_timestamp($1::bigint/1000.0) AT TIME ZONE $2,'YYYY-MM-DD')",
@@ -1175,7 +1212,11 @@ async fn ai_request_on(
         )
         .await?;
         if !within {
-            return Err(biz(FailureKind::Conflict, AI_STALE_POLICY.0, AI_STALE_POLICY.1));
+            return Err(biz(
+                FailureKind::Conflict,
+                AI_STALE_POLICY.0,
+                AI_STALE_POLICY.1,
+            ));
         }
     }
     let quota_within = guard_ok(
@@ -1210,7 +1251,10 @@ async fn ai_request_on(
         });
     }
     if input.retry && existing.as_ref().is_some_and(|(_, state)| state == "ready") {
-        let existing_id = &existing.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
+        let existing_id = &existing
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default();
         exec_stmt(
             connection,
             "pp_expense_ai_stmt_1",
@@ -1378,9 +1422,16 @@ mod tests {
         assert_eq!(ok.expected_version, 3);
         assert_eq!(ok.payment, None);
         assert!(ok.retry);
-        assert!(parse_ai_input(&json!({"expectedVersion": 0, "contentAccessConsent": true})).is_err());
+        assert!(
+            parse_ai_input(&json!({"expectedVersion": 0, "contentAccessConsent": true})).is_err()
+        );
         assert!(parse_ai_input(&json!({"expectedVersion": 1})).is_err());
-        assert!(parse_ai_input(&json!({"expectedVersion": 1, "contentAccessConsent": true, "paymentId": "Bad Id"})).is_err());
+        assert!(
+            parse_ai_input(
+                &json!({"expectedVersion": 1, "contentAccessConsent": true, "paymentId": "Bad Id"})
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -1399,7 +1450,8 @@ mod tests {
         let flags = PgExpenseAttachmentsFlags;
         let (readable, read_only) = flags.flags(&actor).await.unwrap();
         let enabled = std::env::var("ERPX_ATTACHMENTS_V2").as_deref() == Ok("true");
-        let expect_ro = !enabled && std::env::var("ERPX_ATTACHMENTS_READ_ONLY").as_deref() == Ok("true");
+        let expect_ro =
+            !enabled && std::env::var("ERPX_ATTACHMENTS_READ_ONLY").as_deref() == Ok("true");
         assert_eq!(read_only, expect_ro);
         assert_eq!(readable, enabled || expect_ro);
     }
@@ -1419,6 +1471,9 @@ mod tests {
         };
         let (snapshot, message) = PgExpenseProvider.configuration(&actor).await.unwrap();
         assert_eq!(snapshot, None);
-        assert_eq!(message.as_deref(), Some("AI is unavailable. Continue manually."));
+        assert_eq!(
+            message.as_deref(),
+            Some("AI is unavailable. Continue manually.")
+        );
     }
 }

@@ -27,15 +27,6 @@ pub use application::{
     ExpensePurchasePort, ExpenseStaffPort, NativeExpensePreview, OwnerFuture, StaffFacts,
     assemble_ai_status, employment_facts,
 };
-pub use domain::{
-    Decision, EmploymentFacts, ExpenseActor, ExpensePath, ExpenseTarget, MAX_PATH_SEGMENTS,
-    MAX_SEGMENT, PreviewInput, ai_documents, claimant_immutable, command_key_required,
-    current_ai_proposal, expense_locked, expense_not_found_claim, expense_not_found_workspace,
-    invalid, is_incomplete_document, may_edit_value, may_review_value, missing_requirements,
-    not_found, origin_forbidden, payment_changed, person_not_found, receipt_missing_message,
-    ts_permitted_actions, unavailable, valid_id, valid_segment, valid_slug,
-    validate_preview_input, vbool, vnum, vstr,
-};
 pub use bridges::{
     ExpenseApprovalOpenStep, ExpenseEvidencePromotePort, ExpenseEvidencePromoteRequest,
     ExpenseEvidenceRemovePort, ExpenseEvidenceRemoveRequest, ExpenseWorkflowApprovalPort,
@@ -45,12 +36,21 @@ pub use bridges::{
     PgExpenseEvidencePromotePort, PgExpenseEvidenceRemovePort,
 };
 pub use command::{
-    ExpenseActorResolver, PgExpenseCommandPort, PgExpenseCommandPortDefault,
-    PgExpenseCommandRoute, PgExpenseCommandStaff, pg_expense_command_port,
+    ExpenseActorResolver, PgExpenseCommandPort, PgExpenseCommandPortDefault, PgExpenseCommandRoute,
+    PgExpenseCommandStaff, pg_expense_command_port,
 };
 pub use cross_ports::{
     PgExpenseAiAllowed, PgExpenseApproval, PgExpenseAttachmentsFlags, PgExpenseHeartbeat,
     PgExpensePayers, PgExpenseProvider,
+};
+pub use domain::{
+    Decision, EmploymentFacts, ExpenseActor, ExpensePath, ExpenseTarget, MAX_PATH_SEGMENTS,
+    MAX_SEGMENT, PreviewInput, ai_documents, claimant_immutable, command_key_required,
+    current_ai_proposal, expense_locked, expense_not_found_claim, expense_not_found_workspace,
+    invalid, is_incomplete_document, may_edit_value, may_review_value, missing_requirements,
+    not_found, origin_forbidden, payment_changed, person_not_found, receipt_missing_message,
+    ts_permitted_actions, unavailable, valid_id, valid_segment, valid_slug, validate_preview_input,
+    vbool, vnum, vstr,
 };
 pub use http::{ExpensePorts, router, router_with_ports};
 pub use postgres::{

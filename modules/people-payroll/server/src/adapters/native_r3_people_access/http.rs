@@ -64,7 +64,11 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
         return Err(invalid("VALIDATION_FAILED", "Duplicate header."));
     }
     first
-        .map(|value| value.to_str().map_err(|_| invalid("VALIDATION_FAILED", "Invalid header.")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid header."))
+        })
         .transpose()
 }
 
@@ -124,19 +128,32 @@ fn configure(
 
 fn finish(targets: BTreeMap<(String, String), Arc<AccessPorts>>) -> Router {
     Router::new()
-        .route("/api/v1/holdings/{holding_slug}/people/access", get(metadata))
-        .route("/api/v1/holdings/{holding_slug}/people/access/tree", get(metadata))
-        .route("/api/v1/holdings/{holding_slug}/people/access/entries", get(entries))
-        .route("/api/v1/holdings/{holding_slug}/people/access/objects/{id}", get(detail))
-        .route("/api/v1/holdings/{holding_slug}/people/access/compare", get(compare))
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/access",
+            get(metadata),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/access/tree",
+            get(metadata),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/access/entries",
+            get(entries),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/access/objects/{id}",
+            get(detail),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/access/compare",
+            get(compare),
+        )
         .with_state(Arc::new(AppState { targets }))
 }
 
 /// Router for the lead to mount on the private native People Payroll axum
 /// service. Each target carries its data assembly port.
-pub fn router(
-    targets: Vec<(AccessTarget, Arc<AccessPorts>)>,
-) -> Result<Router, BusinessError> {
+pub fn router(targets: Vec<(AccessTarget, Arc<AccessPorts>)>) -> Result<Router, BusinessError> {
     Ok(finish(configure(targets)?))
 }
 
@@ -168,7 +185,9 @@ fn ok(data: Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -250,10 +269,24 @@ async fn entries(
 ) -> Response {
     let headers = request.headers().clone();
     let query = params(request.uri().query());
-    let node = query.get("node").and_then(|v| v.first()).map(String::as_str);
-    let q = query.get("q").and_then(|v| v.first()).map(String::as_str).unwrap_or("");
-    let cursor = query.get("cursor").and_then(|v| v.first()).map(String::as_str);
-    let (node, q, cursor) = (node.map(str::to_owned), q.to_owned(), cursor.map(str::to_owned));
+    let node = query
+        .get("node")
+        .and_then(|v| v.first())
+        .map(String::as_str);
+    let q = query
+        .get("q")
+        .and_then(|v| v.first())
+        .map(String::as_str)
+        .unwrap_or("");
+    let cursor = query
+        .get("cursor")
+        .and_then(|v| v.first())
+        .map(String::as_str);
+    let (node, q, cursor) = (
+        node.map(str::to_owned),
+        q.to_owned(),
+        cursor.map(str::to_owned),
+    );
     let result = with_data(&state, &headers, &slug, |data| {
         access_entries(data, node.as_deref(), &q, cursor.as_deref())
     })
@@ -287,7 +320,10 @@ async fn compare(
         .get("assignment")
         .cloned()
         .unwrap_or_default();
-    let result = with_data(&state, &headers, &slug, |data| access_comparison(data, &ids)).await;
+    let result = with_data(&state, &headers, &slug, |data| {
+        access_comparison(data, &ids)
+    })
+    .await;
     match result {
         Ok(value) => ok(value),
         Err(error) => error_response(error),
@@ -303,7 +339,9 @@ mod tests {
         fn data<'a>(&'a self, actor: &'a AccessActor) -> AccessFuture<'a, AccessData> {
             let data = AccessData {
                 tree: vec![json!({"id":"root","parentId":null,"kind":"company"})],
-                entries: vec![json!({"id":"person:p-1","kind":"person","label":"Ada","userId":"u-1","personId":"p-1","nodes":["root"]})],
+                entries: vec![
+                    json!({"id":"person:p-1","kind":"person","label":"Ada","userId":"u-1","personId":"p-1","nodes":["root"]}),
+                ],
                 assignments: vec![json!({"id":"as-1","user_id":"u-1","person_id":"p-1"})],
                 root: "root".into(),
                 full_directory: false,
@@ -365,7 +403,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let result = http(addr, raw).await;
         server.abort();
@@ -381,7 +420,9 @@ mod tests {
     #[test]
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_ports(vec![(target(), ports(false))]).is_ok());
-        assert!(router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err());
+        assert!(
+            router_with_ports(vec![(target(), ports(false)), (target(), ports(false))]).is_err()
+        );
         let _ = PgPeopleAccessPeopleRead::new;
     }
 
@@ -392,14 +433,26 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["data"]["root"], json!("root"));
 
-        let (code, body) = serve(ports(false), request(&format!("{base}/entries"), "iam.read")).await;
+        let (code, body) = serve(
+            ports(false),
+            request(&format!("{base}/entries"), "iam.read"),
+        )
+        .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["total"], json!(1));
 
-        let (code, _) = serve(ports(false), request(&format!("{base}/objects/person:p-1"), "iam.read")).await;
+        let (code, _) = serve(
+            ports(false),
+            request(&format!("{base}/objects/person:p-1"), "iam.read"),
+        )
+        .await;
         assert_eq!(code, 200);
 
-        let (code, body) = serve(ports(false), request(&format!("{base}/compare"), "iam.read")).await;
+        let (code, body) = serve(
+            ports(false),
+            request(&format!("{base}/compare"), "iam.read"),
+        )
+        .await;
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("COMPARISON_LIMIT"));
 
@@ -426,22 +479,29 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["data"]["assignments"][0]["id"], json!("as-1"));
 
-        let (code, body) =
-            serve(ports(false), request(&format!("{base}/objects/person:gone"), "iam.read")).await;
+        let (code, body) = serve(
+            ports(false),
+            request(&format!("{base}/objects/person:gone"), "iam.read"),
+        )
+        .await;
         assert_eq!(code, 404);
         assert_eq!(body["error"]["code"], json!("ACCESS_OBJECT_NOT_FOUND"));
 
         // Percent-encoded search terms decode like `URLSearchParams`.
-        let (code, body) =
-            serve(ports(false), request(&format!("{base}/entries?q=%41da"), "iam.read")).await;
+        let (code, body) = serve(
+            ports(false),
+            request(&format!("{base}/entries?q=%41da"), "iam.read"),
+        )
+        .await;
         assert_eq!(code, 200);
         assert_eq!(body["data"]["total"], json!(1));
     }
 
     #[test]
     fn query_params_decode_like_url_search_params() {
-        let parsed =
-            params(Some("node=root&q=a+b%20c&assignment=as-1&assignment=as-2&bare"));
+        let parsed = params(Some(
+            "node=root&q=a+b%20c&assignment=as-1&assignment=as-2&bare",
+        ));
         assert_eq!(parsed["node"], vec!["root"]);
         assert_eq!(parsed["q"], vec!["a b c"]);
         assert_eq!(parsed["assignment"], vec!["as-1", "as-2"]);

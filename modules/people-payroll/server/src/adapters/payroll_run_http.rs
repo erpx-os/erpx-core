@@ -543,7 +543,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let body = r#"{"payGroupId":"group","periodStart":"2026-10-01","periodEnd":"2026-10-31","payDate":"2026-10-31","currency":"THB","mode":"preview"}"#;
         let response = http(

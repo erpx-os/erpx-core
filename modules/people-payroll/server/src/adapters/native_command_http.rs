@@ -53,7 +53,10 @@ pub trait NativeCommandHttpBackend: Send + Sync {
     /// Return the fixed receipt/audit/outbox SQL for the caller-unit ledger.
     /// The default fails closed; composition that supports caller-unit ledgers
     /// overrides it with the same SQL its executing route uses.
-    fn plan_ledger<'a>(&'a self, _request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+    fn plan_ledger<'a>(
+        &'a self,
+        _request: NativeCommandHttpRequest<'a>,
+    ) -> NativeCommandHttpFuture<'a> {
         Box::pin(async {
             Err(BusinessError::new(
                 FailureKind::Unavailable,
@@ -66,7 +69,10 @@ pub trait NativeCommandHttpBackend: Send + Sync {
     /// Return the fixed transaction-local command assertion for a guard kind.
     /// The default fails closed; composition that supports caller-unit guards
     /// overrides it with the owner condition registry.
-    fn plan_guard<'a>(&'a self, _request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+    fn plan_guard<'a>(
+        &'a self,
+        _request: NativeCommandHttpRequest<'a>,
+    ) -> NativeCommandHttpFuture<'a> {
         Box::pin(async {
             Err(BusinessError::new(
                 FailureKind::Unavailable,
@@ -77,7 +83,10 @@ pub trait NativeCommandHttpBackend: Send + Sync {
     }
 
     /// Return the fixed caller-unit lock statement for a lock kind.
-    fn plan_lock<'a>(&'a self, _request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+    fn plan_lock<'a>(
+        &'a self,
+        _request: NativeCommandHttpRequest<'a>,
+    ) -> NativeCommandHttpFuture<'a> {
         Box::pin(async {
             Err(BusinessError::new(
                 FailureKind::Unavailable,
@@ -315,10 +324,15 @@ async fn plan_read(
         // check below; the bounded body caps total size.
         if let Some(runtime_predicate) = value.get("runtimePredicate") {
             let fragment = runtime_predicate.as_str().ok_or_else(invalid)?;
-            let kind = value.get("kind").and_then(serde_json::Value::as_str).ok_or_else(invalid)?;
+            let kind = value
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(invalid)?;
             if kind.is_empty()
                 || kind.len() > 120
-                || !kind.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                || !kind
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             {
                 return Err(invalid());
             }
@@ -333,11 +347,16 @@ async fn plan_read(
                     _ => return Err(invalid()),
                 }
             }
-            let values = value.get("values").and_then(serde_json::Value::as_array).cloned().ok_or_else(invalid)?;
+            let values = value
+                .get("values")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .ok_or_else(invalid)?;
             if values.iter().any(|item| item.to_string().len() > 16 * 1024) {
                 return Err(invalid());
             }
-            let statement = crate::adapters::native_read_sql::read_statement(kind).ok_or_else(invalid)?;
+            let statement =
+                crate::adapters::native_read_sql::read_statement(kind).ok_or_else(invalid)?;
             let sql = crate::adapters::native_read_sql::assembled_fragment_read(kind, fragment)
                 .and_then(|result| result.ok())
                 .ok_or_else(invalid)?;
@@ -368,8 +387,8 @@ async fn plan_read(
                 "statements": [{ "sql": sql, "values": values }]
             }));
         }
-        let statement = crate::adapters::native_read_sql::read_statement(&command.kind)
-            .ok_or_else(invalid)?;
+        let statement =
+            crate::adapters::native_read_sql::read_statement(&command.kind).ok_or_else(invalid)?;
         if command.values.len() != statement.bind_count {
             return Err(invalid());
         }
@@ -547,7 +566,12 @@ async fn company_ledger_plan(
     request: Request,
 ) -> Response {
     let result = async {
-        let backend = state.companies.get(&company_id).or(state.default_company.as_ref()).ok_or_else(missing)?.clone();
+        let backend = state
+            .companies
+            .get(&company_id)
+            .or(state.default_company.as_ref())
+            .ok_or_else(missing)?
+            .clone();
         let headers = request.headers().clone();
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
@@ -678,7 +702,12 @@ async fn company_guard_plan(
     request: Request,
 ) -> Response {
     let result = async {
-        let backend = state.companies.get(&company_id).or(state.default_company.as_ref()).ok_or_else(missing)?.clone();
+        let backend = state
+            .companies
+            .get(&company_id)
+            .or(state.default_company.as_ref())
+            .ok_or_else(missing)?
+            .clone();
         let headers = request.headers().clone();
         let key = mutation_key(&headers)?;
         let command = bounded_body(request).await?;
@@ -742,7 +771,12 @@ async fn company_lock_plan(
     request: Request,
 ) -> Response {
     let result = async {
-        let backend = state.companies.get(&company_id).or(state.default_company.as_ref()).ok_or_else(missing)?.clone();
+        let backend = state
+            .companies
+            .get(&company_id)
+            .or(state.default_company.as_ref())
+            .ok_or_else(missing)?
+            .clone();
         let headers = request.headers().clone();
         let key = mutation_key(&headers)?;
         let command = bounded_lock_body(request).await?;
@@ -1020,7 +1054,10 @@ mod tests {
         assert_eq!(response.status(), Code::OK);
         assert_eq!(
             probe.seen.lock().unwrap().as_slice(),
-            &[("guard:pp_guard_engagement_version_scoped".to_owned(), "command-1".to_owned())]
+            &[(
+                "guard:pp_guard_engagement_version_scoped".to_owned(),
+                "command-1".to_owned()
+            )]
         );
     }
 
@@ -1046,7 +1083,10 @@ mod tests {
         assert_eq!(response.status(), Code::OK);
         assert_eq!(
             probe.seen.lock().unwrap().as_slice(),
-            &[("lock:pp_lock_engagement".to_owned(), "pp-key-0004".to_owned())]
+            &[(
+                "lock:pp_lock_engagement".to_owned(),
+                "pp-key-0004".to_owned()
+            )]
         );
     }
 
@@ -1121,7 +1161,12 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), Code::OK);
-        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(text.contains("(FALSE)"), "{text}");
         assert!(!text.contains("__ERPX_PURCHASE_FRAGMENT__"), "{text}");
@@ -1156,7 +1201,11 @@ mod tests {
             guard_plan(
                 State(state),
                 Path("acme".into()),
-                post(Some("https://acme.example.test"), Some("pp-key-0007"), &body),
+                post(
+                    Some("https://acme.example.test"),
+                    Some("pp-key-0007"),
+                    &body,
+                ),
             )
             .await
         };
@@ -1170,7 +1219,12 @@ mod tests {
         .to_string();
         let response = run(state.clone(), body).await;
         assert_eq!(response.status(), Code::OK);
-        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(text.contains("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (EXISTS(SELECT 1 FROM(SELECT ?::text id"), "{text}");
         assert!(probe.seen.lock().unwrap().is_empty());
@@ -1196,5 +1250,4 @@ mod tests {
         assert_eq!(response.status(), Code::UNPROCESSABLE_ENTITY);
         assert!(probe.seen.lock().unwrap().is_empty());
     }
-
 }

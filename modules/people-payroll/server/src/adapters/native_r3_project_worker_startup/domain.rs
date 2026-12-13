@@ -13,7 +13,7 @@
 //! People-owned statements live in `postgres`.
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::{Value, Map};
+use serde_json::{Map, Value};
 
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_KEY: usize = 180;
@@ -100,7 +100,9 @@ fn positive_int(body: &Value, key: &str) -> bool {
 }
 
 fn zero_int(body: &Value, key: &str) -> bool {
-    body.get(key).and_then(Value::as_u64).is_some_and(|v| v == 0)
+    body.get(key)
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v == 0)
 }
 
 fn reason_ok(body: &Value, key: &str) -> bool {
@@ -125,7 +127,9 @@ fn valid_email(value: &str) -> bool {
                 && !domain.starts_with('.')
                 && !domain.ends_with('.')
                 && value.len() <= 254
-                && !value.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+                && !value
+                    .bytes()
+                    .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
         }
         _ => false,
     }
@@ -136,9 +140,7 @@ fn valid_iso_date(value: &str) -> bool {
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
-    let digits = |range: std::ops::Range<usize>| {
-        bytes[range].iter().all(|b| b.is_ascii_digit())
-    };
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(|b| b.is_ascii_digit());
     if !digits(0..4) || !digits(5..7) || !digits(8..10) {
         return false;
     }
@@ -167,17 +169,48 @@ fn nullable_id(body: &Value, key: &str) -> bool {
 /// pay/leave pinned false; strict keys.
 pub fn valid_profile(input: &Value) -> bool {
     const FIELDS: [&str; 19] = [
-        "legalName", "preferredName", "email", "phone", "workEmail", "workPhone",
-        "countryCode", "branchId", "departmentId", "jobTitle", "workerType",
-        "employmentType", "startDate", "currency", "managerPersonId", "levelId",
-        "positionId", "acceptRecommendedPay", "acceptRecommendedLeave",
+        "legalName",
+        "preferredName",
+        "email",
+        "phone",
+        "workEmail",
+        "workPhone",
+        "countryCode",
+        "branchId",
+        "departmentId",
+        "jobTitle",
+        "workerType",
+        "employmentType",
+        "startDate",
+        "currency",
+        "managerPersonId",
+        "levelId",
+        "positionId",
+        "acceptRecommendedPay",
+        "acceptRecommendedLeave",
     ];
     // `reason` keeps its directorySchema default, so it may ride along.
     const ALLOWED: [&str; 20] = [
-        "legalName", "preferredName", "email", "phone", "workEmail", "workPhone",
-        "countryCode", "branchId", "departmentId", "jobTitle", "workerType",
-        "employmentType", "startDate", "currency", "managerPersonId", "levelId",
-        "positionId", "acceptRecommendedPay", "acceptRecommendedLeave", "reason",
+        "legalName",
+        "preferredName",
+        "email",
+        "phone",
+        "workEmail",
+        "workPhone",
+        "countryCode",
+        "branchId",
+        "departmentId",
+        "jobTitle",
+        "workerType",
+        "employmentType",
+        "startDate",
+        "currency",
+        "managerPersonId",
+        "levelId",
+        "positionId",
+        "acceptRecommendedPay",
+        "acceptRecommendedLeave",
+        "reason",
     ];
     let _ = FIELDS;
     if !subset_keys(input, &ALLOWED) || input.get("linkedMemberUserId").is_some() {
@@ -185,9 +218,8 @@ pub fn valid_profile(input: &Value) -> bool {
     }
     let legal_ok = short_text(input, "legalName", 2, 200, true);
     let email_ok = str_field(input, "email").is_some_and(valid_email);
-    let country_ok = str_field(input, "countryCode").is_some_and(|v| {
-        v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase())
-    });
+    let country_ok = str_field(input, "countryCode")
+        .is_some_and(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase()));
     let branch_ok = str_field(input, "branchId").is_some_and(valid_id);
     let title_ok = short_text(input, "jobTitle", 2, 160, true);
     let worker_ok = str_field(input, "workerType").is_some_and(|v| v == "employee");
@@ -199,16 +231,16 @@ pub fn valid_profile(input: &Value) -> bool {
         .iter()
         .any(|candidate| str_field(input, "currency") == Some(candidate));
     let preferred_ok = short_text(input, "preferredName", 0, 160, false);
-    let phone_ok = short_text(input, "phone", 0, 60, false)
-        && short_text(input, "workPhone", 0, 60, false);
+    let phone_ok =
+        short_text(input, "phone", 0, 60, false) && short_text(input, "workPhone", 0, 60, false);
     let work_email_ok = match input.get("workEmail") {
         None => true,
         Some(Value::String(value)) => value.is_empty() || valid_email(value),
         Some(_) => false,
     };
-    let accept_ok = ["acceptRecommendedPay", "acceptRecommendedLeave"].iter().all(|key| {
-        input.get(*key).is_none_or(|v| v.as_bool() == Some(false))
-    });
+    let accept_ok = ["acceptRecommendedPay", "acceptRecommendedLeave"]
+        .iter()
+        .all(|key| input.get(*key).is_none_or(|v| v.as_bool() == Some(false)));
     let reason_field_ok = match input.get("reason") {
         None => true,
         Some(_) => reason_ok(input, "reason"),
@@ -239,8 +271,16 @@ pub fn valid_profile(input: &Value) -> bool {
 pub fn valid_prepare(body: &Value) -> bool {
     match str_field(body, "mode") {
         Some("create") => {
-            exact_keys(body, &["mode", "accountId", "expectedVersion", "contextKey", "input"])
-                && str_field(body, "accountId").is_some_and(valid_id)
+            exact_keys(
+                body,
+                &[
+                    "mode",
+                    "accountId",
+                    "expectedVersion",
+                    "contextKey",
+                    "input",
+                ],
+            ) && str_field(body, "accountId").is_some_and(valid_id)
                 && zero_int(body, "expectedVersion")
                 && str_field(body, "contextKey").is_some_and(valid_context_key)
                 && body.get("input").is_some_and(valid_profile)
@@ -249,8 +289,13 @@ pub fn valid_prepare(body: &Value) -> bool {
             exact_keys(
                 body,
                 &[
-                    "mode", "accountId", "personId", "expectedVersion",
-                    "expectedEngagementVersion", "contextKey", "reason",
+                    "mode",
+                    "accountId",
+                    "personId",
+                    "expectedVersion",
+                    "expectedEngagementVersion",
+                    "contextKey",
+                    "reason",
                 ],
             ) && str_field(body, "accountId").is_some_and(valid_id)
                 && str_field(body, "personId").is_some_and(valid_id)
@@ -269,8 +314,13 @@ pub fn valid_prepare(body: &Value) -> bool {
 /// retained engine (existence is re-checked there).
 pub fn valid_placement(body: &Value, submit: bool) -> bool {
     let mut allowed = vec![
-        "positionId", "managerPersonId", "effectiveAt", "timezone", "reason",
-        "expectedVersion", "contextKey",
+        "positionId",
+        "managerPersonId",
+        "effectiveAt",
+        "timezone",
+        "reason",
+        "expectedVersion",
+        "contextKey",
     ];
     if submit {
         allowed.push("token");
@@ -287,8 +337,7 @@ pub fn valid_placement(body: &Value, submit: bool) -> bool {
             Some(Value::String(value)) => !value.is_empty() && value.len() <= 80,
             Some(_) => false,
         }
-        && (!submit
-            || str_field(body, "token").is_some_and(valid_context_key))
+        && (!submit || str_field(body, "token").is_some_and(valid_context_key))
 }
 
 /// `projectWorkerPlacementCancelSchema`: one positive expected version.

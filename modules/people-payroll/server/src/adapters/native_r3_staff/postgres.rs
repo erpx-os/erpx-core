@@ -44,7 +44,10 @@ impl StaffLevelsRead for PgStaffLevelsRead {
         let company = company_id.to_owned();
         Box::pin(async move {
             if bad {
-                return Err(invalid("VALIDATION_FAILED", "Use one bounded Company identity."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Use one bounded Company identity.",
+                ));
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let company = company.clone();

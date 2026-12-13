@@ -6,9 +6,7 @@
 //! admission, source witness or command write happens here.
 
 use super::application::{PeopleFuture, WorkerPeopleOptionsRead};
-use super::domain::{
-    MAX_PEOPLE, WorkerPersonOption, invalid, unavailable, valid_id, valid_query,
-};
+use super::domain::{MAX_PEOPLE, WorkerPersonOption, invalid, unavailable, valid_id, valid_query};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -111,7 +109,10 @@ mod tests {
     #[test]
     fn statement_keeps_owner_scope_and_shape() {
         assert!(SQL_WORKER_PEOPLE_OPTIONS.contains("p.company_id=$1"));
-        assert!(SQL_WORKER_PEOPLE_OPTIONS.contains("($2='' OR position(lower($3) in lower(p.legal_name))>0)"));
+        assert!(
+            SQL_WORKER_PEOPLE_OPTIONS
+                .contains("($2='' OR position(lower($3) in lower(p.legal_name))>0)")
+        );
         assert!(SQL_WORKER_PEOPLE_OPTIONS.contains("e.worker_type='employee'"));
         assert!(SQL_WORKER_PEOPLE_OPTIONS.contains("e.status IN ('onboarding','active')"));
         assert!(SQL_WORKER_PEOPLE_OPTIONS.contains("_projectWorkerStartup"));

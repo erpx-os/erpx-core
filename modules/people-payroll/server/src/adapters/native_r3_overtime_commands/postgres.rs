@@ -24,7 +24,8 @@ pub const SQL_OVERTIME_INSERT_HANDOFF: &str = "INSERT INTO overtime_payroll_hand
 /// `pp_overtime_stmt_5`: record the decision note (2 binds).
 pub const SQL_OVERTIME_SET_NOTE: &str = "UPDATE overtime_requests SET decision_note=$1 WHERE id=$2";
 /// `pp_overtime_stmt_6`: advance state/version (4 binds).
-pub const SQL_OVERTIME_SET_STATE: &str = "UPDATE overtime_requests SET state=$1,version=$2,updated_at=$3 WHERE id=$4";
+pub const SQL_OVERTIME_SET_STATE: &str =
+    "UPDATE overtime_requests SET state=$1,version=$2,updated_at=$3 WHERE id=$4";
 /// `pp_overtime_stmt_7`: flip the engagement top-level flag (3 binds).
 pub const SQL_OVERTIME_SET_TOP_LEVEL: &str = "UPDATE hr_engagements SET self_service_top_level=$1,version=version+1 WHERE id=$2 AND company_id=$3";
 /// `pp_overtime_stmt_8`: upsert eligibility (7 binds).
@@ -105,11 +106,7 @@ impl PgOvertimeWriteStore {
 }
 
 impl OvertimeWritePort for PgOvertimeWriteStore {
-    fn execute<'a>(
-        &'a self,
-        statement: &'a str,
-        binds: &'a [Value],
-    ) -> OvertimeFuture<'a, u64> {
+    fn execute<'a>(&'a self, statement: &'a str, binds: &'a [Value]) -> OvertimeFuture<'a, u64> {
         let unit = PgUnitOfWork::new(self.pool.clone());
         let kind = ALL_STATEMENTS
             .iter()
@@ -119,7 +116,10 @@ impl OvertimeWritePort for PgOvertimeWriteStore {
         let binds = binds.to_vec();
         Box::pin(async move {
             let Some(kind) = kind else {
-                return Err(invalid("VALIDATION_FAILED", "Unknown overtime write statement."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Unknown overtime write statement.",
+                ));
             };
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let binds = binds.clone();
@@ -128,7 +128,12 @@ impl OvertimeWritePort for PgOvertimeWriteStore {
                     // order; a missing/mistyped bind fails closed before SQL.
                     macro_rules! need {
                         ($value:expr) => {
-                            $value.ok_or_else(|| PgTransactionError::Business(invalid("VALIDATION_FAILED", "Invalid overtime write bind.")))
+                            $value.ok_or_else(|| {
+                                PgTransactionError::Business(invalid(
+                                    "VALIDATION_FAILED",
+                                    "Invalid overtime write bind.",
+                                ))
+                            })
                         };
                     }
                     let result = match kind {
@@ -233,7 +238,9 @@ impl OvertimeWritePort for PgOvertimeWriteStore {
                                 .await
                         }
                     };
-                    result.map(|done| done.rows_affected()).map_err(|_| PgTransactionError::Business(unavailable()))
+                    result
+                        .map(|done| done.rows_affected())
+                        .map_err(|_| PgTransactionError::Business(unavailable()))
                 })
             })
             .await

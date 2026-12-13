@@ -8,9 +8,7 @@
 //! `LeaveRequestsBackend`. No TypeScript SQL or business fallback remains in
 //! this slice.
 
-use super::application::{
-    LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead,
-};
+use super::application::{LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead};
 use super::domain::{
     LeaveCommandKind, LeaveCursor, LeaveListEnvelope, LeaveListFilter, LeaveListRow, MAX_BODY,
     MAX_KEY, configuration_invalid, invalid, not_found, origin_forbidden, page_query, valid_id,
@@ -69,7 +67,11 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         return Err(invalid("VALIDATION_FAILED", "Duplicate header."));
     }
     first
-        .map(|value| value.to_str().map_err(|_| invalid("VALIDATION_FAILED", "Invalid header.")))
+        .map(|value| {
+            value
+                .to_str()
+                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid header."))
+        })
         .transpose()
 }
 
@@ -173,7 +175,12 @@ pub fn router(
     finish(
         targets
             .into_iter()
-            .map(|(target, pool)| (target, Arc::new(PgLeaveRequestsRead::new(pool)) as Arc<dyn LeaveRequestsRead>))
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(PgLeaveRequestsRead::new(pool)) as Arc<dyn LeaveRequestsRead>,
+                )
+            })
             .collect(),
         backend,
     )
@@ -214,7 +221,9 @@ fn command_key(
     headers: &HeaderMap,
     kind: LeaveCommandKind,
 ) -> Result<Option<String>, BusinessError> {
-    let Some(code) = kind.key_code() else { return Ok(None) };
+    let Some(code) = kind.key_code() else {
+        return Ok(None);
+    };
     let key = unique_header(headers, KEY_HEADER)?
         .filter(|key| !key.is_empty() && key.len() <= MAX_KEY)
         .ok_or_else(|| invalid(code, "Idempotency-Key is required."))?;
@@ -241,9 +250,7 @@ async fn list(
         let actor = state.backend.actor(&host, &slug, &headers).await?;
         match page_query(query.as_deref())? {
             Some((filter, limit, cursor)) => {
-                let mut rows = reader
-                    .list(&actor, filter, cursor.as_ref(), limit)
-                    .await?;
+                let mut rows = reader.list(&actor, filter, cursor.as_ref(), limit).await?;
                 let has_more = rows.len() > limit;
                 rows.truncate(limit);
                 let next_cursor = if has_more {
@@ -257,12 +264,14 @@ async fn list(
                 } else {
                     None
                 };
-                Ok::<_, BusinessError>(serde_json::to_value(LeaveListEnvelope {
-                    data: rows,
-                    has_more,
-                    next_cursor,
-                })
-                .map_err(|_| invalid("VALIDATION_FAILED", "Invalid leave list."))?)
+                Ok::<_, BusinessError>(
+                    serde_json::to_value(LeaveListEnvelope {
+                        data: rows,
+                        has_more,
+                        next_cursor,
+                    })
+                    .map_err(|_| invalid("VALIDATION_FAILED", "Invalid leave list."))?,
+                )
             }
             None => {
                 let history = state.backend.history(&actor).await?;
@@ -322,9 +331,15 @@ async fn run_command(
         }
         let body = body_value(request).await?;
         if kind == LeaveCommandKind::CancellationReview
-            && !matches!(body.get("decision").and_then(Value::as_str), Some("approve" | "reject"))
+            && !matches!(
+                body.get("decision").and_then(Value::as_str),
+                Some("approve" | "reject")
+            )
         {
-            return Err(invalid("VALIDATION_FAILED", "Decision must be approve or reject."));
+            return Err(invalid(
+                "VALIDATION_FAILED",
+                "Decision must be approve or reject.",
+            ));
         }
         let actor = state.backend.actor(&host, slug, headers).await?;
         state
@@ -345,7 +360,16 @@ async fn create(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    run_command(&state, &slug, &headers, LeaveCommandKind::Create, None, request, StatusCode::CREATED).await
+    run_command(
+        &state,
+        &slug,
+        &headers,
+        LeaveCommandKind::Create,
+        None,
+        request,
+        StatusCode::CREATED,
+    )
+    .await
 }
 
 async fn preview(
@@ -354,7 +378,16 @@ async fn preview(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    run_command(&state, &slug, &headers, LeaveCommandKind::Preview, None, request, StatusCode::OK).await
+    run_command(
+        &state,
+        &slug,
+        &headers,
+        LeaveCommandKind::Preview,
+        None,
+        request,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn edit(
@@ -363,7 +396,16 @@ async fn edit(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    run_command(&state, &slug, &headers, LeaveCommandKind::Edit, Some(&id), request, StatusCode::OK).await
+    run_command(
+        &state,
+        &slug,
+        &headers,
+        LeaveCommandKind::Edit,
+        Some(&id),
+        request,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn transition(
@@ -372,7 +414,16 @@ async fn transition(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    run_command(&state, &slug, &headers, LeaveCommandKind::Transition, Some(&id), request, StatusCode::OK).await
+    run_command(
+        &state,
+        &slug,
+        &headers,
+        LeaveCommandKind::Transition,
+        Some(&id),
+        request,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn cancellation_review(
@@ -381,7 +432,16 @@ async fn cancellation_review(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    run_command(&state, &slug, &headers, LeaveCommandKind::CancellationReview, Some(&id), request, StatusCode::OK).await
+    run_command(
+        &state,
+        &slug,
+        &headers,
+        LeaveCommandKind::CancellationReview,
+        Some(&id),
+        request,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn approve(
@@ -390,13 +450,22 @@ async fn approve(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    run_command(&state, &slug, &headers, LeaveCommandKind::Approve, Some(&id), request, StatusCode::OK).await
+    run_command(
+        &state,
+        &slug,
+        &headers,
+        LeaveCommandKind::Approve,
+        Some(&id),
+        request,
+        StatusCode::OK,
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::domain::{LeaveListFilter, LeaveListRow};
     use super::*;
-    use super::super::domain::{LeaveListRow, LeaveListFilter};
 
     struct Reader {
         rows: Vec<LeaveListRow>,
@@ -442,7 +511,11 @@ mod tests {
             _actor: &'a LeaveActor,
             _id: &'a str,
         ) -> LeaveFuture<'a, Option<Value>> {
-            Box::pin(async { Ok(Some(serde_json::json!({"id":"leave-1","permittedActions":["cancel"]}))) })
+            Box::pin(async {
+                Ok(Some(
+                    serde_json::json!({"id":"leave-1","permittedActions":["cancel"]}),
+                ))
+            })
         }
         fn history<'a>(&'a self, _actor: &'a LeaveActor) -> LeaveFuture<'a, Vec<Value>> {
             Box::pin(async { Ok(vec![serde_json::json!({"id":"leave-1"})]) })
@@ -496,7 +569,13 @@ mod tests {
     fn targets_must_be_exact_and_distinct() {
         assert!(router_with_reader(vec![(target(), reader())], Arc::new(Backend)).is_ok());
         assert!(router_with_reader(vec![], Arc::new(Backend)).is_err());
-        assert!(router_with_reader(vec![(target(), reader()), (target(), reader())], Arc::new(Backend)).is_err());
+        assert!(
+            router_with_reader(
+                vec![(target(), reader()), (target(), reader())],
+                Arc::new(Backend)
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -535,12 +614,16 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         let paged = "GET /api/v1/holdings/acme/leave-requests?filter=drafts&limit=1 HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\r\n";
         let (code, head, body) = http(addr, paged.to_owned()).await;
         assert_eq!(code, 200);
-        assert!(head.to_ascii_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         assert!(body.contains("\"hasMore\":false"));
         let bad = "GET /api/v1/holdings/acme/leave-requests?limit=51 HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\r\n";
         assert_eq!(http(addr, bad.to_owned()).await.0, 422);

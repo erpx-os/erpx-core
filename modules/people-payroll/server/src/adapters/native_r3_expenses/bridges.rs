@@ -51,7 +51,10 @@ fn work_actor(actor: &WorkforceCommandActor) -> ExpenseWorkActor {
     ExpenseWorkActor {
         user_id: actor.user_id.clone(),
         company_id: actor.company_id.as_str().to_owned(),
-        branch_id: actor.branch_id.as_ref().map(|value| value.as_str().to_owned()),
+        branch_id: actor
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
         department_id: actor
             .department_id
             .as_ref()
@@ -319,9 +322,17 @@ pub(crate) async fn expense_decision_preview(
         record_id,
     )
     .await?;
-    let flag = |name: &str| view.get(name).and_then(|value| value.as_bool()).unwrap_or(false);
+    let flag = |name: &str| {
+        view.get(name)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    };
     let (can_decide, can_override) = (flag("canDecide"), flag("canOverride"));
-    if !(if override_decision { can_override } else { can_decide }) {
+    if !(if override_decision {
+        can_override
+    } else {
+        can_decide
+    }) {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "CURRENT_APPROVER_REQUIRED",
@@ -463,8 +474,7 @@ fn workflow_open_request(
     for step in &route.steps {
         let snapshot_json = match step.snapshot.as_ref() {
             Some(snapshot) => Some(
-                serde_json::to_string(snapshot)
-                    .map_err(|_| expense_approval_port_unavailable())?,
+                serde_json::to_string(snapshot).map_err(|_| expense_approval_port_unavailable())?,
             ),
             None => None,
         };
@@ -514,7 +524,9 @@ async fn read_payer_source(
     .map_err(|_| unavailable.clone())?
     .ok_or(unavailable)?;
     Ok(ExpenseWorkSourceRow {
-        id: row.try_get("id").map_err(|_| expense_approval_port_unavailable())?,
+        id: row
+            .try_get("id")
+            .map_err(|_| expense_approval_port_unavailable())?,
         company_id: row
             .try_get("company_id")
             .map_err(|_| expense_approval_port_unavailable())?,
@@ -573,12 +585,8 @@ impl<W: ExpenseWorkflowApprovalPort> app::ExpenseApprovalPort for PgExpenseAppro
             let Some(connection) = unit else {
                 return Err(expense_approval_port_unavailable());
             };
-            let requester_user_id = requester_user_id(
-                connection,
-                actor.company_id.as_str(),
-                requester,
-            )
-            .await?;
+            let requester_user_id =
+                requester_user_id(connection, actor.company_id.as_str(), requester).await?;
             let request = workflow_open_request(
                 key,
                 record_id,
@@ -614,15 +622,10 @@ impl<W: ExpenseWorkflowApprovalPort> app::ExpenseApprovalPort for PgExpenseAppro
             let Some(connection) = unit else {
                 return Err(expense_approval_port_unavailable());
             };
-            let preview = expense_decision_preview(
-                connection,
-                actor,
-                record_id,
-                approve,
-                override_decision,
-            )
-            .await
-            .map_err(map_tx)?;
+            let preview =
+                expense_decision_preview(connection, actor, record_id, approve, override_decision)
+                    .await
+                    .map_err(map_tx)?;
             let decision = app::ExpenseApprovalDecision {
                 instance_id: preview.instance_id.clone(),
                 final_decision: preview.final_decision,
@@ -789,7 +792,10 @@ impl<W: ExpenseWorkflowApprovalPort> app::ExpenseApprovalPort for PgExpenseAppro
             )
             .await
             .map_err(map_tx)?;
-            if value.get("instance").is_none_or(|instance| instance.is_null()) {
+            if value
+                .get("instance")
+                .is_none_or(|instance| instance.is_null())
+            {
                 return Ok(None);
             }
             let flag = |name: &str| value.get(name).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -937,7 +943,10 @@ impl ExpenseEvidenceRemovePort for PgExpenseEvidenceRemovePort {
                  actor_id,action,details_json,created_at) \
                  VALUES($1,$2,$3,$4,$5,$6,'link.withdrawn',$7,$8)",
             )
-            .bind(withdraw_event_id(&request.command_id, &request.attachment_id))
+            .bind(withdraw_event_id(
+                &request.command_id,
+                &request.attachment_id,
+            ))
             .bind(&request.company_id)
             .bind(&request.attachment_id)
             .bind(&link_id)
@@ -1085,16 +1094,19 @@ impl ExpenseEvidencePromotePort for PgExpenseEvidencePromotePort {
             }
             let mut manifest: Vec<serde_json::Value> = Vec::new();
             for set in &sets {
-                let set_id: String =
-                    set.try_get("id").map_err(|_| unavailable.clone())?;
-                let purpose: String =
-                    set.try_get("purpose_key").map_err(|_| unavailable.clone())?;
-                let kind: String =
-                    set.try_get("component_kind").map_err(|_| unavailable.clone())?;
-                let component_ref: Option<String> =
-                    set.try_get("component_ref").map_err(|_| unavailable.clone())?;
-                let required: i64 =
-                    set.try_get("required_count").map_err(|_| unavailable.clone())?;
+                let set_id: String = set.try_get("id").map_err(|_| unavailable.clone())?;
+                let purpose: String = set
+                    .try_get("purpose_key")
+                    .map_err(|_| unavailable.clone())?;
+                let kind: String = set
+                    .try_get("component_kind")
+                    .map_err(|_| unavailable.clone())?;
+                let component_ref: Option<String> = set
+                    .try_get("component_ref")
+                    .map_err(|_| unavailable.clone())?;
+                let required: i64 = set
+                    .try_get("required_count")
+                    .map_err(|_| unavailable.clone())?;
                 if !slip_context_matches(&purpose, &kind, component_ref.as_deref()) {
                     return Err(bind_invalid(
                         "ATTACHMENT_BINDING_CONTEXT",
@@ -1176,9 +1188,7 @@ impl ExpenseEvidencePromotePort for PgExpenseEvidencePromotePort {
                     ));
                 }
                 for item in &items {
-                    let link_id = item["linkId"]
-                        .as_str()
-                        .ok_or_else(|| bind_changed())?;
+                    let link_id = item["linkId"].as_str().ok_or_else(|| bind_changed())?;
                     let updated = sqlx::query(
                         "UPDATE attachment_links SET state='bound',bound_at=$1,\
                          binding_type=$2,binding_id=$3 \
@@ -1294,7 +1304,9 @@ impl PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort, NoExpenseEvidencePromo
     }
 }
 
-impl Default for PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort, NoExpenseEvidencePromotePort> {
+impl Default
+    for PgExpenseEvidenceBridge<NoExpenseEvidenceRemovePort, NoExpenseEvidencePromotePort>
+{
     fn default() -> Self {
         Self::new()
     }

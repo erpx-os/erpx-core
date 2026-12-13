@@ -79,7 +79,10 @@ impl EvaluationRead for PgEvaluationRead {
         let company = company_id.to_owned();
         Box::pin(async move {
             if bad {
-                return Err(invalid("VALIDATION_FAILED", "Use one bounded Company identity."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Use one bounded Company identity.",
+                ));
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let company = company.clone();
@@ -104,15 +107,15 @@ impl EvaluationRead for PgEvaluationRead {
         date: &'a str,
     ) -> EvaluationFuture<'a, Vec<Value>> {
         let unit = PgUnitOfWork::new(self.pool.clone());
-        let bad = !valid_id(company_id) || !valid_id(cycle_id) || date.is_empty() || date.len() > 32;
-        let (company, cycle, date) = (
-            company_id.to_owned(),
-            cycle_id.to_owned(),
-            date.to_owned(),
-        );
+        let bad =
+            !valid_id(company_id) || !valid_id(cycle_id) || date.is_empty() || date.len() > 32;
+        let (company, cycle, date) = (company_id.to_owned(), cycle_id.to_owned(), date.to_owned());
         Box::pin(async move {
             if bad {
-                return Err(invalid("VALIDATION_FAILED", "Use one bounded evaluation cycle."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Use one bounded evaluation cycle.",
+                ));
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let (company, cycle, date) = (company.clone(), cycle.clone(), date.clone());
@@ -142,7 +145,10 @@ impl EvaluationRead for PgEvaluationRead {
         let (company, id) = (actor.company_id.clone(), assessment_id.to_owned());
         Box::pin(async move {
             if bad {
-                return Err(invalid("VALIDATION_FAILED", "Use one bounded assessment identity."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Use one bounded assessment identity.",
+                ));
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let (company, id) = (company.clone(), id.clone());
@@ -209,7 +215,10 @@ impl EvaluationRead for PgEvaluationRead {
         let (company, id) = (actor.company_id.clone(), evidence_id.to_owned());
         Box::pin(async move {
             if bad {
-                return Err(invalid("VALIDATION_FAILED", "Use one bounded evidence identity."));
+                return Err(invalid(
+                    "VALIDATION_FAILED",
+                    "Use one bounded evidence identity.",
+                ));
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let (company, id) = (company.clone(), id.clone());
