@@ -1,4 +1,5 @@
 import {afterEach,describe,expect,it,vi} from 'vitest';
+import {readFile} from 'node:fs/promises';
 import {
   nativeRoutineTemplateDetail,
   nativeRoutineTemplateSchedules,
@@ -121,4 +122,18 @@ it('binds the schedule read to the same template, Company and work selection', a
   await expect(nativeRoutineTemplateSchedules(request(), 'acme', row.id, 'user-1', transportOverride)).rejects.toMatchObject({
     code: 'NATIVE_ROUTINES_RESPONSE_INVALID',
   });
+});
+
+it('mounts the detail read behind the owner visibility scope, not TRUE', async () => {
+  const [app, http] = await Promise.all([
+    readFile(new URL('../../../modules/operations/server/src/application/routine_template_detail_read.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../../../modules/operations/server/src/adapters/native_routines_detail_read/http.rs', import.meta.url), 'utf8'),
+  ]);
+  // $3 creator / $4 assignment: same-Company strangers get no unpublished row.
+  expect(app).toContain('t.creator_user_id=$3');
+  expect(app).toContain('a.id=$4');
+  expect(app).toContain("a.role='holding_owner'");
+  expect(app).toContain('vec![actor.user_id.clone(), actor.assignment_id.clone()]');
+  expect(http).toContain('TemplateDetailVisibilityScope');
+  expect(http).not.toContain('TrustedTemplateScope');
 });

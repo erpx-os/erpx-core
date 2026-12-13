@@ -22,6 +22,22 @@ pub trait TemplateDetailRead: Send + Sync {
     ) -> TemplateDetailFuture<'a, Option<TemplateRow>>;
 }
 
+/// Default detail scope: the canonical visibility rule (published, creator,
+/// or active holding-owner assignment) for the detail bind order ($1 id,
+/// $2 company, $3 creator, $4 assignment). Composition may supply an
+/// equivalent scope; a bare `TRUE` scope must never mount this read.
+#[derive(Clone, Copy, Default)]
+pub struct TemplateDetailVisibilityScope;
+
+impl TemplateScope for TemplateDetailVisibilityScope {
+    fn fragment(&self, actor: &TemplateActor) -> TemplateScopeFragment {
+        TemplateScopeFragment {
+            predicate: "(t.published=1 OR t.creator_user_id=$3 OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4 AND a.company_id=t.company_id AND a.revoked_at IS NULL AND a.role='holding_owner' AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))".to_owned(),
+            binds: vec![actor.user_id.clone(), actor.assignment_id.clone()],
+        }
+    }
+}
+
 /// Validation and response assembly stay in the application layer; the axum
 /// handler only transports the resulting row.
 #[derive(Clone)]
@@ -36,10 +52,7 @@ impl TemplateDetailHandler {
     }
 
     pub fn with_trusted_scope(reader: Arc<dyn TemplateDetailRead>) -> Self {
-        Self::new(
-            reader,
-            Arc::new(crate::application::routine_template_read::TrustedTemplateScope),
-        )
+        Self::new(reader, Arc::new(TemplateDetailVisibilityScope))
     }
 
     pub fn detail<'a>(
@@ -87,7 +100,7 @@ impl TemplateDetailHandler {
 mod tests {
     use super::*;
     use crate::domain::routine_template_detail_read::render_detail_sql;
-    use crate::application::routine_template_read::TemplateScopeFragment;
+    use crate::application::routine_template_read::{TemplateScope, TemplateScopeFragment};
 
     #[derive(Clone)]
     struct Probe;
@@ -102,8 +115,12 @@ mod tests {
             let company = company.to_owned();
             let id = id.to_owned();
             Box::pin(async move {
-                assert_eq!(scope.predicate, "TRUE");
-                assert_eq!(render_detail_sql(&scope.predicate).matches("$1").count(), 1);
+                assert_eq!(scope.predicate, "(t.published=1 OR t.creator_user_id=$3 OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4 AND a.company_id=t.company_id AND a.revoked_at IS NULL AND a.role='holding_owner' AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))");
+                assert_eq!(scope.binds, vec!["user-1".to_owned(), "assign-1".to_owned()]);
+                let sql = render_detail_sql(&scope.predicate);
+                assert_eq!(sql.matches("$1").count(), 1);
+                assert!(sql.contains("t.creator_user_id=$3"));
+                assert!(sql.contains("a.id=$4"));
                 Ok(Some(TemplateRow {
                     id,
                     title: "Weekly close".into(),
@@ -133,6 +150,16 @@ mod tests {
             revision: 7,
             assignment_version: 3,
         }
+    }
+
+    #[test]
+    fn visibility_scope_binds_creator_then_assignment() {
+        let scope = TemplateDetailVisibilityScope.fragment(&actor());
+        assert!(scope.predicate.contains("t.published=1"));
+        assert!(scope.predicate.contains("t.creator_user_id=$3"));
+        assert!(scope.predicate.contains("a.id=$4"));
+        assert!(scope.predicate.contains("a.role='holding_owner'"));
+        assert_eq!(scope.binds, vec!["user-1".to_owned(), "assign-1".to_owned()]);
     }
 
     #[tokio::test]

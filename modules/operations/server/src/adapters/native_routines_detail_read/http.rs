@@ -185,7 +185,7 @@ fn configured(
 pub fn router(pool: DatabasePool, targets: Vec<TemplateDetailTarget>) -> Result<Router, BusinessError> {
     router_with_scope(
         Arc::new(crate::adapters::native_routines_detail_read::PgTemplateDetailRead::new(pool)),
-        Arc::new(crate::application::routine_template_read::TrustedTemplateScope),
+        Arc::new(crate::application::routine_template_detail_read::TemplateDetailVisibilityScope),
         targets,
     )
 }
@@ -235,7 +235,9 @@ pub fn router_for_holdings_with_scope(
     )
 }
 
-/// Reader/scope-injected variant for composition and tests.
+/// Reader/scope-injected variant for composition and tests. The scope must
+/// supply the $3/$4 actor-visibility binds; `TRUE` would expose unpublished
+/// templates to same-Company strangers.
 pub fn router_with_scope(
     reader: Arc<dyn crate::application::routine_template_detail_read::TemplateDetailRead>,
     scope: Arc<dyn crate::application::routine_template_read::TemplateScope>,

@@ -8,7 +8,7 @@ pub use crate::adapters::native_routines_detail_read::{
     read_template_schedules,
 };
 pub use crate::application::routine_template_detail_read::{
-    TemplateDetailFuture, TemplateDetailHandler, TemplateDetailRead,
+    TemplateDetailFuture, TemplateDetailHandler, TemplateDetailRead, TemplateDetailVisibilityScope,
 };
 pub use crate::application::routine_template_read::{
     TemplateScope, TemplateScopeFragment, TrustedTemplateScope,

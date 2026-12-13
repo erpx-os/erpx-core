@@ -11,14 +11,15 @@ use erpx_platform_shared_server::public::{BusinessError, RecordId};
 /// The retired alias-qualified projection with the canonical detail tail. The
 /// `{scope}` marker accepts only an owner-owned static predicate produced by
 /// [`crate::application::routine_template_read::TemplateScope`]; no request
-/// value can reach the SQL text. Bind order is id, company, scope binds.
+/// value can reach the SQL text. Bind order is id, company, then scope binds;
+/// the default visibility scope binds creator as $3 and assignment as $4.
 pub const TEMPLATE_DETAIL_SQL: &str = concat!(
     "SELECT t.* FROM routine_templates t WHERE t.id=$1 AND t.company_id=$2",
     " AND ({scope})",
 );
 
-/// Default owner scope. Composition may replace it with a purchased-capability
-/// predicate via the application scope port.
+/// Unscoped rendering fixture only. Mounted reads use the visibility scope
+/// port; `TRUE` alone would expose unpublished templates company-wide.
 pub const DEFAULT_SCOPE: &str = "TRUE";
 
 /// Render the owner statement with a trusted static scope predicate.
