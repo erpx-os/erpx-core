@@ -15,7 +15,8 @@ import { lifecycleOperationsEffects } from '@erpx/operations-server/public/peopl
 import { lifecycleOrganizationFacts } from '@erpx/organization-server/public/people-lifecycle-worker-effects';
 import { lifecycleOutboxEffects } from '@erpx/workflow-server/public/people-lifecycle-worker-effects';
 import {transactionDatabase} from '@erpx/platform-runtime-server/public/runtime/postgres';
-import {peoplePackageEnforcementMode,holdingPurchaseReadLocks,purchaseCommandBoundary,runPurchaseBoundary,checkPurchasedCapability,purchaseCommandFailure,companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {holdingPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, checkPurchasedCapability, purchaseCommandFailure, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {PP_TX_COMMIT, PP_TX_ROLLBACK, PP_TX_SERIALIZABLE_BEGIN} from './pp-lock-tail-r68-native';

@@ -10,7 +10,8 @@ import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { isTransactionalSqlDatabase, type SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { checkPurchasedCapability, companyPurchaseReadLocks, holdingPurchaseReadLocks, peoplePackageEnforcementMode, purchaseCommandBoundary,runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess } from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, companyPurchaseReadLocks, holdingPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/public/finance-transactions";
 import type { FlowView } from "@erpx/platform-shared-ui/lib/flow";

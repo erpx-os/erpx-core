@@ -3,8 +3,8 @@ import { nativeClearCommandAssertionsMany } from '@erpx/collaboration-server/pub
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure,
-  pmsPackageEnforcementMode } from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type { PmsCounterPurchase } from "@erpx/pms-server/application/pms-stripe";
 import { assertPmsProviderAuthority } from "@erpx/pms-server/adapters/provider-authority";
 

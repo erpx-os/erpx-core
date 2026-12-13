@@ -5,7 +5,8 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 
-import {learningPackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 /** Structured census for the native people-evaluation reads: the statement
  * text lives in the Rust-owned plan kinds, so this policy only reports the
  * open/enforced mode, the permitted flag and the exact bind order the

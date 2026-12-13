@@ -15,7 +15,8 @@ import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-t
 import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {peoplePackageEnforcementMode,checkPurchasedCapability,readPurchasedAccess,purchaseCommandBoundary,purchaseCommandFailure,runPurchaseBoundary,companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {checkPurchasedCapability, readPurchasedAccess, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {workforceSourceReadLocks} from '@erpx/people-payroll-server/adapters/workforce-purchases';

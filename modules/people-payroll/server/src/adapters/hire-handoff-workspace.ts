@@ -8,7 +8,8 @@ import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {nativeTalentReadFirst} from "@erpx/talent-server/public/native-talent-read";
 import {hirePurchasedRead} from '@erpx/people-payroll-server/adapters/people-handoffs';
 import type {Source} from '@erpx/people-payroll-server/domain/people-handoffs';
-import {readPurchasedAccesses,talentPackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {companyScope} from "@erpx/people-payroll-server/domain/people-handoffs";
 import {beginTalentProductSourceRead,type TalentProductPresentationOptions} from "@erpx/talent-server/public/product-entry";
 /** One accepted source, same-currency groups and exact-email reconciliation

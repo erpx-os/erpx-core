@@ -13,7 +13,8 @@ import {clearancePermissions,type ClearanceKind} from "@erpx/people-payroll-ui/l
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
-import {checkPurchasedCapability,peoplePackageEnforcementMode,purchaseCommandBoundary,observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/adapters/people-purchases";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";

@@ -4,7 +4,8 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
-import {learningPackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeLearningReadFirst} from "./native-learning-plan";
 const capabilities={'learning-completions':'learn.results','overdue-required-learning':'learn.assignments'} as const;
 export async function learningMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){

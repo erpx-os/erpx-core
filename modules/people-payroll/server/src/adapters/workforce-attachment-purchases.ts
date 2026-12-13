@@ -6,7 +6,8 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
-import {companyPurchaseReadLocks,peoplePackageEnforcementMode,checkPurchasedCapability,purchaseCommandBoundary,observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";

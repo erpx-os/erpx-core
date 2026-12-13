@@ -12,7 +12,8 @@ import {nativePpLock,nativePpGuard} from '@erpx/people-payroll-server/adapters/n
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {PP_LOCK_WORKFORCE_SOURCES_SRE,PP_LOCK_HR_PEOPLE_SHARE} from './pp-lock-tail-r68-native';
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
-import {peoplePackageEnforcementMode,checkPurchasedCapability,readPurchasedAccess,companyPurchaseReadLocks,holdingPurchaseReadLocks,purchaseCommandBoundary,purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, readPurchasedAccess, companyPurchaseReadLocks, holdingPurchaseReadLocks, purchaseCommandBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/adapters/people-purchases";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";

@@ -11,7 +11,8 @@ import {workTaskSocialReadPolicy} from '@erpx/collaboration-server/public/work-t
 import {projectSocialSourceReadLocks} from '@erpx/projects-server/public/social-purchase-sources';
 import {socialPmsSourceReadLocks} from '@erpx/pms-server/public/social-source-facts';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
-import {appsPackageEnforcementMode,companyPurchaseReadLocks,checkPurchasedCapability,purchaseCommandBoundary,observePurchaseResults,pmsPackageEnforcementMode,projectsPackageEnforcementMode} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {appsPackageEnforcementMode, pmsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {financeDeferredEffectStatements} from '@erpx/finance-server/public/finance-transactions';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';

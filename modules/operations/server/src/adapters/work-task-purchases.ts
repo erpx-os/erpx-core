@@ -13,7 +13,8 @@ import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/re
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {workTaskSocialReadPolicy,workTaskSocialReadScope} from '@erpx/collaboration-server/public/work-task-read-policy';
 import {workTaskSocialPurchaseSource} from '@erpx/collaboration-server/public/work-task-purchase-source';
-import {appsPackageEnforcementMode,projectsPackageEnforcementMode,readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {appsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {TaskWorkState} from '@erpx/operations-server/domain/staff-tasks';
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';

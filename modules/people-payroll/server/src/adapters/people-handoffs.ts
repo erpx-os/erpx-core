@@ -5,7 +5,8 @@ import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/public/finance-transactions";
 import { nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
-import { talentPackageEnforcementMode, checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure } from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { nativeTalentGuard, nativeTalentPlan, nativeTalentReadAll, nativeTalentReadFirst, nativeTalentStatement, nativeTalentWriteStatement } from '@erpx/talent-server/public/native-talent-read';
 import { talentHirePeopleSourceReadLocks } from '@erpx/people-payroll-server/public/hire-purchase-sources';
 import { randomUUID } from "node:crypto";

@@ -7,7 +7,8 @@ import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {learningPackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 import type {LearningCapability,LearningPurchaseControls} from "@erpx/learning-server/domain/purchase-controls";
 export type {LearningCapability,LearningPurchaseControls} from "@erpx/learning-server/domain/purchase-controls";

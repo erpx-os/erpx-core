@@ -6,7 +6,8 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
-import {commercePackageEnforcementMode,readPurchasedAccesses,checkPurchasedCapability,companyPurchaseReadLocks,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {marketingExpenseSourceReadLocks} from "@erpx/finance-server/public/marketing-expenses";

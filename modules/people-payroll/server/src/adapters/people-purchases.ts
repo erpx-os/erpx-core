@@ -13,7 +13,8 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
-import {peoplePackageEnforcementMode,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure,companyPurchaseReadLocks,holdingPurchaseReadLocks,readPurchasedAccesses,type PackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, companyPurchaseReadLocks, holdingPurchaseReadLocks, readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {runPpEffects} from "./native-people-payroll-effects";

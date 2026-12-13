@@ -11,7 +11,8 @@ import {isTransactionalSqlDatabase} from '@erpx/platform-runtime-server/public/r
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
-import {legalPackageEnforcementMode,readPurchasedAccesses,checkPurchasedCapability,companyPurchaseReadLocks,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';

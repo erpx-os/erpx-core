@@ -9,7 +9,8 @@ import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/qu
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {peoplePackageEnforcementMode,companyPurchaseReadLocks,checkPurchasedCapability,purchaseCommandBoundary,runPurchaseBoundary,purchaseCommandFailure,readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, checkPurchasedCapability, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {requirePeopleCurrentAuthority} from '@erpx/people-payroll-server/adapters/people-purchases';
