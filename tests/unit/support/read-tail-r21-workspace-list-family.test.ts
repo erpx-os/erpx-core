@@ -71,7 +71,7 @@ describe('Support read-tail r21 workspace list family', () => {
         expect(incidents).not.toMatch(/LOCK TABLE|FOR SHARE/);
     });
 
-    test('retirement:ts-statements stays strictly below the r21 BEFORE=58 baseline', () => {
+    test('retirement:ts-statements is 2 with only the bridge doc tokens remaining, below the r21 BEFORE=58 baseline', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -81,7 +81,10 @@ describe('Support read-tail r21 workspace list family', () => {
             }
         };
         walk(srcRoot);
-        expect(total).toBe(3);
+        // Bare SELECT tokens: the bridge doc word plus the
+        // SUPPORT_EVENT_HISTORY_SELECTOR_INVALID identifier in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(2);
         expect(total).toBeLessThan(58);
     });
 });

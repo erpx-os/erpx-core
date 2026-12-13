@@ -87,7 +87,7 @@ describe('Support read-tail r25 actor-scope CTE family', () => {
         expect(readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/evidence.ts'), 'utf8')).toContain('support_rd_exec_incident_evidence_search');
     });
 
-    test('retirement:ts-statements stays strictly below the r25 BEFORE=54 baseline', () => {
+    test('retirement:ts-statements is 2 with only the bridge doc tokens remaining, below the r25 BEFORE=54 baseline', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -97,12 +97,10 @@ describe('Support read-tail r25 actor-scope CTE family', () => {
             }
         };
         walk(srcRoot);
-        // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-        // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        // The workforce probe's inline SELECT retired into the IA_WORKFORCE_*
-        // native kinds via identityAccessWorkforceActorScope (10 -> 9), and the
-        // now-unused TS actorScopeCteSql helper is deleted (9 -> 8).
-        expect(total).toBe(3);
+        // Bare SELECT tokens: the bridge doc word plus the
+        // SUPPORT_EVENT_HISTORY_SELECTOR_INVALID identifier in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(2);
         expect(total).toBeLessThan(50);
     });
 });

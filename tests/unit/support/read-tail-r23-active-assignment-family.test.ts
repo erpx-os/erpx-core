@@ -99,7 +99,7 @@ describe('Support read-tail r23 active-assignment family', () => {
         expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
     });
 
-    test('retirement:ts-statements drops from the r46 AFTER=30 to 18', () => {
+    test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -109,9 +109,9 @@ describe('Support read-tail r23 active-assignment family', () => {
             }
         };
         walk(srcRoot);
-        // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-        // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(total).toBe(2);
+        // Sole remaining token: the bridge doc comment in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(1);
         expect(total).toBeLessThan(30);
     });
 });

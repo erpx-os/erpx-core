@@ -92,7 +92,7 @@ describe('Support SLA policy native read port (r28)', () => {
         }
     });
 
-    test('retirement:ts-statements stays at 20 with the r43/r45 residual tracked below the r28 BEFORE=52 baseline', () => {
+    test('retirement:ts-statements is 2 with only the bridge doc tokens remaining, below the r28 BEFORE=52 baseline', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -102,10 +102,10 @@ describe('Support SLA policy native read port (r28)', () => {
             }
         };
         walk(srcRoot);
-        // The two shared SQL renderers are residual under
-        // retire.support.read-tail-r43-r45-renderers. The unused TS
-        // actorScopeCteSql helper is deleted (9 -> 8).
-        expect(total).toBe(3);
+        // Bare SELECT tokens: the bridge doc word plus the
+        // SUPPORT_EVENT_HISTORY_SELECTOR_INVALID identifier in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(2);
         expect(total).toBeLessThanOrEqual(20);
         expect(total).toBeLessThan(50);
     });

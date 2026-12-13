@@ -109,13 +109,15 @@ describe('Support read-tail r24 evidence projection family', () => {
         expect(src('adapters/native_support_lock_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events,support_ticket_portal_bindings');
     });
 
-    test('retirement:ts-statements is 18 with the retained r43/r45 renderers', () => {
+    test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
         let total = 0;
         for (const rel of readdirSync(srcRoot, { recursive: true })) {
             if (!String(rel).endsWith('.ts')) continue;
             total += readFileSync(resolve(srcRoot, String(rel)), 'utf8').match(/SELECT /g)?.length ?? 0;
         }
-        expect(total).toBe(2);
+        // Sole remaining token: the bridge doc comment in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(1);
         expect(total).toBeLessThan(55);
     });
 });
