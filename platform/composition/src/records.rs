@@ -1777,6 +1777,255 @@ async fn crm_point_gate(
     Ok(PointGate::Admit)
 }
 
+/// Quality point-read gate (NV014 A3 / NV028 slice-1c-11): mirrors TS
+/// `requireQualityWorkspaceRecordRead` — commerce-disabled admits;
+/// alert→hold, hold-exists, and spec-exists probes select the
+/// purchased-read target (resolved hold id, record id, or none);
+/// the current-scope chain denies 403 `QUALITY_ACCESS_CHANGED`, the
+/// hold/root/origin source chain denies 404 `QUALITY_HOLD_NOT_FOUND`,
+/// and every required capability's `history` must pass (403
+/// `PACKAGE_REQUIRED`). Probe-less guards admit.
+async fn quality_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_quality_server::public::native_quality_read as quality_read;
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    // Identity probes in TS order: alert (resolves hold id), hold, spec.
+    let alert = quality_read::data_statement(quality_read::RD_ALERT_HOLD_ID)
+        .ok_or_else(record_probe_unavailable)?;
+    let alert_sql = renumber(alert.sql);
+    let alert_row = sqlx::query(sqlx::AssertSqlSafe(alert_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let target: Option<String> = match alert_row {
+        Some(row) => {
+            let hold_id: Option<String> = row
+                .try_get("hold_id")
+                .map_err(|_| record_probe_unavailable())?;
+            match hold_id {
+                Some(hold_id) if !hold_id.is_empty() => Some(hold_id),
+                _ => None,
+            }
+        }
+        None => None,
+    };
+    let target = match target {
+        Some(hold_id) => Some(hold_id),
+        None => {
+            let hold_exists = quality_read::data_statement(quality_read::RD_HOLD_EXISTS)
+                .ok_or_else(record_probe_unavailable)?;
+            let hold_sql = renumber(hold_exists.sql);
+            let hold_hit = sqlx::query(sqlx::AssertSqlSafe(hold_sql.as_str()))
+                .bind(id)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| record_probe_unavailable())?
+                .is_some();
+            if hold_hit {
+                Some(id.to_owned())
+            } else {
+                let spec_exists = quality_read::data_statement(quality_read::RD_SPEC_EXISTS)
+                    .ok_or_else(record_probe_unavailable)?;
+                let spec_sql = renumber(spec_exists.sql);
+                let spec_hit = sqlx::query(sqlx::AssertSqlSafe(spec_sql.as_str()))
+                    .bind(id)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| record_probe_unavailable())?
+                    .is_some();
+                if spec_hit {
+                    None
+                } else {
+                    return Ok(PointGate::Admit);
+                }
+            }
+        }
+    };
+    // current(): department-scoped actors and missing quality.read deny
+    // before the scope probe (TS order).
+    if actor.department_id.is_some() {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "QUALITY_ACCESS_CHANGED",
+            "Choose a current Company or Branch Quality assignment.",
+        )));
+    }
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "quality.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "QUALITY_ACCESS_CHANGED",
+            "Choose a current authorized Quality assignment.",
+        )));
+    }
+    let scope_statement = quality_read::plan_statement("quality_rd_current_scope")
+        .ok_or_else(record_probe_unavailable)?;
+    let scope_sql = renumber(scope_statement.sql);
+    let scope_allowed = sqlx::query(sqlx::AssertSqlSafe(scope_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !scope_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "QUALITY_ACCESS_CHANGED",
+            "The original Quality assignment is no longer current.",
+        )));
+    }
+    let mut capabilities: Vec<&str> = vec!["supply.quality"];
+    if let Some(target_id) = &target {
+        let hold_statement = quality_read::plan_statement("quality_rd_hold_source")
+            .ok_or_else(record_probe_unavailable)?;
+        let hold_sql = renumber(hold_statement.sql);
+        let hold_hit = sqlx::query(sqlx::AssertSqlSafe(hold_sql.as_str()))
+            .bind(target_id.as_str())
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.branch_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        if !hold_hit {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::NotFound,
+                "QUALITY_HOLD_NOT_FOUND",
+                "Quality hold not found in the current workspace.",
+            )));
+        }
+        let root_statement = quality_read::plan_statement("quality_rd_hold_source_root")
+            .ok_or_else(record_probe_unavailable)?;
+        let root_sql = renumber(root_statement.sql);
+        let root_row = sqlx::query(sqlx::AssertSqlSafe(root_sql.as_str()))
+            .bind(target_id.as_str())
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+        let Some(root_row) = root_row else {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::NotFound,
+                "QUALITY_HOLD_NOT_FOUND",
+                "The original Quality source is unavailable.",
+            )));
+        };
+        let root_spec: Option<String> = root_row
+            .try_get("spec_id")
+            .map_err(|_| record_probe_unavailable())?;
+        if root_spec.is_none() {
+            let root_id: String = root_row
+                .try_get("id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_company: String = root_row
+                .try_get("company_id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_branch: Option<String> = root_row
+                .try_get("branch_id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_warehouse: String = root_row
+                .try_get("warehouse_id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_product: String = root_row
+                .try_get("product_id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_lot: Option<String> = root_row
+                .try_get("lot_id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_source_type: Option<String> = root_row
+                .try_get("source_type")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_source_id: Option<String> = root_row
+                .try_get("source_id")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_created_by: String = root_row
+                .try_get("created_by")
+                .map_err(|_| record_probe_unavailable())?;
+            let root_quantity: i64 = root_row
+                .try_get("held_quantity_milli")
+                .map_err(|_| record_probe_unavailable())?;
+            let origin_kind = match root_source_type.as_deref() {
+                Some("goods_receipt") => Some("receipt"),
+                Some("customer_return") => Some("customer-return"),
+                _ => None,
+            };
+            if let Some(origin_kind) = origin_kind {
+                use erpx_commerce_server::public::native_commerce_read_sql as commerce_read;
+                let origin = commerce_read::read_statement("commerce_rd_quality_origin_row")
+                    .ok_or_else(record_probe_unavailable)?;
+                let origin_sql = renumber(origin.sql);
+                let origin_row = sqlx::query(sqlx::AssertSqlSafe(origin_sql.as_str()))
+                    .bind(origin_kind)
+                    .bind(root_id.as_str())
+                    .bind(root_company.as_str())
+                    .bind(root_branch.as_deref())
+                    .bind(root_warehouse.as_str())
+                    .bind(root_product.as_str())
+                    .bind(root_lot.as_deref())
+                    .bind(root_quantity)
+                    .bind(root_source_id.as_deref())
+                    .bind(root_created_by.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| record_probe_unavailable())?;
+                if let Some(origin_row) = origin_row {
+                    let found_kind: String = origin_row
+                        .try_get("kind")
+                        .map_err(|_| record_probe_unavailable())?;
+                    capabilities = if found_kind == "receipt" {
+                        vec!["supply.receiving", "supply.stock"]
+                    } else {
+                        vec!["sales.orders", "inventory.stock-core"]
+                    };
+                }
+            }
+        }
+    }
+    for capability in capabilities {
+        let outcome =
+            capability_history(&mut connection, &company, capability, mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "PACKAGE_REQUIRED",
+                "This Quality source requires its original purchase or retained history.",
+            )));
+        }
+    }
+    Ok(PointGate::Admit)
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -1857,6 +2106,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match crm_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match quality_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -1913,6 +2166,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match crm_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match quality_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -2026,6 +2283,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match crm_point_gate(&self.pool, &self.clock, actor, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match quality_point_gate(&self.pool, &self.clock, actor, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
