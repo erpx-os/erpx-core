@@ -14,7 +14,7 @@ use erpx_identity_access_server::public::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
     control_read_plan::{
-        QueuedPermissionAuthority, queued_assignment_version,
+        QueuedPermissionAuthority, QueuedWorkAuthority, queued_assignment_version,
         require_queued_permission_authority_pre_version,
     },
     effective_authority::{
@@ -2354,13 +2354,10 @@ async fn landed_point_gate(
 /// `COUNT_ACCESS_CHANGED`, history is `supply.counts` or the quality
 /// capability set (403 `PACKAGE_REQUIRED`), then the scoped source
 /// row (404 `COUNT_NOT_FOUND`). Marked branches run the TS
-/// queued-authority recheck in its actor-expressible form (queued
-/// plan without revoked-session/work-context steps, IAM load with
-/// captured fields open, current-permission recheck, version probe)
-/// plus full production-module asserts. Residual deviation: the two
-/// session-bound steps and captured-IAM comparisons need session/IAM
-/// facts the guard actor does not carry yet (NV066 actor-extension
-/// slice). Probe-less guards admit.
+/// queued-authority recheck: session-bound steps and captured-IAM
+/// comparisons run when the actor carries the full session capture
+/// (HTTP path always; bridge path when the caller forwards it),
+/// production-module asserts run in full. Probe-less guards admit.
 async fn count_point_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
@@ -2459,12 +2456,27 @@ async fn count_point_gate(
                 "Your selected role does not grant this permission.",
             )));
         }
-        // Retained queued-authority revalidation, TS order:
-        // queued plan (minus revoked-session and work-context steps —
-        // the gate actor carries no session fact yet) → IAM load and
-        // current-permission recheck → assignment-version probe →
-        // production-module asserts → proof → capability history.
+        // Retained queued-authority revalidation, TS order: queued
+        // plan (revoked-session + work-context steps run only when
+        // the actor carries the full session capture) → IAM load and
+        // captured-field comparisons → current-permission recheck →
+        // assignment-version probe → production-module asserts →
+        // proof → capability history.
         let now_ms = clock.now().get();
+        let queued_authority = match (
+            actor.session_id.as_deref(),
+            actor.authority_revision,
+            actor.assignment_version,
+        ) {
+            (Some(session_id), Some(revision), Some(assignment_version)) => {
+                Some(QueuedWorkAuthority {
+                    session_id,
+                    revision,
+                    assignment_version,
+                })
+            }
+            _ => None,
+        };
         if let Some(gate) = queued_step(
             require_queued_permission_authority_pre_version(
                 &mut *connection,
@@ -2477,7 +2489,7 @@ async fn count_point_gate(
                     company_id: &actor.company_id,
                     branch_id: actor.branch_id.as_deref(),
                     department_id: actor.department_id.as_deref(),
-                    authority: None,
+                    authority: queued_authority,
                 },
                 now_ms,
             )
@@ -2492,8 +2504,13 @@ async fn count_point_gate(
                     company_id: &actor.company_id,
                     user_id: &actor.user_id,
                     role: &actor.role,
-                    session_id: None,
-                    captured: CapturedIamAuthority::default(),
+                    session_id: actor.session_id.as_deref(),
+                    captured: CapturedIamAuthority {
+                        identity_version: actor.identity_version,
+                        role_revision: actor.role_revision,
+                        hr_appointment_version: actor.hr_appointment_version,
+                        emergency_until: actor.emergency_until,
+                    },
                     permission: Some("inventory.read"),
                     scope: Some(&actor.scope_kind),
                 },
@@ -3864,6 +3881,11 @@ impl RecordPointGatePort for RecordsPointGateImpl {
                 modules: actor.modules,
                 permissions: actor.permissions,
                 expires_at: actor.expires_at.unwrap_or(9_007_199_254_740_991),
+                session_id: actor.session_id,
+                identity_version: actor.identity_version,
+                role_revision: actor.role_revision,
+                hr_appointment_version: actor.hr_appointment_version,
+                emergency_until: actor.emergency_until,
             };
             let mut guard = RecordsContextGuardImpl::new(pool.clone(), clock.clone());
             guard.authorize_source(&context_actor, module_id, id).await
@@ -4065,6 +4087,11 @@ pub(crate) fn records_actor(
         modules: current.modules().to_vec(),
         permissions: current.command_iam_metadata().permissions.clone(),
         expires_at: current.expires_at(),
+        session_id: Some(current.session_id().as_str().to_owned()),
+        identity_version: Some(current.command_iam_metadata().identity_version),
+        role_revision: Some(current.command_iam_metadata().role_revision),
+        hr_appointment_version: current.command_iam_metadata().hr_appointment_version,
+        emergency_until: Some(current.command_iam_metadata().emergency_until),
     })
 }
 
@@ -5072,6 +5099,11 @@ mod guard_tests {
             modules: modules.iter().map(|value| (*value).into()).collect(),
             permissions: vec!["records.read".into()],
             expires_at: 9_007_199_254_740_991,
+            session_id: None,
+            identity_version: None,
+            role_revision: None,
+            hr_appointment_version: None,
+            emergency_until: None,
         }
     }
 

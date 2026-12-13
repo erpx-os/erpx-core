@@ -142,6 +142,13 @@ pub struct RecordPointActor {
     pub permissions: Vec<String>,
     pub scope_kind: Option<String>,
     pub expires_at: Option<i64>,
+    pub session_id: Option<String>,
+    pub identity_version: Option<i64>,
+    pub role_revision: Option<i64>,
+    pub hr_appointment_version: Option<i64>,
+    /// Absent is TS undefined (skip); null is TS null; a number is
+    /// the captured emergency expiry.
+    pub emergency_until: Option<Option<i64>>,
 }
 
 /// Composition-owned point-read gate for the single-record row kinds
@@ -244,6 +251,15 @@ fn point_actor_optional_int(
         Some(value) => value.as_i64().map(Some).ok_or_else(malformed),
     }
 }
+fn point_actor_emergency_until(
+    object: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<i64>>, BusinessError> {
+    match object.get("emergencyUntil") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(value) => value.as_i64().map(|v| Some(Some(v))).ok_or_else(malformed),
+    }
+}
 fn point_actor_list(
     object: &serde_json::Map<String, Value>,
     key: &str,
@@ -282,6 +298,11 @@ fn point_actor(value: &Value) -> Result<RecordPointActor, BusinessError> {
         permissions: point_actor_list(object, "permissions")?,
         scope_kind: point_actor_optional_text(object, "scopeKind")?,
         expires_at: point_actor_optional_int(object, "expiresAt")?,
+        session_id: point_actor_optional_text(object, "sessionId")?,
+        identity_version: point_actor_optional_int(object, "identityVersion")?,
+        role_revision: point_actor_optional_int(object, "roleRevision")?,
+        hr_appointment_version: point_actor_optional_int(object, "hrAppointmentVersion")?,
+        emergency_until: point_actor_emergency_until(object)?,
     })
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {

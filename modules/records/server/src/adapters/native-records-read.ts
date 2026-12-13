@@ -46,6 +46,14 @@ export type NativeRecordsReadActorContext = Readonly<{
   departmentId: string | null;
   modules: string[];
   permissions: string[];
+  /** Session/IAM capture facts for queued-authority gate steps.
+   * Absent stays TS-undefined (open predicate); `emergencyUntil`
+   * additionally distinguishes absent from null. */
+  sessionId?: string | null;
+  identityVersion?: number | null;
+  roleRevision?: number | null;
+  hrAppointmentVersion?: number | null;
+  emergencyUntil?: number | null;
 }>;
 
 const reserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);

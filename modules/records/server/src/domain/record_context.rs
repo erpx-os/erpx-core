@@ -97,6 +97,16 @@ pub struct RecordContextActor {
     pub modules: Vec<String>,
     pub permissions: Vec<String>,
     pub expires_at: i64,
+    /// Session/IAM capture facts for the queued-authority rechecks
+    /// (identity count gates). `None` is the TS-undefined actor shape:
+    /// the session-bound steps and captured comparisons stay open.
+    pub session_id: Option<String>,
+    pub identity_version: Option<i64>,
+    pub role_revision: Option<i64>,
+    pub hr_appointment_version: Option<i64>,
+    /// Tri-state like TS `emergencyUntil`: outer `None` is undefined
+    /// (skip), `Some(None)` is null, `Some(Some(v))` is the expiry.
+    pub emergency_until: Option<Option<i64>>,
 }
 
 impl RecordContextActor {
@@ -649,6 +659,11 @@ mod tests {
             modules: vec!["finance".into()],
             permissions: vec!["records.read".into()],
             expires_at: 1_000,
+            session_id: None,
+            identity_version: None,
+            role_revision: None,
+            hr_appointment_version: None,
+            emergency_until: None,
         }
     }
 
