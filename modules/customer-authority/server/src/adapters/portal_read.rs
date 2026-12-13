@@ -55,6 +55,26 @@ fn bind_value<'a>(field: BindField, scope: &'a ReadScope<'_>) -> Option<String> 
     }
 }
 
+/// Executable PostgreSQL form of a registered plan: each `?` bind position
+/// becomes the next `$n`, in wire order, so a native adapter derives its
+/// statement from the one registry instead of carrying a second literal.
+/// Fragments, source leases and unknown kinds have no executable form.
+pub fn pg_sql(kind: &str) -> Option<String> {
+    let plan = portal_read::plan(kind)?;
+    let mut sql = String::with_capacity(plan.sql.len() + plan.binds.len() * 2);
+    let mut index = 0usize;
+    for ch in plan.sql.chars() {
+        if ch == '?' {
+            index += 1;
+            sql.push('$');
+            sql.push_str(&index.to_string());
+        } else {
+            sql.push(ch);
+        }
+    }
+    Some(sql)
+}
+
 /// `kind` must be an owner data-read plan; fragments and source leases are
 /// rejected. A nullable field with no scope value is bound as SQL NULL.
 pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessError> {
@@ -192,6 +212,39 @@ mod tests {
                 .code,
             "CUSTOMER_AUTHORITY_READ_SCOPE_REQUIRED"
         );
+    }
+
+    #[test]
+    fn pg_form_numbers_every_bind_in_wire_order() {
+        for kind in kinds::kinds() {
+            let plan = kinds::plan(kind).unwrap();
+            let sql = pg_sql(kind).unwrap_or_else(|| panic!("{kind}"));
+            assert!(!sql.contains('?'), "{kind}");
+            for index in 1..=plan.binds.len() {
+                assert_eq!(
+                    sql.matches(&format!("${index}")).count(),
+                    1,
+                    "{kind} ${index}"
+                );
+            }
+            assert_eq!(sql.matches('$').count(), plan.binds.len(), "{kind}");
+        }
+        let threads = pg_sql(kinds::RD_SUPPORT_THREADS).unwrap();
+        assert!(
+            threads.contains("($2::text IS NULL OR request.user_id=$3)"),
+            "{threads}"
+        );
+        assert_eq!(
+            pg_sql(kinds::RD_BINDING_IDENTITY_EXISTS).unwrap(),
+            "SELECT 1 FROM customer_access_identities WHERE binding_id=$1 AND user_id=$2 AND email=$3"
+        );
+        assert!(pg_sql("bogus.read").is_none());
+        for name in kinds::fragments() {
+            assert!(pg_sql(name).is_none(), "{name}");
+        }
+        for entry in kinds::LOCKS {
+            assert!(pg_sql(entry.name).is_none(), "{}", entry.name);
+        }
     }
 
     #[test]

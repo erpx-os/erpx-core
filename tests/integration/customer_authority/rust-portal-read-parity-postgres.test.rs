@@ -1,26 +1,27 @@
-//! Same-transaction native-vs-retained-TypeScript parity for the Customer
-//! Authority portal support response/thread and portal binding read tail
+//! Same-transaction parity for the Customer Authority portal support
+//! response/thread and portal binding read tail
 //! (`G4 / migrate.customer_authority.portal-read-port`).
 //!
-//! The retained TypeScript statements are read at compile time. Each registered
-//! owner-local plan is checked byte-for-byte against its TypeScript source
-//! (whitespace normalised, with the owner-owned source tokens rendered), then
-//! executed with the ordered binds the live call site passes. Both sides run on
-//! ONE freshly opened transaction over the same fixture rows, including an
-//! uncommitted write. Nothing commits and no caller is switched. The installed
-//! probe, binding lock and staff-binding reader are cut over to native plans
-//! (no TypeScript statements remain); the other retained readers are still
-//! source-bound through their owner builders. The support source lease stays
-//! independent and is never bound/executed.
+//! All eight registered plans are cut over: no TypeScript mirror of their SQL
+//! remains, the mounted command-plan route resolves them from this registry,
+//! and the native PostgreSQL adapters derive their executable `$n` form from
+//! the same registry (`pg_sql`). The source tests below pin that contract
+//! against the retained TypeScript bridge files and the Rust executable
+//! adapters. The execution test then runs every plan with its ordered binds
+//! on ONE freshly opened transaction over the same fixture rows, including an
+//! uncommitted write. Nothing commits. The support source lease stays
+//! independent and is never bound/executed; its sole SQL authority is
+//! `native_lock_plan.rs`.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
 use erpx_customer_authority_server::public::portal_read as plans;
-use erpx_customer_authority_server::public::{ReadScope, bind};
+use erpx_customer_authority_server::public::{ReadScope, bind, pg_sql};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
-/// Retained TypeScript authority, read at compile time for source parity.
+/// Retained TypeScript bridge files and the native Rust executable adapters,
+/// read at compile time for source parity.
 const TS_NATIVE_OWNER: &str =
     include_str!("../../../modules/customer-authority/server/src/adapters/native-owner-read.ts");
 const TS_SUPPORT_SOURCES: &str = include_str!(
@@ -31,6 +32,14 @@ const TS_ACCESS: &str =
 const TS_ATTACH: &str = include_str!(
     "../../../modules/customer-authority/server/src/adapters/attachments-portal-facts.ts"
 );
+const RUST_THREADS: &str = include_str!(
+    "../../../modules/customer-authority/server/src/adapters/portal_support_threads_postgres.rs"
+);
+const RUST_COMMANDS: &str = include_str!(
+    "../../../modules/customer-authority/server/src/adapters/portal_support_commands.rs"
+);
+const RUST_LOCK_PLAN: &str =
+    include_str!("../../../modules/customer-authority/server/src/adapters/native_lock_plan.rs");
 
 /// Compare SQL after collapsing all whitespace runs, so TypeScript template
 /// newlines and indentation do not change token identity.
@@ -44,21 +53,22 @@ fn norm(value: &str) -> String {
         .replace(", ", ",")
 }
 
-/// Render the owner-owned source tokens the way the retained callers do.
-fn rendered_access() -> String {
-    norm(&TS_ACCESS.replace(
-        plans::TS_COMMERCE_ORDERS_TOKEN,
-        plans::COMMERCE_ORDERS_SOURCE_SQL,
-    ))
-}
-
-/// Every registered plan is a closed, SELECT-only caller-unit statement and
-/// stays anchored to its TypeScript consumer. Most retained literals are now
-/// rendered through owner-local builders, so the source check follows the exact
-/// builder call arms rather than a whole pre-dedupe literal.
+/// Every registered plan is a closed, SELECT-only caller-unit statement whose
+/// SQL is retired from TypeScript, binds through the owner adapter, and has a
+/// derived executable PostgreSQL form numbered in wire order.
 #[test]
-fn native_plans_match_retained_typescript_statements() {
+fn native_plans_are_retired_from_typescript_and_bind_in_rust() {
     assert_eq!(plans::PLANS.len(), 8);
+    let full = ReadScope {
+        binding_id: Some("binding-1"),
+        request_id: Some("request-1"),
+        user_id: Some("customer"),
+        email: Some("customer@example.invalid"),
+        company_id: Some("company"),
+        branch_id: Some("branch"),
+        department_id: Some("department"),
+    };
+    let ts_sources = [TS_NATIVE_OWNER, TS_SUPPORT_SOURCES, TS_ACCESS, TS_ATTACH];
     for entry in plans::PLANS {
         let sql = entry.sql;
         assert!(sql.starts_with("SELECT "), "{}", entry.kind);
@@ -69,50 +79,67 @@ fn native_plans_match_retained_typescript_statements() {
         assert_eq!(sql.matches('?').count(), entry.binds.len(), "{}", entry.kind);
         assert!(!entry.caller.is_empty(), "{}", entry.kind);
         assert!(!entry.authority.is_empty(), "{}", entry.kind);
+        for source in ts_sources {
+            assert!(
+                !norm(source).contains(&norm(sql)),
+                "{}: SQL must be retired from TypeScript",
+                entry.kind
+            );
+        }
+        let bound = bind(entry.kind, &full).unwrap_or_else(|e| panic!("{}: {e:?}", entry.kind));
+        assert_eq!(bound.sql, sql, "{}", entry.kind);
+        assert_eq!(bound.binds.len(), entry.binds.len(), "{}", entry.kind);
+        let pg = pg_sql(entry.kind).unwrap_or_else(|| panic!("{}", entry.kind));
+        assert!(!pg.contains('?'), "{}", entry.kind);
+        assert_eq!(pg.matches('$').count(), entry.binds.len(), "{}", entry.kind);
     }
-    // Three plans are cut over: the Rust registry is their only SQL authority
-    // and the TypeScript consumers plan them through the mounted command-plan
-    // route with no local statement left.
-    for (kind, source, marker) in [
-        (plans::RD_SUPPORT_INSTALLED, TS_SUPPORT_SOURCES, "CA_RD_PORTAL_INSTALLED"),
-        (plans::RD_BINDING_LOCK, TS_ACCESS, "CA_RD_PORTAL_BINDING_LOCK"),
-        (plans::RD_SUPPORT_STAFF_BINDING, TS_NATIVE_OWNER, "portal-support.staff-binding"),
+    // The native executable adapters derive their statements from this
+    // registry instead of carrying second literals for these reads.
+    for marker in [
+        "plan_sql(RD_BINDING_IDENTITY_EXISTS)",
+        "plan_sql(RD_SUPPORT_REQUEST_ID)",
+        "plan_sql(RD_SUPPORT_THREADS)",
     ] {
-        let sql = plans::plan(kind).expect("registered plan").sql;
-        assert!(!norm(source).contains(&norm(sql)), "{kind}: SQL must be retired from TypeScript");
-        assert!(source.contains(marker), "{kind}: missing native discriminator");
-        assert!(
-            ["nativePortalReadStatement", "nativeOwnerReadStatement", "nativePortalReadFirst", "nativeOwnerReadFirst", "nativePortalReadAll", "nativeOwnerReadAll"]
-                .iter().any(|client| source.contains(client)),
-            "{kind}: missing native client"
-        );
+        assert!(RUST_THREADS.contains(marker), "threads adapter: {marker}");
     }
-    assert!(TS_ACCESS.contains("CA_RD_PORTAL_IDENTITY_EXISTS"));
+    assert!(!RUST_THREADS.contains("LEFT JOIN LATERAL"));
+    assert!(RUST_COMMANDS.contains("pg_sql(RD_SUPPORT_LATEST_RESPONSE)"));
+    assert!(!RUST_COMMANDS.contains("WHERE request_id=$1 ORDER BY response_version DESC"));
+    // The TypeScript bridge still plans sibling portal reads through the
+    // mounted command-plan route (generic bridge, no SQL of its own).
+    assert!(TS_NATIVE_OWNER.contains("nativePortalReadFirst"));
+    assert!(TS_ACCESS.contains("'customer_authority_rd_portal_binding_scope'"));
+    assert!(!TS_ACCESS.contains(".prepare("));
 }
 
 /// Dynamic shells and the support source lease are owner-owned text but are
-/// never data-read plans: the native resolver rejects every one of them.
+/// never data-read plans: the native resolver rejects every one of them. The
+/// lease's sole executable authority is the native lock plan; the TypeScript
+/// shells that once rendered these fragments are retired.
 #[test]
-fn fragments_and_source_leases_match_typescript_and_stay_independent() {
+fn fragments_and_source_leases_stay_unbindable_and_lock_matches_native_lock_plan() {
     assert_eq!(plans::fragments().count(), 7);
     for name in plans::fragments() {
         let fragment = plans::fragment(name).expect("fragment");
         assert!(fragment.sql.contains("SELECT") || fragment.sql.contains("${"), "{name}");
         assert!(!fragment.source.is_empty(), "{name}");
         assert!(plans::plan(name).is_none(), "{name} is not a read plan");
+        assert!(pg_sql(name).is_none(), "{name} has no executable form");
     }
-    // Builder-rendered fragments keep their call arms in the TypeScript source.
     assert!(
         plans::fragments().any(|name| plans::fragment(name)
             .is_some_and(|f| f.sql.contains("customer_access_bindings")))
     );
-    assert!(TS_ACCESS.contains("CA_RD_PORTAL_BINDING_LOCK"));
+    // Sibling portal reads are planned from the native registry by kind; the
+    // old TypeScript shell builders are gone.
     assert!(TS_ATTACH.contains("customer_authority_rd_portal_binding_facts_staff"));
+    assert!(TS_ATTACH.contains("customer_authority_rd_portal_binding_facts_external"));
     assert!(TS_ATTACH.contains("customer_authority_gd_portal_binding_version"));
-    for table in ["responses", "acknowledgements", "closures"] {
-        assert!(TS_SUPPORT_SOURCES.contains(&format!("supportSource('{table}')")));
-    }
-    assert!(TS_SUPPORT_SOURCES.contains("allColumnsProjection(`customer_portal_support_${table}`)"));
+    assert!(!TS_ATTACH.contains("portalBindingSource"));
+    assert!(!TS_ACCESS.contains("portalBindingSource"));
+    assert!(TS_SUPPORT_SOURCES.contains("CA_LOCK_PORTAL_SUPPORT_SOURCES"));
+    assert!(!TS_SUPPORT_SOURCES.contains("LOCK TABLE"));
+    assert!(!TS_SUPPORT_SOURCES.contains("to_regclass("));
     for name in [
         "portal-support.response-source",
         "portal-support.acknowledgement-source",
@@ -127,12 +154,13 @@ fn fragments_and_source_leases_match_typescript_and_stay_independent() {
     assert_eq!(plans::LOCKS.len(), 1);
     for entry in plans::LOCKS {
         assert!(
-            norm(TS_SUPPORT_SOURCES).contains(&norm(entry.sql)),
-            "{}",
+            norm(RUST_LOCK_PLAN).contains(&norm(entry.sql)),
+            "{}: lease SQL must match native_lock_plan.rs",
             entry.name
         );
         assert!(entry.sql.contains("LOCK TABLE"), "{}", entry.name);
         assert!(plans::plan(entry.name).is_none(), "{}", entry.name);
+        assert!(pg_sql(entry.name).is_none(), "{}", entry.name);
     }
 }
 
@@ -186,7 +214,7 @@ async fn parity(
     let actual: Vec<Option<&str>> = bound.binds.iter().map(|v| v.as_deref()).collect();
     // Live and native run the identical statement with identical ordered binds
     // on the same transaction; the source-parity test above ties that statement
-    // to the retained TypeScript literal.
+    // to the single native registry (no TypeScript mirror remains).
     let live_rows = rows(conn, plan.sql, live_values).await;
     let native_rows = rows(conn, bound.sql, &actual).await;
     assert!(!live_rows.is_empty(), "{kind}: fixture must return rows");

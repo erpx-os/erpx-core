@@ -1,17 +1,19 @@
 //! Native portal-support commands and owner read-audit port.
+use crate::adapters::portal_read::pg_sql;
 use crate::domain::portal_support_commands::{
     AcknowledgeInput, CloseInput, CustomerActor, Receipt, RespondInput, SupportActor,
     access_active, access_changed, already_acknowledged, binding_unavailable, feature_unavailable,
     idempotency_conflict, identity_required, independent_closer, independent_responder, not_found,
     readback_invalid, request_closed, response_changed, source_changed,
 };
+use crate::public::portal_read::RD_SUPPORT_LATEST_RESPONSE;
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -23,6 +25,9 @@ const AUTHORITY: &str = "SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=$1
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=$4 AND r.user_id=$2 AND r.session_id=$8) \
  AND ($9::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=$1 AND a.version=$9)))";
 const FEATURE: &str = "SELECT (NOT $2::boolean OR EXISTS(SELECT 1 FROM engineering_verification_contexts e WHERE e.company_id=$1 AND e.enabled AND e.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))";
+/// Expanded native form of the registered `portal-support.request-source`
+/// read: same joins, predicate and image, with explicit request columns
+/// (aliased for `SourceRow`) instead of the plan's `request.*` + `order_version`.
 const SOURCE: &str = "SELECT request.id request_id,request.company_id,request.binding_id,request.order_id,request.customer_id,request.user_id,request.source_version,request.note, \
  binding.version binding_version,binding.created_by binding_prepared_by,binding.email,binding.status,binding.expires_at,original.state order_state,original.branch_id,original.department_id, \
  jsonb_build_array(to_jsonb(request),to_jsonb(binding),to_jsonb(identity),to_jsonb(original))::text image \
@@ -114,7 +119,8 @@ impl<'c> PgPortalSupportCommands<'c> {
         .map_err(Into::into)
     }
     async fn response(&mut self, request_id: &str) -> Result<Option<ResponseRow>, Error> {
-        let row=sqlx::query("SELECT id,response_version,message,created_at,actor_id FROM customer_portal_support_responses WHERE request_id=$1 ORDER BY response_version DESC LIMIT 1").bind(request_id).fetch_optional(&mut *self.connection).await?;
+        let sql=pg_sql(RD_SUPPORT_LATEST_RESPONSE).expect("registered portal read plan");
+        let row=sqlx::query(AssertSqlSafe(sql)).bind(request_id).fetch_optional(&mut *self.connection).await?;
         row.map(|r| {
             Ok::<_, sqlx::Error>(ResponseRow {
                 id: r.try_get("id")?,

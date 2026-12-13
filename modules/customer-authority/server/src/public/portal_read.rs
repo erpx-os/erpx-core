@@ -1,14 +1,15 @@
 //! Owner-local native read ports for the Customer Authority portal SELECT tail
 //! (`G4 / migrate.customer_authority.portal-read-port`).
 //!
-//! A plan carries the byte-exact SQL of a retained TypeScript read, its ordered
-//! bind positions and the retained authority facts. This is a registry, not a
-//! consumer cutover: no route is mounted, no connection is opened and no
-//! TypeScript reader is changed here. The caller binds a plan on its own unit
-//! and runs it there, so the live TypeScript read stays authoritative until G4
-//! retires it. No composition layer is involved.
+//! A plan carries the byte-exact SQL of its retired TypeScript read, its
+//! ordered bind positions and the retained authority facts. The mounted
+//! customer-access `command-plan` route resolves these kinds with no SQL
+//! accepted from the wire, and native PostgreSQL adapters derive their
+//! executable `$n` form from this registry (`adapters::portal_read::pg_sql`)
+//! instead of carrying a second literal. No TypeScript mirror of any plan
+//! remains. No connection is opened here.
 //!
-//! Two retained readers are covered: the portal support response/thread chain
+//! Two retired readers are covered: the portal support response/thread chain
 //! and the portal binding reads shared by portal access and portal attachments.
 //! Dynamically shaped shells (`portalBindingSource`, the purchase-scoped
 //! predicates, the attachment `EXISTS` assertion) are registered as fragments,
