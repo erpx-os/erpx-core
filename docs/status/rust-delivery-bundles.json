@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38945,
+    "revision": 38947,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -364502,15 +364502,158 @@
         "resources": [
           "owner:commerce-fix2"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "cf56f52bdd7c06d0aa5b27b2cef9b957dbef0b73",
-        "checks": [],
+        "implementedCommit": "704428e50c2b5da90d90743479a92e7b848aa2f8",
+        "lastPushedSha": "704428e50c2b5da90d90743479a92e7b848aa2f8",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/commerce/server/src",
+            "result": "passed",
+            "sourceSha": "704428e50c2b5da90d90743479a92e7b848aa2f8",
+            "before": 100,
+            "after": 87,
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/ecommerce-package-sources.ts",
+                "writes": 10,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 10,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/read-tail-r15-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/workflow-final-owner-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.read-tail-followup",
+                "removalCondition": "Delete only after this commerce read source is fully served by the native commerce transport and no live TS caller, fallback, or dedupe pin remains."
+              }
+            ],
+            "note": "Lead must stamp sourceSha==implementedCommit==verification HEAD full SHA (recorded implementedCommit=null, lastPushedSha cf56f52bdd ancestor of HEAD; sourceSha left as-is at cf56f52bdd7c06d0aa5b27b2cef9b957dbef0b73). before=100 is the cf56^ title-pin census; cf56 diff is title-only 100->87 (expect(total).toBe(87) already true since 2487eaa2cb). HEAD-true pair re-measured at cf56f52bdd^, cf56f52bdd and HEAD: TS SELECT (git grep -o -F 'SELECT ' over modules/commerce/server/src *.ts) = 87 at all three; STATEMENTS array entries = 244 at cf56 and HEAD (rs assert 244). Residual = 20 files summing to 87; every file+writes verbatim from accepted retire.commerce.native-read-r20 stamp (409->96, 24 files; 4 files since retired); binding removalTaskId+removalCondition copied verbatim from that stamp."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=commerce.read-tail-r25-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "704428e50c2b5da90d90743479a92e7b848aa2f8",
+            "note": "6/6 this-lane re-run at worktree HEAD 704428e50c2b (Test Files 1 passed, Tests 6 passed); lead re-runs at stamp HEAD"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "704428e50c2b5da90d90743479a92e7b848aa2f8",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run (separate ruler, recorded honestly)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Landed cf56f52bdd: census title 100->87 (STATEMENTS 244 / TS SELECT 87 HEAD-true). Spot pass.",
+        "blocker": null,
+        "nextAction": "Migrated derived 100->87: cf56f52bdd pair reproduced exact at cf56^/cf56/HEAD (SELECT-space commerce TS=87 lead re-measured); residual 87 in 20 files bound verbatim to retire.commerce.read-tail-followup per accepted r20 stamp; suite r25-dedupe 6/6, audit 0. No recorded pair existed — flagged derived.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -364518,7 +364661,8 @@
           "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
           "nextAction": "Landed cf56f52bdd: census title 100->87 (STATEMENTS 244 / TS SELECT 87 HEAD-true). Spot pass."
-        }
+        },
+        "retireTaskId": "retire.commerce.commerce"
       },
       {
         "id": "fix.projects.r28-r39-assignment-viewer",
@@ -367799,20 +367943,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 2973,
+      "migratedPackets": 2974,
       "statusCounts": {
         "pending": 21,
         "in_progress": 5,
-        "ready_for_integration": 52,
+        "ready_for_integration": 51,
         "integrating": 16,
-        "migrated": 2973,
+        "migrated": 2974,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:54:27.113Z",
+    "updatedAt": "2026-12-13T19:55:32.833Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
