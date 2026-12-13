@@ -36,6 +36,7 @@
     "./public/work-report-candidates": "./src/public/work-report-candidates.ts",
     "./public/native-records-read": "./src/public/native-records-read.ts",
     "./public/native-records-operation": "./src/public/native-records-operation.ts",
+    "./public/native-records-detail": "./src/public/native-records-detail.ts",
     "./public/native-caller-unit": "./src/public/native-caller-unit.ts",
     "./public/commerce-entrypoint-facts": "./src/public/commerce-entrypoint-facts.ts",
     "./public/presentation-queries": "./src/public/presentation-queries.ts",

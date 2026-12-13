@@ -2790,10 +2790,11 @@ async fn legal_point_gate(
 /// observes `work.actions` and admits; project tasks and non-work
 /// misses admit; otherwise the no-task base probe (guard actor binds
 /// the no-authority base shape, B19/B20 precedent) miss denies 404
-/// `WORK_SOURCE_NOT_FOUND`. Deviation: the collaboration handbook
-/// sub-branch (`handbookArticle` via the native handbook client) has
-/// no composition port here, so collaboration records fall through
-/// to the task probe. Probe-less guards admit.
+/// `WORK_SOURCE_NOT_FOUND`. The collaboration handbook sub-branch
+/// calls the collaboration owner's public `read_article_detail`
+/// directly (NV065): Forbidden/NotFound map to the TS catch's 404
+/// `ARTICLE_NOT_FOUND`, other business errors propagate. Probe-less
+/// guards admit.
 async fn work_point_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
@@ -2816,6 +2817,41 @@ async fn work_point_gate(
         .acquire()
         .await
         .map_err(|_| record_probe_unavailable())?;
+    if module_id == "collaboration" {
+        use erpx_collaboration_server::public::handbook::{
+            AuthorizedHandbookActor, read_article_detail,
+        };
+        use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+        let handbook_actor = AuthorizedHandbookActor {
+            user_id: actor.user_id.clone(),
+            company_id: actor.company_id.clone(),
+            can_read: actor
+                .permissions
+                .iter()
+                .any(|permission| permission == "module.collaboration.read"),
+            can_edit: false,
+            can_manage_editors: false,
+        };
+        match read_article_detail(&mut *connection, &handbook_actor, &company, id, false, None)
+            .await
+        {
+            Ok(_) => {}
+            Err(PgTransactionError::Business(error))
+                if error.kind == FailureKind::Forbidden
+                    || error.kind == FailureKind::NotFound =>
+            {
+                return Ok(PointGate::Deny(BusinessError::new(
+                    FailureKind::NotFound,
+                    "ARTICLE_NOT_FOUND",
+                    "This original handbook source is unavailable.",
+                )));
+            }
+            Err(PgTransactionError::Business(error)) => return Err(error),
+            Err(PgTransactionError::Persistence(_)) => {
+                return Err(record_probe_unavailable());
+            }
+        }
+    }
     let task_statement =
         operations_read::read_statement(operations_read::RD_RECORD_TASK_PROJECT)
             .ok_or_else(record_probe_unavailable)?;

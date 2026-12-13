@@ -16,7 +16,7 @@ export type PmsHomeApiRepository = {
     postAction: DropDatabase<typeof import("@erpx/collaboration-server/public/social-home").postAction>;
 };
 export function createPmsHomeApi(ports: {
-    repository(actor: WorkContext): Promise<PmsHomeApiRepository>;
+    repository(actor: WorkContext, cookie?: string | null): Promise<PmsHomeApiRepository>;
     require(actor: WorkContext, permission: string): void;
     error(status: number, code: string, message: string): Error;
     postDraft(raw: unknown): import("zod").infer<typeof import("@erpx/collaboration-server/public/social-home").postDraftSchema>;
@@ -33,9 +33,9 @@ export function createPmsHomeApi(ports: {
     const homeQuery = z.object({ property: z.string().max(160).optional(), view: z.enum(["mine", "team", "handover", "company"]).optional(),
         label: z.enum(["arrivals", "departures", "housekeeping", "inspection", "transfers", "corrections", "refunds", "variance", "shift", "night"]).optional(),
         taskCursor: z.string().max(4096).optional(), before: z.coerce.number().int().positive().optional(), beforeId: z.string().max(160).optional(), post: z.string().max(160).optional() });
-    async function pmsHomeRead(actor: WorkContext, path: string[], search: URLSearchParams) {
+    async function pmsHomeRead(actor: WorkContext, path: string[], search: URLSearchParams, cookie?: string | null) {
         ports.require(actor, "pms.read");
-        const write = await ports.repository(actor);
+        const write = await ports.repository(actor, cookie);
         if (path.length === 2 && path[0] === 'hotel-sources')
             return ports.pmsHotelSources(actor, path[1], z.enum(['occupancy', 'adr', 'revpar', 'room_revenue']).parse(search.get('metric')), z.iso.date().parse(search.get('businessDate')), z.coerce.number().int().min(1).max(100000).default(1).parse(search.get('page') ?? undefined));
         if (path.length === 2 && path[0] === 'hotel-record')
@@ -64,18 +64,18 @@ export function createPmsHomeApi(ports: {
         if (path.length === 3 && path[0] === "handover" && path[2] === "acknowledgement")
             return write.handoverAcknowledgement(actor, path[1]);
         if (path.join("/") === "beta/suggestions")
-            return write.textSuggestions(actor, z.enum(["@", "#"]).parse(search.get("trigger")), z.string().max(160).parse(search.get("q") ?? ""));
+            return write.textSuggestions(actor, z.enum(["@", "#"]).parse(search.get("trigger")), z.string().max(160).parse(search.get("q") ?? ""), cookie);
         throw ports.error(404, "NOT_FOUND", "Not found.");
     }
-    async function pmsHomeWrite(actor: WorkContext, path: string[], input: unknown, key: string, expectedHandoverVersion?:number) {
+    async function pmsHomeWrite(actor: WorkContext, path: string[], input: unknown, key: string, expectedHandoverVersion?:number, cookie?: string | null) {
         ports.require(actor, "pms.read");
-        const write = await ports.repository(actor);
+        const write = await ports.repository(actor, cookie);
         if (path.length === 1 && path[0] === "publish") {
             const draft = ports.postDraft(input);
             if (draft.purpose === "handover")
                 throw ports.error(422, "HANDOVER_SOURCES_REQUIRED", "Use the handover form to choose work and recipients.");
-            const saved = await write.savePostDraft(actor, null, draft, key);
-            return write.publishPost(actor, saved.id, saved.version, `${key}-publish`);
+            const saved = await write.savePostDraft(actor, null, draft, key, cookie);
+            return write.publishPost(actor, saved.id, saved.version, `${key}-publish`, cookie);
         }
         if (path.length === 1 && path[0] === "handover")
             return write.publishHandover(actor, { items: [], unavailableSources: [] }, input, key);
@@ -88,7 +88,7 @@ export function createPmsHomeApi(ports: {
             await assertPostScope(actor, path[1]);
             const action = z.object({ action: z.enum(["comment", "appreciate", "follow", "edit", "retract"]), body: z.string().max(30000).optional(),
                 active: z.boolean().optional(), expectedVersion: z.number().int().positive().optional(), mentions: z.unknown().transform(value => ports.mentions(value)).optional(), richContent: z.unknown().optional() }).strict().parse(input);
-            return write.postAction(actor, path[1], action, key);
+            return write.postAction(actor, path[1], action, key, cookie);
         }
         throw ports.error(404, "NOT_FOUND", "Not found.");
     }

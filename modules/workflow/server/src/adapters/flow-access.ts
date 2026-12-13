@@ -20,7 +20,7 @@ export async function requireFlowAccess(actor:WorkContext,kind:FlowKind,id:strin
    case 'invoice':await (await import('@erpx/finance-server/public/finance-invoice-read')).getInvoice(actor,id,write);break;
    case 'journal':await (await import('@erpx/finance-server/public/ledger')).journalDetail(actor,id,write);break;
    case 'payroll':{const run=await (await import('@erpx/people-payroll-ui/public/native-payroll-summary-owned')).ownedPeoplePayrollRun(actor,actor.holdingSlug,id);if(run===undefined)throw new ApiError(503,'NATIVE_PEOPLE_PAYROLL_UNAVAILABLE','The native People Payroll reader is unavailable.');break;}
-   case 'record':{const row=await flowRecord(write,actor.companyId,kind,id);await (await import('@erpx/records-server/public/native-records-operation')).getRecord(actor,String(row.module_id),id,write);break;}
+   case 'record':{const row=await flowRecord(write,actor.companyId,kind,id);await (await import('@erpx/records-server/public/native-records-detail')).getRecordTitle(actor,String(row.module_id),id,cookie);break;}
   }
  }}).requireFlowAccess(actor,kind,id);
  return write;

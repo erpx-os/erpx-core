@@ -2,7 +2,7 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
 import { ASSISTANT_ID, hashtags, validMentionSpan, type Mention, type Suggestion } from '@erpx/collaboration-server/domain/social-text';
 import { mentionsSchema } from '@erpx/collaboration-server/domain/social-text';
 import { BusinessRuleError, type Clock, type IdentifierSource } from '@erpx/platform-shared-server/index';
-import type { searchReferences } from '@erpx/records-server/public/native-records-operation';
+import type { NativeRecordSearchHit } from '@erpx/records-server/public/native-records-detail';
 export interface SocialTextRepository<Effect> {
     activeMentionAccounts(companyId: string, now: number, now2: number): Promise<{
         results: {
@@ -35,8 +35,8 @@ interface SocialTextPorts<Effect> {
         user_id: string;
         display_name: string;
     }[]>;
-    searchReferences(actor: WorkContext, query: string): ReturnType<typeof searchReferences>;
-    getRecord(actor: WorkContext, module: string, id: string): Promise<{
+    searchReferences(actor: WorkContext, query: string, cookie: string | null): Promise<readonly NativeRecordSearchHit[]>;
+    getRecord(actor: WorkContext, module: string, id: string, cookie: string | null): Promise<{
         title: string;
     }>;
     captureJobAuthority(actor: WorkContext): Promise<WorkContext>;
@@ -50,7 +50,7 @@ export function createSocialTextApplication<Effect>(ports: SocialTextPorts<Effec
             return [];
         return ports.mentionPrincipals(ids.map(person => person.user_id));
     }
-    async function textSuggestions(actor: WorkContext, trigger: string, q: string): Promise<Suggestion[]> {
+    async function textSuggestions(actor: WorkContext, trigger: string, q: string, cookie: string | null = null): Promise<Suggestion[]> {
         if (trigger === "#") {
             const now = ports.clock.now();
             return (await r.tagSuggestions(`${q.normalize("NFC").toLowerCase().replace(/[\\%_]/g, "\\$&")}%`, actor.companyId, actor.userId, now, now)).results.map(r => ({ kind: "tag", targetId: r.tag, label: r.tag, detail: "Hashtag" }));
@@ -59,15 +59,10 @@ export function createSocialTextApplication<Effect>(ports: SocialTextPorts<Effec
         const people = (await mentionPeople(actor)).filter(p => p.display_name.toLowerCase().includes(needle)).slice(0, 8).map(p => ({ kind: "person" as const, targetId: p.user_id, label: p.display_name, detail: `Person · ${p.user_id}` }));
         const aiName = (await r.assistantName(actor.companyId))?.home_ai_name ?? "AI";
         const agents = ["ai", "erpx assistant", aiName.toLowerCase()].some(name => name.includes(needle)) ? [{ kind: "agent" as const, targetId: ASSISTANT_ID, label: aiName, detail: "AI · replies after publishing" }] : [];
-        const records = (await ports.searchReferences(actor, q ? `@${q}` : "@")).filter((r): r is {
-            kind: string;
-            module_id: string;
-            id: string;
-            title: string;
-        } => r.kind === "record").slice(0, 8).map(r => ({ kind: "record" as const, targetId: `${r.module_id}/${r.id}`, label: String(r.title), detail: `${r.module_id} · ${r.id}` }));
+        const records = (await ports.searchReferences(actor, q ? `@${q}` : "@", cookie)).filter((r): r is Extract<NativeRecordSearchHit, { kind: "record" }> => r.kind === "record").slice(0, 8).map(r => ({ kind: "record" as const, targetId: `${r.module_id}/${r.id}`, label: String(r.title), detail: `${r.module_id} · ${r.id}` }));
         return [...people, ...agents, ...records];
     }
-    async function validateMentions(actor: WorkContext, body: string, input: Mention[] = []) {
+    async function validateMentions(actor: WorkContext, body: string, input: Mention[] = [], cookie: string | null = null) {
         const mentions = mentionsSchema.parse(input).sort((a, b) => a.start - b.start);
         const people = mentions.some(m => m.kind === "person") ? await mentionPeople(actor) : [];
         let end = 0;
@@ -90,7 +85,7 @@ export function createSocialTextApplication<Effect>(ports: SocialTextPorts<Effec
             }
             else if (m.kind === "record") {
                 const [module, ...ids] = m.targetId.split("/");
-                label = (await ports.getRecord(actor, module, ids.join("/"))).title;
+                label = (await ports.getRecord(actor, module, ids.join("/"), cookie)).title;
             }
             if (!label)
                 throw new BusinessRuleError(422, "MENTION_UNAVAILABLE", "A mention is no longer available. Remove it or choose another target.");
