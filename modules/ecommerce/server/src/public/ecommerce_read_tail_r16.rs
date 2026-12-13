@@ -5,6 +5,5 @@
 //! remains.
 pub use crate::adapters::ecommerce_read_tail_r16::{
     ECOMMERCE_READ_TAIL_R16_SOURCES_JSON, GD_LISTING_VERSION, RD_LISTING_CHANNEL_ROW,
-    RD_LISTING_IMAGE, RD_LISTING_WITNESS, ecommerce_read_tail_r16_sources, is_guard, is_read,
-    plan,
+    RD_LISTING_IMAGE, RD_LISTING_WITNESS, ecommerce_read_tail_r16_sources, is_guard, is_read, plan,
 };
