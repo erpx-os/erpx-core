@@ -157,7 +157,7 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
       ['purchases.ts', "crmSelectBodySql(`${packageClockSql} now_ms`)"],
       ['purchases.ts', 'AS MATERIALIZED(${crmSelectBodySql('],
-      ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
+      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
       ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
       ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
       ['record-purchases.ts', "lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})"],

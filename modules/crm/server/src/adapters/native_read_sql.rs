@@ -231,8 +231,9 @@ mod tests {
     fn clocked_source_exists_head_is_the_owner_select_one_plan() {
         // Canonical native form of the r33 clocked-source scope: the inner
         // witness is the r42 select-one plan over the sourced join. The TS
-        // `crmClockedSourceScopeSql` delegates on this identity; the clock CTE,
-        // id/company expressions and caller tail stay verbatim.
+        // buyers in `record-purchases.ts` compose this identity directly via
+        // the canonical select-body renderer; the clock CTE, id/company
+        // expressions and caller tail stay verbatim.
         let select_one = |body: &str| format!("SELECT 1 FROM {body}");
         let clocked = |clock: &str, cte: &str, source: &str, alias: &str, id: &str, company: &str, tail: &str| {
             format!(

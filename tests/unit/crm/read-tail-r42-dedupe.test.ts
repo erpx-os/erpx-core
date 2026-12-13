@@ -107,8 +107,8 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
 
   test('every retired site uses the renderer and keeps its wrapper', () => {
     for (const [file, count] of [
-      ['purchases.ts', 4],
-      ['record-purchases.ts', 2],
+      ['purchases.ts', 5],
+      ['record-purchases.ts', 4],
     ] as const) {
       const text = src(file);
       expect(text).not.toContain("read-tail-r42-sql");
@@ -190,7 +190,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     expect(r).not.toContain('SELECT 1 FROM${actorScopeSql}workforce_actor_scope');
     for (const [file, token] of [
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
+      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
       ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
     ] as const) expect(src(file)).toContain(token);
   });

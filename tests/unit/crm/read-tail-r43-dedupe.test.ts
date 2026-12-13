@@ -146,7 +146,7 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
     expect(src('analytics.ts')).toContain('crm_rd_analytics_base_rows_scoped');
     for (const [file, token] of [
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
+      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
       ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
       ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
     ] as const) expect(src(file)).toContain(token);

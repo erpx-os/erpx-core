@@ -144,7 +144,7 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
-      ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
+      ['record-purchases.ts', '`EXISTS(WITH crm_clock${crmClockCteSql} ${crmSelectBodySql(`1 FROM (${recordRows}) crm_source CROSS JOIN crm_clock'],
     ] as const) expect(src(file)).toContain(token);
   });
 

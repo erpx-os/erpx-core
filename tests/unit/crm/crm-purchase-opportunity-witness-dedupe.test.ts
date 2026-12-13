@@ -145,7 +145,7 @@ describe('crm purchase opportunity witness read family', () => {
     expect(marketing).not.toContain(scope);
     expect(sales).not.toContain(scope);
     expect(analytics.match(/\$\{crmClockCteSql\}/g) ?? []).toHaveLength(0);
-    expect(record.match(/,crmClockCteSql,(?:recordRows|validLeads)/g)).toHaveLength(2);
+    expect(record.match(/\$\{crmClockCteSql\} \$\{crmSelectBodySql\(`1 FROM \(\$\{(?:recordRows|validLeads)\}/g)).toHaveLength(2);
     expect(record.match(/\$\{crmOpportunityExistsSql\}/g)).toHaveLength(1);
     expect(purchases.match(/\$\{crmOpportunityExistsSql\}/g) ?? []).toHaveLength(0);
     expect(purchases).toContain('crm_rd_purchase_opportunity_exists');
