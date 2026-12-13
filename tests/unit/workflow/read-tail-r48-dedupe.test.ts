@@ -148,7 +148,7 @@ describe('r48 source retirement pins', () => {
     }
   });
 
-  it('retirement:ts-statements is 20 after the read-fragment contract move', async () => {
+  it('retirement:ts-statements is 0 after the r55 fragment-contract move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -158,6 +158,6 @@ describe('r48 source retirement pins', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(0);
   });
 });

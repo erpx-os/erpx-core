@@ -101,7 +101,7 @@ describe('approval-step and expense-batch native cutover (r46)', () => {
     expect(src).toContain("'wf_native_expense_batch_instances'");
   });
 
-  it('retirement:ts-statements is 20 after the read-fragment contract move', async () => {
+  it('retirement:ts-statements is 0 after the r55 fragment-contract move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -111,6 +111,6 @@ describe('approval-step and expense-batch native cutover (r46)', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(0);
   });
 });

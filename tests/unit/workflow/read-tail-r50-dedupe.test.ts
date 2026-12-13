@@ -111,7 +111,7 @@ describe('read-tail r50 table-EXISTS head fold', () => {
     }
   });
 
-  it('retirement:ts-statements is 20 after the read-fragment contract move', async () => {
+  it('retirement:ts-statements is 0 after the r55 fragment-contract move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -122,6 +122,6 @@ describe('read-tail r50 table-EXISTS head fold', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(30);
-    expect(total).toBe(7);
+    expect(total).toBe(0);
   });
 });

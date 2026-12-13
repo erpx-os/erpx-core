@@ -90,7 +90,7 @@ describe('workflow inventory audit-history read tail (r39 native read cutover)',
     }
   });
 
-  it('retirement:ts-statements is 20 after the r54 guard-head fold (23->20)', async () => {
+  it('retirement:ts-statements is 0 after the r55 fragment-contract move (r54 fold 23->20)', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -100,6 +100,6 @@ describe('workflow inventory audit-history read tail (r39 native read cutover)',
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(0);
   });
 });

@@ -95,6 +95,6 @@ describe('read-tail r54 approval guard-head fold', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(23);
-    expect(total).toBe(7);
+    expect(total).toBe(0);
   });
 });
