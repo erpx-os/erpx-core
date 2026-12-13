@@ -268,6 +268,41 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     binds: scope.args,
                                 });
                             }
+                            // Enforced followups source scope (B18):
+                            // commerce mode only; kind by commerce.read,
+                            // seven projection binds (branch x2, dept x2,
+                            // assignment, user, role) per TS
+                            // followupProjectionScope.
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let permitted = current
+                                    .permissions()
+                                    .iter()
+                                    .any(|permission| permission == "commerce.read");
+                                let kind = if permitted {
+                                    erpx_sales_server::public::native_sales_read_sql::RD_FOLLOWUP_SOURCE_SCOPE_RECORDS_READ
+                                } else {
+                                    erpx_sales_server::public::native_sales_read_sql::RD_FOLLOWUP_SOURCE_SCOPE_RECORDS_DENY
+                                };
+                                let statement =
+                                    erpx_sales_server::public::native_sales_read_sql::read_statement(
+                                        kind,
+                                    )
+                                    .ok_or_else(unavailable)?;
+                                owner_predicates.push(OwnerPredicate {
+                                    sql: statement.sql.to_owned(),
+                                    binds: vec![
+                                        actor.branch_id.clone(),
+                                        actor.branch_id.clone(),
+                                        actor.department_id.clone(),
+                                        actor.department_id.clone(),
+                                        Some(actor.assignment_id.clone()),
+                                        Some(actor.user_id.clone()),
+                                        Some(selected.assignment().role.clone()),
+                                    ],
+                                });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
