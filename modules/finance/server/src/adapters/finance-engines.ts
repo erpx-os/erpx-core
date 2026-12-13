@@ -4,7 +4,7 @@ import {nativePeriodCloseReadiness} from '@erpx/finance-server/adapters/finance-
 import { createFinanceEngines } from '@erpx/finance-server/application/engines';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import "server-only";
-import { nativeFinanceGuard, nativeFinanceReadAll, nativeFinanceReadFirst } from './native-finance-read';
+import { nativeFinanceGuard, nativeFinanceReadAll, nativeFinanceReadFirst, nativeFinanceReadScalarFirst } from './native-finance-read';
 import { z } from "zod";
 import {assertion} from "@erpx/workflow-server/public/command-assertions";
 import {replayCommand} from "@erpx/workflow-server/public/commands";
@@ -28,11 +28,11 @@ function engineService(provided?: SqlDatabase) {
     return createFinanceEngines({ error: (...args) => new ApiError(...args), authorize: requirePermission, now: Date.now, ready: async (actor) => { await db(actor); }, digest, replay: async (actor, key, operation, id, input) => replayCommand(await db(actor), actor, key, operation, id, input), closeCounts: async (actor, period, periodId) => {
             const write = await db(actor);
             const checks = [
-                { key: "draft-journals", query: "SELECT count(*) n FROM finance_journals WHERE company_id=? AND period_id=? AND status IN ('draft','in_review')", args: [actor.companyId, periodId] },
-                { key: "draft-invoices", query: "SELECT count(*) n FROM finance_invoices WHERE company_id=? AND status IN ('draft','in_review') AND invoice_date BETWEEN ? AND ?", args: [actor.companyId, period.start_date, period.end_date] },
-                { key: "unmatched-bank", query: "SELECT count(*) n FROM finance_bank_transactions WHERE company_id=? AND match_status IN ('unmatched','proposed') AND transaction_date BETWEEN ? AND ?", args: [actor.companyId, period.start_date, period.end_date] },
+                { key: "draft-journals", kind: "finance_rd_engine_close_draft_journals", args: [actor.companyId, periodId] },
+                { key: "draft-invoices", kind: "finance_rd_engine_close_draft_invoices", args: [actor.companyId, period.start_date, period.end_date] },
+                { key: "unmatched-bank", kind: "finance_rd_engine_close_unmatched_bank", args: [actor.companyId, period.start_date, period.end_date] },
                 { key: "open-manufacturing" },
-                { key: "unapproved-calculations", query: "SELECT count(*) n FROM finance_calculation_runs WHERE company_id=? AND period_id=? AND status IN ('prepared','reviewed','stale')", args: [actor.companyId, periodId] },
+                { key: "unapproved-calculations", kind: "finance_rd_engine_close_unapproved_calculations", args: [actor.companyId, periodId] },
             ];
             const values = [] as Array<{
                 key: string;
@@ -44,7 +44,7 @@ function engineService(provided?: SqlDatabase) {
                 // computation; no manufacturing-order SQL is authored here.
                 const count = check.key === "open-manufacturing"
                     ? (await nativePeriodCloseReadiness(actor, periodId)).openManufacturing
-                    : Number(await write.prepare(check.query!).bind(...check.args!).first("n") ?? 0);
+                    : Number(await nativeFinanceReadScalarFirst<string | number>(check.kind!, check.args!, write, "n") ?? 0);
                 values.push({ key: check.key, count, status: count ? "block" : "pass" });
             }
             return values.map(({ key, count }) => ({ key, count }));

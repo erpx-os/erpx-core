@@ -62,8 +62,11 @@ describe('Finance read-tail r57 closed read-tail renderers', () => {
     for (const cs of CASES) {
       const src = read(cs.file);
       if (cs.file === 'pos-daily-facts.ts') {
-        expect(norm(src)).toContain(norm(cs.call));
-        expect(src).toContain(cs.tail);
+        // Cut over to the native Rust kind carrying the same rendered bytes.
+        expect(norm(src)).not.toContain(norm(cs.call));
+        expect(src).not.toContain(cs.tail);
+        expect(src).toContain("'finance_rd_pos_customer_by_contact'");
+        expect(read('native_finance_read_sql.rs')).toContain(cs.expected);
       } else {
         expect(src).not.toContain(cs.call);
         expect(src).not.toContain(cs.tail);
@@ -82,7 +85,8 @@ describe('Finance read-tail r57 closed read-tail renderers', () => {
     // The AI scan tail keeps its native NOT EXISTS proposal guard inline.
     expect(read('finance-ai.ts')).not.toContain('NOT EXISTS(SELECT 1 FROM finance_ai_proposals p');
     expect(read('record-presentation.ts')).toContain('detail.invoice.status==="draft"&&detail.invoice.source_type==="standalone"');
-    expect(read('pos-daily-facts.ts')).toContain("regexp_replace(COALESCE(phone,''),'[^0-9]','','g')");
+    expect(read('pos-daily-facts.ts')).toContain("'finance_rd_pos_customer_by_contact'");
+    expect(read('native_finance_read_sql.rs')).toContain("regexp_replace(COALESCE(phone,''),'[^0-9]','','g')");
   });
 
   test('delegation counts match the remaining retained anchors', () => {
@@ -90,7 +94,8 @@ describe('Finance read-tail r57 closed read-tail renderers', () => {
     expect(calls('ecommerce-customers.ts', 'finPartyIdNameByCompanySql')).toBe(0);
     // pms-command-facts.ts cut over natively; its TS helper call site is gone.
     expect(calls('pms-command-facts.ts', 'finPartyIdNameByCompanySql')).toBe(0);
-    expect(calls('pos-daily-facts.ts', 'finPartyIdNameByCompanySql')).toBe(1);
+    // pos-daily-facts.ts cut over natively; its TS helper call site is gone.
+    expect(calls('pos-daily-facts.ts', 'finPartyIdNameByCompanySql')).toBe(0);
     expect(calls('commerce-facts.ts', 'finPeriodIdByCompanySql')).toBe(0);
     expect(calls('finance-ai.ts', 'finPeriodIdByCompanySql')).toBe(0);
     expect(calls('manufacturing-accounting-sources.ts', 'finPeriodIdByCompanySql')).toBe(0);
@@ -143,8 +148,8 @@ describe('Finance read-tail r57 protected families and retirement', () => {
     walk(srcRoot);
     // 12 head literals collapse into four helpers (-12 literals, +4 declarations: 1718 -> 1710); r58 then 1710 -> 1708; r59 then 1708 -> 1707; r60 then 1707 -> 1705; r61 then 1705 -> 1704; r62 then 1704 -> 1703.
     expect(CASES).toHaveLength(2);
-    expect(total).toBe(128);
-    expect(total).toBe(128);
+    expect(total).toBe(111);
+    expect(total).toBe(111);
     expect(total).toBeLessThan(1718);
   });
 });

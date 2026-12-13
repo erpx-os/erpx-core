@@ -784,6 +784,120 @@ const READ_POS_CUSTOMER_PARTY_ACTIVE: NativeReadStatement = NativeReadStatement 
     scope: "holding",
 };
 
+/// Native successors of the finance POS fact reads (`pos-core-facts`,
+/// `pos-daily-facts`, `pos-facts`). Byte-identical retired TS literals; the
+/// caller keeps its own unit, binds and first-row/list projection.
+pub const RD_POS_ACCOUNT_ID_ACTIVE: &str = "finance_rd_pos_account_id_active";
+const SQL_RD_POS_ACCOUNT_ID_ACTIVE: &str = "SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND status='active'";
+const READ_POS_ACCOUNT_ID_ACTIVE: NativeReadStatement = NativeReadStatement { kind: RD_POS_ACCOUNT_ID_ACTIVE, sql: SQL_RD_POS_ACCOUNT_ID_ACTIVE, bind_count: 3, scope: "holding" };
+
+pub const RD_POS_ACCOUNT_ID_BY_CHART_CODE: &str = "finance_rd_pos_account_id_by_chart_code";
+const SQL_RD_POS_ACCOUNT_ID_BY_CHART_CODE: &str = "SELECT id FROM finance_accounts WHERE chart_id=? AND code=?";
+const READ_POS_ACCOUNT_ID_BY_CHART_CODE: NativeReadStatement = NativeReadStatement { kind: RD_POS_ACCOUNT_ID_BY_CHART_CODE, sql: SQL_RD_POS_ACCOUNT_ID_BY_CHART_CODE, bind_count: 2, scope: "holding" };
+
+pub const RD_POS_FX_RATE_ID: &str = "finance_rd_pos_fx_rate_id";
+const SQL_RD_POS_FX_RATE_ID: &str = "SELECT id FROM company_fx_rates WHERE company_id=? AND currency=? ORDER BY effective_date DESC,confirmed_at DESC LIMIT 1";
+const READ_POS_FX_RATE_ID: NativeReadStatement = NativeReadStatement { kind: RD_POS_FX_RATE_ID, sql: SQL_RD_POS_FX_RATE_ID, bind_count: 2, scope: "holding" };
+
+pub const RD_POS_MANUAL_JOURNAL_NET: &str = "finance_rd_pos_manual_journal_net";
+const SQL_RD_POS_MANUAL_JOURNAL_NET: &str = "SELECT j.id,SUM(l.debit_minor-l.credit_minor) net FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id WHERE j.id=? AND j.company_id=? AND j.currency=? AND j.status='posted' AND j.source_type='manual' AND l.account_id=? GROUP BY j.id";
+const READ_POS_MANUAL_JOURNAL_NET: NativeReadStatement = NativeReadStatement { kind: RD_POS_MANUAL_JOURNAL_NET, sql: SQL_RD_POS_MANUAL_JOURNAL_NET, bind_count: 4, scope: "holding" };
+
+pub const RD_POS_BANK_MATCH_TARGET_LINE: &str = "finance_rd_pos_bank_match_target_line";
+const SQL_RD_POS_BANK_MATCH_TARGET_LINE: &str = "SELECT claim.journal_line_id FROM finance_bank_match_targets claim JOIN finance_journal_lines line ON line.id=claim.journal_line_id WHERE line.journal_id=?";
+const READ_POS_BANK_MATCH_TARGET_LINE: NativeReadStatement = NativeReadStatement { kind: RD_POS_BANK_MATCH_TARGET_LINE, sql: SQL_RD_POS_BANK_MATCH_TARGET_LINE, bind_count: 1, scope: "holding" };
+
+pub const RD_POS_PARTY_CONTACT_BY_ID: &str = "finance_rd_pos_party_contact_by_id";
+const SQL_RD_POS_PARTY_CONTACT_BY_ID: &str = "SELECT id,name,phone,notification_email,address_json,tax_registration FROM finance_parties WHERE id=? AND company_id=?";
+const READ_POS_PARTY_CONTACT_BY_ID: NativeReadStatement = NativeReadStatement { kind: RD_POS_PARTY_CONTACT_BY_ID, sql: SQL_RD_POS_PARTY_CONTACT_BY_ID, bind_count: 2, scope: "holding" };
+
+pub const RD_POS_CUSTOMER_SEARCH: &str = "finance_rd_pos_customer_search";
+const SQL_RD_POS_CUSTOMER_SEARCH: &str = r#"SELECT id,name,phone,notification_email,address_json,version FROM finance_parties
+  WHERE company_id=? AND kind='customer' AND status='active'
+  AND (?='' OR name ILIKE ? OR phone ILIKE ? OR notification_email ILIKE ?)
+  ORDER BY name,id LIMIT 100"#;
+const READ_POS_CUSTOMER_SEARCH: NativeReadStatement = NativeReadStatement { kind: RD_POS_CUSTOMER_SEARCH, sql: SQL_RD_POS_CUSTOMER_SEARCH, bind_count: 5, scope: "holding" };
+
+pub const RD_POS_CUSTOMER_BY_CONTACT: &str = "finance_rd_pos_customer_by_contact";
+const SQL_RD_POS_CUSTOMER_BY_CONTACT: &str = r#"SELECT id,name FROM finance_parties WHERE company_id=? AND kind='customer' AND status='active'
+  AND (lower(trim(name))=lower(?) OR (?<>'' AND regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=?)
+   OR (?<>'' AND lower(notification_email)=lower(?))) LIMIT 1"#;
+const READ_POS_CUSTOMER_BY_CONTACT: NativeReadStatement = NativeReadStatement { kind: RD_POS_CUSTOMER_BY_CONTACT, sql: SQL_RD_POS_CUSTOMER_BY_CONTACT, bind_count: 6, scope: "holding" };
+
+pub const RD_POS_DAY_JOURNALS: &str = "finance_rd_pos_day_journals";
+const SQL_RD_POS_DAY_JOURNALS: &str = r#"SELECT j.id,j.status,j.entry_date,j.source_id,j.memo,j.version FROM finance_journals j WHERE j.company_id=? AND j.entry_date=? AND j.source_type='pos'
+  AND EXISTS(SELECT 1 FROM finance_journal_lines l WHERE l.journal_id=j.id AND l.dimension_json::jsonb->>'branchId'=?) ORDER BY j.id"#;
+const READ_POS_DAY_JOURNALS: NativeReadStatement = NativeReadStatement { kind: RD_POS_DAY_JOURNALS, sql: SQL_RD_POS_DAY_JOURNALS, bind_count: 3, scope: "holding" };
+
+pub const RD_POS_DAY_COGS_NET: &str = "finance_rd_pos_day_cogs_net";
+const SQL_RD_POS_DAY_COGS_NET: &str = r#"SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id
+  JOIN pos_settings c ON c.company_id=j.company_id WHERE j.company_id=? AND j.entry_date=? AND j.status='posted' AND j.source_type='pos'
+  AND l.dimension_json::jsonb->>'branchId'=? AND l.account_id=c.accounts_json::jsonb->>'cogs'"#;
+const READ_POS_DAY_COGS_NET: NativeReadStatement = NativeReadStatement { kind: RD_POS_DAY_COGS_NET, sql: SQL_RD_POS_DAY_COGS_NET, bind_count: 3, scope: "holding" };
+
+pub const RD_POS_DAY_WASTE_NET: &str = "finance_rd_pos_day_waste_net";
+const SQL_RD_POS_DAY_WASTE_NET: &str = r#"SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id
+  JOIN pos_settings c ON c.company_id=j.company_id WHERE j.company_id=? AND j.entry_date=? AND j.status='posted' AND j.source_type='pos'
+  AND l.dimension_json::jsonb->>'branchId'=? AND l.account_id=c.accounts_json::jsonb->>'waste'"#;
+const READ_POS_DAY_WASTE_NET: NativeReadStatement = NativeReadStatement { kind: RD_POS_DAY_WASTE_NET, sql: SQL_RD_POS_DAY_WASTE_NET, bind_count: 3, scope: "holding" };
+
+pub const RD_POS_DAY_STRIPE_BASE_NET: &str = "finance_rd_pos_day_stripe_base_net";
+const SQL_RD_POS_DAY_STRIPE_BASE_NET: &str = r#"SELECT COALESCE(SUM(l.base_debit_minor-l.base_credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id
+  JOIN pos_settings c ON c.company_id=j.company_id WHERE j.company_id=? AND j.status='posted' AND l.account_id=c.accounts_json::jsonb->>'stripe'"#;
+const READ_POS_DAY_STRIPE_BASE_NET: NativeReadStatement = NativeReadStatement { kind: RD_POS_DAY_STRIPE_BASE_NET, sql: SQL_RD_POS_DAY_STRIPE_BASE_NET, bind_count: 1, scope: "holding" };
+
+/// Native successors of the finance POS workspace reads (`pos-facts`) and
+/// PMS hospitality setup finance reads. Same byte-identical rule above.
+pub const RD_POS_BANK_ACCOUNTS: &str = "finance_rd_pos_bank_accounts";
+const SQL_RD_POS_BANK_ACCOUNTS: &str = "SELECT id,code,name,chart_id,currency,control_kind FROM finance_accounts WHERE company_id=? AND category='asset' AND control_kind='bank' AND status='active' ORDER BY code";
+const READ_POS_BANK_ACCOUNTS: NativeReadStatement = NativeReadStatement { kind: RD_POS_BANK_ACCOUNTS, sql: SQL_RD_POS_BANK_ACCOUNTS, bind_count: 1, scope: "holding" };
+
+pub const RD_POS_BANK_TRANSACTION_CANDIDATES: &str = "finance_rd_pos_bank_transaction_candidates";
+const SQL_RD_POS_BANK_TRANSACTION_CANDIDATES: &str = r#"SELECT t.id,t.transaction_date,t.external_id,t.amount_minor,t.currency,t.version
+  FROM finance_bank_transactions t JOIN finance_bank_statements s ON s.id=t.statement_id
+  WHERE t.company_id=? AND s.bank_account=? AND t.currency=? AND t.amount_minor=?
+  AND t.external_id=? AND t.transaction_date>=? AND t.match_status IN ('unmatched','proposed')
+  ORDER BY t.transaction_date DESC,t.id LIMIT 10"#;
+const READ_POS_BANK_TRANSACTION_CANDIDATES: NativeReadStatement = NativeReadStatement { kind: RD_POS_BANK_TRANSACTION_CANDIDATES, sql: SQL_RD_POS_BANK_TRANSACTION_CANDIDATES, bind_count: 6, scope: "holding" };
+
+pub const RD_POS_UNMATCHED_BANK_TRANSACTIONS: &str = "finance_rd_pos_unmatched_bank_transactions";
+const SQL_RD_POS_UNMATCHED_BANK_TRANSACTIONS: &str = "SELECT id,transaction_date,description,amount_minor,currency,version FROM finance_bank_transactions WHERE company_id=? AND match_status IN ('unmatched','proposed') ORDER BY transaction_date DESC LIMIT 200";
+const READ_POS_UNMATCHED_BANK_TRANSACTIONS: NativeReadStatement = NativeReadStatement { kind: RD_POS_UNMATCHED_BANK_TRANSACTIONS, sql: SQL_RD_POS_UNMATCHED_BANK_TRANSACTIONS, bind_count: 1, scope: "holding" };
+
+pub const RD_POS_ACTIVE_ACCOUNTS: &str = "finance_rd_pos_active_accounts";
+const SQL_RD_POS_ACTIVE_ACCOUNTS: &str = "SELECT id,code,name,chart_id,category,currency,control_kind FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code";
+const READ_POS_ACTIVE_ACCOUNTS: NativeReadStatement = NativeReadStatement { kind: RD_POS_ACTIVE_ACCOUNTS, sql: SQL_RD_POS_ACTIVE_ACCOUNTS, bind_count: 1, scope: "holding" };
+
+pub const RD_POS_CHARTS: &str = "finance_rd_pos_charts";
+const SQL_RD_POS_CHARTS: &str = "SELECT id,name,base_currency,status FROM finance_charts WHERE company_id=? ORDER BY name";
+const READ_POS_CHARTS: NativeReadStatement = NativeReadStatement { kind: RD_POS_CHARTS, sql: SQL_RD_POS_CHARTS, bind_count: 1, scope: "holding" };
+
+pub const RD_PMS_HOSPITALITY_ACTIVE_CHARTS: &str = "finance_rd_pms_hospitality_active_charts";
+const SQL_RD_PMS_HOSPITALITY_ACTIVE_CHARTS: &str = "SELECT id,name,base_currency FROM finance_charts WHERE company_id=? AND status='active'";
+const READ_PMS_HOSPITALITY_ACTIVE_CHARTS: NativeReadStatement = NativeReadStatement { kind: RD_PMS_HOSPITALITY_ACTIVE_CHARTS, sql: SQL_RD_PMS_HOSPITALITY_ACTIVE_CHARTS, bind_count: 1, scope: "holding" };
+
+pub const RD_PMS_HOSPITALITY_ACTIVE_ACCOUNTS: &str = "finance_rd_pms_hospitality_active_accounts";
+const SQL_RD_PMS_HOSPITALITY_ACTIVE_ACCOUNTS: &str = "SELECT id,code,name,category,currency,chart_id FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code";
+const READ_PMS_HOSPITALITY_ACTIVE_ACCOUNTS: NativeReadStatement = NativeReadStatement { kind: RD_PMS_HOSPITALITY_ACTIVE_ACCOUNTS, sql: SQL_RD_PMS_HOSPITALITY_ACTIVE_ACCOUNTS, bind_count: 1, scope: "holding" };
+
+/// Native successors of the finance-engine close-count reads. The caller
+/// keeps its company/period binds and extracts column `n` as a scalar.
+pub const RD_ENGINE_CLOSE_DRAFT_JOURNALS: &str = "finance_rd_engine_close_draft_journals";
+const SQL_RD_ENGINE_CLOSE_DRAFT_JOURNALS: &str = "SELECT count(*) n FROM finance_journals WHERE company_id=? AND period_id=? AND status IN ('draft','in_review')";
+const READ_ENGINE_CLOSE_DRAFT_JOURNALS: NativeReadStatement = NativeReadStatement { kind: RD_ENGINE_CLOSE_DRAFT_JOURNALS, sql: SQL_RD_ENGINE_CLOSE_DRAFT_JOURNALS, bind_count: 2, scope: "holding" };
+
+pub const RD_ENGINE_CLOSE_DRAFT_INVOICES: &str = "finance_rd_engine_close_draft_invoices";
+const SQL_RD_ENGINE_CLOSE_DRAFT_INVOICES: &str = "SELECT count(*) n FROM finance_invoices WHERE company_id=? AND status IN ('draft','in_review') AND invoice_date BETWEEN ? AND ?";
+const READ_ENGINE_CLOSE_DRAFT_INVOICES: NativeReadStatement = NativeReadStatement { kind: RD_ENGINE_CLOSE_DRAFT_INVOICES, sql: SQL_RD_ENGINE_CLOSE_DRAFT_INVOICES, bind_count: 3, scope: "holding" };
+
+pub const RD_ENGINE_CLOSE_UNMATCHED_BANK: &str = "finance_rd_engine_close_unmatched_bank";
+const SQL_RD_ENGINE_CLOSE_UNMATCHED_BANK: &str = "SELECT count(*) n FROM finance_bank_transactions WHERE company_id=? AND match_status IN ('unmatched','proposed') AND transaction_date BETWEEN ? AND ?";
+const READ_ENGINE_CLOSE_UNMATCHED_BANK: NativeReadStatement = NativeReadStatement { kind: RD_ENGINE_CLOSE_UNMATCHED_BANK, sql: SQL_RD_ENGINE_CLOSE_UNMATCHED_BANK, bind_count: 3, scope: "holding" };
+
+pub const RD_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS: &str = "finance_rd_engine_close_unapproved_calculations";
+const SQL_RD_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS: &str = "SELECT count(*) n FROM finance_calculation_runs WHERE company_id=? AND period_id=? AND status IN ('prepared','reviewed','stale')";
+const READ_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS: NativeReadStatement = NativeReadStatement { kind: RD_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS, sql: SQL_RD_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS, bind_count: 2, scope: "holding" };
+
 pub const RD_WITHHOLDING_REMIT_BANK_TXN: &str = "finance_rd_withholding_remit_bank_txn";
 const SQL_RD_WITHHOLDING_REMIT_BANK_TXN: &str = "SELECT t.*,s.bank_account,a.chart_id,a.version account_version,a.control_kind,a.status account_status,c.base_currency FROM finance_bank_transactions t JOIN finance_bank_statements s ON s.id=t.statement_id JOIN finance_accounts a ON a.id=s.bank_account JOIN finance_charts c ON c.id=a.chart_id WHERE t.id=? AND t.company_id=?";
 const READ_WITHHOLDING_REMIT_BANK_TXN: NativeReadStatement = NativeReadStatement {
@@ -15644,6 +15758,29 @@ const READS: &[NativeReadStatement] = &[
     READ_FINANCE_RD_PACKAGE_OBLIGATIONS_FULL_WITH_SERVICE_NO_CHARGE,
     READ_FINANCE_RD_PACKAGE_OBLIGATIONS_FULL_WITHOUT_SERVICE_NO_CHARGE,
     READ_FINANCE_RD_PACKAGE_OBLIGATIONS_ADVANCED,
+    READ_POS_ACCOUNT_ID_ACTIVE,
+    READ_POS_ACCOUNT_ID_BY_CHART_CODE,
+    READ_POS_FX_RATE_ID,
+    READ_POS_MANUAL_JOURNAL_NET,
+    READ_POS_BANK_MATCH_TARGET_LINE,
+    READ_POS_PARTY_CONTACT_BY_ID,
+    READ_POS_CUSTOMER_SEARCH,
+    READ_POS_CUSTOMER_BY_CONTACT,
+    READ_POS_DAY_JOURNALS,
+    READ_POS_DAY_COGS_NET,
+    READ_POS_DAY_WASTE_NET,
+    READ_POS_DAY_STRIPE_BASE_NET,
+    READ_POS_BANK_ACCOUNTS,
+    READ_POS_BANK_TRANSACTION_CANDIDATES,
+    READ_POS_UNMATCHED_BANK_TRANSACTIONS,
+    READ_POS_ACTIVE_ACCOUNTS,
+    READ_POS_CHARTS,
+    READ_PMS_HOSPITALITY_ACTIVE_CHARTS,
+    READ_PMS_HOSPITALITY_ACTIVE_ACCOUNTS,
+    READ_ENGINE_CLOSE_DRAFT_JOURNALS,
+    READ_ENGINE_CLOSE_DRAFT_INVOICES,
+    READ_ENGINE_CLOSE_UNMATCHED_BANK,
+    READ_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS,
 ];
 
 /// Whether a discriminator is an owner read kind (never a write kind).
@@ -17112,7 +17249,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1056);
+        assert_eq!(READS.len(), 1079);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -17628,6 +17765,49 @@ mod tests {
 
     /// The POS customer-party point read plans the exact retired r38
     /// literal; the POS caller keeps its own unit and binds.
+    /// POS facts + PMS hospitality setup + engine close-count reads plan the
+    /// exact retired TS literals (rendered via mock-db capture before cutover).
+    #[test]
+    fn pos_facts_reads_match_retired_owner_statements() {
+        let expected: &[(&str, &str, usize)] = &[
+            (RD_POS_ACCOUNT_ID_ACTIVE, "SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND status='active'", 3),
+            (RD_POS_ACCOUNT_ID_BY_CHART_CODE, "SELECT id FROM finance_accounts WHERE chart_id=? AND code=?", 2),
+            (RD_POS_FX_RATE_ID, "SELECT id FROM company_fx_rates WHERE company_id=? AND currency=? ORDER BY effective_date DESC,confirmed_at DESC LIMIT 1", 2),
+            (RD_POS_MANUAL_JOURNAL_NET, "SELECT j.id,SUM(l.debit_minor-l.credit_minor) net FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id WHERE j.id=? AND j.company_id=? AND j.currency=? AND j.status='posted' AND j.source_type='manual' AND l.account_id=? GROUP BY j.id", 4),
+            (RD_POS_BANK_MATCH_TARGET_LINE, "SELECT claim.journal_line_id FROM finance_bank_match_targets claim JOIN finance_journal_lines line ON line.id=claim.journal_line_id WHERE line.journal_id=?", 1),
+            (RD_POS_PARTY_CONTACT_BY_ID, "SELECT id,name,phone,notification_email,address_json,tax_registration FROM finance_parties WHERE id=? AND company_id=?", 2),
+            (RD_POS_CUSTOMER_SEARCH, "SELECT id,name,phone,notification_email,address_json,version FROM finance_parties\n  WHERE company_id=? AND kind='customer' AND status='active'\n  AND (?='' OR name ILIKE ? OR phone ILIKE ? OR notification_email ILIKE ?)\n  ORDER BY name,id LIMIT 100", 5),
+            (RD_POS_CUSTOMER_BY_CONTACT, "SELECT id,name FROM finance_parties WHERE company_id=? AND kind='customer' AND status='active'\n  AND (lower(trim(name))=lower(?) OR (?<>'' AND regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=?)\n   OR (?<>'' AND lower(notification_email)=lower(?))) LIMIT 1", 6),
+            (RD_POS_DAY_JOURNALS, "SELECT j.id,j.status,j.entry_date,j.source_id,j.memo,j.version FROM finance_journals j WHERE j.company_id=? AND j.entry_date=? AND j.source_type='pos'\n  AND EXISTS(SELECT 1 FROM finance_journal_lines l WHERE l.journal_id=j.id AND l.dimension_json::jsonb->>'branchId'=?) ORDER BY j.id", 3),
+            (RD_POS_DAY_COGS_NET, "SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id\n  JOIN pos_settings c ON c.company_id=j.company_id WHERE j.company_id=? AND j.entry_date=? AND j.status='posted' AND j.source_type='pos'\n  AND l.dimension_json::jsonb->>'branchId'=? AND l.account_id=c.accounts_json::jsonb->>'cogs'", 3),
+            (RD_POS_DAY_WASTE_NET, "SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id\n  JOIN pos_settings c ON c.company_id=j.company_id WHERE j.company_id=? AND j.entry_date=? AND j.status='posted' AND j.source_type='pos'\n  AND l.dimension_json::jsonb->>'branchId'=? AND l.account_id=c.accounts_json::jsonb->>'waste'", 3),
+            (RD_POS_DAY_STRIPE_BASE_NET, "SELECT COALESCE(SUM(l.base_debit_minor-l.base_credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id\n  JOIN pos_settings c ON c.company_id=j.company_id WHERE j.company_id=? AND j.status='posted' AND l.account_id=c.accounts_json::jsonb->>'stripe'", 1),
+            (RD_POS_BANK_ACCOUNTS, "SELECT id,code,name,chart_id,currency,control_kind FROM finance_accounts WHERE company_id=? AND category='asset' AND control_kind='bank' AND status='active' ORDER BY code", 1),
+            (RD_POS_BANK_TRANSACTION_CANDIDATES, "SELECT t.id,t.transaction_date,t.external_id,t.amount_minor,t.currency,t.version\n  FROM finance_bank_transactions t JOIN finance_bank_statements s ON s.id=t.statement_id\n  WHERE t.company_id=? AND s.bank_account=? AND t.currency=? AND t.amount_minor=?\n  AND t.external_id=? AND t.transaction_date>=? AND t.match_status IN ('unmatched','proposed')\n  ORDER BY t.transaction_date DESC,t.id LIMIT 10", 6),
+            (RD_POS_UNMATCHED_BANK_TRANSACTIONS, "SELECT id,transaction_date,description,amount_minor,currency,version FROM finance_bank_transactions WHERE company_id=? AND match_status IN ('unmatched','proposed') ORDER BY transaction_date DESC LIMIT 200", 1),
+            (RD_POS_ACTIVE_ACCOUNTS, "SELECT id,code,name,chart_id,category,currency,control_kind FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code", 1),
+            (RD_POS_CHARTS, "SELECT id,name,base_currency,status FROM finance_charts WHERE company_id=? ORDER BY name", 1),
+            (RD_PMS_HOSPITALITY_ACTIVE_CHARTS, "SELECT id,name,base_currency FROM finance_charts WHERE company_id=? AND status='active'", 1),
+            (RD_PMS_HOSPITALITY_ACTIVE_ACCOUNTS, "SELECT id,code,name,category,currency,chart_id FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code", 1),
+            (RD_ENGINE_CLOSE_DRAFT_JOURNALS, "SELECT count(*) n FROM finance_journals WHERE company_id=? AND period_id=? AND status IN ('draft','in_review')", 2),
+            (RD_ENGINE_CLOSE_DRAFT_INVOICES, "SELECT count(*) n FROM finance_invoices WHERE company_id=? AND status IN ('draft','in_review') AND invoice_date BETWEEN ? AND ?", 3),
+            (RD_ENGINE_CLOSE_UNMATCHED_BANK, "SELECT count(*) n FROM finance_bank_transactions WHERE company_id=? AND match_status IN ('unmatched','proposed') AND transaction_date BETWEEN ? AND ?", 3),
+            (RD_ENGINE_CLOSE_UNAPPROVED_CALCULATIONS, "SELECT count(*) n FROM finance_calculation_runs WHERE company_id=? AND period_id=? AND status IN ('prepared','reviewed','stale')", 2),
+            (RD_OPEN_PERIOD_IDS, "SELECT id FROM finance_periods WHERE company_id=? AND state='open' AND start_date<=? AND end_date>=?", 3),
+        ];
+        assert_eq!(expected.len(), 24);
+        for (kind, sql, binds) in expected {
+            let read = read_statement(kind).unwrap_or_else(|| panic!("{kind}: unregistered"));
+            assert_eq!(read.kind, *kind, "{kind}");
+            assert_eq!(read.sql, *sql, "{kind}: byte-identical SQL");
+            assert_eq!(read.bind_count, *binds, "{kind}");
+            assert_eq!(read.sql.matches('?').count(), *binds, "{kind}");
+            assert_eq!(read.scope, "holding", "{kind}");
+            assert!(is_read(kind), "{kind}");
+            assert!(!read.sql.contains("FOR UPDATE"), "{kind}");
+        }
+    }
+
     #[test]
     fn pos_customer_party_active_matches_retired_owner_statement() {
         assert_eq!(

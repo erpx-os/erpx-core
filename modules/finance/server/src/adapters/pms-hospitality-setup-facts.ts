@@ -1,20 +1,19 @@
-import { activeAccountListSql } from './finance-read-tail-r51-sql';
-import { OPEN_PERIOD_IDS_SQL } from './finance-read-tail-r16-sql';
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import {all} from '@erpx/platform-runtime-server/public/runtime/sql';
+import { nativeFinanceReadAll } from './native-finance-read';
+type Row = Record<string,string|number|boolean|null>;
 export function pmsHospitalitySetupFinanceFacts(db: SqlDatabase) {
     return {
-        periods: (facts: {
+        periods: async (facts: {
             company: string;
             date: string;
             date2: string;
-        }) => all(db, OPEN_PERIOD_IDS_SQL, facts.company, facts.date, facts.date2),
-        charts: (facts: {
+        }) => (await nativeFinanceReadAll<Row>('finance_rd_open_period_ids', [facts.company, facts.date, facts.date2], db)).results,
+        charts: async (facts: {
             company: string;
-        }) => all(db, "SELECT id,name,base_currency FROM finance_charts WHERE company_id=? AND status='active'", facts.company),
-        accounts: (facts: {
+        }) => (await nativeFinanceReadAll<Row>('finance_rd_pms_hospitality_active_charts', [facts.company], db)).results,
+        accounts: async (facts: {
             company: string;
-        }) => all(db, activeAccountListSql('id,code,name,category,currency,chart_id','code'), facts.company)
+        }) => (await nativeFinanceReadAll<Row>('finance_rd_pms_hospitality_active_accounts', [facts.company], db)).results
     };
 }

@@ -25,10 +25,10 @@ const RANK1: RefCase[] = [
   { file: 'finance-bank-automation.ts', table: 'finance_bank_csv_mappings', predicate: 'company_id=?', orderBy: 'name', expected: 'SELECT * FROM finance_bank_csv_mappings WHERE company_id=? ORDER BY name' },
 ];
 
-type AccountCase = { file: string; projection: string; orderBy: string; expected: string };
+type AccountCase = { file: string; projection: string; orderBy: string; expected: string; kind: string };
 const RANK2: AccountCase[] = [
-  { file: 'pos-facts.ts', projection: 'id,code,name,chart_id,category,currency,control_kind', orderBy: 'code', expected: "SELECT id,code,name,chart_id,category,currency,control_kind FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code" },
-  { file: 'pms-hospitality-setup-facts.ts', projection: 'id,code,name,category,currency,chart_id', orderBy: 'code', expected: "SELECT id,code,name,category,currency,chart_id FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code" },
+  { file: 'pos-facts.ts', projection: 'id,code,name,chart_id,category,currency,control_kind', orderBy: 'code', expected: "SELECT id,code,name,chart_id,category,currency,control_kind FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code", kind: 'finance_rd_pos_active_accounts' },
+  { file: 'pms-hospitality-setup-facts.ts', projection: 'id,code,name,category,currency,chart_id', orderBy: 'code', expected: "SELECT id,code,name,category,currency,chart_id FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY code", kind: 'finance_rd_pms_hospitality_active_accounts' },
 ];
 
 describe('Finance read-tail r51 Rank1 ordered company lists', () => {
@@ -68,7 +68,10 @@ describe('Finance read-tail r51 Rank2 active account lists', () => {
     for (const c of RANK2) {
       expect(activeAccountListSql(c.projection, c.orderBy)).toBe(c.expected);
       const src = read(c.file);
-      expect(src).toContain(`activeAccountListSql('${c.projection}','${c.orderBy}')`);
+      // Both sites cut over to native Rust read kinds carrying the same bytes.
+      expect(src).not.toContain('activeAccountListSql(');
+      expect(src).toContain(`'${c.kind}'`);
+      expect(read('native_finance_read_sql.rs')).toContain(c.expected);
       expect(src).not.toContain(JSON.stringify(c.expected));
     }
   });
@@ -126,7 +129,7 @@ describe('Finance read-tail r51 helper definitions and retained guards', () => {
     // r54 routes 14 point reads into two helpers (-14 literals, +2 declarations: 1754 -> 1742).
     // r55 folds 18 company count literals into two helpers (-18 literals, +2 declarations: 1742 -> 1726).
     // r56 folds 11 head literals into three helpers (-11 literals, +3 declarations: 1726 -> 1718).
-    expect(total).toBe(128);
+    expect(total).toBe(111);
     expect(total).toBeLessThan(1805);
   });
 });
