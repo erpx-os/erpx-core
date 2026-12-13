@@ -509,6 +509,7 @@ where
                                         &command_key,
                                         &mut repo,
                                         &mut evidence_port,
+                                        super::cross_ports::expense_attachments_read_only(),
                                         now,
                                     )
                                     .await?,
@@ -594,6 +595,7 @@ where
                                         &command_key,
                                         &mut repo,
                                         &mut evidence_port,
+                                        super::cross_ports::expense_attachments_read_only(),
                                         now,
                                     )
                                     .await?,

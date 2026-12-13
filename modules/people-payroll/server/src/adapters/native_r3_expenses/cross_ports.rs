@@ -349,6 +349,14 @@ fn source_row(row: &Value, company: &str) -> ExpenseWorkSourceRow {
     }
 }
 
+/// `attachmentsV2ReadOnly()` over the process env: v2 disabled
+/// and `ERPX_ATTACHMENTS_READ_ONLY=true`. Single source for the
+/// flags port below and the expense remove commands.
+pub fn expense_attachments_read_only() -> bool {
+    std::env::var("ERPX_ATTACHMENTS_V2").as_deref() != Ok("true")
+        && std::env::var("ERPX_ATTACHMENTS_READ_ONLY").as_deref() == Ok("true")
+}
+
 /// Files attachments-v2 feature verdicts over the process env.
 /// `(readable, read_only)` exactly as retained
 /// `attachmentsV2Readable()` / `attachmentsV2ReadOnly()`.
@@ -360,8 +368,7 @@ impl ExpenseAttachmentsPort for PgExpenseAttachmentsFlags {
         Box::pin(async move {
             checked?;
             let enabled = std::env::var("ERPX_ATTACHMENTS_V2").as_deref() == Ok("true");
-            let read_only = !enabled
-                && std::env::var("ERPX_ATTACHMENTS_READ_ONLY").as_deref() == Ok("true");
+            let read_only = expense_attachments_read_only();
             Ok((enabled || read_only, read_only))
         })
     }

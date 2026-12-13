@@ -2505,6 +2505,7 @@ pub async fn remove_expense_attachment<R, E>(
     key: &CommandKey,
     repository: &mut R,
     evidence: &mut E,
+    read_only: bool,
     now: TimestampMillis,
 ) -> Result<ExpenseWriteResult, R::Error>
 where
@@ -2518,6 +2519,14 @@ where
     let (request_hash, prior) = prepared(actor, repository, key, operation, id, raw).await?;
     if let Some(result) = replay::<ExpenseWriteResult, R::Error>(prior)? {
         return Ok(result);
+    }
+    if read_only {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "ATTACHMENTS_READ_ONLY",
+            "Receipt changes are disabled during attachment rollback.",
+        )
+        .into());
     }
     let row = repository
         .expense_row_for_update(&actor.company_id, id)
@@ -2602,6 +2611,7 @@ pub async fn remove_payment_slip<R, E>(
     key: &CommandKey,
     repository: &mut R,
     evidence: &mut E,
+    read_only: bool,
     now: TimestampMillis,
 ) -> Result<ExpensePaymentResult, R::Error>
 where
@@ -2615,6 +2625,14 @@ where
     let (request_hash, prior) = prepared(actor, repository, key, operation, draft_id, raw).await?;
     if let Some(result) = replay::<ExpensePaymentResult, R::Error>(prior)? {
         return Ok(result);
+    }
+    if read_only {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "ATTACHMENTS_READ_ONLY",
+            "Payment-slip changes are disabled during attachment rollback.",
+        )
+        .into());
     }
     let expense = repository
         .expense_row_for_update(&actor.company_id, expense_id)

@@ -25,7 +25,8 @@ use erpx_people_payroll_server::public::expense::{
     ExpenseVersionBump, NoExpenseApprovalPort, NoExpenseEvidencePort, NoExpenseRoutePort,
     NoExpenseSettlementPort, NoExpenseStaffPort, StoredExpenseReceipt, cancel_expense,
     cancel_expense_payment, confirm_expense_payment, decide_expense, post_expense,
-    prepare_expense_payment, remove_expense_attachment, reverse_expense, save_expense,
+    prepare_expense_payment, remove_expense_attachment, remove_payment_slip, reverse_expense,
+    save_expense,
     save_expense_accounting, save_expense_payment, submit_expense,
 };
 use erpx_people_payroll_server::public::workforce::WorkforceCommandActor;
@@ -1689,6 +1690,7 @@ async fn receipt_removal_requires_a_draft_binding_on_an_editable_claim() {
         &key("expense-receipt-1"),
         &mut repo,
         &mut evidence,
+        false,
         NOW,
     )
     .await
@@ -1713,6 +1715,7 @@ async fn receipt_removal_requires_a_draft_binding_on_an_editable_claim() {
         &key("expense-receipt-2"),
         &mut FakeRepo::with_row(row()),
         &mut evidence,
+        false,
         NOW,
     )
     .await
@@ -1726,11 +1729,46 @@ async fn receipt_removal_requires_a_draft_binding_on_an_editable_claim() {
         &key("expense-receipt-3"),
         &mut FakeRepo::with_row(row()),
         &mut FakeEvidence::default(),
+        false,
         NOW,
     )
     .await
     .unwrap_err();
     assert_eq!(error.code, "ATTACHMENT_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn removals_refuse_attachments_read_only_after_replay() {
+    let error = remove_expense_attachment(
+        &actor(),
+        "expense-1",
+        &json!({"expectedVersion": 1, "attachmentId": "attachment-1"}),
+        &key("expense-receipt-readonly"),
+        &mut FakeRepo::with_row(row()),
+        &mut FakeEvidence::default(),
+        true,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "ATTACHMENTS_READ_ONLY");
+    assert_eq!(error.kind, FailureKind::Unavailable);
+
+    let error = remove_payment_slip(
+        &actor(),
+        "expense-1",
+        "draft-1",
+        &json!({"expectedVersion": 1, "attachmentId": "attachment-1"}),
+        &key("expense-slip-readonly"),
+        &mut FakeRepo::with_row(row()),
+        &mut FakeEvidence::default(),
+        true,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "ATTACHMENTS_READ_ONLY");
+    assert_eq!(error.kind, FailureKind::Unavailable);
 }
 
 #[tokio::test]
