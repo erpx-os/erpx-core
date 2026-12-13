@@ -133,6 +133,7 @@ const LOCK_BIND_COUNTS: Readonly<Record<string, number>> = {
 /** Fixed arity of every registered caller-unit guard condition, mirrored from
  * the Rust guard registry. */
 const GUARD_BIND_COUNTS: Readonly<Record<string, number>> = {
+  'support_gd_service_team_authority': 5,
   'support_gd_evidence_manager': 8,
   'support_gd_evidence_owner': 8,
   'support_gd_ticket_version_access': 6,

@@ -120,3 +120,92 @@ describe('support next-read-family-3 source-id-set contract', () => {
     expect(totalSelects()).toBe(2);
   });
 });
+
+/** retire.support.next-read-family-4 reconciliation. The recorded handoff
+ * ("Portal customer purchase scope 20->18; remaining need PMS/Workflow/
+ * Identity contracts") predates the r29 customer-binding cutover and the
+ * family-3 source-id-set contract. At this base: the portal customer
+ * purchase scope is a zero-bind native fragment composed only inside the
+ * 4/4/5-bind native customer-binding kinds; the POS/PMS source-id TS ports
+ * are consumed only as bindings + denied-shape sentinels and every id set
+ * is read through a fixed-arity native kind; and the Identity service
+ * probes plus the Workflow assertion guards are native kinds whose TS
+ * bridge mirrors now cover all five registered guards (the service-team
+ * authority guard bind entry landed with this family). Support TS SELECT
+ * tokens stay at the two named residuals pinned above. */
+describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', () => {
+  test('the portal customer purchase scope is the zero-bind native fragment inside the customer-binding kinds', () => {
+    const registry = src('native_support_read_sql.rs');
+    expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = "support_rd_ticket_portal_customer_purchase";');
+    expect(registry).toContain('tail_bind_counts: &[0]');
+    expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
+    expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_PROD: &str =');
+    expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_ENG: &str =');
+    const bridge = src('native-support-read.ts');
+    expect(bridge).toContain("'support_rd_ticket_portal_customer_binding': 4,");
+    expect(bridge).toContain("'support_rd_ticket_portal_customer_binding_prod': 4,");
+    expect(bridge).toContain("'support_rd_ticket_portal_customer_binding_eng': 5,");
+    expect(bridge).not.toContain("'support_rd_ticket_portal_customer_purchase':");
+    const customer = src('ticket-portal-customer.ts');
+    expect(customer).toContain("scheduledFeaturePredicate('binding.company_id','support')");
+    expect(customer).not.toContain('purchasedCapabilityPredicate');
+    expect(customer).not.toContain('packageClockSql');
+    expect(customer).not.toContain("nativeSupportReadFragment('support_rd_ticket_portal_customer_purchase'");
+  });
+
+  test('POS/PMS source-id contracts cross to Support as bindings plus sentinels only', () => {
+    const registry = src('native_support_read_sql.rs');
+    expect(registry).toContain('pub const RD_TICKET_SOURCE_POS_IDS: &str = "support_rd_ticket_source_pos_ids";');
+    expect(registry).toContain('pub const RD_TICKET_SOURCE_POS_IDS_ENFORCED: &str = "support_rd_ticket_source_pos_ids_enforced";');
+    expect(registry).toContain('pub const RD_TICKET_SOURCE_PMS_IDS: &str = "support_rd_ticket_source_pms_ids";');
+    expect(registry).toContain('pub const RD_TICKET_SOURCE_PMS_IDS_ENFORCED: &str = "support_rd_ticket_source_pms_ids_enforced";');
+    const bridge = src('native-support-read.ts');
+    expect(bridge).toContain("'support_rd_ticket_source_pos_ids': 8,");
+    expect(bridge).toContain("'support_rd_ticket_source_pos_ids_enforced': 8,");
+    expect(bridge).toContain("'support_rd_ticket_source_pms_ids': 13,");
+    expect(bridge).toContain("'support_rd_ticket_source_pms_ids_enforced': 13,");
+    const policy = src('ticket-source-read-policy.ts');
+    expect(policy).toContain("'support_rd_ticket_source_pos_ids'");
+    expect(policy).toContain("'support_rd_ticket_source_pos_ids_enforced'");
+    expect(policy).toContain("'support_rd_ticket_source_pms_ids'");
+    expect(policy).toContain("'support_rd_ticket_source_pms_ids_enforced'");
+    // The cross-owner ports' SQL text is never executed here: only the
+    // denied-shape sentinels gate the native reads, whose binds are the
+    // ports' scalar bindings.
+    expect(policy).toContain("pos.sql === 'NULL'");
+    expect(policy).toContain("pms.sql === 'NULL'");
+    expect(policy).toContain('nativeSupportReadAll<{ id: string }>(kind, pos.bindings, db)');
+    expect(policy).toContain('nativeSupportReadAll<{ id: string }>(kind, pms.bindings, db)');
+    expect(policy).not.toContain('.prepare(');
+    expect(policy).not.toContain('.query(');
+  });
+
+  test('Identity probes and all five Workflow guards are mirrored at fixed arity', () => {
+    const registry = src('native_support_read_sql.rs');
+    expect(registry).toContain('pub const GD_SERVICE_TEAM_AUTHORITY: &str = "support_gd_service_team_authority";');
+    expect(registry).toContain('const GUARDS: &[NativeSupportGuard] = &[');
+    const bridge = src('native-support-read.ts');
+    expect(bridge).toContain("'support_gd_service_team_authority': 5,");
+    expect(bridge).toContain("'support_gd_evidence_manager': 8,");
+    expect(bridge).toContain("'support_gd_evidence_owner': 8,");
+    expect(bridge).toContain("'support_gd_ticket_version_access': 6,");
+    expect(bridge).toContain("'support_gd_attachment_incident_version': 3,");
+    expect(bridge).toContain("'support_rd_service_team_snapshot': 4,");
+    expect(bridge).toContain("'support_rd_service_member': 4,");
+    expect(bridge).toContain("'support_rd_company_member': 2,");
+    expect(bridge).toContain("'support_rd_service_scope_company': 2,");
+    expect(bridge).toContain("'support_rd_service_scope_branch': 2,");
+    expect(bridge).toContain("'support_rd_service_scope_department': 3,");
+    const access = src('service-access.ts');
+    expect(access).toContain("nativeSupportReadAll('support_rd_service_member', [scope.company_id, userId, scope.branch_id, scope.department_id], db)");
+    expect(access).toContain("nativeSupportReadAll('support_rd_company_member', [companyId, userId], db)");
+    // Four Company scalars plus the snapshot compare: the 5-bind guard shape.
+    expect(access).toContain("nativeSupportGuardPlan('support_gd_service_team_authority', [...args, row.snapshot])");
+    expect(access).toContain("if (!row) throw new ApiError(503, 'SUPPORT_NATIVE_READ_UNAVAILABLE'");
+  });
+
+  test('Support TypeScript still executes no SQL below the recorded 18-token scope', () => {
+    expect(totalSelects()).toBe(2);
+    expect(totalSelects()).toBeLessThan(18);
+  });
+});

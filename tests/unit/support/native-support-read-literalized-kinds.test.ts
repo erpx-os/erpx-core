@@ -23,6 +23,7 @@ const workTeam = src('adapters/work-team-coverage-facts.ts');
 const ticketPortalCustomer = src('adapters/ticket-portal-customer.ts');
 const attachmentsPortal = src('adapters/attachments-portal-facts.ts');
 const incidentRead = src('adapters/support-incident-read.ts');
+const serviceAccess = src('adapters/service-access.ts');
 
 // [const name, literal kind, consumer source, bridge bind entry (null = fragment kind)]
 const literalized: ReadonlyArray<readonly [string, string, string, string | null]> = [
@@ -62,6 +63,11 @@ const literalized: ReadonlyArray<readonly [string, string, string, string | null
     ['SUPPORT_RD_TICKET_PORTAL_CUSTOMER_BINDING_PROD', 'support_rd_ticket_portal_customer_binding_prod', ticketPortalCustomer, "'support_rd_ticket_portal_customer_binding_prod': 4,"],
     ['SUPPORT_RD_TICKET_PORTAL_CUSTOMER_BINDING_ENG', 'support_rd_ticket_portal_customer_binding_eng', ticketPortalCustomer, "'support_rd_ticket_portal_customer_binding_eng': 5,"],
     ['SUPPORT_GD_ATTACHMENT_INCIDENT_VERSION', 'support_gd_attachment_incident_version', attachmentsPortal, "'support_gd_attachment_incident_version': 3,"],
+    // retire.support.next-read-family-4: the Workflow service-team authority
+    // guard (`GD_SERVICE_TEAM_AUTHORITY`, bind_count 5) was registered in Rust
+    // and consumed via `nativeSupportGuardPlan` but missing from the TS
+    // GUARD_BIND_COUNTS mirror, so every TS call 422'd before planning.
+    ['SUPPORT_GD_SERVICE_TEAM_AUTHORITY', 'support_gd_service_team_authority', serviceAccess, "'support_gd_service_team_authority': 5,"],
     ['SUPPORT_RD_INCIDENT_BY_ID', 'support_rd_incident_by_id', incidentRead, "'support_rd_incident_by_id': 10,"],
 ];
 
@@ -83,7 +89,8 @@ describe('native Support read kinds literalized at the largest remaining consume
         expect(bridge).not.toContain("'support_rd_ticket_portal_valid_bindings':");
         expect(bridge).not.toContain("'support_rd_ticket_portal_customer_purchase':");
         // 34 exported const kinds before the lane536 cutover, minus the twelve
-        // above, minus the fourteen round-4 kinds, minus the eight round-5 kinds.
+        // above, minus the fourteen round-4 kinds, minus the eight round-5 kinds,
+        // plus the family-4 service-team authority guard row (never a const export).
         expect(bridge.match(/^export const /gm) ?? []).toHaveLength(0);
     });
 });

@@ -47,7 +47,8 @@ export async function serviceAuthoritySnapshot(db: SqlDatabase, companyId: strin
     const authority = await expenseAuthoritySnapshot(db, companyId);
     const args = [companyId, companyId, companyId, companyId];
     const row = await nativeSupportReadFirst<{snapshot:string}>('support_rd_service_team_snapshot', args, db);
-    const guard = await nativeSupportGuardPlan('support_gd_service_team_authority', [...args, row!.snapshot]);
+    if (!row) throw new ApiError(503, 'SUPPORT_NATIVE_READ_UNAVAILABLE', 'The native Support read service is unavailable.');
+    const guard = await nativeSupportGuardPlan('support_gd_service_team_authority', [...args, row.snapshot]);
     return (key: string) => [
         authority.guard(key, "service-member-authority"),
         assertionPlan(db, key, "service-team-authority", guard),
