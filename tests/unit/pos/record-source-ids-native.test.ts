@@ -124,7 +124,7 @@ describe('POS record-source ids native read', () => {
     expect(port).toContain("'pos_read_record_source_ids_enforced' : 'pos_read_record_source_ids'");
   });
 
-  it('retirement: TS SELECT tokens in POS server drop to 60', () => {
+  it('retirement: TS SELECT tokens in POS server drop to 39', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -134,7 +134,7 @@ describe('POS record-source ids native read', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(60);
-    expect(total).toBeLessThan(62);
+    expect(total).toBe(39);
+    expect(total).toBeLessThan(60);
   });
 });

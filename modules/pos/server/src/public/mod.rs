@@ -23,6 +23,7 @@ pub mod boundary_reads;
 pub mod core_reads;
 pub mod core_keyed_reads;
 pub mod obligation_reads;
+pub mod owner_projection_fragments;
 pub mod day_receipt;
 pub mod day_report;
 pub mod owner_writes_http;

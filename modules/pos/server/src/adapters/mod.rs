@@ -21,6 +21,7 @@ pub(crate) mod core_keyed_reads;
 pub(crate) mod read_tail_r34_reads;
 pub(crate) mod native_pos_lock_sql;
 pub(crate) mod obligation_reads;
+pub(crate) mod owner_projection_fragments;
 pub(crate) mod day_report_source;
 pub(crate) mod owner_writes;
 pub(crate) mod owner_writes_http;

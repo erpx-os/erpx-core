@@ -1,0 +1,11 @@
+{
+  "packageSettlementPostings": "SELECT source_key,company_id,journal_id FROM pos_postings",
+  "packageSettlementPayments": "SELECT id,sale_id,company_id,finance_payment_id,state FROM pos_payments",
+  "packageSettlementSettings": "SELECT company_id,accounts_json FROM pos_settings",
+  "packageSettlementReservations": "SELECT r.fulfillment_id,r.warehouse_id,r.product_id,r.quantity_milli,f.company_id,f.version FROM pos_reservations r JOIN pos_fulfillments f ON f.id=r.fulfillment_id",
+  "platformPosSettings": "SELECT \"company_id\",\"currency\" FROM pos_settings",
+  "financeRecordInvoice": "SELECT company_id,invoice_id id FROM pos_sales WHERE invoice_id IS NOT NULL",
+  "financeRecordJournal": "SELECT company_id,journal_id id FROM pos_postings WHERE journal_id IS NOT NULL UNION SELECT company_id,journal_id FROM pos_settlements WHERE journal_id IS NOT NULL",
+  "financeRecordPaymentHead": "SELECT company_id,finance_payment_id id",
+  "financeBankPosCashAvailable": "NOT EXISTS(SELECT 1 FROM pos_settlements s WHERE s.company_id=j.company_id AND s.journal_id=j.id)"
+}

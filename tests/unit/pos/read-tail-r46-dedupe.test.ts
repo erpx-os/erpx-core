@@ -122,7 +122,7 @@ describe('POS read-tail r46 existence-guard head dedupe', () => {
     expect(existsSync(resolve(adapters, 'read-tail-r43-scope-sql.ts'))).toBe(false);
     expect(existsSync(resolve(adapters, 'read-tail-r44-catalog-aggregate-sql.ts'))).toBe(false);
     expect(read('read_tail_r34_reads.rs')).toContain('SELECT jsonb_agg(to_jsonb(c) ORDER BY c.product_id) FROM pos_catalog c WHERE c.company_id=?');
-    expect(read('read-tail-r45-finance-record-payment-head-sql.ts')).toContain("export const posFinanceRecordPaymentHeadSql = (): string => 'SELECT company_id,finance_payment_id id';");
+    expect(read('read-tail-r45-finance-record-payment-head-sql.ts')).toContain("export const posFinanceRecordPaymentHeadSql = (): string => contract.financeRecordPaymentHead;");
     expect(read('native-pos-day-report.ts')).toContain("'pos_day_report_");
     expect(read('native-pos-stripe-reads.ts')).toContain("'pos_stripe_");
     expect(read('owner_writes.rs')).toContain('assert_eq!(KINDS.len(), 278)');
@@ -140,7 +140,7 @@ describe('POS read-tail r46 existence-guard head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(60);
+    expect(total).toBe(39);
     expect(total).toBeLessThan(170);
   });
 });

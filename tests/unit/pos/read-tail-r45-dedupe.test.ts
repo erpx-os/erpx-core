@@ -29,7 +29,7 @@ const ORACLE_SOURCE = {
   selects: 1,
 };
 const RENDERER_FILE = 'read-tail-r45-finance-record-payment-head-sql.ts';
-const RENDERER = "export const posFinanceRecordPaymentHeadSql = (): string => 'SELECT company_id,finance_payment_id id';";
+const RENDERER = "export const posFinanceRecordPaymentHeadSql = (): string => contract.financeRecordPaymentHead;";
 const CALL = '${posFinanceRecordPaymentHeadSql()}';
 
 const renderedAt = (text: string, needle: string): string => {
@@ -45,7 +45,8 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
     const helper = read(RENDERER_FILE);
     expect(helper).toContain("import 'server-only';");
     expect(helper).toContain(RENDERER);
-    expect(occurrences(helper, HEAD)).toBe(1);
+    expect(occurrences(helper, HEAD)).toBe(0);
+    expect(helper).toContain('owner-projection-fragments.json');
     expect(sha(HEAD)).toBe(HEAD_SHA);
     expect(HEAD.length).toBe(39);
     expect(selects(HEAD)).toBe(1);
@@ -78,8 +79,9 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
     expect(sources).toContain('nativePosLock("pos_lock_finance_record_sources",database)');
     expect(sources).not.toContain("prepare('LOCK TABLE pos_sales,pos_postings");
     expect(read('pos-lock-plans.json')).toContain('"pos_lock_finance_record_sources": "LOCK TABLE pos_sales,pos_postings,pos_settlements,pos_payments IN SHARE ROW EXCLUSIVE MODE"');
-    expect(sources).toContain('invoice: "SELECT company_id,invoice_id id FROM pos_sales WHERE invoice_id IS NOT NULL"');
-    expect(sources).toContain('journal: "SELECT company_id,journal_id id FROM pos_postings WHERE journal_id IS NOT NULL UNION SELECT company_id,journal_id FROM pos_settlements WHERE journal_id IS NOT NULL"');
+    expect(sources).toContain('invoice: contract.financeRecordInvoice');
+    expect(sources).toContain('journal: contract.financeRecordJournal');
+    expect(sources).toContain('owner-projection-fragments.json');
   });
 
   test('protected r35-r44 renderers, registries, advisory locks, PMS fragments, settlement mirrors and lock tails stay untouched', () => {
@@ -124,7 +126,7 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(60);
+    expect(total).toBe(39);
     expect(total).toBeLessThan(171);
   });
 });

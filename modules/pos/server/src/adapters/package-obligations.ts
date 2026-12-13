@@ -5,6 +5,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import { packageSettlementSource, type PackageSettlementSourceLock } from "@erpx/commercial-server/public/package-settlement-sources";
 import { nativePosPackageObligationsStatement } from "./native-pos-obligation-statement";
 import { nativePosPackageObligationLock } from "./native-pos-core-statement";
+import contract from "./owner-projection-fragments.json" with { type: "json" };
 
 type Input = { companyId: string; packageId: string; packageVersion: number; moduleId: string; now: number };
 const sources = new WeakMap<SqlDatabase, string>();
@@ -27,12 +28,14 @@ export function assertPosPackageObligationSources(owner: PostgresDatabase, datab
  * is likewise held by `modules/commercial/server/src/adapters/owner-package-obligations.ts`.
  * Each consumer needs its own owner-side settlement source port and removal
  * task before this projection is retired; the owner SQL is mirrored in
- * `erpx_server_pos::public::obligation_reads`. */
+ * `erpx_server_pos::public::obligation_reads`. The exact projection bytes
+ * live in the Rust-owned `owner-projection-fragments.json` contract
+ * (`owner_projection_fragments`); this port carries no statement token. */
 export const posPackageSettlementSources = {
-  postings: "SELECT source_key,company_id,journal_id FROM pos_postings",
-  payments: "SELECT id,sale_id,company_id,finance_payment_id,state FROM pos_payments",
-  settings: "SELECT company_id,accounts_json FROM pos_settings",
-  reservations: "SELECT r.fulfillment_id,r.warehouse_id,r.product_id,r.quantity_milli,f.company_id,f.version FROM pos_reservations r JOIN pos_fulfillments f ON f.id=r.fulfillment_id",
+  postings: contract.packageSettlementPostings,
+  payments: contract.packageSettlementPayments,
+  settings: contract.packageSettlementSettings,
+  reservations: contract.packageSettlementReservations,
 } as const;
 export async function posPackageObligations(owner: PostgresDatabase, database: SqlDatabase, input: Input) {
   assertPosPackageObligationSources(owner, database, input.companyId);

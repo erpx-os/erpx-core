@@ -1,0 +1,219 @@
+//! Native-owned POS owner-projection fragments for the cross-owner read tail.
+//!
+//! The package-settlement, platform-projection, finance-record and
+//! finance-bank-cash projection literals were the closed POS source fragments
+//! embedded by Finance, Inventory, PMS and Platform-Administration readers in
+//! their own caller transactions. Their exact bytes now live in this owner's
+//! JSON contract, bound into Rust with `include_str!` and read by the
+//! TypeScript adapters through the same contract port. No statement token
+//! remains in those TypeScript adapters; each consumer still prepares its own
+//! composed statement with its own guards and binds. The addon settlement
+//! projection stays in TypeScript until the PMS consumer cutover (see
+//! `addon-package-obligations.ts`).
+
+/// Native-owned SQL contract for the nine POS owner-projection fragments.
+pub const OWNER_PROJECTION_FRAGMENTS_JSON: &str = include_str!("owner-projection-fragments.json");
+
+#[derive(serde::Deserialize)]
+struct OwnerProjectionFragments {
+    #[serde(rename = "packageSettlementPostings")]
+    package_settlement_postings: String,
+    #[serde(rename = "packageSettlementPayments")]
+    package_settlement_payments: String,
+    #[serde(rename = "packageSettlementSettings")]
+    package_settlement_settings: String,
+    #[serde(rename = "packageSettlementReservations")]
+    package_settlement_reservations: String,
+    #[serde(rename = "platformPosSettings")]
+    platform_pos_settings: String,
+    #[serde(rename = "financeRecordInvoice")]
+    finance_record_invoice: String,
+    #[serde(rename = "financeRecordJournal")]
+    finance_record_journal: String,
+    #[serde(rename = "financeRecordPaymentHead")]
+    finance_record_payment_head: String,
+    #[serde(rename = "financeBankPosCashAvailable")]
+    finance_bank_pos_cash_available: String,
+}
+
+static FRAGMENTS: std::sync::OnceLock<OwnerProjectionFragments> = std::sync::OnceLock::new();
+
+fn fragments() -> &'static OwnerProjectionFragments {
+    FRAGMENTS.get_or_init(|| {
+        serde_json::from_str(OWNER_PROJECTION_FRAGMENTS_JSON)
+            .expect("pos owner projection fragments SQL contract must be valid JSON")
+    })
+}
+
+/// Frozen `pos_postings` package-settlement projection.
+pub fn package_settlement_postings() -> &'static str {
+    &fragments().package_settlement_postings
+}
+
+/// Frozen `pos_payments` package-settlement projection.
+pub fn package_settlement_payments() -> &'static str {
+    &fragments().package_settlement_payments
+}
+
+/// Frozen `pos_settings` package-settlement projection.
+pub fn package_settlement_settings() -> &'static str {
+    &fragments().package_settlement_settings
+}
+
+/// Frozen reservations-to-fulfillments package-settlement projection.
+pub fn package_settlement_reservations() -> &'static str {
+    &fragments().package_settlement_reservations
+}
+
+/// Frozen platform `pos_settings` currency projection.
+pub fn platform_pos_settings() -> &'static str {
+    &fragments().platform_pos_settings
+}
+
+/// Frozen finance-record invoice identity projection.
+pub fn finance_record_invoice() -> &'static str {
+    &fragments().finance_record_invoice
+}
+
+/// Frozen finance-record journal identity projection.
+pub fn finance_record_journal() -> &'static str {
+    &fragments().finance_record_journal
+}
+
+/// Frozen finance-record payment identity head.
+pub fn finance_record_payment_head() -> &'static str {
+    &fragments().finance_record_payment_head
+}
+
+/// Frozen finance bank-cash availability fragment.
+pub fn finance_bank_pos_cash_available() -> &'static str {
+    &fragments().finance_bank_pos_cash_available
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    fn sha(value: &str) -> String {
+        Sha256::digest(value.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    #[test]
+    fn contract_is_byte_exact_to_the_retired_typescript_literals() {
+        for (sql, hash, len) in [
+            (
+                package_settlement_postings(),
+                "67eadb5926cd0c738109a4982b4eadace9147fe0dc9d6ed6ce20e42348e9035e",
+                57,
+            ),
+            (
+                package_settlement_payments(),
+                "5adc7b7bc979fdb63a7fc20f9412c276b59177a3c986a0df2c03743c2dbfb3f5",
+                71,
+            ),
+            (
+                package_settlement_settings(),
+                "8504a22d2e02c58c2d1f1b20a9f2c40a946ec67931363a26850bf005e042bfbb",
+                49,
+            ),
+            (
+                package_settlement_reservations(),
+                "bba37199ae78be3efd4a1fb708a5a907ca91d8e8ff0177fa68468aaaa3fb2875",
+                164,
+            ),
+            (
+                platform_pos_settings(),
+                "5ec8c0b4562d7ee7f54da50308003c38edd421bf4f59fc999ce0548ea4994fab",
+                48,
+            ),
+            (
+                finance_record_invoice(),
+                "71b6b234e0e97fed3ff22164c2a7a6d807b365b4ae176dd4677ca1b4431683d2",
+                75,
+            ),
+            (
+                finance_record_journal(),
+                "b107991e1b3855db2f3a79003d21b89b047c1e37b23f1f72f80632c800d927b7",
+                163,
+            ),
+            (
+                finance_record_payment_head(),
+                "b152c819bf5e8b8e126389e7666a0460da82f17825031dd1b805f34dfee7935b",
+                39,
+            ),
+            (
+                finance_bank_pos_cash_available(),
+                "ebeee99ac5eba8a0a4d3e9359602f3da46345b5b844c4e1c956b4ea437a2f223",
+                97,
+            ),
+        ] {
+            assert_eq!(sha(sql), hash);
+            assert_eq!(sql.len(), len);
+            assert!(!sql.contains("INSERT INTO"));
+            assert!(!sql.contains("DELETE FROM"));
+            assert!(!sql.contains("FOR UPDATE"));
+            assert!(!sql.contains("FOR SHARE"));
+            assert!(!sql.contains("LOCK TABLE"));
+            assert!(!sql.contains(';'));
+        }
+        assert_eq!(finance_record_journal().matches("SELECT ").count(), 2);
+        assert_eq!(package_settlement_postings().matches("SELECT ").count(), 1);
+        assert!(
+            finance_bank_pos_cash_available()
+                .starts_with("NOT EXISTS(SELECT 1 FROM pos_settlements")
+        );
+    }
+
+    #[test]
+    fn typescript_adapters_carry_no_statement_token() {
+        for (file, content) in [
+            (
+                "package-obligations.ts",
+                include_str!("package-obligations.ts"),
+            ),
+            (
+                "platform-owner-projection-sources.ts",
+                include_str!("platform-owner-projection-sources.ts"),
+            ),
+            (
+                "finance-record-sources.ts",
+                include_str!("finance-record-sources.ts"),
+            ),
+            (
+                "read-tail-r45-finance-record-payment-head-sql.ts",
+                include_str!("read-tail-r45-finance-record-payment-head-sql.ts"),
+            ),
+            (
+                "finance-bank-cash-source.ts",
+                include_str!("finance-bank-cash-source.ts"),
+            ),
+        ] {
+            assert!(
+                !content.contains("SELECT "),
+                "{file} must carry no statement token"
+            );
+            assert!(
+                content.contains("owner-projection-fragments.json"),
+                "{file} must read the contract"
+            );
+        }
+    }
+
+    #[test]
+    fn native_port_reexports_the_frozen_fragments() {
+        let port = include_str!("../public/owner_projection_fragments.rs");
+        assert!(port.contains("pub use crate::adapters::owner_projection_fragments::"));
+        for name in [
+            "package_settlement_postings",
+            "platform_pos_settings",
+            "finance_record_payment_head",
+            "finance_bank_pos_cash_available",
+        ] {
+            assert!(port.contains(name), "port must re-export {name}");
+        }
+    }
+}
