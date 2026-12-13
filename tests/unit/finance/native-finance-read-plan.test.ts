@@ -31,7 +31,7 @@ import {
   posDailyAccountNetSql,
 } from '../../../modules/finance/server/src/adapters/finance-read-tail-r39-sql';
 import { workflowFinalOwnerProjections } from '../../../modules/finance/server/src/adapters/workflow-final-owner-projections';
-import {nativeFinanceReadAll, setNativeFinanceReadTransportForTest, nativeFinanceReadFirst, nativeFinanceReadScalarFirst} from '../../../modules/finance/server/src/adapters/native-finance-read';
+import {nativeFinanceReadAll, setNativeFinanceReadTransportForTest, nativeFinanceReadFirst, nativeFinanceReadScalarFirst, nativeFinanceLockEffect, nativeFinanceGuard} from '../../../modules/finance/server/src/adapters/native-finance-read';
 import { readExecutiveMetricProjection } from '../../../modules/finance/server/src/adapters/executive-metric-projections';
 import { executiveMainEvidenceSources } from '../../../modules/finance/server/src/adapters/executive-main-evidence-sources';
 
@@ -188,6 +188,87 @@ describe('native Finance caller-unit read plan', () => {
     })));
     await expect(nativeFinanceReadFirst('finance_rd_asset_policy_row', ['company', 'p'], db as never))
       .rejects.toMatchObject({ code: 'FINANCE_NATIVE_READ_UNAVAILABLE' });
+  });
+});
+
+describe('native Finance lock/guard planStatement', () => {
+  type PlanCall = { url: string; body: { kind: string; values: unknown[]; operation?: string }; headers: Record<string, string> };
+  const stubPlanner = (sql: string) => {
+    const calls: PlanCall[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: URL, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as PlanCall['body'];
+      calls.push({ url: url.toString(), body, headers: init.headers as Record<string, string> });
+      return new Response(JSON.stringify({
+        data: { statements: [{ sql, values: body.values }] },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    return calls;
+  };
+
+  it('plans a lock statement through lock-plan after withContext({db})', async () => {
+    const calls = stubPlanner('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
+    const { db, bound, prepared } = fakeDb();
+    const lock = nativeFinanceLockEffect('finance_lock_bank_transactions_s_rowu', ['company', 'tx-1']);
+    expect(lock.withContext({ db: db as never })).toBe(lock);
+
+    const statement = await lock.planStatement();
+
+    expect(typeof (statement as { bind?: unknown }).bind).toBe('function');
+    expect(prepared).toEqual(['SELECT pg_advisory_xact_lock(hashtextextended(?,0))']);
+    expect(bound).toEqual([['company', 'tx-1']]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('http://127.0.0.1:44992/api/v1/holdings/acme/finance/lock-plan');
+    expect(calls[0]!.body).toMatchObject({ kind: 'finance_lock_bank_transactions_s_rowu', values: ['company', 'tx-1'] });
+    expect(calls[0]!.body.operation).toBeUndefined();
+  });
+
+  it('plans a lock statement from the constructor db without withContext', async () => {
+    const calls = stubPlanner('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
+    const { db, bound, prepared } = fakeDb();
+
+    await nativeFinanceLockEffect('finance_lock_bank_transactions_s_rowu', ['company', 'tx-2'], db as never).planStatement();
+
+    expect(prepared).toEqual(['SELECT pg_advisory_xact_lock(hashtextextended(?,0))']);
+    expect(bound).toEqual([['company', 'tx-2']]);
+    expect(calls[0]!.url).toBe('http://127.0.0.1:44992/api/v1/holdings/acme/finance/lock-plan');
+  });
+
+  it('rejects lock planStatement as unavailable when no db is bound', async () => {
+    stubPlanner('SELECT 1');
+    await expect(nativeFinanceLockEffect('finance_lock_bank_transactions_s_rowu', ['company']).planStatement())
+      .rejects.toMatchObject({ status: 503, code: 'FINANCE_NATIVE_READ_UNAVAILABLE' });
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
+  it('plans a guard statement through command-plan with its key and step after withContext({db})', async () => {
+    const sql = "SELECT count(*) FROM finance_periods WHERE company_id=? AND state='open' AND start_date<=? AND end_date>=?";
+    const calls = stubPlanner(sql);
+    const { db, bound, prepared } = fakeDb();
+    const guard = nativeFinanceGuard('finance_guard_period_open_dates', 'cmd-key-1', 'opening-period', ['company', '2026-09-01', '2026-09-30']);
+    expect(guard.withContext({ db: db as never, companyId: 'company' })).toBe(guard);
+
+    const statement = await guard.planStatement();
+
+    expect(typeof (statement as { bind?: unknown }).bind).toBe('function');
+    expect(prepared).toEqual([sql]);
+    expect(bound).toEqual([['company', '2026-09-01', '2026-09-30']]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('http://127.0.0.1:44992/api/v1/holdings/acme/finance/command-plan');
+    expect(calls[0]!.body).toMatchObject({
+      kind: 'finance_guard_period_open_dates', values: ['company', '2026-09-01', '2026-09-30'], operation: 'opening-period',
+    });
+    expect(calls[0]!.headers['idempotency-key']).toBe('cmd-key-1');
+  });
+
+  it('rejects guard planStatement as unavailable when no db is bound', async () => {
+    stubPlanner('SELECT 1');
+    const guard = nativeFinanceGuard('finance_guard_period_open_dates', 'cmd-key-1', 'opening-period', ['company', '2026-09-01', '2026-09-30']);
+    await expect(guard.planStatement())
+      .rejects.toMatchObject({ status: 503, code: 'FINANCE_NATIVE_READ_UNAVAILABLE' });
+    guard.withContext({ companyId: 'company' });
+    await expect(guard.planStatement())
+      .rejects.toMatchObject({ status: 503, code: 'FINANCE_NATIVE_READ_UNAVAILABLE' });
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   });
 });
 
