@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38005,
+    "revision": 38012,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T08:34:53.956Z",
-      "expiresAt": "2026-12-13T09:04:53.956Z",
+      "heartbeatAt": "2026-12-13T08:42:52.667Z",
+      "expiresAt": "2026-12-13T09:12:52.667Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T08:34:53.956Z",
-          "expiresAt": "2026-12-13T09:04:53.956Z",
+          "heartbeatAt": "2026-12-13T08:42:52.667Z",
+          "expiresAt": "2026-12-13T09:12:52.667Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364251,23 +364251,23 @@
         "resources": [
           "owner:workplace-stale-export"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T08:32:07.886Z",
-          "heartbeatAt": "2026-12-13T08:34:53.956Z",
-          "expiresAt": "2026-12-13T09:04:53.956Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "42bf0e14094f9b43c4180fa6928d4619c0c54dd0",
+        "lastPushedSha": "42bf0e14094f9b43c4180fa6928d4619c0c54dd0",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Claim, implement bounded slice, run targeted suites + architecture:check delta, freeze uncommitted for lead.",
-        "handoff": null
+        "blocker": "released with work preserved",
+        "nextAction": "arch graph builds + cycle scan clean; 2 private-import violations remain (learning, account)",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T08:43:19.571Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "arch graph builds + cycle scan clean; 2 private-import violations remain (learning, account)"
+        }
       },
       {
         "id": "repair.records.native-read-barrel-cycle",
@@ -364310,6 +364310,86 @@
           "reason": "released with work preserved",
           "nextAction": "barrel split landed; confirm via architecture:check after workplace export fix (129)"
         }
+      },
+      {
+        "id": "repair.learning.executive-metric-public-import",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "learning executive-metric private import repair",
+        "scope": "architecture:check violation: modules/learning/server/src/adapters/executive-metric-projections.ts:7 imports platform/runtime/server/src/domain/executive/metric-sources.ts directly (owner-private + module-private). Repoint to the proper public surface (add public export in platform/runtime if missing, following existing public patterns) or move the needed symbols owner-locally. Verify violation gone.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/learning/server/src/adapters/executive-metric-projections.ts",
+          "platform/runtime/server/src/public/**",
+          "platform/runtime/server/src/domain/executive/metric-sources.ts",
+          "platform/runtime/server/package.json",
+          "tests/unit/learning/**"
+        ],
+        "resources": [
+          "owner:learning-metric-import"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T08:43:20.968Z",
+          "heartbeatAt": "2026-12-13T08:43:20.968Z",
+          "expiresAt": "2026-12-13T09:13:20.968Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, fix import to public surface, verify architecture:check violation gone, freeze for lead.",
+        "handoff": null
+      },
+      {
+        "id": "repair.account.quick-access-public-import",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "account quick-access private import repair",
+        "scope": "architecture:check violation: products/account/ui/src/routes/api/v1/account/quick-access/[area]/route.ts:4 imports modules/identity-access/server/src/adapters/native-quick-access.ts directly (owner-private + module-private). Repoint to identity-access public surface (add public export if missing per existing patterns) the needed symbols. Verify violation gone.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/account/ui/src/routes/api/v1/account/quick-access/[area]/route.ts",
+          "modules/identity-access/server/src/public/**",
+          "modules/identity-access/server/src/adapters/native-quick-access.ts",
+          "modules/identity-access/server/package.json",
+          "tests/unit/identity_access/**"
+        ],
+        "resources": [
+          "owner:account-quickaccess-import"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T08:43:22.123Z",
+          "heartbeatAt": "2026-12-13T08:43:22.123Z",
+          "expiresAt": "2026-12-13T09:13:22.123Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, fix import to public surface, verify architecture:check violation gone, freeze for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -364318,12 +364398,12 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3368,
+      "totalPackets": 3370,
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 2,
-        "ready_for_integration": 127,
+        "in_progress": 3,
+        "ready_for_integration": 128,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 366,
@@ -364332,7 +364412,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T08:35:03.557Z",
+    "updatedAt": "2026-12-13T08:43:22.130Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
