@@ -402,3 +402,58 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert_eq!(expanded[1], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections");
     assert_eq!(expanded[expanded.len() - 1], "erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive");
 }
+
+// R3 templates (integration.r3.next-api-native-reads): the pinned subset
+// must stay 1:1 with the pin file in pin order; direct/transport subsets
+// must stay absent from it.
+#[test]
+fn r3_templates_match_pin_subset_exactly() {
+    use erpx_platform_runtime_server::public::r3_templates::*;
+    let pin: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../scripts/local/native-api-paths.json"
+    ))
+    .unwrap();
+    let rows: Vec<(&str, &str)> = pin["holdingPaths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["method"].as_str().unwrap(), r["path"].as_str().unwrap()))
+        .collect();
+    let expected: Vec<(&str, &str)> = rows
+        .iter()
+        .copied()
+        .filter(|x| R3_PIN.iter().any(|t| (t.method, t.path) == *x))
+        .collect();
+    let actual: Vec<(&str, &str)> = R3_PIN.iter().map(|x| (x.method, x.path)).collect();
+    assert_eq!(actual.len(), 11);
+    assert_eq!(actual, expected);
+    for x in R3_DIRECT.iter().chain(R3_TRANSPORT.iter()) {
+        assert!(!rows.contains(&(x.method, x.path)), "pin must not hold {}", x.path);
+    }
+    assert_eq!(R3_DIRECT.len(), 2);
+    assert_eq!(R3_TRANSPORT.len(), 3);
+}
+
+#[test]
+fn r3_template_matching_splits_pin_direct_transport() {
+    use erpx_platform_runtime_server::public::r3_templates::*;
+    assert!(r3_pin_is_native("POST", "people/payroll/runs/r1/approve"));
+    assert!(r3_pin_is_native("GET", "assistant"));
+    assert!(r3_pin_is_native("POST", "agent/workspace-read"));
+    assert!(!r3_pin_is_native("GET", "agents"));
+    assert!(!r3_pin_is_native("GET", "people/payroll/runs-page"));
+    assert!(!r3_pin_is_native("POST", "people/payroll/runs/%2e%2e/approve"));
+    assert!(!r3_pin_is_native("GET", "people/payroll/runs/r1/approve"));
+    assert!(r3_direct_is_native("GET", "agents"));
+    assert!(r3_direct_is_native("POST", "agents"));
+    assert!(!r3_direct_is_native("DELETE", "agents"));
+    assert!(!r3_direct_is_native("POST", "agent/workspace-read"));
+    assert!(r3_transport_is_native("GET", "people/payroll/runs-page"));
+    assert!(r3_transport_is_native("GET", "people/payroll/work-rows"));
+    assert!(r3_transport_is_native("POST", "people/payroll/groups/g1/schedule"));
+    assert!(!r3_transport_is_native("POST", "people/payroll/runs/r1/calculate"));
+    let expanded = r3_pin_expand("acme.jesadakorn.com", "acme");
+    assert_eq!(expanded.len(), 11);
+    assert_eq!(expanded[0], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary");
+    assert_eq!(expanded[10], "acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read");
+}

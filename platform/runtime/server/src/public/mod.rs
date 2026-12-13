@@ -32,5 +32,6 @@ pub mod executive_reads;
 
 pub mod native_engineering_roster;
 pub mod gateway_native_templates;
+pub mod r3_templates;
 pub mod native_lane_33;
 pub mod native_r3_ready { pub use crate::adapters::native_r3_ready::*; }

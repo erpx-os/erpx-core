@@ -170,9 +170,7 @@ fn scheduled_sweep_isolates_each_named_drain() {
         "payroll_schedules_failed",
         "payroll_scheduled_previews_failed",
         "roster_coverage_failed",
-        "inbox_notices_failed",
         "calendar_reminders_failed",
-        "inbox_metrics_failed",
         "beta_cleanup_failed",
     ] {
         assert!(
@@ -182,10 +180,8 @@ fn scheduled_sweep_isolates_each_named_drain() {
     }
     for retained in [
         "leave_accruals_failed",
-        "web_push_work_failed",
         "evaluation_ai_failed",
         "finance_ai_failed",
-        "executive_generation_failed",
         "social_agent_failed",
     ] {
         assert!(
@@ -199,12 +195,27 @@ fn scheduled_sweep_isolates_each_named_drain() {
         "drainPayrollSchedules(write)",
         "drainPayrollScheduledPreviews(write)",
         "escalateRosterCoverage(write)",
-        "drainInboxNotices(write)",
         "drainCalendarReminders(write as PostgresDatabase)",
-        "inboxOperationalMetrics(write,inboxFailedScope(slot.id))",
         "cleanupBetaResources(write,files,slot.id)",
     ] {
         assert!(jobs.contains(call), "drain call changed: {call}");
+    }
+    // Drains deleted when their native worker landed (or, for inbox, when
+    // the collaboration public surface stopped exporting them and every
+    // call threw) must not be resurrected in the TS sweep: two loops
+    // claiming the same work would split ownership.
+    for removed in [
+        "inbox_notices_failed",
+        "inbox_metrics_failed",
+        "web_push_work_failed",
+        "executive_generation_failed",
+        "drainInboxNotices(write)",
+        "inboxOperationalMetrics(write,inboxFailedScope(slot.id))",
+    ] {
+        assert!(
+            !jobs.contains(removed),
+            "{removed} must stay out of the TS sweep (native-owned or dead drain)"
+        );
     }
 }
 

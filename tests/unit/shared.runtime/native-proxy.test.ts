@@ -1,6 +1,7 @@
 import { afterEach,beforeEach,it,expect,vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { gwCount, gwExpand, gwIsNative, gwPlatform, gwPrefixes, gwTemplateMatches, gwTemplates, type GwFamily } from "@erpx/platform-runtime-server/public/gateway-native-templates";
+import { r3Direct, r3DirectIsNative, r3Pin, r3PinExpand, r3PinIsNative, r3Transport, r3TransportIsNative } from "@erpx/platform-runtime-server/public/r3-templates";
 import { proxy as accountProxy } from "../../../apps/account/src/proxy";
 import { appProxy } from "../../../scripts/local/app-proxy";
 import { NextRequest } from 'next/server';
@@ -436,4 +437,30 @@ it('keeps gateway native templates 1:1 with the pin slice for IAM leave executiv
  expect(expanded.length).toBe(124);
  expect(expanded[0]).toBe('acme.jesadakorn.com|/api/v1/holdings/acme/calendar');
  expect(expanded[expanded.length-1]).toBe('erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive');
+});
+it('keeps R3 templates split pinned direct transport with the pin subset exact',()=>{
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[]};
+ const key=(x:{method:string;path:string})=>`${x.method} ${x.path}`;
+ const pinned=new Set(r3Pin.map(key));
+ expect(r3Pin).toEqual(pin.holdingPaths.filter(r=>pinned.has(key(r))));
+ expect(r3Pin.length).toBe(11);
+ for(const x of [...r3Direct,...r3Transport])expect(pin.holdingPaths.some(r=>key(r)===key(x))).toBe(false);
+ expect(r3Direct.length).toBe(2);expect(r3Transport.length).toBe(3);
+ expect(r3PinIsNative('POST','people/payroll/runs/r1/approve')).toBe(true);
+ expect(r3PinIsNative('GET','assistant')).toBe(true);
+ expect(r3PinIsNative('POST','agent/workspace-read')).toBe(true);
+ expect(r3PinIsNative('GET','agents')).toBe(false);
+ expect(r3PinIsNative('GET','people/payroll/runs-page')).toBe(false);
+ expect(r3PinIsNative('POST','people/payroll/runs/%2e%2e/approve')).toBe(false);
+ expect(r3DirectIsNative('GET','agents')).toBe(true);
+ expect(r3DirectIsNative('POST','agents')).toBe(true);
+ expect(r3DirectIsNative('DELETE','agents')).toBe(false);
+ expect(r3TransportIsNative('GET','people/payroll/runs-page')).toBe(true);
+ expect(r3TransportIsNative('GET','people/payroll/work-rows')).toBe(true);
+ expect(r3TransportIsNative('POST','people/payroll/groups/g1/schedule')).toBe(true);
+ expect(r3TransportIsNative('POST','people/payroll/runs/r1/calculate')).toBe(false);
+ const expanded=r3PinExpand('acme.jesadakorn.com','acme');
+ expect(expanded.length).toBe(11);
+ expect(expanded[0]).toBe('acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary');
+ expect(expanded[10]).toBe('acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read');
 });

@@ -7,6 +7,8 @@
     "./domain/native-engineering-roster": "./src/domain/native-engineering-roster.ts",
     "./domain/gateway-native-templates": "./src/domain/gateway-native-templates.ts",
     "./public/gateway-native-templates": "./src/public/gateway-native-templates.ts",
+    "./domain/r3-templates": "./src/domain/r3-templates.ts",
+    "./public/r3-templates": "./src/public/r3-templates.ts",
     "./public/native-engineering-roster": "./src/public/native-engineering-roster.ts",
     "./adapters/identity-management-binding-facts": "./src/adapters/identity-management-binding-facts.ts",
     "./adapters/final-root-owner-projection-sources": "./src/adapters/final-root-owner-projection-sources.ts",
