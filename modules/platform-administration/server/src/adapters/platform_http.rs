@@ -140,7 +140,7 @@ pub trait PlatformHttpBackend: Send + Sync {
         &'a self,
         _request: PlatformBillingForecastRequest<'a>,
     ) -> PlatformHttpFuture<'a, serde_json::Value> {
-        Box::pin(async { Err(missing()) })
+        Box::pin(async { Err(forecast_unavailable()) })
     }
 
     fn command<'a>(
@@ -167,6 +167,13 @@ struct PlatformHttpState {
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+fn forecast_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_BILLING_UNAVAILABLE",
+        "The native Billing forecast is not configured.",
+    )
 }
 fn malformed(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
@@ -292,7 +299,7 @@ impl PlatformHttpService {
     ) -> Result<&'a PlatformHttpTarget, BusinessError> {
         let target = self.target(headers)?;
         if !target.backend.supports_customer_billing_forecast() {
-            return Err(missing());
+            return Err(forecast_unavailable());
         }
         Ok(target)
     }
@@ -999,6 +1006,120 @@ mod tests {
             seen.iter()
                 .any(|value| value.contains("Migrate(RunHoldingMigrationInput"))
         );
+        server.abort();
+    }
+
+    struct ForecastProbe {
+        supported: bool,
+        fail: bool,
+    }
+    impl PlatformHttpBackend for ForecastProbe {
+        fn read<'a>(
+            &'a self,
+            _: PlatformHttpReadRequest<'a>,
+        ) -> PlatformHttpFuture<'a, PlatformHttpResponse> {
+            Box::pin(async {
+                Ok(PlatformHttpResponse {
+                    data: serde_json::json!({"provisioning":{"rows":[],"availableSlots":[]},"operations":{"holdings":[]}}),
+                    context: serde_json::json!({"userId":"user"}),
+                })
+            })
+        }
+        fn supports_customer_billing_forecast(&self) -> bool {
+            self.supported
+        }
+        fn billing_forecast<'a>(
+            &'a self,
+            _: PlatformBillingForecastRequest<'a>,
+        ) -> PlatformHttpFuture<'a, serde_json::Value> {
+            Box::pin(async move {
+                if self.fail {
+                    return Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "PLATFORM_FORECAST_UNAVAILABLE",
+                        "Synthetic unavailable.",
+                    ));
+                }
+                Ok(serde_json::json!({"forecastMonth":"2026-10"}))
+            })
+        }
+        fn command<'a>(
+            &'a self,
+            _: PlatformHttpCommandRequest<'a>,
+        ) -> PlatformHttpFuture<'a, PlatformHttpResponse> {
+            Box::pin(async {
+                Ok(PlatformHttpResponse {
+                    data: serde_json::json!({"id":"provisioning","version":2,"status":"active"}),
+                    context: serde_json::json!({"userId":"user"}),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn forecast_distinguishes_unknown_host_from_unconfigured_target() {
+        let target = |host: &str, backend: Arc<ForecastProbe>| PlatformHttpTarget {
+            host: host.into(),
+            origin: format!("https://{host}"),
+            backend,
+        };
+        let router = platform_router(vec![
+            target(
+                "platform.example.test",
+                Arc::new(ForecastProbe {
+                    supported: true,
+                    fail: false,
+                }),
+            ),
+            target(
+                "plain.example.test",
+                Arc::new(ForecastProbe {
+                    supported: false,
+                    fail: false,
+                }),
+            ),
+            target(
+                "fail.example.test",
+                Arc::new(ForecastProbe {
+                    supported: true,
+                    fail: true,
+                }),
+            ),
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let request = |method: &str, host: &str| {
+            format!("{method} /api/v1/platform/billing/forecast?holdingId=h001 HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+        };
+        let (status, body) = http(addr, request("GET", "missing.example.test")).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let (status, body) = http(addr, request("GET", "plain.example.test")).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_BILLING_UNAVAILABLE");
+        let (status, _) = http(addr, request("OPTIONS", "missing.example.test")).await;
+        assert_eq!(status, 404);
+        let (status, body) = http(addr, request("OPTIONS", "plain.example.test")).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_BILLING_UNAVAILABLE");
+        let (status, body) = http(addr, request("POST", "plain.example.test")).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_BILLING_UNAVAILABLE");
+        let (status, body) = http(addr, request("GET", "platform.example.test")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["forecastMonth"], "2026-10");
+        let (status, _) = http(addr, request("OPTIONS", "platform.example.test")).await;
+        assert_eq!(status, 204);
+        let (status, _) = http(addr, request("POST", "platform.example.test")).await;
+        assert_eq!(status, 405);
+        let (status, body) = http(addr, request("GET", "fail.example.test")).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "PLATFORM_FORECAST_UNAVAILABLE");
         server.abort();
     }
 }
