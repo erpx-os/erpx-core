@@ -97,6 +97,29 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(handler).toContain('plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)');
   });
 
+  it('family-3 portal-release audit: TRUE/FALSE probe kinds deleted from Rust registry, ENG retained', () => {
+    const rust = src('native_360_read_sql.rs');
+    expect(rust).not.toContain('RD_PORTAL_RELEASE_TRUE');
+    expect(rust).not.toContain('RD_PORTAL_RELEASE_FALSE');
+    expect(rust).not.toContain('SQL_PORTAL_RELEASE_TRUE');
+    expect(rust).not.toContain('SQL_PORTAL_RELEASE_FALSE');
+    expect(rust).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+    expect(rust).toContain('pub fn plan_portal_release_eng(');
+    // Fail-closed tombstones stay pinned in the Rust registry tests.
+    expect(rust).toContain('assert!(plan_for("c360_rd_portal_release_true", 1).is_err());');
+    expect(rust).toContain('assert!(plan_for("c360_rd_portal_release_false", 1).is_err());');
+
+    const pub = readFileSync(resolve(srcRoot, 'public/native_360_read.rs'), 'utf8');
+    expect(pub).not.toContain('RD_PORTAL_RELEASE_TRUE');
+    expect(pub).not.toContain('RD_PORTAL_RELEASE_FALSE');
+    expect(pub).toContain('RD_PORTAL_RELEASE_ENG');
+
+    const bridge = src('native-customer-360-read.ts');
+    expect(bridge).not.toContain('c360_rd_portal_release_true');
+    expect(bridge).not.toContain('c360_rd_portal_release_false');
+    expect(bridge).not.toContain('c360_rd_portal_release_eng');
+  });
+
   it('retirement:ts-statements is 0 (was BEFORE=7, expected 4, now 0)', () => {
     let total = 0;
     const walk = (dir: string) => {

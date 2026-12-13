@@ -320,9 +320,14 @@ describe('Customer 360 package-obligation native plan', () => {
       for (const gone of ['RD_PORTAL_RELEASE_TRUE', 'RD_PORTAL_RELEASE_FALSE', 'RD_PORTAL_RELEASE_ENG', 'c360_rd_portal_release_true', 'c360_rd_portal_release_false', 'c360_rd_portal_release_eng'])
         expect(bridge).not.toContain(gone);
       // The Rust gate owner executes the release decision natively
-      // (customer-authority portal_binding); the c360 Rust registry is
-      // untouched in this slice.
+      // (customer-authority portal_binding owns its own release kind).
+      // Family-3: the c360 TRUE/FALSE probe kinds are deleted from the
+      // Rust registry too; only the ENG dynamic planner remains.
       const rust = c360Src('native_360_read_sql.rs');
+      expect(rust).not.toContain('pub const RD_PORTAL_RELEASE_TRUE');
+      expect(rust).not.toContain('pub const RD_PORTAL_RELEASE_FALSE');
+      expect(rust).not.toContain('const SQL_PORTAL_RELEASE_TRUE');
+      expect(rust).not.toContain('const SQL_PORTAL_RELEASE_FALSE');
       expect(rust).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
     } finally {
       if (previous === undefined) delete process.env[key];

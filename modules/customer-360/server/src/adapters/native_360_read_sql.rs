@@ -149,16 +149,6 @@ pub const RD_TIMELINE_EVENTS_31: &str = "c360_rd_timeline_events_31";
 pub const RD_TIMELINE_EVENTS_32: &str = "c360_rd_timeline_events_32";
 /// Allow-listed native Customer 360 lock kind: the portal action source lease.
 pub const LK_PORTAL_ACTIONS_SOURCE: &str = "c360_lk_portal_actions_source";
-/// Allow-listed native Customer 360 read kind: portal release probe, non-production shape (scheduled predicate TRUE).
-pub const RD_PORTAL_RELEASE_TRUE: &str = "c360_rd_portal_release_true";
-/// Allow-listed native Customer 360 read kind: portal release probe, production shape without an engineering context (scheduled predicate FALSE for this module).
-pub const RD_PORTAL_RELEASE_FALSE: &str = "c360_rd_portal_release_false";
-
-/// Exact portal release probe, non-production revision.
-const SQL_PORTAL_RELEASE_TRUE: &str = "SELECT TRUE allowed FROM (SELECT ?::text company_id) portal_release";
-/// Exact portal release probe, production no-engineering revision.
-const SQL_PORTAL_RELEASE_FALSE: &str = "SELECT FALSE allowed FROM (SELECT ?::text company_id) portal_release";
-
 /// Exact one-bind portal package-obligation fact UNION retired from
 /// `package-obligations.ts`. The former TypeScript template composed native
 /// heads with the Customer Authority support-conclusion projection; the retired
@@ -366,16 +356,6 @@ pub fn plan_for(kind: &str, binds: usize) -> Result<NativeReadStatement, Busines
         RD_PORTAL_PACKAGE_OBLIGATIONS => NativeReadStatement {
             kind: RD_PORTAL_PACKAGE_OBLIGATIONS,
             sql: SQL_PORTAL_PACKAGE_OBLIGATIONS,
-            bind_count: 1,
-        },
-        RD_PORTAL_RELEASE_TRUE => NativeReadStatement {
-            kind: RD_PORTAL_RELEASE_TRUE,
-            sql: SQL_PORTAL_RELEASE_TRUE,
-            bind_count: 1,
-        },
-        RD_PORTAL_RELEASE_FALSE => NativeReadStatement {
-            kind: RD_PORTAL_RELEASE_FALSE,
-            sql: SQL_PORTAL_RELEASE_FALSE,
             bind_count: 1,
         },
         RD_TIMELINE_DIRECTORY_1 => NativeReadStatement {
@@ -1193,6 +1173,10 @@ mod tests {
         // the portal-release and timeline-events statements that replaced them.
         assert!(plan_for("c360_rd_company_scope_portal_release", 0).is_err());
         assert!(plan_for("c360_rd_timeline_order_event", 0).is_err());
+        // Retired family-3 portal-release probe kinds fail closed; the
+        // release decision is executed natively by customer-authority.
+        assert!(plan_for("c360_rd_portal_release_true", 1).is_err());
+        assert!(plan_for("c360_rd_portal_release_false", 1).is_err());
         assert!(plan_for(LK_PORTAL_ACTIONS_SOURCE, 0).is_err());
         assert!(lock_for("c360_lk_unknown", 0).is_err());
         assert!(lock_for(LK_PORTAL_ACTIONS_SOURCE, 1).is_err());
