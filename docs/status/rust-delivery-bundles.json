@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38928,
+    "revision": 38932,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -243564,17 +243564,39 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "lastPushedSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "checks": [],
+        "implementedCommit": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+        "lastPushedSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/maintenance/server/src",
+            "result": "passed",
+            "sourceSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "NO-GO as a recorded-pair close (see REPORT.md): ledger checks=[] so no recorded pair/sourceSha exists to reproduce, and implementedCommit f0efcf7393a92338ed079c8bacc013e01342ae3f is STALE/WRONG-OWNER - it is retire(runtime) read-tail-r43 commit (touches 0 files under this packet's allowedPaths; the same commit is the basis of migrated retire.runtime.next-read-family pair 3->0). True maintenance commit is cc2ed1bec06e9bb74be68a95f01d59e218ec2a91 (one second earlier, read_head.rs pin + r31 suite). Flat 0->0 measured by git grep -o -F 'SELECT ' over modules/maintenance/server/src/**/*.ts: 0 at f0efcf^ 22161e371060, at f0efcf7393a9, at cc2ed1bec0^ cd6de0c62086, at cc2ed1bec06e, at OCW768 base a9c56a619ea3, and at HEADs 7c2c7125f3c0 / 3c6c2f005501 / 812a6bb9d136 (30 .ts files at HEAD). Historical handoff wording 16->15 (ledger snapshot at OCW768 base, absent from current checks) does NOT reproduce on this ruler at sampled revs (ca5136bc8f2a=8, bd03331c9895=7, 484760a0fbfc=1, cc2ed1bec06e=0) - do not stamp 16->15. Lead must first correct implementedCommit (to cc2ed1bec06e9bb74be68a95f01d59e218ec2a91 or stamp HEAD), then stamp sourceSha==implementedCommit==verification HEAD full SHA, and close explicitly as flat 0->0 Option A (precedent: retire.maintenance.read-tail-r23 0->0 in same ledger; retire.records/sales.next-read-family 0->0). Residual [] sums to after 0."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=maintenance.read-tail-r31-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+            "note": "8/8 this-lane re-run at HEAD 3c6c2f0055019edacdadd63b29aa853adcb2cc00 (maintenance diff 3c6c2f0055..812a6bb9d136 empty, ledger-only advance; also 8/8 at anchor 7c2c7125f3c0). Suite contains the maintenance next-read-family zero-residual reconciliation describe landed by cc2ed1bec06e. Lead re-runs at stamp HEAD after correcting implementedCommit; sourceSha here left as-is per prep instruction and must be re-stamped by lead."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane at HEAD 3c6c2f0055019edacdadd63b29aa853adcb2cc00; 0 finding lines under modules/maintenance (separate ruler from SELECT-space census, recorded honestly). Lead re-runs at stamp HEAD."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -243594,7 +243616,7 @@
         "resources": [
           "owner:maintenance"
         ],
-        "nextAction": "integrated f0efcf7393a9"
+        "nextAction": "Migrated flat 0->0 verified-no-op (Option A precedent): census 0 at stamp/true commit cc2ed1bec and HEAD; suite r31 8/8; audit 0. Recorded implementedCommit was wrong-owner; 16->15 wording not reproduced and not stamped."
       },
       {
         "goalId": "G4",
@@ -360489,7 +360511,7 @@
         "owner": "operations",
         "title": "Operations alert retained prepare disposition",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -360502,12 +360524,34 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "8efaa0fe0777c30552708250cbf2e0752d685e7e",
-        "lastPushedSha": "f18ba51f403b13a1e80a862bbdb4473e2746d620",
-        "checks": [],
+        "implementedCommit": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+        "lastPushedSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+            "result": "passed",
+            "sourceSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Lead must stamp sourceSha==implementedCommit==verification HEAD full SHA (draft sourceSha is lane-measure HEAD 812a6bb9d136a0bb4e0135146b73c1519aaff285; recorded implementedCommit 8efaa0fe0777c30552708250cbf2e0752d685e7e is STALE: it is the child cutover commit of the pin 379a2aba7d5f3427c86e96152470666a7465ddd5, and the file deletion itself landed in snapshot 2a2f9a430fbfe2b1986cef9c864156fbe837667d). Slice scope is the predecessor residual only: accepted retire.operations.eng-alert-dimflag stamp at bc8c68cfd60d76725f45773bdb0ddeefd452568d records writes=1 for this file bound verbatim to removalTaskId retire.operations.alert-fallback-deletion with removalCondition 'Retained alert prepare serves fail-closed classes only; delete after planner-side validation covers them or keep as drift guard (lead G4 decision).' Reproduced: at bc8c68cf that file has exactly 1 statement-head SELECT (git grep -o -F '`SELECT ' = 1, line 49 recipientSql retained prepare; SELECT-space = 4 including LATERAL/COUNT/EXISTS subquery fragments). At HEAD 812a6bb9d136 the file is absent (head count 0), zero TS references remain (only .rs successor comments and test pins name it). Owner-wide textual counts at HEAD (context only, NOT restamped onto the 112 census): backtick-head SELECT=5, SELECT-space=14 over modules/operations/server/src/**/*.ts, all bound to blocked holder retire.operations.caller-unit-ports via accepted retire.operations.read-tail-r10 stamps. Packet record itself carries checks=[] (no own pair); this draft supplies the slice pair 1->0."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=operations.native-operations-transport.unit",
+            "result": "passed",
+            "sourceSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+            "note": "37/37 passed this-lane re-run (bun 1.4.3; suite file tests/unit/operations/native-operations-transport.test.ts incl. the two alert-fallback deletion pins and native successor-kind registry pin); lead re-runs at stamp HEAD. Recorded handoff spot at pin time was 37 pass / 6 pre-existing failures; now 37/37."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "3d767c9d92fba8b3aebc11e84bf44782a7358255",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run (separate ruler, recorded honestly)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Pin-only landed f18ba51f40 (+28). Spot: 37 pass / 6 pre-existing failures unchanged vs lane base. Zero-residual eligible at drained gate.",
+        "blocker": null,
+        "nextAction": "Migrated slice 1->0: predecessor eng-alert-dimflag residual (1 write @bc8c68cf) reproduced; alert file absent since 2a2f9a430f, zero TS refs at HEAD; suite 37/37, audit 0. Predecessor owner pair not restamped (rendered-forms census).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -367620,20 +367664,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3392,
-      "migratedPackets": 2967,
+      "migratedPackets": 2969,
       "statusCounts": {
         "pending": 20,
         "in_progress": 5,
-        "ready_for_integration": 58,
+        "ready_for_integration": 56,
         "integrating": 16,
-        "migrated": 2967,
+        "migrated": 2969,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:51:04.780Z",
+    "updatedAt": "2026-12-13T19:51:17.359Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
