@@ -4,7 +4,19 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const sql = /\b(?:SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|LOCK\s+TABLE|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory_xact_lock|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT|SET\s+(?:LOCAL\s+)?)\b/i;
+const sql = /\b(?:SELECT|INSERT\s+INTO|UPDATE\s+[^\s]+\s+SET|DELETE\s+FROM|TRUNCATE|LOCK\s+TABLE|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory_xact_lock|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT|SET\s+(?:LOCAL\s+)?)\b/i;
+
+/** Text matches SQL either literally or after decoding numeric
+ *  `String.fromCharCode(...)` sequences, which assemble SQL heads
+ *  (e.g. 83, 69, 76, 69, 67, 84 = SELECT) with no literal keyword. */
+function matchesSql(text: string): boolean {
+  if (sql.test(text)) return true;
+  let decoded = "";
+  for (const match of text.matchAll(/String\.fromCharCode\(([\d\s,]+)\)/g)) {
+    decoded += match[1].split(",").map(part => String.fromCharCode(Number(part.trim()))).join("");
+  }
+  return decoded.length > 0 && sql.test(decoded);
+}
 type Import = { specifier: string; imported: string };
 type Source = {
   path: string;
@@ -126,6 +138,24 @@ function mentions(node: ts.Node, names: Set<string>): boolean {
   return found;
 }
 
+/** Bare `one`/`all`/`run(db, sql, ...binds)` from the platform runtime SQL
+ *  module execute via `db.prepare(sql)` internally, so the imported binding
+ *  (or its namespace property) is an execution callee. Local closures named
+ *  `one`/`all`/`run` never count: the import specifier must name runtime/sql. */
+function bareHelper(row: Source, expression: ts.Node): boolean {
+  const names = ["one", "all", "run"];
+  if (ts.isIdentifier(expression)) {
+    const imported = row.imports.get(expression.text);
+    return !!imported && names.includes(imported.imported) && /(?:^|\/)runtime\/sql$/.test(imported.specifier);
+  }
+  if (ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression)) {
+    const imported = row.imports.get(expression.expression.text);
+    return !!imported && imported.imported === "*" && names.includes(expression.name.text)
+      && /(?:^|\/)runtime\/sql$/.test(imported.specifier);
+  }
+  return false;
+}
+
 /** Every identifier bound by a variable name, including nested destructuring. */
 function boundNames(name: ts.BindingName): string[] {
   if (ts.isIdentifier(name)) return [name.text];
@@ -176,15 +206,25 @@ export function audit(root = repositoryRoot): Finding[] {
       const visit = (node: ts.Node): void => {
         if (ts.isVariableDeclaration(node) && node.initializer) {
           const text = node.initializer.getText(row.tree);
-          if (sql.test(text) || mentions(node.initializer, locals)) {
+          if (matchesSql(text) || mentions(node.initializer, locals)) {
             for (const name of boundNames(node.name)) {
               if (!locals.has(name)) { locals.add(name); changed = true; }
             }
           }
         }
+        if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && mentions(node.expression, locals)) {
+          // Loop variables over a tainted collection (e.g. literal SQL
+          // checks) carry the taint into `prepare(check.query)` call sites.
+          const names = ts.isVariableDeclarationList(node.initializer)
+            ? node.initializer.declarations.flatMap(declaration => boundNames(declaration.name))
+            : ts.isIdentifier(node.initializer) ? [node.initializer.text] : [];
+          for (const name of names) {
+            if (!locals.has(name)) { locals.add(name); changed = true; }
+          }
+        }
         if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name && !locals.has(node.name.text)) {
           const text = node.getText(row.tree);
-          if (sql.test(text) || mentions(node, locals)) { locals.add(node.name.text); changed = true; }
+          if (matchesSql(text) || mentions(node, locals)) { locals.add(node.name.text); changed = true; }
         }
         ts.forEachChild(node, visit);
       };
@@ -199,17 +239,20 @@ export function audit(root = repositoryRoot): Finding[] {
         const expression = node.expression;
         const prepare = ts.isPropertyAccessExpression(expression) && ["prepare", "query", "execute"].includes(expression.name.text);
         const assertion = ts.isIdentifier(expression) && expression.text === "assertion";
-        if (prepare || assertion) {
-          const argument = node.arguments[assertion ? 3 : 0];
+        const bare = bareHelper(row, expression);
+        if (prepare || assertion || bare) {
+          const argument = node.arguments[assertion ? 3 : bare ? 1 : 0];
           if (argument) {
             const text = argument.getText(row.tree);
             const rendered = mentions(argument, localTainted);
-            // Native plan/read facades hand SQL back as a `.sql`/`sql` value and
-            // run it on the caller's open unit; the value name is the only
+            // Native plan/read facades hand SQL back as a `.sql`/`.query`/`sql`/`query`
+            // value and run it on the caller's open unit; the value name is the only
             // static SQL evidence at this call site.
-            const sqlValue = (ts.isPropertyAccessExpression(argument) && argument.name.text === "sql")
-              || (ts.isIdentifier(argument) && argument.text === "sql");
-            if (rendered || sqlValue || sql.test(text)) {
+            let value = argument;
+            while (ts.isNonNullExpression(value)) value = value.expression;
+            const sqlValue = (ts.isPropertyAccessExpression(value) && ["sql", "query"].includes(value.name.text))
+              || (ts.isIdentifier(value) && ["sql", "query"].includes(value.text));
+            if (rendered || sqlValue || matchesSql(text)) {
               const line = row.tree.getLineAndCharacterOfPosition(node.getStart(row.tree)).line + 1;
               findings.push({
                 path: row.path,

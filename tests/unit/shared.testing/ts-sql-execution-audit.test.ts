@@ -90,4 +90,43 @@ describe('TypeScript SQL execution audit', () => {
       ['value.ts', 'sql-value'],
     ]);
   });
+
+  test('flags bare platform one/all/run(db, sql) helpers but not local one/all/run closures', () => {
+    const root = fixture();
+    const src = join(root, 'modules/demo/server/src');
+    writeFileSync(join(src, 'builder.ts'), "export const head = `SELECT id FROM demo WHERE id=?`;\n");
+    writeFileSync(join(src, 'bare.ts'), "import { one, all, run } from '@erpx/platform-runtime-server/public/runtime/sql';\nexport const read = (db: unknown) => one(db, 'SELECT id FROM demo');\nexport const list = (db: unknown) => all(db, `SELECT id FROM demo WHERE id=?`);\nexport const write = (db: unknown) => run(db, 'UPDATE demo SET name=?');\n");
+    writeFileSync(join(src, 'bare-renderer.ts'), "import { one } from '@erpx/platform-runtime-server/public/runtime/sql';\nimport { head } from './builder';\nexport const read = (db: unknown) => one(db, head);\n");
+    writeFileSync(join(src, 'namespace.ts'), "import * as runtimeSql from '@erpx/platform-runtime-server/public/runtime/sql';\nexport const read = (db: unknown) => runtimeSql.one(db, 'SELECT id FROM demo');\n");
+    writeFileSync(join(src, 'local.ts'), "const run = (db: unknown) => db;\nconst one = (db: unknown, sql: string) => sql;\nexport const local = (db: unknown) => run(db);\nexport const other = (db: unknown) => one(db, 'SELECT id FROM demo');\n");
+    expect(audit(root).map(row => [row.path.split('/').pop(), row.kind])).toEqual([
+      ['bare-renderer.ts', 'json-renderer'],
+      ['bare.ts', 'literal'],
+      ['bare.ts', 'literal'],
+      ['bare.ts', 'literal'],
+      ['caller.ts', 'json-renderer'],
+      ['literal.ts', 'literal'],
+      ['namespace.ts', 'literal'],
+    ]);
+  });
+
+  test('flags char-code SQL heads, interpolated UPDATE targets, loop-carried and planned query values', () => {
+    const root = fixture();
+    const src = join(root, 'modules/demo/server/src');
+    writeFileSync(join(src, 'head.ts'), "const HEAD = String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ';\nexport const probe = (where: string) => `${HEAD}1 FROM demo WHERE ${where}`;\n");
+    writeFileSync(join(src, 'head-caller.ts'), "import { probe } from './head';\nexport const read = (db: { prepare(sql: string): unknown }) => db.prepare(probe('id=?'));\n");
+    writeFileSync(join(src, 'update.ts'), "export const bump = (db: { prepare(sql: string): unknown }, table: string) => db.prepare(`UPDATE ${table} SET version=version+1 WHERE id=?`);\n");
+    writeFileSync(join(src, 'loop.ts'), "export const reads = (db: { prepare(sql: string): unknown }) => { const checks = [{ query: 'SELECT count(*) n FROM demo' }]; const out = []; for (const check of checks) { out.push(db.prepare(check.query!)); } return out; };\n");
+    writeFileSync(join(src, 'planned.ts'), "export const read = (db: { prepare(sql: string): unknown }, plan: { query: string }) => db.prepare(plan.query);\n");
+    writeFileSync(join(src, 'assertion-query.ts'), "export const guard = (db: unknown, key: string, step: string, query: string) => assertion(db, key, step, query);\n");
+    expect(audit(root).map(row => [row.path.split('/').pop(), row.kind])).toEqual([
+      ['assertion-query.ts', 'sql-value'],
+      ['caller.ts', 'json-renderer'],
+      ['head-caller.ts', 'json-renderer'],
+      ['literal.ts', 'literal'],
+      ['loop.ts', 'sql-value'],
+      ['planned.ts', 'sql-value'],
+      ['update.ts', 'literal'],
+    ]);
+  });
 });
