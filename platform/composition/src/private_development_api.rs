@@ -5442,6 +5442,8 @@ async fn assemble_checked(
         let mut billing_holding_target_targets = Vec::new();
         let mut billing_admin_targets = Vec::new();
         let mut billing_enrollment_targets = Vec::new();
+        let mut billing_enroll_targets = Vec::new();
+        let mut billing_approve_target_targets = Vec::new();
         let mut billing_invoice_targets = Vec::new();
         let mut billing_rollout_targets = Vec::new();
         let mut billing_provider_targets = Vec::new();
@@ -8879,6 +8881,30 @@ async fn assemble_checked(
                         )),
                     },
                 );
+                billing_enroll_targets.push(
+                    erpx_billing_server::public::enroll_http::BillingEnrollHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::billing::BillingEnrollBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            billing_service.clone(),
+                        )),
+                    },
+                );
+                billing_approve_target_targets.push(
+                    erpx_billing_server::public::target_approve_http::BillingApproveTargetHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::billing::BillingApproveTargetBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            billing_service.clone(),
+                        )),
+                    },
+                );
                 billing_forecast_targets.push(
                     erpx_billing_server::public::forecast_http::BillingForecastHttpTarget {
                         host: holding.host.clone(),
@@ -10340,6 +10366,22 @@ async fn assemble_checked(
                     billing_enrollment_targets,
                 )
                 .map_err(|_| "PRIVATE_API_BILLING_ENROLLMENT_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !billing_enroll_targets.is_empty() {
+            router = router.merge(
+                erpx_billing_server::public::enroll_http::billing_enroll_router(
+                    billing_enroll_targets,
+                )
+                .map_err(|_| "PRIVATE_API_BILLING_ENROLL_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !billing_approve_target_targets.is_empty() {
+            router = router.merge(
+                erpx_billing_server::public::target_approve_http::billing_approve_target_router(
+                    billing_approve_target_targets,
+                )
+                .map_err(|_| "PRIVATE_API_BILLING_APPROVE_TARGET_CONFIGURATION_INVALID")?,
             );
         }
         if !billing_invoice_targets.is_empty() {

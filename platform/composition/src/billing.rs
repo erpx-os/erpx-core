@@ -70,6 +70,18 @@ use erpx_billing_server::public::enrollment_command_http::{
     BillingEnrollmentCommandHttpFuture, BillingEnrollmentCommandHttpRequest,
     BillingEnrollmentCommandHttpResponse,
 };
+use erpx_billing_server::public::approve_target::{
+    ApproveTarget, execute_approve_target_with_customer_port,
+};
+use erpx_billing_server::public::enroll::{Enroll, execute_enroll_with_stripe_ports};
+use erpx_billing_server::public::enroll_http::{
+    BillingEnrollHttpBackend, BillingEnrollHttpFuture, BillingEnrollHttpRequest,
+    BillingEnrollHttpResponse,
+};
+use erpx_billing_server::public::target_approve_http::{
+    BillingApproveTargetHttpBackend, BillingApproveTargetHttpFuture,
+    BillingApproveTargetHttpRequest, BillingApproveTargetHttpResponse,
+};
 use erpx_billing_server::public::workspace::PgBillingWorkspace;
 use erpx_billing_server::public::workspace::{BillingActor, BillingWorkspace, billing_workspace};
 use erpx_identity_access_server::public::{
@@ -972,6 +984,127 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
             .await
     }
 
+    /// Native Billing first Hosted enrollment (`enroll`): Holding-owner
+    /// gate inside the owner use case; Stripe customer mint and legacy
+    /// subscription history go through the real composition ports.
+    pub async fn enroll<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: Enroll,
+    ) -> Result<BillingEnrollHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let command = Arc::new(command);
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                BillingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let actor = billing_actor(current, connection, now).await?;
+                        let mut customer_port =
+                            crate::billing_stripe::CompositionStripeCustomer::from_env()?;
+                        let mut subscriptions_port =
+                            crate::billing_stripe::CompositionStripeSubscriptions::from_env()?;
+                        execute_enroll_with_stripe_ports(
+                            connection,
+                            &actor,
+                            &holding,
+                            &command,
+                            &mut customer_port,
+                            &mut subscriptions_port,
+                            now,
+                        )
+                        .await?;
+                        Ok(BillingEnrollHttpResponse {
+                            data: serde_json::json!({"ok": true}),
+                            context: actor_context(&actor, &holding)?,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    /// Native Billing `approve-target`: platform-admin gate inside the
+    /// owner use case; the Stripe customer mint (when the target account
+    /// has none) goes through the real composition port.
+    pub async fn approve_target<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: ApproveTarget,
+    ) -> Result<BillingApproveTargetHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let command = Arc::new(command);
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                BillingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let actor = billing_actor(current, connection, now).await?;
+                        let mut customer_port =
+                            crate::billing_stripe::CompositionStripeCustomer::from_env()?;
+                        execute_approve_target_with_customer_port(
+                            connection,
+                            &actor,
+                            &holding,
+                            &command,
+                            &mut customer_port,
+                            now,
+                        )
+                        .await?;
+                        Ok(BillingApproveTargetHttpResponse {
+                            data: serde_json::json!({"ok": true}),
+                            context: actor_context(&actor, &holding)?,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     /// Native Billing seat-forecast baseline read on the Control database.
     pub async fn forecast(
         &self,
@@ -1647,6 +1780,125 @@ impl<C: Clock + Send + Sync + 'static> BillingEnrollmentCommandHttpBackend
             let (proof, selection) = self.context(request.headers)?;
             self.service
                 .enrollment_command(request.host, proof, move || Ok(selection), request.command)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+pub struct BillingEnrollBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<BillingService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> BillingEnrollBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<BillingService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> BillingEnrollHttpBackend for BillingEnrollBackend<C> {
+    fn enroll<'a>(
+        &'a self,
+        request: BillingEnrollHttpRequest<'a>,
+    ) -> BillingEnrollHttpFuture<'a, BillingEnrollHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .enroll(request.host, proof, move || Ok(selection), request.command)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+pub struct BillingApproveTargetBackend<C> {
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    service: Arc<BillingService<C>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> BillingApproveTargetBackend<C> {
+    pub fn new(
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        service: Arc<BillingService<C>>,
+    ) -> Self {
+        Self {
+            policy,
+            scopes,
+            service,
+        }
+    }
+
+    fn context(
+        &self,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.service.company().clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            },
+        ))
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> BillingApproveTargetHttpBackend
+    for BillingApproveTargetBackend<C>
+{
+    fn approve<'a>(
+        &'a self,
+        request: BillingApproveTargetHttpRequest<'a>,
+    ) -> BillingApproveTargetHttpFuture<'a, BillingApproveTargetHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .approve_target(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.command,
+                )
                 .await
                 .map_err(business)
         })

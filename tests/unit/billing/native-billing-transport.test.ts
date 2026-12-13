@@ -1,5 +1,6 @@
 import { access, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import { nativeBillingCommandRequest } from '../../../modules/billing/server/src/adapters/native-billing';
 
 // Pass-3 census cut: the configuration/transport/command types, the evidence
 // event type and the error class had zero production consumers (only these
@@ -121,11 +122,10 @@ describe('native billing client surface', () => {
 // target family after `approve-target-extra` and `rate-target` (both already
 // native-authoritative). Its Rust domain/application/adapter existed with no
 // HTTP ingress and no TS transport mapping. This slice adds both, owner-local
-// only: dispatch is NOT flipped yet, because composition must still mount the
-// router behind the platform-admin gate with a real Stripe customer port
-// (platform/composition/** is outside this task's allowlist), and the retained
-// TS case still has live callers (the API fallback command port and the
-// billing-target integration oracle outside this task's allowlist).
+// only. Dispatch flipped in the later composition mount slice
+// (`billing_stripe.rs` real Stripe customer port behind the platform-admin
+// gate); the retained TS case deletion remains a follow-up after live
+// verification.
 describe('billing approve-target native ingress (actions-round-5)', () => {
   it('registers the exact POST route in the Rust owner router', async () => {
     const http = await ts('adapters/target_approve_http.rs');
@@ -183,19 +183,132 @@ describe('billing approve-target native ingress (actions-round-5)', () => {
     expect(client).toContain('`require_cost_command`');
   });
 
-  it('does not flip live dispatch or delete the TS case in this slice', async () => {
+  it('flips live dispatch to native; TS case deletion stays a follow-up', async () => {
     const pubApprove = await ts('public/approve_target.rs');
     expect(pubApprove).toContain('UnavailableStripeCustomer');
     expect(pubApprove).toContain('fails closed when a mint is required');
     const api = await ts('application/api.ts');
     const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    expect(apiSet).not.toContain('"approve-target",');
+    expect(apiSet).toContain('"approve-target",');
     expect(api).toContain('const data = await ports.command(');
     const billing = await ts('application/billing.ts');
     const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
-    expect(nativeActions).not.toContain('"approve-target",');
+    expect(nativeActions).toContain('"approve-target",');
     expect(billing).toContain('case "approve-target": {');
     expect(billing).toContain('adminActions');
+    expect(api).toContain('"approve-target-extra",');
+    expect(api).toContain('"rate-target",');
+  });
+});
+
+// OCW990 / retire.billing.actions-round-6: `enroll` is the next native
+// action family after `approve-target` (round-5). Unlike approve-target,
+// no Rust domain/application existed, so this slice adds the full
+// owner-local stack: domain facts + legacy-subscription judgement,
+// application command (advance loop copied from approve-target), a
+// PostgreSQL adapter mirroring the existing owner-write kinds, HTTP
+// ingress, and the TS transport mapping. Dispatch flipped in the later
+// composition mount slice (`billing_stripe.rs` real ports behind the
+// Holding-owner gate); the retained TS case deletion remains a follow-up
+// after live verification.
+describe('billing enroll native ingress (actions-round-6)', () => {
+  it('registers the exact POST route in the Rust owner router', async () => {
+    const http = await ts('adapters/enroll_http.rs');
+    expect(http).toContain(
+      '"/api/v1/holdings/{holding_slug}/billing/hosted/enroll",\n            post(enroll_handler)',
+    );
+    expect(http).toContain('pub fn billing_enroll_router(');
+    expect(http).toContain('BillingEnrollHttpBackend');
+    expect(http).toContain('struct EnrollBody');
+    expect(http).toContain('#[serde(rename_all = "camelCase", deny_unknown_fields)]');
+    expect(http).toContain('plan_id: Option<String>');
+    expect(http).toContain('Composition supplies the session, authority, serializable Control unit');
+  });
+
+  it('wires the router and command through the adapters and public modules', async () => {
+    expect(await ts('adapters/mod.rs')).toContain('pub mod enroll_http;');
+    expect(await ts('adapters/mod.rs')).toContain('pub mod enroll_postgres;');
+    expect(await ts('public/mod.rs')).toContain('pub mod enroll;');
+    expect(await ts('public/mod.rs')).toContain('pub mod enroll_http;');
+    const pubHttp = await ts('public/enroll_http.rs');
+    expect(pubHttp).toContain('billing_enroll_router');
+    expect(pubHttp).toContain('BillingEnrollHttpBackend');
+    expect(pubHttp).toContain('crate::adapters::enroll_http');
+    const pubEnroll = await ts('public/enroll.rs');
+    expect(pubEnroll).toContain('PgBillingEnrollCommand');
+    expect(pubEnroll).toContain('UnavailableStripeLegacySubscriptions');
+    expect(pubEnroll).toContain('execute_enroll_with_stripe_ports');
+  });
+
+  it('keeps the retained gate and failure codes in the Rust layers', async () => {
+    const domain = await ts('domain/enroll.rs');
+    expect(domain).toContain('pub const ENROLL_ACTION: &str = "enroll";');
+    expect(domain).toContain('"ALREADY_ENROLLED", "A Hosted enrollment already exists."');
+    expect(domain).toContain('"PLAN_REQUIRED", "Choose a Support plan."');
+    expect(domain).toContain('"LEGACY_REVIEW_REQUIRED"');
+    expect(domain).toContain('"LEGACY_ACTIVE"');
+    expect(domain).toContain('STRIPE_SUBSCRIPTIONS_PORT_UNAVAILABLE');
+    const app = await ts('application/enroll.rs');
+    // Holding-owner gate, the same actor set as the retained non-admin
+    // command and its native enrollment siblings; never platform-admin.
+    expect(app).toContain('actor.require_target_command(target, now)?;');
+    expect(app).not.toContain('actor.require_cost_command(target, now)?;');
+    expect(app).toContain('UnavailableStripeLegacySubscriptions');
+    expect(app).toContain('fn ensure_account');
+    const http = await ts('adapters/enroll_http.rs');
+    expect(http).toContain('BILLING_ENROLL_HTTP_CONFIGURATION_INVALID');
+    expect(http).toContain('BILLING_ENROLL_SOURCE_INVALID');
+    expect(http).toContain('"Use a valid enrollment request."');
+    expect(http).toContain('"COMMAND_KEY_REQUIRED"');
+    expect(http).toContain('"ORIGIN_FORBIDDEN"');
+    expect(http).toContain('response.data != json!({"ok": true})');
+    expect(http).toContain('command.validate()?');
+  });
+
+  it('maps the TS command request byte-exactly to the native body and route', async () => {
+    const client = await ts('adapters/native-billing.ts');
+    expect(client).toContain(
+      'case "enroll":\n      return {\n        action: "enroll",\n        body: { ...common, planId: input.planId },\n      };',
+    );
+    expect(client).toContain('input.action === "enroll"\n                              ? "/hosted/enroll"');
+    expect(client).toContain('`enroll` is the Holding-owner counterpart');
+    expect(client).toContain('`require_target_command`');
+    expect(
+      nativeBillingCommandRequest({
+        action: 'enroll',
+        version: 0,
+        reason: 'Start hosted support',
+        planId: 'standard',
+      }),
+    ).toEqual({
+      action: 'enroll',
+      body: { version: 0, reason: 'Start hosted support', planId: 'standard' },
+    });
+    // An absent planId is dropped by JSON serialization, leaving the
+    // native domain to answer PLAN_REQUIRED exactly as retained.
+    const absent = nativeBillingCommandRequest({
+      action: 'enroll',
+      version: 0,
+      reason: 'Start hosted support',
+    });
+    expect(JSON.parse(JSON.stringify(absent?.body))).toEqual({
+      version: 0,
+      reason: 'Start hosted support',
+    });
+  });
+
+  it('flips live dispatch to native; TS case deletion stays a follow-up', async () => {
+    const pubEnroll = await ts('public/enroll.rs');
+    expect(pubEnroll).toContain('UnavailableStripeCustomer');
+    expect(pubEnroll).toContain('fail closed when their step is required');
+    const api = await ts('application/api.ts');
+    const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
+    expect(apiSet).toContain('"enroll",');
+    expect(api).toContain('const data = await ports.command(');
+    const billing = await ts('application/billing.ts');
+    const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
+    expect(nativeActions).toContain('"enroll",');
+    expect(billing).toContain('case "enroll": {');
     expect(api).toContain('"approve-target-extra",');
     expect(api).toContain('"rate-target",');
   });

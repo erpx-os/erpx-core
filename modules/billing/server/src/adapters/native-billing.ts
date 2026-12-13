@@ -44,7 +44,7 @@ type NativeBillingTransport = (
 type NativeBillingCommandInput = Readonly<{
   holdingId: string;
   holdingSlug: string;
-  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target";
+  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target" | "enroll";
   key: string;
   body: Readonly<Record<string, unknown>>;
 }>;
@@ -60,11 +60,15 @@ type NativeBillingCommandInput = Readonly<{
  * default sends a Platform reviewer to the target Holding host before dispatch,
  * preserving the retained authority.
  * `approve-target` is the platform-admin exception: its native gate is
- * `require_cost_command`, exactly the retained `adminActions` actor. Its
- * request mapping and route land with the native HTTP ingress, but route
- * dispatch stays on the retained TypeScript command until composition
- * mounts that router with a real Stripe customer port; no fallback is
- * added for the mounted route.
+ * `require_cost_command`, exactly the retained `adminActions` actor.
+ * Composition mounts its router with a real Stripe customer port; no
+ * fallback is added for the mounted route.
+ * `enroll` is the Holding-owner counterpart of the already-native
+ * `change-plan` / `cancel-hosted` / `withdraw` enrollment commands: its
+ * native gate is `require_target_command`, exactly the retained
+ * non-admin actor. Composition mounts its router with real Stripe
+ * customer and legacy-subscription ports; no fallback is added for the
+ * mounted route.
  * Every other remaining action returns `undefined`.
  *
  * The owner request structs deny unknown fields, so this carries each accepted
@@ -216,6 +220,14 @@ export function nativeBillingCommandRequest(
       return {
         action: "rate-target",
         body: { ...common, targetMonth: input.targetMonth },
+      };
+    // EnrollBody is exactly {version, reason, planId}. An absent planId
+    // is dropped by JSON serialization and the native domain answers
+    // PLAN_REQUIRED, as the retained command did.
+    case "enroll":
+      return {
+        action: "enroll",
+        body: { ...common, planId: input.planId },
       };
     default:
       return undefined;
@@ -1024,7 +1036,9 @@ export function createNativeBillingClient(
                           ? "/target/extra"
                           : input.action === "approve-target"
                             ? "/target/approve"
-                            : "/target/rate";
+                            : input.action === "enroll"
+                              ? "/hosted/enroll"
+                              : "/target/rate";
     const response = await ownerCall(
       transport,
       config,

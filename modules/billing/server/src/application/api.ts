@@ -20,8 +20,12 @@ import type {TargetBillingPeriodView} from '@erpx/billing-server/domain/target';
  *
  * `verify-statement`, `verify-provider-cost`, `record-operating-cost`,
  * `review-target-capacity`, `approve-target-extra` and `rate-target` are
- * native-authoritative on the same gate. The remaining target actions are still
- * deliberately absent until their own cutovers land.
+ * native-authoritative on the same gate. `enroll` (Holding-owner
+ * `require_target_command`) and `approve-target` (platform-admin
+ * `require_cost_command`) are native-authoritative too: composition mounts
+ * both routers behind real Stripe ports, so absent native transport fails
+ * closed instead of running the retained command. The remaining target
+ * actions are still deliberately absent until their own cutovers land.
  *
  * For every action in this set the TypeScript command is never an alternative
  * authority, so a missing or unavailable native transport fails closed.
@@ -38,6 +42,8 @@ const nativeBillingCommandActions = new Set<BillingInput["action"]>([
   "review-target-capacity",
   "approve-target-extra",
   "rate-target",
+  "enroll",
+  "approve-target",
 ]);
 export interface BillingApiRepository {platformAccounts():Promise<{rows:Record<string,unknown>[]}>;holdingSlug(id:string):Promise<{rows:{slug:string}[]}>;}
 interface BillingApiPorts {ready():Promise<void>;repository:BillingApiRepository;platformActor():Promise<{userId:string;email:string;role:string;assignmentId?:string}>;workActor(slug:string):Promise<WorkContext>;companyAuthority(actor:WorkContext):Promise<unknown>;error(status:number,code:string,message:string):Error;errorResponse(error:unknown):Response;now():number;id():string;origin():string;publicOrigin(request:Request):string;target(holdingId:string,month:string):Promise<TargetBillingPeriodView>;view(actor:BillingActor,holdingId:string):Promise<BillingView|undefined>;body(request:Request):Promise<unknown>;command(actor:BillingActor,holdingId:string,input:BillingInput,key:string,returnUrl:string):Promise<{ok:boolean;url?:string}>;nativeCostCommand?(actor:BillingActor,holdingId:string,input:BillingInput,key:string):Promise<{ok:boolean;url?:string}>;nativeInvoiceCommand?(actor:BillingActor,holdingId:string,route:string,body:unknown,key:string):Promise<{ok:boolean}>;nativeEvidenceUpload?(request:Request,holdingSlug:string):Promise<{data:{id:string;state:string};status:number}>;nativeEvidenceDownload?(request:Request,holdingSlug:string,evidenceId:string):Promise<{bytes:Uint8Array<ArrayBuffer>;contentType:string;contentDisposition:string}>;}

@@ -71,9 +71,12 @@ export function createBillingService(ports:BillingPorts){function fail(code:stri
  * TypeScript cases were deleted.
  *
  * The target-evidence/provider/rollout/rate actions are likewise
- * native-only (see `native-billing.ts`); the remaining TypeScript switch
- * actions (`enroll`, `portal`, `setup`, `resolve-legacy`, `payment-mode`,
- * `approve-target`) stay retained until their own cutovers land.
+ * native-only (see `native-billing.ts`). `enroll` and `approve-target`
+ * are guarded native-only too: residual TypeScript calls fail closed and
+ * their retained switch cases are deleted only after live native
+ * verification. The remaining TypeScript switch actions (`portal`,
+ * `setup`, `resolve-legacy`, `payment-mode`) stay retained until their
+ * own cutovers land.
  */
 const nativeActions = new Set<BillingInput["action"]>([
   "cost",
@@ -94,6 +97,8 @@ const nativeActions = new Set<BillingInput["action"]>([
   "change-plan",
   "cancel-hosted",
   "withdraw",
+  "enroll",
+  "approve-target",
 ]);
 const adminActions = new Set([
   "cost",
