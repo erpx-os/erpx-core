@@ -234,3 +234,116 @@ Next action for the lead (all outside this lane's allowlist):
    purchase/supply cases unchanged.
 3. Keep `acceptance:false`; do not transition this packet to `migrated` until
    `retire.manufacturing` lands a strictly lower retirement check (above).
+
+## OCW909 re-scope at `ce700c810068ae51ae05abcae71944288573610c` (2026-12-13)
+
+Outcome for this bounded lane: **re-scoped with the 148/149 unit failure fixed
+in-lane; registered suite NOT green for three outside-allowlist reasons, each
+now pinpointed.** HEAD verified equal to the lane base
+`ce700c810068ae51ae05abcae71944288573610c` before editing. Purchase/supply
+coverage is untouched: `production.test.ts` was not edited, so the
+`tests/support/manufacturing/legacy-count/**` imports and the retained
+`reserve`/`report`/`fail-qc`/`rework`/`complete-operation` TS actions keep
+their exact current coverage.
+
+What changed in this lane (both inside the held paths):
+
+- `tests/unit/planning/production-services.test.ts` — the pre-existing 148/149
+  failure is fixed. The dedicated-page test at `:180` called the page outside a
+  Next request scope, so `headers()` (`page.tsx:13`) threw the raw
+  `next-dynamic-api-wrong-context` error instead of the expected
+  `503 NATIVE_MANUFACTURING_UNAVAILABLE`. The file now mocks `next/headers`
+  (the precedent used by dozens of unit suites, e.g.
+  `tests/unit/manufacturing/native-manufacturing-bom-transport.test.ts:5`) and
+  mocks the native posting-prerequisites adapter boundary
+  (`nativeManufacturingPostingPrerequisites`, which the catch-all GET at
+  `route.ts:14` now calls directly) onto the same hoisted port mock the
+  Finance prerequisites port already used. Result: **149/149**.
+
+Why the registered suite is still not green (all outside this allowlist):
+
+1. **The ephemeral test binary cannot be rebuilt at HEAD.** The account proxy
+   spawns `target/debug/erpx-server` (`tests/support/native-account-sso.ts:176`).
+   A plain default-feature build overwrites it without the `private-api`
+   subcommand (`platform/composition/src/main.rs:162`, gated on
+   `private-field-api`; the probe/rebuild guard exists only in
+   `scripts/testing/boot-suite-composition.ts:394-436`, not in the account
+   proxy). Rebuilding with `--features private-field-api` (or
+   `private-development-api`) at `ce700c81` **fails with 5× E0308** in
+   `platform/composition/src/pms_import_http.rs:330,605,730,937,986` — that file
+   is composition-owned and outside this claim. As an environment repair only
+   (ignored build output, no source change), the binary was restored from a
+   snapshot build of `32368be485`; it contains the
+   `runtime/control-plane-read-port` route the original 14:16 binary lacked
+   (the first registered run failed at `production.test.ts:105` →
+   `planRuntimeControlPlane` `RUNTIME_CONTROL_PLANE_READ_FAILED`, because the
+   stale binary 404s that route). The lead must fix `pms_import_http.rs` and
+   rebuild with `--features private-field-api`; until then the test binary
+   necessarily skews from HEAD sources.
+2. **Catalogue validation is red from concurrent lanes.**
+   `bun run test:integration -- --suite=manufacturing.production.integration`
+   and `bun run structure:check` now fail at
+   `scripts/testing/catalogue.ts:239` with `TEST_INVENTORY_MISMATCH` for
+   `tests/unit/pos/owner-projection-fragments-native.test.ts` and
+   `tests/unit/pos/read-tail-r47-addon-dedupe.test.ts` (other workers'
+   unregistered files; `tests/catalogue/**` is forbidden here). The first run
+   of this lane (~15:54) passed catalogue and reached execution; the mismatch
+   appeared afterwards from concurrent WIP in the shared checkout.
+3. **Native issue/pass-QC dispatch is still composition-blocked.** The suite
+   calls the TS application (`modules/manufacturing/server/src/application/production.ts:89-98`,
+   503 `NATIVE_MANUFACTURING_REQUIRED` for the native four). Driving the native
+   HTTP command additionally needs: `ERPX_NATIVE_PLANNING_CONFIG` publication
+   (not present in `tests/support/native-account-sso.ts`; client at
+   `modules/manufacturing/ui/src/public/native-planning-workspace-page.ts:64-68`),
+   real session-cookie proof (`account_inbound_http.rs:68`), and — fatally —
+   the registered-company pin: `selected_company_target` returns the sole
+   `acme-co` target (`platform/composition/src/http_scope.rs:14-51`), then
+   `platform/composition/src/manufacturing_order_commands.rs:2004-2011`
+   rejects any session company ≠ that target, while fixtures use ephemeral
+   `expense-<uuid>` companies (`fixtures/expenses/company.ts:6`). Admitting
+   the session company under `Profile::Test` (the wave3 allow-default
+   precedent) is a `platform/composition/**` change, outside this claim, so
+   per the lane rules this part STOPs here. `COMPOSITION_SUITES`
+   (`scripts/testing/test.ts:110`) also excludes this suite.
+
+Diagnostic evidence (not a registered-suite result): with the restored
+snapshot binary and harness-equivalent env, a direct vitest run of
+`production.test.ts` executed all 40 cases (2 passed / 38 failed); failures
+are dominated by fixture-setup native planning errors (23×
+`NativeCommerceReadError` unavailable, 7× `CROSS_DATABASE_TRANSACTION`, 3×
+commerce read could not be planned) consistent with binary/source skew from
+blocker 1. The two passes are the source-lease observation case and the
+1059 orphan-marker case. This run does not establish suite parity either way.
+
+Checks run in this lane (see the lane `REPORT.md`):
+
+- `bun scripts/testing/rust-migration-work.ts validate` — `{"valid":true}`.
+- `tests/unit/planning/production-services.test.ts` — **149/149** (was 148/149).
+- Registered suite — blocked by catalogue mismatch (blocker 2) after an
+  initial run that reached execution and failed in `beforeAll` migration
+  planning on the stale binary (blocker 1).
+- `cargo build -p erpx-platform-composition --bin erpx-server` (default
+  features) — succeeded; with `--features private-field-api` /
+  `private-development-api` — **fails**, 5× E0308 `pms_import_http.rs`
+  (blocker 1). Snapshot build of `32368be485` with `private-field-api` —
+  succeeded, binary restored to `target/debug/erpx-server`.
+- `tsc` (root and tests project) — fail on pre-existing other-owner errors
+  (75 tests-project errors, 3 root errors at last count; none in this lane's
+  edited file).
+- `bun run structure:check` — blocked by the same catalogue mismatch.
+
+Next action for the lead (all outside this lane's allowlist):
+
+1. Fix `platform/composition/src/pms_import_http.rs` (5× E0308), rebuild
+   `erpx-server` with `--features private-field-api`, and consider porting
+   the `binaryLacksPrivateApi` probe from `boot-suite-composition.ts:394`
+   into `tests/support/native-account-sso.ts` so a default-feature overwrite
+   fails loudly instead of masking as suite-startup 503s.
+2. Reconcile the POS catalogue WIP, then re-run the registered suite.
+3. Decide the Test-profile company admission for
+   `manufacturing_order_http_router` (session company instead of the static
+   `acme-co` pin), publish `ERPX_NATIVE_PLANNING_CONFIG` in the test proxy,
+   mint real fixture sessions, and only then rewrite the
+   `issue`/`pass-qc`/`cancel`/`scrap` calls in `production.test.ts`.
+4. Keep `acceptance:false`; do not transition this packet to `migrated` until
+   `retire.manufacturing` lands a strictly lower retirement check.

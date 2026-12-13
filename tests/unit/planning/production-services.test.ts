@@ -171,6 +171,8 @@ vi.mock("@erpx/manufacturing-server/public/posting-profiles",async()=>({...await
 vi.mock("@erpx/identity-access-server/public/authorization",()=>({requireWorkContext:mfgSetupPorts.actor,publicScope:(value:{scope:unknown})=>value.scope}));
 vi.mock("@erpx/manage-erpx-server/public/public-origin",()=>({requestPublicOrigin:(request:Request)=>new URL(request.url).origin}));
 vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
+vi.mock('next/headers',()=>({headers:async()=>new Headers()}));
+vi.mock('@erpx/manufacturing-ui/adapters/server/native-manufacturing-posting-prerequisites',()=>({nativeManufacturingPostingPrerequisites:mfgSetupPorts.prerequisites,nativeManufacturingPostingPrerequisitesAvailable:()=>true}));
 import ManufacturingSetupPage from '@erpx/manufacturing-ui/routes/holdings/[holdingSlug]/production/manufacturing/settings/posting/page';
 import {GET as mfgPreparationGET,POST as mfgPreparationPOST} from '@erpx/manufacturing-ui/routes/api/v1/holdings/[holdingSlug]/production/posting-setup/[...path]/route';
 function mfgSetupController(){for(const port of Object.values(mfgSetupPorts))port.mockReset();mfgSetupPorts.actor.mockResolvedValue(actor);mfgSetupPorts.prerequisites.mockResolvedValue(mfgPrerequisites());mfgSetupPorts.profiles.mockResolvedValue(mfgProfiles());}
