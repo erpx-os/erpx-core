@@ -1192,6 +1192,160 @@ async fn followup_point_gate(
     }
 }
 
+/// Marketing point-read gate (NV014 A13 / NV028 slice-1c-7): mirrors TS
+/// `requireMarketingWorkspaceRecordRead` — commerce-disabled admits;
+/// record-point hit runs the current-authority chain (marketing
+/// module 403 `MODULE_FORBIDDEN`, `records.read` + assignment +
+/// module-member probes 403 `MARKETING_ACCESS_CHANGED`), the scoped
+/// purchase source (404 `MARKETING_SOURCE_NOT_FOUND`), and the
+/// `sales.marketing` history purchase (403 `PACKAGE_REQUIRED`);
+/// record-point miss with a source-exists hit denies the same 404.
+/// Probe-less guards admit.
+async fn marketing_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_marketing_server::public::native_read as marketing_read;
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let not_found = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "MARKETING_SOURCE_NOT_FOUND",
+            "The original Marketing source is unavailable in this workspace.",
+        ))
+    };
+    let point_sql = renumber(marketing_read::RECORD_POINT_READ.sql);
+    let point_row = sqlx::query(sqlx::AssertSqlSafe(point_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(point_row) = point_row else {
+        let exists_sql = renumber(marketing_read::SOURCE_EXISTS_READ.sql);
+        let exists = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        return Ok(if exists {
+            not_found()
+        } else {
+            PointGate::Admit
+        });
+    };
+    let kind: String = point_row
+        .try_get("kind")
+        .map_err(|_| record_probe_unavailable())?;
+    if !actor.modules.iter().any(|value| value == "marketing") {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MODULE_FORBIDDEN",
+            "Your current role cannot access Marketing.",
+        )));
+    }
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "records.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MARKETING_ACCESS_CHANGED",
+            "Choose a current Marketing work role.",
+        )));
+    }
+    let scope_sql = renumber(marketing_read::SCOPE_RECORDS_READ_READ.sql);
+    let scope_allowed = sqlx::query(sqlx::AssertSqlSafe(scope_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !scope_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MARKETING_ACCESS_CHANGED",
+            "The original Marketing assignment is no longer current.",
+        )));
+    }
+    let member_sql = renumber(marketing_read::MODULE_MEMBER_ALLOWED_READ.sql);
+    let member_allowed = sqlx::query(sqlx::AssertSqlSafe(member_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !member_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MARKETING_ACCESS_CHANGED",
+            "The original Marketing module is no longer selected.",
+        )));
+    }
+    let source_plan = match kind.as_str() {
+        "asset" => &marketing_read::PURCHASE_SOURCE_ASSET_READ,
+        "candidate" => &marketing_read::PURCHASE_SOURCE_CANDIDATE_READ,
+        "campaign" => &marketing_read::PURCHASE_SOURCE_CAMPAIGN_READ,
+        "campaign-cost" => &marketing_read::PURCHASE_SOURCE_CAMPAIGN_COST_READ,
+        _ => return Err(record_probe_unavailable()),
+    };
+    let source_sql = renumber(source_plan.sql);
+    let visible = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !visible {
+        return Ok(not_found());
+    }
+    let outcome = capability_history(&mut connection, &company, "sales.marketing", mode, clock.now())
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "The Marketing addon or retained history is required.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -1260,6 +1414,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match followup_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match marketing_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -1304,6 +1462,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match followup_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match marketing_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -1402,6 +1564,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match followup_point_gate(&self.pool, &self.clock, actor, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match marketing_point_gate(&self.pool, &self.clock, actor, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
