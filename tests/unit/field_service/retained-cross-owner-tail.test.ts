@@ -52,11 +52,29 @@ describe('field_service retained cross-owner records/finance tail', () => {
     const records = read('modules/records/server/src/adapters/native-records-operation.ts');
     expect(records).not.toContain(RECORDS_PORT);
     expect(records).toContain('function fieldServiceSourceReadScope(');
-    expect(records).toContain('function requireFieldServiceWorkspaceRecordRead(');
+    // Step-8 Set A: the TS Field point-read guard/call and its native
+    // source errors left the operation file with the require chain.
+    expect(records).not.toContain('function requireFieldServiceWorkspaceRecordRead(');
     expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(1);
-    expect(records).toContain('requireFieldServiceWorkspaceRecordRead(database,actor,moduleId,id,provided)');
-    expect(records).toContain('nativeFieldSourceRecord(actor, id)');
-    expect(records).toContain('FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE');
+    expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead(database,actor,moduleId,id,provided)');
+    expect(records).not.toContain('nativeFieldSourceRecord(actor, id)');
+    expect(records).not.toContain('FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE');
+    // Retained row-read positives: finance history, unchanged row kinds,
+    // and the actor context on the single native row read.
+    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
+    expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
+    // Rust/TS successors: composition gate + probe kind, and the
+    // source-record policy port keeps the native-unit/unavailable errors.
+    const composition = read('platform/composition/src/records.rs');
+    expect(composition).toContain('async fn field_record_gate(');
+    expect(composition).toContain('if is_native_module(module_id)');
+    expect(composition).toContain('Err(native_unit_required())');
+    expect(composition).toContain('require_service_workspace_record_read(&mut repository, module_id, id).await');
+    const policy = read('modules/records/server/src/adapters/source-record-policy.ts');
+    expect(policy).toContain('nativeFieldSourceRecord(a, id, requestedVersion)');
+    expect(policy).toContain("'FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE'");
+    expect(policy).toContain("'FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED'");
     const runtime = read('platform/runtime/server/src/adapters/executive/metrics.ts');
     expect(runtime).not.toContain(RECORDS_PORT);
     expect(runtime).not.toContain('field-service-server/public/native-executive');
@@ -146,7 +164,11 @@ describe('field_service retained cross-owner records/finance tail', () => {
       'modules/field-service/server/src/public/finance-record-sources.ts',
     ]) expect(existsSync(resolve(repo, gone)), gone).toBe(false);
     const records = read('modules/records/server/src/adapters/native-records-operation.ts');
-    for (const name of ['fieldServiceSourceReadScope', 'requireFieldServiceWorkspaceRecordRead']) expect(records).toContain(name);
+    // Step-8 Set A: search scope retained in TS; the point-read guard
+    // name is deleted from the operation file (Rust composition owns it).
+    for (const name of ['fieldServiceSourceReadScope']) expect(records).toContain(name);
+    expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead');
+    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
     const recordsScope = read('modules/records/server/src/adapters/field_service_record_scope.rs');
     for (const name of ['FRAG_FIELD_SERVICE_SOURCE_RECORDS', 'RD_FIELD_WORKSPACE_RECORD_PROBE', 'FIELD_SERVICE_SOURCE_FRAGMENT_SQL']) expect(recordsScope).toContain(name);
     const financeRust = read('modules/field-service/server/src/public/finance_lineage.rs');

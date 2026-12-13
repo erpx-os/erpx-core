@@ -244,7 +244,12 @@ describe('Records read-tail r32 retirement check', () => {
     for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) {
       expect(operation).toContain(kind);
     }
-    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database)");
+    // Step-8 Set A: the 21-owner require chain is deleted; the row read
+    // is the single native call carrying the actor context (undefined
+    // fragment slot), and only the finance history line survives in TS.
+    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,assignmentVersion:actor.authority?.assignmentVersion??actor.iam?.queuedAssignmentVersion??null,authorityRevision:actor.authority?.revision??null,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,modules:actor.modules,permissions:actor.iam?.permissions??[]}:undefined);");
+    expect(operation).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    expect(operation.match(/require[A-Z][A-Za-z]*WorkspaceRecordRead\(/g) ?? []).toHaveLength(0);
     const readSql = read('adapters/native_records_read_sql.rs');
     for (const kind of ['RD_WORKSPACE_RECORD_COMPANY', 'RD_WORKSPACE_RECORD_BRANCH', 'RD_WORKSPACE_RECORD_DEPARTMENT']) {
       expect(readSql).toContain(kind);

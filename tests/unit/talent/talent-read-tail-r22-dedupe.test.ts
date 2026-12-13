@@ -59,11 +59,41 @@ describe('talent read-tail r22 source-row family dedupe', () => {
 
   it('keeps source consumers and locks unchanged', async () => {
     const text = await readFile(file, 'utf8');
+    // Current reality (step-8 Set A): records.ts is only the 2-line shim
+    // re-exporting native-records-operation; the TS talent point read and
+    // its require chain are deleted from TS. The point read is Rust-owned
+    // via the records_rd_talent_workspace_record_source kind in the
+    // Records talent scope, consumed by the composition talent gate.
+    expect(text).toContain("export { getRecord, searchReferences } from './native-records-operation';");
+    expect(text).not.toContain('nativeRecordsReadFirst<{ capability: string; company_id: string }>(RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE, [id], actor.companyId, database)');
+    expect(text).not.toContain('async function requireTalentWorkspaceRecordRead(database: SqlDatabase, actor: WorkContext, moduleId: string, id: string)');
+    expect(text).not.toContain('await requireTalentWorkspaceRecordRead(database,actor,moduleId,id);');
+    const scopeText = await readFile(recordsRust, 'utf8');
     for (const ref of [
-      'nativeRecordsReadFirst<{ capability: string; company_id: string }>(RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE, [id], actor.companyId, database)',
-      'async function requireTalentWorkspaceRecordRead(database: SqlDatabase, actor: WorkContext, moduleId: string, id: string)',
-      'await requireTalentWorkspaceRecordRead(database,actor,moduleId,id);',
-    ]) expect(text, ref).toContain(ref);
+      'RD_TALENT_WORKSPACE_RECORD_SOURCE',
+      '"records_rd_talent_workspace_record_source"',
+      'RD_TALENT_WORKSPACE_RECORD_READ',
+      '"records_rd_talent_workspace_record_read_unpermitted"',
+      'pub fn talent_workspace_record_source_sql()',
+      'pub fn talent_workspace_record_read_sql(',
+      'TALENT_WORKSPACE_RECORD_SOURCE_BIND_COUNT: usize = 1',
+      'TALENT_WORKSPACE_RECORD_READ_BIND_COUNT: usize = 10',
+    ]) expect(scopeText, ref).toContain(ref);
+    const composition = await readFile(new URL('../../../platform/composition/src/records.rs', import.meta.url), 'utf8');
+    for (const ref of [
+      'async fn talent_point_gate(',
+      'let probe_sql = renumber(&talent_workspace_record_source_sql());',
+      'let read_sql = renumber(&talent_workspace_record_read_sql(&scope_actor, permitted));',
+      '"TALENT_SOURCE_NOT_FOUND"',
+    ]) expect(composition, ref).toContain(ref);
+    // TS operation: no talent require chain; finance history retained,
+    // row read carries the actor context, talent search scope intact.
+    const operation = await readFile(new URL('../../../modules/records/server/src/adapters/native-records-operation.ts', import.meta.url), 'utf8');
+    expect(operation).not.toContain('requireTalentWorkspaceRecordRead');
+    expect(operation).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
+    expect(operation).toContain('talent=actor?await talentScope(database,actor):{where:"TRUE",args:[]}');
+    expect(operation).toContain("nativeRecordsTalentSourceFragment(permitted ? 'records_frag_talent_source_records' : 'records_frag_talent_source_records_unpermitted', [actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role], actor.companyId)");
     expect(existsSync(new URL('../../../modules/talent/server/src/adapters/record-purchases.ts', import.meta.url))).toBe(false);
     // The list-scope export and its TS SQL fragments are deleted; the
     // Records/Collaboration consumers resolve the native fragment kinds.

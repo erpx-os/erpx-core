@@ -22,12 +22,15 @@ const BEFORE = {
   workspaceRecordProbe: `SELECT 1 FROM (${IDS}) native_field_record WHERE id=?`,
 } as const;
 
-// Post-deletion truth (w345/w351, r6 re-pin): the TS adapter and every
-// other .ts file under field-service/server/src are deleted. The probe
-// JSON + Rust binding remain the owner contract; the Records successor
-// guard/scope now live in native-records-operation.ts (records.ts is a
-// 2-line shim re-exporting it) delegating to the Rust fragment/probe kinds
-// in field_service_record_scope.rs, byte-identical to the probe JSON.
+// Post-deletion truth (w345/w351, r6 re-pin; step-8 Set A): the TS adapter
+// and every other .ts file under field-service/server/src are deleted. The
+// probe JSON + Rust binding remain the owner contract. In TS,
+// native-records-operation.ts (records.ts is a 2-line shim re-exporting it)
+// retains only the search-references field scope; the row-read require
+// chain (incl. the Field guard) is deleted, so the point-read guard is
+// Rust-owned (composition field_record_gate over the probe kind in
+// field_service_record_scope.rs, byte-identical to the probe JSON) and the
+// single row read passes the actor context to the native kinds.
 const RECORDS = 'modules/records/server/src/adapters/native-records-operation.ts';
 const RECORDS_SHIM = 'modules/records/server/src/adapters/records.ts';
 const METRICS = 'platform/runtime/server/src/adapters/executive/metrics.ts';
@@ -54,9 +57,18 @@ describe('field_service read-tail r3 native record probe', () => {
     expect(shim).toContain("export { getRecord, searchReferences } from './native-records-operation';");
     expect(shim).not.toContain('function fieldServiceSourceReadScope(');
     expect(records).toContain('function fieldServiceSourceReadScope(');
-    expect(records).toContain('function requireFieldServiceWorkspaceRecordRead(');
+    // Step-8 Set A: the TS Field point-read guard and its probe kind are
+    // gone from the operation file; the Rust scope (pinned below) owns
+    // the probe kind and the composition gate owns the guard.
+    expect(records).not.toContain('function requireFieldServiceWorkspaceRecordRead(');
+    expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead(');
+    expect(records).not.toContain("'records_rd_field_workspace_record_probe'");
     expect(records).toContain("nativeRecordsFieldServiceSourceFragment('records_frag_field_service_source_records', [], actor.companyId)");
-    expect(records).toContain("'records_rd_field_workspace_record_probe'");
+    // Retained row-read positives: finance history, unchanged row kinds,
+    // and the actor context carried by the single native row read.
+    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
+    expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
     expect(records).not.toContain(`"(workspace_records.module_id<>'field_service')"`);
     const scope = readRepo('modules/records/server/src/adapters/field_service_record_scope.rs');
     expect(scope).toContain('pub const FRAG_FIELD_SERVICE_SOURCE_RECORDS: &str = "records_frag_field_service_source_records";');
@@ -65,7 +77,18 @@ describe('field_service read-tail r3 native record probe', () => {
     expect(scope).toContain("(workspace_records.module_id<>'field_service' AND NOT EXISTS(SELECT 1 FROM (SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders) native_field_record WHERE native_field_record.id=workspace_records.id))");
     // Byte parity: Records Rust scope carries both owner probe statements verbatim.
     for (const sql of Object.values(probes)) expect(scope).toContain(sql);
-    expect(records).toContain('FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED');
+    // The fail-closed native-unit error left the operation file with the
+    // guard; its TS successor is the source-record policy port, and the
+    // composition gate fails native modules closed the same way.
+    expect(records).not.toContain('FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED');
+    const policy = readRepo('modules/records/server/src/adapters/source-record-policy.ts');
+    expect(policy).toContain("'FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED'");
+    expect(policy).toContain('nativeFieldSourceRecord(a, id, requestedVersion)');
+    const composition = readRepo('platform/composition/src/records.rs');
+    expect(composition).toContain('async fn field_record_gate(');
+    expect(composition).toContain('if is_native_module(module_id)');
+    expect(composition).toContain('Err(native_unit_required())');
+    expect(composition).toContain('require_service_workspace_record_read(&mut repository, module_id, id).await');
     // One search-references call site in the native operation (r6 truth; was 3 in records.ts).
     expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(1);
   });

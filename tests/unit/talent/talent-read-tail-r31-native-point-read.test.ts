@@ -33,16 +33,41 @@ describe('talent read-tail r31 owner-local point read native port', () => {
   it('retired the TS point read and routes the caller through the native kind', async () => {
     const text = await readFile(new URL('../../../modules/records/server/src/adapters/records.ts', import.meta.url), 'utf8');
     expect(text).not.toContain('SELECT capability,company_id FROM (${sources})');
-    expect(text).toContain('nativeRecordsReadFirst<{ capability: string; company_id: string }>(RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE, [id], actor.companyId, database)');
+    // Current reality (step-8 Set A): records.ts only re-exports
+    // getRecord/searchReferences from native-records-operation; the TS
+    // talent point read is deleted. It is Rust-owned via the
+    // records_rd_talent_workspace_record_source kind in the Records
+    // talent scope, consumed by the composition talent gate.
+    expect(text).toContain("export { getRecord, searchReferences } from './native-records-operation';");
+    expect(text).not.toContain('nativeRecordsReadFirst<{ capability: string; company_id: string }>(RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE, [id], actor.companyId, database)');
+    expect(text).not.toContain('async function requireTalentWorkspaceRecordRead(database: SqlDatabase, actor: WorkContext, moduleId: string, id: string)');
+    expect(text).not.toContain('RECORDS_RD_TALENT_WORKSPACE_RECORD_READ');
     // The r32/r37 TS scope is retired; the native workspace-record kinds
     // own the head and locks/cross-owner predicates stay untouched.
     expect(text).not.toContain('talentSourceRows');
     expect(text).not.toContain('selectProjection');
     expect(text.split('${selectProjection(').length - 1).toBe(0);
     expect(text).not.toContain('const sources=');
-    expect(text).toContain('async function requireTalentWorkspaceRecordRead(database: SqlDatabase, actor: WorkContext, moduleId: string, id: string)');
-    expect(text).toContain('permitted ? RECORDS_RD_TALENT_WORKSPACE_RECORD_READ : RECORDS_RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED');
-    expect(text).toContain('[id, actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role]');
+    const scope = await readFile(new URL('../../../modules/records/server/src/adapters/talent_record_scope.rs', import.meta.url), 'utf8');
+    expect(scope).toContain('RD_TALENT_WORKSPACE_RECORD_SOURCE');
+    expect(scope).toContain('"records_rd_talent_workspace_record_source"');
+    expect(scope).toContain('pub fn talent_workspace_record_source_sql()');
+    expect(scope).toContain('pub fn talent_workspace_record_read_sql(');
+    expect(scope).toContain('RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED');
+    expect(scope).toContain('TALENT_WORKSPACE_RECORD_SOURCE_BIND_COUNT: usize = 1');
+    expect(scope).toContain('TALENT_WORKSPACE_RECORD_READ_BIND_COUNT: usize = 10');
+    const composition = await readFile(new URL('../../../platform/composition/src/records.rs', import.meta.url), 'utf8');
+    expect(composition).toContain('async fn talent_point_gate(');
+    expect(composition).toContain('let probe_sql = renumber(&talent_workspace_record_source_sql());');
+    expect(composition).toContain('let read_sql = renumber(&talent_workspace_record_read_sql(&scope_actor, permitted));');
+    expect(composition).toContain('"TALENT_SOURCE_NOT_FOUND"');
+    // TS operation: no talent require chain; finance history retained,
+    // row read carries the actor context, talent search scope intact.
+    const operation = await readFile(new URL('../../../modules/records/server/src/adapters/native-records-operation.ts', import.meta.url), 'utf8');
+    expect(operation).not.toContain('requireTalentWorkspaceRecordRead');
+    expect(operation).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
+    expect(operation).toContain("nativeRecordsTalentSourceFragment(permitted ? 'records_frag_talent_source_records' : 'records_frag_talent_source_records_unpermitted', [actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role], actor.companyId)");
     expect(text).not.toContain('talentExistsSelect');
     expect(text).not.toContain('assignmentReadSql');
   });

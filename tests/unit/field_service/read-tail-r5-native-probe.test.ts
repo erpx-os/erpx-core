@@ -18,11 +18,13 @@ const probes = JSON.parse(read('adapters/record-probe-sources.json')) as {
 const IDS = 'SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders';
 const GUARD = `SELECT 1 FROM (${IDS}) native_field_record WHERE id=?`;
 
-// Post-deletion truth (w345/w351, r6 re-pin): adapters/record-purchases.ts
-// is deleted with every .ts under field-service/server/src. The JSON probe
-// contract and its Rust binding remain; the records-owned successor
-// guard/scope now live in native-records-operation.ts (records.ts shim)
-// delegating to Rust fragment/probe kinds, pinned by successor text below.
+// Post-deletion truth (w345/w351, r6 re-pin; step-8 Set A):
+// adapters/record-purchases.ts is deleted with every .ts under
+// field-service/server/src. The JSON probe contract and its Rust binding
+// remain. In TS, native-records-operation.ts (records.ts shim) retains
+// only the search-references field scope; the TS point-read guard is
+// deleted, so the guard is Rust-owned (composition field_record_gate over
+// the records_rd_field_workspace_record_probe kind), pinned below.
 const RECORDS = 'modules/records/server/src/adapters/native-records-operation.ts';
 const RECORDS_SHIM = 'modules/records/server/src/adapters/records.ts';
 
@@ -34,12 +36,33 @@ describe('field_service read-tail r5 native guard cutover', () => {
 
   test('records successor guard fails closed for the field_service partition only', () => {
     const records = readRepo(RECORDS);
-    expect(records).toContain('function requireFieldServiceWorkspaceRecordRead(');
-    expect(records).toContain('if (moduleId === "field_service")');
-    expect(records).toContain('FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED');
+    // Step-8 Set A: no TS Field guard remains in the operation file.
+    expect(records).not.toContain('function requireFieldServiceWorkspaceRecordRead(');
+    expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead(');
+    expect(records).not.toContain('if (moduleId === "field_service")');
+    expect(records).not.toContain('FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED');
     // The retired generic-image probe is no longer executed by any TS guard.
     expect(records).not.toContain('native_field_record');
     expect(records).not.toContain('probes.workspaceRecordProbe');
+    // Retained row-read positives: finance history survives the chain
+    // deletion, row kinds are unchanged, and the actor context rides
+    // the single native row read.
+    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
+    expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
+    // Rust successors fail the native partition closed and run the
+    // owner probe for every other module.
+    const scope = readRepo('modules/records/server/src/adapters/field_service_record_scope.rs');
+    expect(scope).toContain('pub const RD_FIELD_WORKSPACE_RECORD_PROBE: &str = "records_rd_field_workspace_record_probe";');
+    expect(scope).toContain('pub const FIELD_WORKSPACE_RECORD_PROBE_SQL: &str = "SELECT 1 FROM (SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders) native_field_record WHERE id=?"');
+    const composition = readRepo('platform/composition/src/records.rs');
+    expect(composition).toContain('async fn field_record_gate(');
+    expect(composition).toContain('if is_native_module(module_id)');
+    expect(composition).toContain('Err(native_unit_required())');
+    expect(composition).toContain('require_service_workspace_record_read(&mut repository, module_id, id).await');
+    const policy = readRepo('modules/records/server/src/adapters/source-record-policy.ts');
+    expect(policy).toContain("'FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED'");
+    expect(policy).toContain('nativeFieldSourceRecord(a, id, requestedVersion)');
   });
 
   test('records successor scope builder resolves the probe-backed native fragment', () => {
