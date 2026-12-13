@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39607,
+    "revision": 39611,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:15:05.052Z",
-      "expiresAt": "2026-12-13T21:45:05.052Z",
+      "heartbeatAt": "2026-12-13T21:15:26.445Z",
+      "expiresAt": "2026-12-13T21:45:26.445Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -50685,8 +50685,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -173298,8 +173298,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:17.480Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -254402,8 +254402,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:06.742Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266968,8 +266968,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -276080,8 +276080,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:04.536Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -330552,8 +330552,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -373280,8 +373280,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:19.629Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -385283,15 +385283,8 @@
         "resources": [
           "owner:records-barrel-cycle"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:12:18.157Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
         "lastPushedSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
@@ -385307,18 +385300,30 @@
             "result": "passed",
             "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
             "note": "R8W157 verify at ed9bf9a9; arch-check crash pre-existing on deleted preferences imports (W158 scope)."
+          },
+          {
+            "command": "unit native-records-read/detail/context-cutover 29/29; manual cycle trace",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W157 verify."
+          },
+          {
+            "command": "unit native-records-read/detail/context-cutover 29/29; manual cycle trace",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W157 verify."
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Verified Train R8-31: barrel split verified; arch graph crash is W158-scope test imports.",
+        "blocker": "handoff",
+        "nextAction": "Verified by R8W157 (split chain bbcd5e2/7d01b9/03dedd, 29/29) but gate demands migration status; needs lead ruling on done vs migrated for repair kind.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T08:35:03.549Z",
-          "previousStatus": "ready_for_integration",
-          "reason": "released with work preserved",
-          "nextAction": "barrel split landed; confirm via architecture:check after workplace export fix (129)"
+          "at": "2026-12-13T21:15:28.513Z",
+          "previousStatus": "integrating",
+          "reason": "handoff",
+          "nextAction": "Verified by R8W157 (split chain bbcd5e2/7d01b9/03dedd, 29/29) but gate demands migration status; needs lead ruling on done vs migrated for repair kind."
         }
       },
       {
@@ -386503,8 +386508,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:16.517Z",
-          "heartbeatAt": "2026-12-13T21:15:05.052Z",
-          "expiresAt": "2026-12-13T21:45:05.052Z",
+          "heartbeatAt": "2026-12-13T21:15:26.445Z",
+          "expiresAt": "2026-12-13T21:45:26.445Z",
           "generation": 356
         },
         "baseSha": null,
@@ -387121,15 +387126,15 @@
         "pending": 11,
         "in_progress": 8,
         "ready_for_integration": 4,
-        "integrating": 1,
+        "integrating": 0,
         "migrated": 3075,
-        "blocked": 294,
+        "blocked": 295,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:15:11.224Z",
+    "updatedAt": "2026-12-13T21:15:28.520Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
