@@ -7,11 +7,14 @@ mod fixture;
 use erpx_operations_server::public::record_source::{
     lock_record_sources, read_record_source, read_social_task_source,
 };
+use erpx_operations_server::public::staff_tasks::{
+    StaffTaskRecordOrigin, read_staff_task_record_origin,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::record_source_contract::SourceKind;
-use erpx_platform_shared_server::public::{BusinessError, CompanyId};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, RecordId, UserId};
 
 async fn migrate(pool: &DatabasePool) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
@@ -84,6 +87,78 @@ async fn social_task_source_preserves_preview_and_handover_participation() {
         assert!(!task.handover_participant);
         tx.rollback().await.unwrap();
     }).await;
+}
+
+#[tokio::test]
+async fn record_origin_requires_participation_and_carries_the_linked_post() {
+    fixture::with_database(2, |holding| async move {
+        migrate(&holding).await;
+        seed(&holding).await;
+        let mut tx = serializable(&holding).await;
+        let task = RecordId::new("task").unwrap();
+        let origin = read_staff_task_record_origin(
+            &mut tx,
+            &company(),
+            &task,
+            &UserId::new("assignee").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            origin,
+            StaffTaskRecordOrigin {
+                project_id: None,
+                template_id: None,
+                post_id: None,
+            }
+        );
+        assert!(
+            read_staff_task_record_origin(
+                &mut tx,
+                &company(),
+                &task,
+                &UserId::new("unrelated").unwrap(),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "a non-participant has no Records origin"
+        );
+        assert!(
+            read_staff_task_record_origin(
+                &mut tx,
+                &company(),
+                &RecordId::new("foreign-task").unwrap(),
+                &UserId::new("assignee").unwrap(),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "a foreign company task is not a participant origin"
+        );
+        sqlx::raw_sql(
+            "INSERT INTO social_posts(id,author_id,author_name,company_id,body,created_at,updated_at)
+               VALUES('origin','creator','Creator','company','Original post',1,1);
+             INSERT INTO social_task_origins(post_id,task_id,source_version,source_hash,created_by,created_at)
+               VALUES('origin','task',1,'fixture','creator',1);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let origin = read_staff_task_record_origin(
+            &mut tx,
+            &company(),
+            &task,
+            &UserId::new("assignee").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(origin.post_id.as_deref(), Some("origin"));
+        tx.rollback().await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
