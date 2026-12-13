@@ -167,6 +167,11 @@ pub const ORG_GUARD_CHANGE_VERSION_EDITABLE: &str = "org_guard_change_version_ed
 /// evaluates the condition on the caller's open unit. No cross-owner source is
 /// duplicated and no permission check moves out of the TypeScript caller.
 pub const ORG_GUARD_CHANGE_VERSION_SUBMITTED: &str = "org_guard_change_version_submitted";
+/// Independent-review assertion retired from `adapters/organization.ts`
+/// (`reviewGuards`): the reviewer and requester must not be the same person
+/// in the bound Company (third bind is the Company passed to the scalar
+/// `iam_same_person` function, exactly as the retired literal bound it).
+pub const ORG_GUARD_INDEPENDENT_REVIEW: &str = "org_guard_independent_review";
 pub const ORG_GUARD_NODE_VERSION: &str = "org_guard_node_version";
 pub const ORG_GUARD_NODE_NO_CHILDREN: &str = "org_guard_node_no_children";
 pub const ORG_GUARD_NODE_SLUG_AVAILABLE: &str = "org_guard_node_slug_available";
@@ -730,6 +735,7 @@ pub const KINDS: &[&str] = &[
     ORG_READ_RELOCATION_FLOW,
     ORG_GUARD_CHANGE_VERSION_EDITABLE,
     ORG_GUARD_CHANGE_VERSION_SUBMITTED,
+    ORG_GUARD_INDEPENDENT_REVIEW,
     ORG_GUARD_NODE_VERSION,
     ORG_GUARD_NODE_NO_CHILDREN,
     ORG_GUARD_NODE_SLUG_AVAILABLE,
@@ -1278,6 +1284,9 @@ fn sql(kind: &str) -> Option<&'static str> {
         }
         ORG_GUARD_CHANGE_VERSION_SUBMITTED => {
             "EXISTS(SELECT 1 FROM organization_node_changes WHERE id=? AND company_id=? AND version=? AND state='submitted')"
+        }
+        ORG_GUARD_INDEPENDENT_REVIEW => {
+            "NOT iam_same_person(?,?,?)"
         }
         ORG_GUARD_NODE_VERSION => {
             "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND hierarchy_revision=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?)"
@@ -3186,6 +3195,38 @@ mod tests {
             assert!(owner_statement(kind, &[Value::from("company")]).is_err());
             assert!(owner_statement(kind, &[]).is_err());
         }
+    }
+
+    /// The independent-review predicate retired from `organization.ts`
+    /// (`reviewGuards`) is native-owned and byte-identical to the retired
+    /// literal. The third bind is the Company argument of the scalar
+    /// `iam_same_person(reviewer, requester, company)` function, bound in
+    /// the same order the TypeScript literal bound it.
+    #[test]
+    fn independent_review_guard_kind_is_byte_identical_and_parameterized() {
+        let expected = "NOT iam_same_person(?,?,?)";
+        assert!(supported(ORG_GUARD_INDEPENDENT_REVIEW), "guard kind must be allow listed");
+        assert_eq!(
+            sql(ORG_GUARD_INDEPENDENT_REVIEW).unwrap(),
+            expected,
+            "independent-review SQL must match the retired literal byte for byte"
+        );
+        assert_eq!(expected.matches('?').count(), 3, "independent-review parameter count");
+        for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";", "FOR UPDATE"] {
+            assert!(!expected.contains(forbidden), "independent-review guard must not mutate: {forbidden}");
+        }
+        assert!(
+            owner_statement(
+                ORG_GUARD_INDEPENDENT_REVIEW,
+                &[Value::from("reviewer"), Value::from("requester"), Value::from("company")],
+            )
+            .is_ok()
+        );
+        assert!(
+            owner_statement(ORG_GUARD_INDEPENDENT_REVIEW, &[Value::from("reviewer"), Value::from("requester")])
+                .is_err()
+        );
+        assert!(owner_statement(ORG_GUARD_INDEPENDENT_REVIEW, &[]).is_err());
     }
 
     /// The projection retired from `company-acceptance-result-projection.ts`

@@ -12,7 +12,6 @@ import {stageOrganizationDepartmentAssignment} from '@erpx/identity-access-serve
 import type {SqlDatabase,SqlStatement} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {sha256} from '@erpx/platform-runtime-server/public/crypto';
-import {assertion} from "@erpx/workflow-server/public/command-assertions";
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {nativeOrganizationCommandCommit} from './native-organization-command';
 import {spendingTemplate} from '@erpx/people-payroll-server/public/spending-template-read';
@@ -26,7 +25,7 @@ import type { OrganizationPerson, OrganizationNode, OrganizationNodeChange } fro
 import {BusinessRuleError} from '@erpx/platform-shared-server/index';
 import {canReadOrganizationChanges} from '@erpx/organization-server/adapters/organization-work';
 import {nativeOrganizationChangeNotice} from './native-organization-change-notice';
-import { nativeOrgAll, nativeOrgGuard, nativeOrgOne, nativeOrgSql, nativeOrgStatement } from './native-organization-owner-write';
+import { nativeOrgAll, nativeOrgGuard, nativeOrgOne, nativeOrgStatement } from './native-organization-owner-write';
 import { organizationChannelMemberIds } from '@erpx/people-payroll-server/public/organization-authority-people';
 import {canSeeDefaultPay,defaultCatalog} from '@erpx/organization-server/adapters/staff-defaults';
 import {createOrganizationApplication,type OrganizationPorts,type RelocationAuthority} from '@erpx/organization-server/application/organization';
@@ -73,7 +72,7 @@ clock:{now:()=>Date.now()},authorize:actor=>requirePermission(actor,'organizatio
  target:(companyId,id)=>nativeOrgOne<{branch_id:string|null;slug:string}>(db,companyId,'org_read_node_target',[id,companyId]),
  relocationSnapshot:(companyId,id)=>relocationSnapshot(db,companyId,id),impact:(companyId,id)=>organizationNodeImpact(db,companyId,id),submittedSnapshot:async(companyId,id)=>(await nativeOrgAll<{snapshot_json:string}>(db,companyId,'change_event_snapshot_submitted',[id]).then(rows=>rows[0]??null))?.snapshot_json??null,
  attachmentSets:(companyId,ids)=>attachmentPurposeFacts(db,companyId,ids),prepareReviewBinding:(actor,id,attachmentSetIds,version,key,decision)=>prepareAttachmentBinding(db,actor,{attachmentSetIds,bindingContract:{targetType:'organization_change',bindingType:'organization_change_review',contexts:[{purposeKey:'org_change_proof',componentKind:'action',componentRef:'organization-change-review'}]},targetId:id,expectedTargetVersion:version,commandId:key,bindingId:`${id}:${decision}:${version+1}`}),
- reviewGuards:(actor,id,version,key,requesterId)=>[nativeOrgGuard('org_guard_change_version_submitted',key,'change-version',[id,actor.companyId,version],db,actor.companyId),assertion(db,key,'independent-review','NOT iam_same_person(?,?,?)',[actor.userId,requesterId,actor.companyId])],
+ reviewGuards:(actor,id,version,key,requesterId)=>[nativeOrgGuard('org_guard_change_version_submitted',key,'change-version',[id,actor.companyId,version],db,actor.companyId),nativeOrgGuard('org_guard_independent_review',key,'independent-review',[actor.userId,requesterId,actor.companyId],db,actor.companyId)],
  stageCreateNode:async(actor,change,nodeId)=>[await nativeOrgStatement(db,actor.companyId,'node_create',[nodeId,change.node_kind,change.slug,change.display_name,change.node_kind==='branch'?actor.companyId:change.branch_id,actor.companyId,change.branch_id],`org-node:${change.id}`,Date.now())],
  stageNodeVersion:(actor,change,key)=>[nativeOrgGuard('org_guard_node_version',key,'node-version',[change.target_node_id,actor.companyId,change.expected_node_version!,change.node_kind,change.action==='relocate'?change.source_branch_id:change.branch_id],db,actor.companyId)],
  relocationAuthority:async(companyId,id)=>{const [head,legacyHead,flow]=await Promise.all([nativeOrgOne<RelocationAuthority['head']&{}>(db,companyId,'org_read_relocation_head',[companyId,id]),nativeOrgOne<RelocationAuthority['legacyHead']&{}>(db,companyId,'org_read_relocation_legacy_head',[companyId,id]),nativeOrgOne<RelocationAuthority['flow']&{}>(db,companyId,'org_read_relocation_flow',[companyId,id])]);return {head,legacyHead,flow};},
@@ -104,9 +103,9 @@ commitReview:async(actor,id,input,key,_change,state,version,appliedNodeId,stages
     await nativeOrganizationChangeNotice(db,actor,id,key,state),
   );
   return nativeOrganizationCommandCommit(db,actor,key,operation,input,id,version,{id,version,state,nodeId:appliedNodeId},stages);
-},saveChange:async(actor,id,input,key,submit,sourceBranchId,slug,now)=>{const recordId=id??`org-change-${key}`,operation=`organization.node-change.${submit?'submit':'save'}`,version=input.expectedVersion+1,state=submit?'submitted':'draft',result={id:recordId,version,state},guard=id?await nativeOrgSql(actor.companyId,'org_guard_change_version_editable',[id,actor.companyId,input.expectedVersion]):null;
+},saveChange:async(actor,id,input,key,submit,sourceBranchId,slug,now)=>{const recordId=id??`org-change-${key}`,operation=`organization.node-change.${submit?'submit':'save'}`,version=input.expectedVersion+1,state=submit?'submitted':'draft',result={id:recordId,version,state};
   return nativeOrganizationCommandCommit(db,actor,key,operation,input,recordId,version,result,[
-    ...(guard?[assertion(db,key,"change-version",guard.query,guard.args)]:[]),
+    ...(id?[nativeOrgGuard('org_guard_change_version_editable',key,'change-version',[id,actor.companyId,input.expectedVersion],db,actor.companyId)]:[]),
     await nativeOrgStatement(db,actor.companyId,'change_save',[recordId,actor.companyId,input.targetNodeId,input.action,input.kind,slug,input.displayName,input.branchId,sourceBranchId,input.expectedNodeVersion,state,version,actor.userId,input.reason,now,now],key,now),
     await nativeOrgStatement(db,actor.companyId,'change_event_insert',[`org-change-event-${key}`,recordId,actor.companyId,submit?"submitted":"drafted",actor.userId,version,JSON.stringify({...input,state}),now],key,now),
     ...(submit?[await nativeOrganizationChangeNotice(db,actor,recordId,key,"submitted")]:[]),
