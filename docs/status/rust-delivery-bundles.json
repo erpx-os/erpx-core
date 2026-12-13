@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37860,
+    "revision": 37865,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -362639,29 +362639,22 @@
         "resources": [
           "owner:commerce-fragcut2"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:09:40.157Z",
-          "heartbeatAt": "2026-12-13T07:09:40.157Z",
-          "expiresAt": "2026-12-13T07:39:40.157Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "2fb65c1fa349345716a488b37378e08bf92e5a53",
-        "lastPushedSha": "2fb65c1fa349345716a488b37378e08bf92e5a53",
+        "implementedCommit": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
+        "lastPushedSha": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Corrected scope (r3 evidence): convert inventoryExecutiveOwnerProjections sync literals (lines 13-16) to native RD_PROJECTION_* fragment plans (native_commerce_read_sql.rs:593-605, SOURCE_FRAGMENTS:662); reconcile projection-source-dedupe-sql COMMERCE_PRODUCTS_SQL tracking_mode/item_type divergence before reuse; update pin native-commerce-read.test.ts:1148-1152 (SOURCE_FRAGMENTS.len 28 + inline-present asserts) and runtime-executive-services consumer if async conversion chosen",
+        "blocker": "released with work preserved",
+        "nextAction": "embedder cutover integrated 550b78fb01ba154afc40f57492c0e3fc0b89bab0 on refined scope; r18/r23 ENOENT pre-existing disposition separate",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:09:38.898Z",
-          "previousStatus": "blocked",
+          "at": "2026-12-13T07:14:12.699Z",
+          "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
-          "nextAction": "r3 freeze verified: allowlisted files already native; real embedder at modules/commerce inventory-executive-owner-projections.ts:13-16 outside old allowlist; refining scope now"
+          "nextAction": "embedder cutover integrated 550b78fb01ba154afc40f57492c0e3fc0b89bab0 on refined scope; r18/r23 ENOENT pre-existing disposition separate"
         }
       },
       {
@@ -363820,43 +363813,38 @@
         "owner": "files",
         "kind": "migration",
         "title": "Retire text-only SQL witness sources in files server",
-        "status": "in_progress",
+        "status": "blocked",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
         "allowedPaths": [
           "modules/files/server/src/adapters/hospitality-owner-projection-sources.ts",
-          "modules/files/server/src/public/field-outbox-predicate.generated.ts",
-          "modules/files/server/src/adapters/read-tail-r26-source-sql.ts",
-          "modules/files/server/src/adapters/read-tail-r29-source-sql.ts",
-          "modules/files/server/src/adapters/record-version-receipts.ts"
+          "modules/files/server/src/public/hospitality-owner-projection-sources.ts",
+          "modules/files/server/package.json",
+          "modules/people-payroll/server/src/adapters/expense-workflow.ts",
+          "modules/people-payroll/server/src/adapters/expense-payments.ts",
+          "tests/unit/people_payroll/read-tail-r55-dedupe.test.ts",
+          "tests/unit/files/owner-projection-native-head.test.ts"
         ],
         "resources": [
           "retire.files.text-only-sql-witnesses"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:11:19.264Z",
-          "heartbeatAt": "2026-12-13T07:11:19.264Z",
-          "expiresAt": "2026-12-13T07:41:19.264Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
-        "lastPushedSha": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
+        "implementedCommit": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
+        "lastPushedSha": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T06:42:22.345Z",
+          "at": "2026-12-13T07:14:14.715Z",
           "previousStatus": "blocked",
           "reason": "released with work preserved",
-          "nextAction": "OCW747 blocked: 3/5 witnesses absent; remaining 2 deletions need paths outside allowlist (lead re-scope)"
+          "nextAction": "freeze verified: 3/5 witnesses already retired, 2 kept live (hospitality sources pinned+imported, record-version-receipts 8 callers); refining scope to barrel+exports+people-payroll imports+tests"
         },
-        "nextAction": "OCW747 blocked: 3/5 witnesses absent; remaining 2 deletions need paths outside allowlist (lead re-scope)"
+        "nextAction": "Refined scope after freeze audit: retire hospitality-owner-projection-sources (adapter+barrel+package exports :44/:146, remove dead people-payroll imports expense-workflow.ts:8 + expense-payments.ts:8, repoint r55 oracle to dedupe SQL, fix owner-projection existence pin). record-version-receipts stays live (8 callers) — not in scope."
       },
       {
         "id": "coordination.muse-40",
@@ -363977,17 +363965,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 7,
-        "in_progress": 23,
-        "ready_for_integration": 94,
+        "in_progress": 21,
+        "ready_for_integration": 95,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 363,
+        "blocked": 364,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:13:51.992Z",
+    "updatedAt": "2026-12-13T07:14:22.004Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
