@@ -1012,6 +1012,7 @@ mod tests {
     struct ForecastProbe {
         supported: bool,
         fail: bool,
+        calls: Mutex<Vec<String>>,
     }
     impl PlatformHttpBackend for ForecastProbe {
         fn read<'a>(
@@ -1030,8 +1031,9 @@ mod tests {
         }
         fn billing_forecast<'a>(
             &'a self,
-            _: PlatformBillingForecastRequest<'a>,
+            request: PlatformBillingForecastRequest<'a>,
         ) -> PlatformHttpFuture<'a, serde_json::Value> {
+            self.calls.lock().unwrap().push(request.host.to_owned());
             Box::pin(async move {
                 if self.fail {
                     return Err(BusinessError::new(
@@ -1063,28 +1065,26 @@ mod tests {
             origin: format!("https://{host}"),
             backend,
         };
+        let supported = Arc::new(ForecastProbe {
+            supported: true,
+            fail: false,
+            calls: Mutex::new(Vec::new()),
+        });
+        let plain = Arc::new(ForecastProbe {
+            supported: false,
+            fail: false,
+            calls: Mutex::new(Vec::new()),
+        });
+        let failing = Arc::new(ForecastProbe {
+            supported: true,
+            fail: true,
+            calls: Mutex::new(Vec::new()),
+        });
         let router = platform_router(vec![
-            target(
-                "platform.example.test",
-                Arc::new(ForecastProbe {
-                    supported: true,
-                    fail: false,
-                }),
-            ),
-            target(
-                "plain.example.test",
-                Arc::new(ForecastProbe {
-                    supported: false,
-                    fail: false,
-                }),
-            ),
-            target(
-                "fail.example.test",
-                Arc::new(ForecastProbe {
-                    supported: true,
-                    fail: true,
-                }),
-            ),
+            target("platform.example.test", supported.clone()),
+            target("erpx-internal.example.test", supported.clone()),
+            target("plain.example.test", plain.clone()),
+            target("fail.example.test", failing.clone()),
         ])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1120,6 +1120,50 @@ mod tests {
         let (status, body) = http(addr, request("GET", "fail.example.test")).await;
         assert_eq!(status, 503);
         assert_eq!(body["error"]["code"], "PLATFORM_FORECAST_UNAVAILABLE");
+        // HEAD is the `get` handler with the body stripped by the transport:
+        // the status still distinguishes unknown (404) from a known target
+        // without forecast support (503) from a supported target (200).
+        let (status, _) = http(addr, request("HEAD", "missing.example.test")).await;
+        assert_eq!(status, 404);
+        let (status, _) = http(addr, request("HEAD", "plain.example.test")).await;
+        assert_eq!(status, 503);
+        let (status, _) = http(addr, request("HEAD", "platform.example.test")).await;
+        assert_eq!(status, 200);
+        // Non-GET/OPTIONS methods reach the fallback, which applies the same
+        // target gate before reporting 405 for a supported target.
+        let (status, body) = http(addr, request("POST", "missing.example.test")).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let (status, body) = http(addr, request("PUT", "plain.example.test")).await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "NATIVE_BILLING_UNAVAILABLE");
+        let (status, _) = http(addr, request("PUT", "platform.example.test")).await;
+        assert_eq!(status, 405);
+        // The ERPX-internal registered target serves the forecast from the
+        // same owner router when composition registers it with a supporting
+        // backend; gateway host policy stays outside this owner boundary.
+        let (status, body) = http(addr, request("GET", "erpx-internal.example.test")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["forecastMonth"], "2026-10");
+        let (status, _) = http(addr, request("HEAD", "erpx-internal.example.test")).await;
+        assert_eq!(status, 200);
+        // The target gate runs before the backend: unknown and unsupported
+        // targets never reach `billing_forecast`, and OPTIONS/405 responses
+        // on a supported target do not invoke it either.
+        assert_eq!(plain.calls.lock().unwrap().clone(), Vec::<String>::new());
+        assert_eq!(
+            failing.calls.lock().unwrap().clone(),
+            vec!["fail.example.test".to_owned()]
+        );
+        assert_eq!(
+            supported.calls.lock().unwrap().clone(),
+            vec![
+                "platform.example.test".to_owned(),
+                "platform.example.test".to_owned(),
+                "erpx-internal.example.test".to_owned(),
+                "erpx-internal.example.test".to_owned(),
+            ]
+        );
         server.abort();
     }
 }
