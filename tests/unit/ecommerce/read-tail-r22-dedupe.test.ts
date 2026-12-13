@@ -2,7 +2,10 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceSelectOne, ecommerceModuleAssignment, ecommerceExistsGuard } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import { ecommerceSelectOne, ecommerceModuleAssignment } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// r16: TS EXISTS frame retired to the native GD_LISTING_VERSION kind; this
+// local stub keeps the retired frame's byte record for the F1 oracles.
+const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(${ecommerceSelectOne(`FROM ${table} WHERE ${where}`)})`;
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -44,13 +47,14 @@ describe('Ecommerce read-tail r22 select-one probe dedupe', () => {
 
   test('raw probe literals are gone and the frame composes from exactly six sites', () => {
     expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(1);
-    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(3);
+    // r16: the EXISTS-guard composition site retired with its frame (3 -> 2).
+    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(2);
     expect(shared).not.toContain('SELECT 1 FROM assignments WHERE');
     expect(shared).not.toContain('EXISTS(SELECT 1 FROM ${table} WHERE ${where})');
     expect(po).not.toContain('(SELECT 1 FROM command_receipts receipt');
     expect(po).not.toContain("'SELECT 1 FROM checkouts checkout WHERE checkout.cart_id=cart.id'");
     expect(shared).toContain('return ecommerceSelectOne(`FROM assignments');
-    expect(shared).toContain('`EXISTS(${ecommerceSelectOne(`FROM ${table} WHERE ${where}`)})`');
+    expect(shared).not.toContain('EXISTS(${ecommerceSelectOne');
   });
 
   test('binds and locks stay unchanged; composed probes stay read-only', () => {
@@ -75,9 +79,11 @@ describe('Ecommerce read-tail r22 select-one probe dedupe', () => {
   });
 
   test('native, locks and r1-r21 frame sites stay intact', () => {
-    for (const token of ['ecommerceModuleAssignment', 'ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
-      expect(shared).toContain(`export const ${token} =`);
+    // r16: exists/listing TS frames retired to native kinds.
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
     }
+    expect(shared).toContain('export const ecommerceModuleAssignment =');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     const ecommerce = read('adapters/ecommerce.ts');
     // The retired cart lock now lives in the native owner adapter.

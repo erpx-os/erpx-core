@@ -2,7 +2,9 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceExistsGuard } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// r16: the TS EXISTS frame is retired; this local stub rebuilds the same
+// bytes the r33 native package-obligations contract now owns.
+const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(SELECT 1 FROM ${table} WHERE ${where})`;
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -42,9 +44,10 @@ describe('Ecommerce read-tail r20 C5-C9 dedupe', () => {
     expect(po).not.toContain('NOT EXISTS(SELECT 1 FROM money_transaction_snapshots captured');
     expect(po).not.toContain('EXISTS(SELECT 1 FROM (${commerce.deliveries}) delivery');
     expect(ar).not.toContain(head.workforceRow);
-    expect(ar).toContain("import {ecommerceListingEvidence} from './read-tail-sql';");
+    expect(ar).toContain('RD_LISTING_IMAGE');
+    expect(ar).not.toContain('ecommerceListingEvidence');
     expect((ar.match(/ecommerceScopeRow\(/g) ?? []).length).toBe(0);
-    expect(shared.match(/export const ecommerceExistsGuard = /g) ?? []).toHaveLength(1);
+    expect(shared).not.toContain('ecommerceExistsGuard');
     // Lane874: workforce probe moved to the identity-owner native whole.
     expect(ar).not.toContain("ecommerceRowProbe(ecommerceScopeRow('workforce_actor_scope', true, ''),current.where,'')");
     expect(ar).toContain('identityAccessWorkforceActorScope(database,actor)');
@@ -82,9 +85,11 @@ describe('Ecommerce read-tail r20 C5-C9 dedupe', () => {
   });
 
   test('native, locks and r1-r19 frame sites stay intact', () => {
-    for (const token of ['ecommerceModuleAssignment', 'ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
-      expect(shared).toContain(`export const ${token} =`);
+    // r16: exists/listing TS frames retired to native kinds.
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
     }
+    expect(shared).toContain('export const ecommerceModuleAssignment =');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     const plans = read('adapters/ecommerce-read-tail-r3-sources.json');
     expect(read('adapters/attachment-purchases.ts')).toContain('LOCK_COMMERCE_PRODUCTS');

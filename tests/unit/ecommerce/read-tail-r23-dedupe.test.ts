@@ -56,16 +56,18 @@ describe('Ecommerce read-tail r23 bare one-row probe dedupe', () => {
   });
 
   test('F4: native, locks and r1-r22 frame sites stay intact', () => {
+    // r16: exists/listing TS frames retired to native kinds.
     for (const token of [
       'ecommerceSelectOne', 'ecommerceModuleAssignment',
-      'ecommerceExistsGuard',
-      'ecommerceListingChannelRow', 'ecommerceListingEvidence',
     ]) {
       expect(shared).toContain(`export const ${token} =`);
     }
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
+    }
     expect(shared).not.toContain('ecommerceSourceIdentity');
     expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(1);
-    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(3);
+    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(2);
     expect(ar).toContain('ecommerceCommerceSourceReadLocks');
     expect(pb).toContain('commerceOwnerTransaction(');
     // The retired cart lock now lives in the native owner adapter.

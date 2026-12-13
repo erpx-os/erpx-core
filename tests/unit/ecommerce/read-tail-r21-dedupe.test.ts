@@ -68,9 +68,11 @@ describe('Ecommerce read-tail r21 fact-arm dedupe', () => {
   });
 
   test('native code and r1-r20 frame sites stay intact', () => {
-    for (const token of ['ecommerceModuleAssignment', 'ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
-      expect(shared).toContain(`export const ${token} =`);
+    // r16: exists/listing TS frames retired to native kinds.
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
     }
+    expect(shared).toContain('export const ecommerceModuleAssignment =');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     const src = read('adapters/ecommerce.ts');
     // The retired cart lock now lives in the native owner adapter.

@@ -8,6 +8,10 @@ vi.mock('@erpx/workflow-server/public/command-assertions', () => ({
     captured.push(query);
     return { sql: query };
   },
+  assertionPlan: (_db: unknown, _id: string, _step: string, plan: { sql: string }) => {
+    captured.push(plan.sql);
+    return plan;
+  },
 }));
 import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
 
@@ -31,9 +35,10 @@ describe('Ecommerce read-tail r9 attachment-owner version-guard family', () => {
   });
 
   test('family is defined once and composed at both call sites; literals are gone', () => {
-    expect(src.match(/const attachmentVersionGuardSql = /g) ?? []).toHaveLength(1);
-    expect(src.match(/attachmentVersionGuardSql\(/g) ?? []).toHaveLength(1);
-    expect(src.match(/attachmentVersionGuardSql\("ecommerce_listings l JOIN ecommerce_channels c ON c.id=l\.channel_id", "l\.id=\? AND c\.company_id=\? AND l\.version=\?"\)/g) ?? []).toHaveLength(1);
+    // r16: the guard is a closed native plan kind, composed once at its call site.
+    expect(src.match(/GD_LISTING_VERSION/g) ?? []).toHaveLength(2);
+    expect(src.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
+    expect(src).not.toContain('attachmentVersionGuardSql');
     expect(src).not.toContain('attachmentVersionGuardSql(table');
     expect(src).not.toContain('versionOwners');
     expect(src).not.toContain('"EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)"');

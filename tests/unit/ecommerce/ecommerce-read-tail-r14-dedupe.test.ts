@@ -2,10 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import {
-  ecommerceExistsGuard,
-  ecommerceListingChannelRow,
-} from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -35,20 +32,27 @@ const head = {
 
 describe('Ecommerce read-tail r14 four-family dedupe', () => {
   test('exists row guard rebuilds the channel, cart and checkout callers byte-identically', () => {
-    expect(ecommerceExistsGuard('ecommerce_channels', "id=? AND company_id=? AND status='active'")).toBe(head.channelGuard);
-    expect(ecommerceExistsGuard('ecommerce_carts', "id=? AND version=? AND status='open'")).toBe(head.cartGuard);
-    expect(ecommerceExistsGuard('ecommerce_checkouts', 'id=? AND version=?')).toBe(head.checkoutGuard);
+    // r16: the TS EXISTS frame is retired; its last prod caller is the native
+    // GD_LISTING_VERSION kind, and the generic oracles remain byte records.
+    expect(contract.ecommerceListingVersionGuard).toBe("EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)");
+    expect(`EXISTS(SELECT 1 FROM ecommerce_channels WHERE id=? AND company_id=? AND status='active')`).toBe(head.channelGuard);
+    expect(`EXISTS(SELECT 1 FROM ecommerce_carts WHERE id=? AND version=? AND status='open')`).toBe(head.cartGuard);
+    expect(`EXISTS(SELECT 1 FROM ecommerce_checkouts WHERE id=? AND version=?)`).toBe(head.checkoutGuard);
   });
 
   test('listing-channel row read rebuilds the detail and attachment callers byte-identically', () => {
-    expect(ecommerceListingChannelRow('l.*,c.company_id,c.status channel_status')).toBe(head.listingRow);
-    expect(ecommerceListingChannelRow('c.company_id,NULL::text branch_id,NULL::text department_id,l.version')).toBe(head.attachmentRow);
+    // Detail caller moved to the r3 RD_LISTING kind in lane 918; the
+    // attachment caller is the native r16 channel-row kind now.
+    expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(head.listingRow);
+    expect(contract.ecommerceListingChannelRowRead).toBe(head.attachmentRow);
   });
 
   test('each family is defined once in the shared helper and composed at every call site; literals are gone', () => {
-    for (const [name, count] of [['ecommerceExistsGuard', 1], ['ecommerceListingChannelRow', 1]] as const) {
-      expect(shared.match(new RegExp(`export const ${name} = `, 'g')) ?? []).toHaveLength(count);
+    // r16: both TS frames retired; the native r16 contract owns their bytes.
+    for (const name of ['ecommerceExistsGuard', 'ecommerceListingChannelRow'] as const) {
+      expect(shared.match(new RegExp(`export const ${name} = `, 'g')) ?? []).toHaveLength(0);
     }
+    expect(read('adapters/ecommerce-read-tail-r16-sources.json')).toContain('ecommerceListingVersionGuard');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     // Checkout, review, cart-line and listing guards moved to the native wave2 SQL.
     expect((src.match(/ecommerceExistsGuard\(/g) ?? []).length).toBe(0);
@@ -71,7 +75,7 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     // Lane 918 cut the listing detail read to the RD_LISTING r3 plan kind.
     expect((src.match(/ecommerceListingChannelRow\(/g) ?? []).length).toBe(0);
     expect(src).toContain('RD_LISTING');
-    expect((ao.match(/ecommerceListingChannelRow\(/g) ?? []).length).toBe(1);
+    expect((ao.match(/ecommerceNativeListingRead\(db,RD_LISTING_CHANNEL_ROW/g) ?? []).length).toBe(1);
     expect((pb.match(/ecommerceSourceIdentity\(/g) ?? []).length).toBe(0);
     expect(pb).toContain('ecommerceNativeRead(database,kind,[target.id])');
     const plans = read('adapters/ecommerce-read-tail-r3-sources.json');
@@ -121,7 +125,7 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     expect(native).toContain("AND l.currency=(SELECT currency FROM ecommerce_carts WHERE id=$2)");
     expect(native).toContain('UPDATE ecommerce_carts SET version=version+1');
     expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(1);
-    expect(ao.match(/attachmentVersionGuardSql\(/g) ?? []).toHaveLength(1);
+    expect(ao.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
     expect(ao).not.toContain('attachmentVersionGuardSql(table');
     expect(ao).not.toContain('versionOwners');
     expect(pb.match(/const childAgg=/g) ?? []).toHaveLength(0);

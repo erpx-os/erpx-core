@@ -2,10 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import {
-  ecommerceListingChannelRow,
-  ecommerceListingEvidence,
-} from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -65,35 +62,34 @@ describe('Ecommerce read-tail r25 three-rank dedupe', () => {
     const rowB = 'c.company_id,NULL::text branch_id,NULL::text department_id,l.version';
     const image = "jsonb_build_object('listing',to_jsonb(l),'channel',to_jsonb(c),'product',to_jsonb(p))::text image\n";
     const witness = "jsonb_build_array(to_jsonb(listing)-'version'-'updated_at',to_jsonb(channel),product.id,product.company_id)::text witness";
-    expect(ecommerceListingChannelRow(rowA)).toBe(preR25ChannelRow(rowA));
-    expect(ecommerceListingChannelRow(rowB)).toBe(preR25ChannelRow(rowB));
-    expect(ecommerceListingEvidence(image)).toBe(preR25Evidence(image));
-    expect(ecommerceListingEvidence(witness, 'listing', 'channel', 'product')).toBe(preR25Evidence(witness, 'listing', 'channel', 'product'));
-    for (const sql of [ecommerceListingChannelRow(rowA), ecommerceListingChannelRow(rowB), ecommerceListingEvidence(image), ecommerceListingEvidence(witness)]) {
+    // r16: merged TS frame retired; detail row is the r3 RD_LISTING kind and
+    // the three attachment reads are closed r16 native kinds.
+    expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(preR25ChannelRow(rowA));
+    expect(contract.ecommerceListingChannelRowRead).toBe(preR25ChannelRow(rowB));
+    expect(contract.ecommerceListingImageRead).toBe(preR25Evidence(image));
+    expect(contract.ecommerceListingWitnessRead).toBe(preR25Evidence(witness, 'listing', 'channel', 'product'));
+    for (const sql of [preR25ChannelRow(rowA), contract.ecommerceListingChannelRowRead, contract.ecommerceListingImageRead, contract.ecommerceListingWitnessRead]) {
       expect((sql.match(/\?/g) ?? []).length).toBe(2);
     }
     expect(preR25Evidence(image)).toContain('image\n FROM ecommerce_listings l');
-    expect(ecommerceListingEvidence(image)).toContain('image\n FROM ecommerce_listings l');
+    expect(contract.ecommerceListingImageRead).toContain('image\n FROM ecommerce_listings l');
   });
 
   test('F4: both pre-r25 frame names delegate to the shared frame without a SELECT literal', () => {
+    // r16: TS listing frame retired entirely to the native contract.
     expect((shared.match(/export const ecommerceListingFrame = /g) ?? []).length).toBe(0);
-    expect(shared).toContain('const ecommerceListingFrame = ');
-    expect((shared.match(/export const ecommerceListingChannelRow = /g) ?? []).length).toBe(1);
-    expect((shared.match(/export const ecommerceListingEvidence = /g) ?? []).length).toBe(1);
-    expect(shared).toContain('ecommerceListingFrame(columns, { withProduct: false })');
-    expect(shared).toContain('ecommerceListingFrame(projection, { l, c, p })');
-    const frameDef = shared.slice(shared.indexOf('const ecommerceListingFrame = '), shared.indexOf('export const ecommerceListingChannelRow = '));
-    expect((frameDef.match(/SELECT /g) ?? []).length).toBe(0);
-    const wrappers = shared.slice(shared.indexOf('export const ecommerceListingChannelRow = '), shared.indexOf('export const ecommerceListingEvidence = '));
-    expect(wrappers).not.toContain('SELECT ');
+    expect(shared).not.toContain('ecommerceListingFrame');
+    expect((shared.match(/export const ecommerceListingChannelRow = /g) ?? []).length).toBe(0);
+    expect((shared.match(/export const ecommerceListingEvidence = /g) ?? []).length).toBe(0);
+    expect(shared).not.toContain('ecommerceListingFrame(columns, { withProduct: false })');
+    expect(shared).not.toContain('ecommerceListingFrame(projection, { l, c, p })');
     // Lane 918 cut the listing detail read to the RD_LISTING r3 plan kind;
-    // the shared frame itself stays for the attachment-facts caller below.
+    // r16 cut the attachment reads to closed native kinds.
     expect(src).not.toContain('ecommerceListingChannelRow("l.*,c.company_id,c.status channel_status")');
     expect(src).toContain('ecommerceNativeRead(write, RD_LISTING, [id, a.companyId])');
-    expect(ao).toContain('ecommerceListingChannelRow("c.company_id,NULL::text branch_id,NULL::text department_id,l.version")');
-    expect(ar).toContain("ecommerceListingEvidence(\"jsonb_build_object('listing',to_jsonb(l),'channel',to_jsonb(c),'product',to_jsonb(p))::text image\\n\")");
-    expect(ap).toContain('ecommerceListingEvidence("jsonb_build_array(to_jsonb(listing)-\'version\'-\'updated_at\',to_jsonb(channel),product.id,product.company_id)::text witness",\'listing\',\'channel\',\'product\')');
+    expect(ao).toContain('ecommerceNativeListingRead(db,RD_LISTING_CHANNEL_ROW,[facts.targetId,facts.companyId])');
+    expect(ar).toContain('ecommerceNativeListingRead(database,RD_LISTING_IMAGE,[id,actor.companyId])');
+    expect(ap).toContain('ecommerceNativeListingRead(database,RD_LISTING_WITNESS,[id,actor.companyId])');
   });
 
   test('F5: binds stay unchanged, composed frames stay read-only', () => {
@@ -103,19 +99,21 @@ describe('Ecommerce read-tail r25 three-rank dedupe', () => {
     // Lane 918: cart lines bind through the RD_CART_LINES r3 plan ready call.
     expect(src).toContain('ecommerceNativeRead(write, RD_CART_LINES, [id]).all<Row>()).results');
     expect(ap).toContain('[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]');
-    expect(ao).toContain('.bind(facts.targetId,facts.companyId).first<TargetRow>()');
-    expect(ar).toContain('.bind(id,actor.companyId).first<string>(\'image\')');
+    expect(ao).toContain('ecommerceNativeListingRead(db,RD_LISTING_CHANNEL_ROW,[facts.targetId,facts.companyId]).first<TargetRow>()');
+    expect(ar).toContain('ecommerceNativeListingRead(database,RD_LISTING_IMAGE,[id,actor.companyId]).first<string>(\'image\')');
   });
 
   test('F6: locks, native bridge and r1-r24 frame sites stay intact', () => {
+    // r16: exists/listing TS frames retired to native kinds.
     for (const token of [
       'ecommerceSelectOne', 'ecommerceModuleAssignment', 'ecommerceRowProbe',
-      'ecommerceExistsGuard',
-      'ecommerceListingChannelRow', 'ecommerceListingEvidence',
     ]) {
       expect(shared).toContain(`export const ${token} =`);
     }
-    expect(shared).toContain('const ecommerceListingFrame = ');
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
+    }
+    expect(shared).not.toContain('const ecommerceListingFrame = ');
     expect(shared).not.toContain('export const ecommerceListingFrame = ');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     // The retired cart lock now lives in the native owner adapter.

@@ -90,14 +90,16 @@ describe('Ecommerce read-tail r26 three-rank dedupe', () => {
   });
 
   test('F4: locks, native bridge and r1-r25 frame sites stay intact', () => {
+    // r16: exists/listing TS frames retired to native kinds.
     for (const token of [
       'ecommerceSelectOne', 'ecommerceScalar', 'ecommerceModuleAssignment', 'ecommerceRowProbe',
-      'ecommerceExistsGuard',
-      'ecommerceListingChannelRow', 'ecommerceListingEvidence',
     ]) {
       expect(shared).toContain(`export const ${token} =`);
     }
-    expect(shared).toContain('const ecommerceListingFrame = ');
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
+    }
+    expect(shared).not.toContain('const ecommerceListingFrame = ');
     expect(shared).not.toContain('export const ecommerceListingFrame = ');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     // The retired cart lock now lives in the native owner adapter.

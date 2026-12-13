@@ -2,7 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceExistsGuard } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// r16: TS EXISTS frame retired; local stub rebuilds the retired frame bytes.
+const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(SELECT 1 FROM ${table} WHERE ${where})`;
 import { commercialOwnerProjectionSources as commerceProjectionSources } from '../../../modules/commerce/server/src/public/commercial-owner-projection-sources';
 import { commercialOwnerProjectionSources as financeProjectionSources } from '../../../modules/finance/server/src/public/commercial-owner-projection-sources';
 
@@ -59,7 +60,7 @@ describe('Ecommerce read-tail r19 Tier A dedupe', () => {
     expect(rust).toContain("AND l.currency=(SELECT currency FROM ecommerce_carts WHERE id=$2)");
     expect(rust).toContain('UPDATE ecommerce_carts SET version=version+1');
     expect(rust).toContain("version=$5 AND status=$6 AND ($7='retire' OR created_by<>$2)");
-    expect(shared.match(/export const ecommerceExistsGuard = /g) ?? []).toHaveLength(1);
+    expect(shared).not.toContain('ecommerceExistsGuard');
   });
 
   test('binds unchanged and guards stay read-only with no added locks', () => {

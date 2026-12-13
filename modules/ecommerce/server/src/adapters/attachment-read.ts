@@ -12,10 +12,10 @@ import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,attachmentReadChanged,requirePrivateAttachmentReaderCurrent,bufferedAttachmentRead,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
 import {ecommerceCommerceSourceReadLocks} from '@erpx/ecommerce-server/adapters/commerce-source-locks';
-import {ecommerceListingEvidence} from './read-tail-sql';
+import {RD_LISTING_IMAGE,ecommerceNativeListingRead} from './ecommerce-read-tail-r16-sources';
 
 async function ecommerceImage(database:SqlDatabase,actor:WorkContext,id:string){
- return database.prepare(ecommerceListingEvidence("jsonb_build_object('listing',to_jsonb(l),'channel',to_jsonb(c),'product',to_jsonb(p))::text image\n")).bind(id,actor.companyId).first<string>('image');
+ return ecommerceNativeListingRead(database,RD_LISTING_IMAGE,[id,actor.companyId]).first<string>('image');
 }
 /** Actual listing/channel/product sources remain leased through lazy bytes and
  * original current read policy. Listing media never grants a Sales/Stock role. */

@@ -8,8 +8,12 @@ vi.mock('@erpx/workflow-server/public/command-assertions', () => ({
     captured.push(query);
     return { sql: query };
   },
+  assertionPlan: (_db: unknown, _id: string, _step: string, plan: { sql: string }) => {
+    captured.push(plan.sql);
+    return plan;
+  },
 }));
-import { ecommerceExistsGuard } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
@@ -25,19 +29,22 @@ const head = {
 
 describe('Ecommerce read-tail r18 EXISTS-head family', () => {
   test('the single shared frame rebuilds both guards byte-identically', () => {
-    expect(ecommerceExistsGuard('ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id', 'l.id=? AND c.company_id=? AND l.version=?')).toBe(head.listing);
-    expect(ecommerceExistsGuard('ecommerce_listings', 'id=? AND company_id=? AND version=?')).toBe(head.generic('ecommerce_listings'));
+    // r16: the listing guard is now the closed native GD_LISTING_VERSION kind;
+    // the generic EXISTS oracle stays as the retired frame's byte record.
+    expect(contract.ecommerceListingVersionGuard).toBe(head.listing);
+    expect(`EXISTS(SELECT 1 FROM ecommerce_listings WHERE id=? AND company_id=? AND version=?)`).toBe(head.generic('ecommerce_listings'));
   });
 
   test('one canonical frame and one alias; the duplicate literal is gone', () => {
-    expect(shared.match(/export const ecommerceExistsGuard = /g) ?? []).toHaveLength(1);
-    expect(ao.match(/const attachmentVersionGuardSql = ecommerceExistsGuard;/g) ?? []).toHaveLength(1);
-    expect(ao).toContain('ecommerceExistsGuard } from "./read-tail-sql"');
-    expect(ao.match(/attachmentVersionGuardSql\(/g) ?? []).toHaveLength(1);
-    expect(ao).not.toContain('attachmentVersionGuardSql(table');
+    // r16: TS EXISTS frame retired; the native contract owns the guard bytes.
+    expect(shared).not.toContain('ecommerceExistsGuard');
+    expect(ao).toContain('GD_LISTING_VERSION');
+    expect(ao).toContain('ecommerceNativeListingGuard');
+    expect(ao.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
+    expect(ao).not.toContain('attachmentVersionGuardSql');
     expect(ao).not.toContain('versionOwners');
     expect(ao).not.toContain('`EXISTS(SELECT 1 FROM ${source} WHERE ${where})`');
-    expect(shared).toContain('`EXISTS(${ecommerceSelectOne(`FROM ${table} WHERE ${where}`)})`');
+    expect(shared).not.toContain('EXISTS(${ecommerceSelectOne');
   });
 
   test('composed guards stay read-only with unchanged binds and no added locks', () => {

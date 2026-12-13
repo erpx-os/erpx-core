@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceListingEvidence } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -20,17 +20,19 @@ const head = {
 
 describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
   test('parameterized frame rebuilds the attachment image read byte-identically', () => {
-    expect(ecommerceListingEvidence("jsonb_build_object('listing',to_jsonb(l),'channel',to_jsonb(c),'product',to_jsonb(p))::text image\n")).toBe(head.image);
+    // r16: the image read is the closed native RD_LISTING_IMAGE kind.
+    expect(contract.ecommerceListingImageRead).toBe(head.image);
   });
 
   test('parameterized frame rebuilds the purchase witness read byte-identically', () => {
-    expect(ecommerceListingEvidence("jsonb_build_array(to_jsonb(listing)-'version'-'updated_at',to_jsonb(channel),product.id,product.company_id)::text witness", 'listing', 'channel', 'product')).toBe(head.witness);
+    expect(contract.ecommerceListingWitnessRead).toBe(head.witness);
   });
 
   test('the family is defined once in the shared helper and composed at both callers; literals are gone', () => {
-    expect((shared.match(/export const ecommerceListingEvidence = /g) ?? []).length).toBe(1);
-    expect((ar.match(/ecommerceListingEvidence\(/g) ?? []).length).toBe(1);
-    expect((ap.match(/ecommerceListingEvidence\(/g) ?? []).length).toBe(1);
+    // r16: TS listing-evidence frame retired to the native contract.
+    expect(shared).not.toContain('ecommerceListingEvidence');
+    expect((ar.match(/ecommerceNativeListingRead\(database,RD_LISTING_IMAGE/g) ?? []).length).toBe(1);
+    expect((ap.match(/ecommerceNativeListingRead\(database,RD_LISTING_WITNESS/g) ?? []).length).toBe(1);
     for (const oracle of Object.values(head)) {
       expect(ar).not.toContain(oracle);
       expect(ap).not.toContain(oracle);
@@ -50,15 +52,15 @@ describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
   });
 
   test('r1-r14 helpers, conditional FOR UPDATE and LOCK TABLE reads are untouched', () => {
-    for (const token of [
-      'ecommerceModuleAssignment', 'ecommerceExistsGuard',
-      'ecommerceListingChannelRow',
-    ]) {
+    // r16: exists-guard and listing-row helpers retired to native kinds.
+    for (const token of ['ecommerceModuleAssignment']) {
       expect(shared).toContain(token);
     }
+    expect(shared).not.toContain('ecommerceExistsGuard');
+    expect(shared).not.toContain('ecommerceListingChannelRow');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(1);
-    expect(ap).toContain('sourceQuery');
+    expect(ap).toContain('RD_LISTING_WITNESS');
     expect(ap).toContain('ecommerceCommerceSourceReadLocks');
     // The retired cart lock now lives in the native owner adapter.
     const rust = read('adapters/wave2_postgres.rs');
@@ -70,7 +72,7 @@ describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
     expect(src).toContain('LOCK_CART');
     expect(src).toContain('LOCK_CHECKOUT');
     expect(ap).toContain('LOCK_COMMERCE_PRODUCTS');
-    expect(ao).toContain('attachmentVersionGuardSql(');
+    expect(ao).toContain('GD_LISTING_VERSION');
   });
 });
 

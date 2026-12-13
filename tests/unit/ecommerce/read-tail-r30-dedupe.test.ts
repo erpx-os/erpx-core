@@ -3,11 +3,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import {
-  ecommerceListingChannelRow,
-  ecommerceListingEvidence,
   ecommerceScalar,
   ecommerceSelectOne,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
@@ -74,25 +73,29 @@ describe('Ecommerce read-tail r30 scalar fold', () => {
   });
 
   test('listingFrame composes from ecommerceScalar: trailing-newline projection byte and both binds', () => {
-    expect(ecommerceListingEvidence(image)).toBe(preR30.listingFrame_image);
-    expect(ecommerceListingChannelRow(image)).toBe(preR30.listingFrame_image_noProduct);
-    expect(ecommerceListingEvidence(witness, 'listing', 'channel', 'product')).toBe(preR30.listingFrame_witness);
-    expect(ecommerceListingChannelRow('l.*,c.company_id,c.status channel_status')).toBe(preR30.listingFrame_channelRow);
+    // r16: TS listing frame retired; prod statements are closed native kinds
+    // and the detail row is the r3 RD_LISTING kind. The no-product image
+    // oracle was frame-generic only (never a prod caller) and stays a record.
+    expect(contract.ecommerceListingImageRead).toBe(preR30.listingFrame_image);
+    expect(contract.ecommerceListingWitnessRead).toBe(preR30.listingFrame_witness);
+    expect(contract.ecommerceListingChannelRowRead).toBe("SELECT c.company_id,NULL::text branch_id,NULL::text department_id,l.version FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=?");
+    expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(preR30.listingFrame_channelRow);
     expect(preR30.listingFrame_image).toContain('image\n FROM ecommerce_listings l');
-    expect(ecommerceListingEvidence(image)).toContain('image\n FROM ecommerce_listings l');
+    expect(contract.ecommerceListingImageRead).toContain('image\n FROM ecommerce_listings l');
     for (const sql of [preR30.listingFrame_image, preR30.listingFrame_image_noProduct, preR30.listingFrame_witness, preR30.listingFrame_channelRow]) {
       expect(binds(sql)).toBe(2);
     }
-    expect(shared).toContain('ecommerceScalar(`${projection} FROM ecommerce_listings ${l}');
-    expect(defSlice('ecommerceListingFrame', 'ecommerceListingChannelRow')).not.toContain('SELECT ');
+    expect(shared).not.toContain('ecommerceListingFrame');
+    expect(shared).not.toContain('ecommerceScalar(`${projection} FROM ecommerce_listings ${l}');
   });
 
   test('sourceIdentity retired; listing frame stays private', () => {
     expect(shared).not.toContain('ecommerceSourceIdentity');
-    expect(shared).toContain('const ecommerceListingFrame = ');
+    // r16: the listing frame itself retired to the native contract.
+    expect(shared).not.toContain('const ecommerceListingFrame = ');
     expect(shared).not.toContain('export const ecommerceListingFrame = ');
-    expect(shared).toContain('ecommerceListingFrame(columns, { withProduct: false })');
-    expect(shared).toContain('ecommerceListingFrame(projection, { l, c, p })');
+    expect(shared).not.toContain('ecommerceListingFrame(columns, { withProduct: false })');
+    expect(shared).not.toContain('ecommerceListingFrame(projection, { l, c, p })');
   });
 });
 
@@ -112,7 +115,7 @@ describe('Ecommerce read-tail r30 retirement check', () => {
     expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
     for (const [name, next] of [
       ['ecommerceSelectOne', 'ecommerceScalar'],
-      ['ecommerceListingFrame', 'ecommerceListingChannelRow'],
+      ['ecommerceModuleAssignment', 'ecommerceRowProbe'],
     ]) {
       expect(defSlice(name, next)).not.toContain('SELECT ');
     }

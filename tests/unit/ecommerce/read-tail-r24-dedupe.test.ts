@@ -55,7 +55,8 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
     expect(ecommerceRowProbe('x', 'y=?')).toBe(ecommerceSelectOne('FROM x WHERE y=?'));
     expect(shared).toContain('ecommerceSelectOne(`FROM${gap}${from} WHERE ${where}`)');
     expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(1);
-    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(3);
+    // r16: the EXISTS composition site retired with its frame (3 -> 2).
+    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(2);
   });
 
   test('F4: binds stay unchanged and composed frames stay read-only', () => {
@@ -74,12 +75,14 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
   });
 
   test('F5: locks, native bridge and r1-r23 frame sites stay intact', () => {
+    // r16: exists/listing TS frames retired to native kinds.
     for (const token of [
       'ecommerceSelectOne', 'ecommerceModuleAssignment', 'ecommerceRowProbe',
-      'ecommerceExistsGuard',
-      'ecommerceListingChannelRow', 'ecommerceListingEvidence',
     ]) {
       expect(shared).toContain(`export const ${token} =`);
+    }
+    for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
+      expect(shared).not.toContain(`export const ${token} =`);
     }
     expect(shared).not.toContain('ecommerceSourceIdentity');
     // The retired cart lock now lives in the native owner adapter.

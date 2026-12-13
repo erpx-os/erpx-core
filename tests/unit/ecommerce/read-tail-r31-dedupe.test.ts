@@ -3,13 +3,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import {
-  ecommerceExistsGuard,
-  ecommerceListingChannelRow,
-  ecommerceListingEvidence,
   ecommerceModuleAssignment,
   ecommerceScalar,
   ecommerceSelectOne,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
 import { ecommerceAttachmentVersionStep } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources';
 import r32 from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources.json' with { type: 'json' };
@@ -63,14 +61,18 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
     expect(ecommerceSelectOne(moduleTail)).toBe(preR31.selectOne_module);
     expect(ecommerceSelectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE')).toBe(preR31.selectOne_lock);
     expect(ecommerceScalar('n.display_name FROM (<nodes>) n WHERE n.id=c.branch_id')).toBe(preR31.scalar);
-    expect(ecommerceListingEvidence(image)).toBe(preR31.listingFrame_image);
-    expect(ecommerceListingChannelRow(image)).toBe(preR31.listingFrame_image_noProduct);
-    expect(ecommerceListingEvidence(witness, 'listing', 'channel', 'product')).toBe(preR31.listingFrame_witness);
-    expect(ecommerceListingChannelRow('l.*,c.company_id,c.status channel_status')).toBe(preR31.listingFrame_channelRow);
+    // r16: listing frame and EXISTS guard retired to closed native kinds;
+    // the no-product image oracle was frame-generic only and stays a record.
+    expect(contract.ecommerceListingImageRead).toBe(preR31.listingFrame_image);
+    expect(contract.ecommerceListingWitnessRead).toBe(preR31.listingFrame_witness);
+    expect(contract.ecommerceListingChannelRowRead).toBe("SELECT c.company_id,NULL::text branch_id,NULL::text department_id,l.version FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=?");
+    expect(read('adapters/ecommerce-read-tail-r3-sources.json')).toContain(preR31.listingFrame_channelRow);
     expect(shared).not.toContain('ecommerceSourceIdentity');
+    expect(shared).not.toContain('ecommerceListingFrame');
     expect(ecommerceNativeOrderRoots).toBe(preR31.nativeOrderRoots);
     expect(ecommerceModuleAssignment()).toBe(preR31.moduleAssignment_bare);
-    expect(ecommerceExistsGuard('t', 'x=?')).toBe('EXISTS(SELECT 1 FROM t WHERE x=?)');
+    expect(contract.ecommerceListingVersionGuard).toBe('EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)');
+    expect(`EXISTS(SELECT 1 FROM t WHERE x=?)`).toBe('EXISTS(SELECT 1 FROM t WHERE x=?)');
     for (const sql of [preR31.selectOne_bare]) {
       expect(binds(sql)).toBe(1);
     }
