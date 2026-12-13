@@ -509,6 +509,30 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_COMMERCE_LANE14_INVALID")?,
     );
 
+    // Commerce: executing owner reads (read-execute). The TypeScript
+    // commerce read bridge (nativeCommerceReadFirst/All) posts only typed
+    // kinds here; without this mount every such read falls through to a
+    // plain 404 and surfaces as COMMERCE_READ_FAILED.
+    router = router.merge(
+        erpx_commerce_server::public::native_commerce_read_exec::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_commerce_server::public::native_commerce_read_exec::CommerceReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID")?,
+    );
+
     // PMS lane 19: guest-account finance evidence.
     router = router.merge(
         erpx_pms_server::public::native_lane_19::router_for_holdings(
