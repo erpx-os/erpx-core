@@ -195,6 +195,16 @@ fn due_date_parsing_matches_js_epoch_milliseconds() {
     assert_eq!(due_date_millis("2026-11-20"), 1_795_132_800_000);
     assert_eq!(due_date_millis("2000-02-29"), 951_782_400_000);
     assert_eq!(due_date_millis("0000-01-01"), -62_167_219_200_000);
+    // Day overflow rolls into the next month exactly like V8 `Date.parse`
+    // (verified against Node: 2026-02-30 -> 2026-03-02, 2026-04-31 ->
+    // 2026-05-01, non-leap 2026-02-29 -> 2026-03-01). The write path
+    // validates real ISO dates, so overflow is unreachable from stored
+    // rows; the pins keep the arithmetic honest regardless.
+    assert_eq!(due_date_millis("2026-02-30"), 1_772_409_600_000);
+    assert_eq!(due_date_millis("2026-04-31"), 1_777_593_600_000);
+    assert_eq!(due_date_millis("2026-02-29"), 1_772_323_200_000);
+    assert_eq!(due_date_millis("0000-02-29"), -62_162_121_600_000);
+    assert_eq!(due_date_millis("9999-12-31"), 253_402_214_400_000);
     assert_eq!(due_date_millis("not-a-date"), 0);
 }
 
