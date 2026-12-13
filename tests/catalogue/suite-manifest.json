@@ -188430,6 +188430,60 @@
         "tests/unit/pos/read-tail-r48-finance-payment-source.test.ts"
       ],
       "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "People-payroll finance-record journal sources must exist once in Rust and stay byte-identical."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/people-payroll-server"
+      ],
+      "id": "people_payroll.finance-record-journal-native.unit",
+      "files": [
+        "tests/unit/people_payroll/finance-record-journal-native.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "organization",
+      "modules": [
+        "organization"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Organization front-company brand facts must stay byte-identical to the native owner write."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/organization-server"
+      ],
+      "id": "organization.front-company-brand-native.unit",
+      "files": [
+        "tests/unit/organization/front-company-brand-native.test.ts"
+      ],
+      "framework": "vitest"
     }
   ]
 }
