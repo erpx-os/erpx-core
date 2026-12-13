@@ -518,7 +518,7 @@ describe('benefits read-tail r31 attachment policy native read', () => {
 
   test('the authorize re-check delegates and renders no prepared SQL', () => {
     const attach = src('attachment-purchases.ts');
-    expect(attach).toContain('nativeBenefitReadFirst(allowed.kind,[scope.targetId,scope.companyId,...allowed.args,...placement.args],database)');
+    expect(attach).toContain('nativeBenefitReadFirst(allowed.kind,[scope.targetId,scope.companyId,...allowed.args,...placementArgs],database)');
     expect(attach).not.toContain('database.prepare');
     expect(attach).toContain('accessVariant');
     expect(attach).toContain("'benefits_rd_attachment_policy_plan_read_self'");
@@ -533,7 +533,11 @@ describe('benefits read-tail r31 attachment policy native read', () => {
     expect(attach).toContain('nativeBenefitGuard(database,guardKind,key,"benefit-file-source",guardBinds)');
     expect(attach).toContain("'benefits_guard_file_source_election_manage_other_manager_noauth_nohr'");
     expect(attach).not.toContain('GUARD_FILE_SOURCE_ELECTION_MANAGE_OTHER_KINDS');
-    expect(attach).toContain('if(variant==="election_manage_other")self=`(iam_same_person(benefit_file_source.person_user_id,?,benefit_file_source.company_id) AND FALSE)`;');
+    // r33 retirement: no TS policy fragment remains; the
+    // election-manage-other self bytes live only in the native registry
+    // kinds pinned by the oracle above.
+    expect(attach).not.toContain('iam_same_person(benefit_file_source.person_user_id');
+    expect(attach).not.toContain('benefitSourceProbe');
   });
 
   test('the policy registry stores select-only reads with matching binds', () => {

@@ -13,15 +13,13 @@ import {selectOneFrom} from "@erpx/benefits-server/adapters/benefits-read-sql";
 import {nativeBenefitLock,nativeBenefitReadFirst} from "@erpx/benefits-server/adapters/native-benefit-read";
 
 type BenefitPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
-const permission=(review:boolean)=>review?"benefits.review":"records.write";
 
 const benefitAssignmentModulePredicate="((selected.role LIKE 'custom_%' AND iam_role_allows(selected.role,selected.company_id,'module.benefits')) OR (selected.role NOT LIKE 'custom_%' AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('benefits'::text))))";
 export const benefitAssignmentSelectSql=selectOneFrom('assignments selected',` WHERE selected.id=? AND ${benefitAssignmentModulePredicate}`);
-async function current(database:SqlDatabase,actor:WorkContext,key:string,write:boolean,review=false){
+async function current(database:SqlDatabase,actor:WorkContext,key:string){
  if(!hasModuleAccess(actor.modules,"benefits"))throw new ApiError(403,"MODULE_FORBIDDEN","Your current role cannot access Benefits.");
- await requirePeopleCurrentAuthority(database,actor,key,write?"records.write":"records.read");
+ await requirePeopleCurrentAuthority(database,actor,key,"records.read");
  if(!await nativeBenefitReadFirst("benefits_rd_assignment_module",[actor.assignmentId],database))throw new ApiError(403,"BENEFIT_ACCESS_CHANGED","The current assignment no longer includes Benefits.");
- if(review)await requirePeopleCurrentAuthority(database,actor,key,permission(true));
 }
 export function benefitSourceReadLocks(database:SqlDatabase){
  return [nativeBenefitLock(database,"benefits_lk_source_read_share_row_exclusive"),...benefitPeopleSourceLocks(database),...benefitEligibilitySourceLocks(database)];
@@ -29,7 +27,7 @@ export function benefitSourceReadLocks(database:SqlDatabase){
 export async function benefitPurchaseControls(actor:WorkContext,provided?:SqlDatabase):Promise<BenefitPurchaseControls|undefined>{
  const mode=await peoplePackageEnforcementMode();if(mode==="disabled")return undefined;
  const database=provided??(await holdingResources(actor.holdingId)).write;
- await current(database,actor,`benefit-read:${randomUUID()}`,false);
+ await current(database,actor,`benefit-read:${randomUUID()}`);
  const access=await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"people.benefits"});
  return {newWork:access.newWork,settleExisting:access.settleExisting,history:access.history,revision:access.revision};
 }

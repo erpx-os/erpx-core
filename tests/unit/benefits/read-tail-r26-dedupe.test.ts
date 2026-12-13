@@ -65,16 +65,17 @@ describe('benefits read-tail r26 source-probe head dedupe', () => {
     readOnly(sql);
   });
 
-  test('the renderer owns the single source-probe SELECT and the caller routes through it', () => {
+  test('the renderer owns the single source-probe SELECT; attachment dispatch renders none', () => {
     const head = src('benefits-read-sql.ts');
     expect(head).toContain('export const benefitSourceProbe = (source: string, alias: string) =>');
     expect(head).toContain('selectOneFrom(`(${source})`, ` ${alias}`)');
     expect(head.match(/`SELECT 1 FROM \$\{source\}\$\{tail\}`/g) ?? []).toHaveLength(1);
     const attach = src('attachment-purchases.ts');
-    expect(attach).toContain('benefitSourceProbe(people.people,\'p\')');
-    expect(attach).toContain('EXISTS(${benefitSourceProbe(people.people,\'p\')} JOIN (${people.engagements}) e');
+    // r33 retirement: the plan-read self fragment was dead (dispatch reads
+    // only kind + binds); the probe bytes above remain the registry oracle.
+    expect(attach).not.toContain('benefitSourceProbe(people.people,\'p\')');
     expect(attach).not.toContain('EXISTS(SELECT 1 FROM (${people.people}) p');
-    expect(attach.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(1);
+    expect(attach.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(0);
   });
 
   test('the fold adds no write, lock, FOR UPDATE or FOR SHARE statement', () => {

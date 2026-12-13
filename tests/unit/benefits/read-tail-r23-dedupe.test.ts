@@ -57,11 +57,13 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
     ]) expect(record).toContain(caller);
   });
 
-  test('one builder definition and one caller in each consumer', () => {
+  test('one builder definition; record consumer keeps two callers, attachment dispatch renders none', () => {
     expect(src('benefits-read-sql.ts').match(/benefitSourceProbe\s*=/g) ?? []).toHaveLength(1);
     const attach = src('attachment-purchases.ts');
     expect(attach).not.toContain('`SELECT 1 FROM (${source(type)}) benefit_file_source WHERE`');
-    expect(attach.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(1);
+    // Attachment policy dispatch consumes only native kind + binds (r33
+    // retirement); the probe has no remaining caller in this adapter.
+    expect(attach.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(0);
     const record = src('record-purchases.ts');
     expect(record).not.toContain('`SELECT 1 FROM (${nativeSources}) ${alias}`');
     expect(record.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(2);
