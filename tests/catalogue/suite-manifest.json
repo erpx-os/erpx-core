@@ -188349,6 +188349,87 @@
         "tests/unit/manage_erpx/read-tail-r9-dedupe.test.ts"
       ],
       "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "platform_administration",
+      "modules": [
+        "platform_administration"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Platform administration r23 release-predicate sources must exist once in Rust and stay byte-identical."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/platform-administration-server"
+      ],
+      "id": "platform_administration.read-tail-r23-release-predicate-sources.unit",
+      "files": [
+        "tests/unit/platform_administration/read-tail-r23-release-predicate-sources.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "organization",
+      "modules": [
+        "organization"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Organization department-authority must emit the typed workflow route-check descriptor byte-identically."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/organization-server"
+      ],
+      "id": "organization.department-authority-route-check.unit",
+      "files": [
+        "tests/unit/organization/department-authority-route-check.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "POS r48 finance payment source fragment must exist once in the Rust contract and stay byte-identical."
+      },
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/pos-server"
+      ],
+      "id": "pos.read-tail-r48-finance-payment-source.unit",
+      "files": [
+        "tests/unit/pos/read-tail-r48-finance-payment-source.test.ts"
+      ],
+      "framework": "vitest"
     }
   ]
 }
