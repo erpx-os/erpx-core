@@ -295,7 +295,7 @@ async function countListScope(db:SqlDatabase,actor:WorkContext){
  const mode=await commercePackageEnforcementMode();await countSourceAccess(db,actor);
  let current=true;try{await requireQueuedCommandAuthority(db,actor,'inventory.read');}catch(error){if(error instanceof ApiError&&(error.status===401||error.status===403))current=false;else throw error;}
  const marked=`EXISTS(SELECT 1 FROM (${initialPhysicalStockMarkedRows} UNION ALL ${manufacturingInitialPhysicalStockMarkedRows} UNION ALL ${posInitialPhysicalStockMarkedRows} UNION ALL ${serviceInitialPhysicalStockMarkedRows}) initial_marker WHERE initial_marker.id=c.id)`;
- const predicate=countSourcePurchasePredicate('c.id','c.company_id','history','count_list_clock.now_ms');
+ const predicate=await countSourcePurchasePredicate('c.id','c.company_id','history','count_list_clock.now_ms');
  return `EXISTS(WITH count_list_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM count_list_clock WHERE CASE WHEN ${marked} THEN ${current?'TRUE':'FALSE'} AND ${predicate} ELSE ${mode==='enforced'?predicate:'TRUE'} END)`;
 }
 async function requireCountListHistory(db:SqlDatabase,actor:WorkContext){

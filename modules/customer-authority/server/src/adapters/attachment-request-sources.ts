@@ -6,6 +6,6 @@ import {CA_LOCK_COMPANY_PACKAGE_GRANTS,nativeCustomerAuthorityLock} from './nati
 
 /** Same canonical source order as the original complete Portal owner unit.
  * This declaration performs no query before the fresh request snapshot. */
-export function portalAttachmentRequestSourceLocks(database:SqlDatabase){
- return [nativeCustomerAuthorityLock(database,CA_LOCK_COMPANY_PACKAGE_GRANTS),...commerceCompleteOwnerSourceReadLocks(database),...customerPortalSourceReadLocks(database)];
+export async function portalAttachmentRequestSourceLocks(database:SqlDatabase){
+ return [nativeCustomerAuthorityLock(database,CA_LOCK_COMPANY_PACKAGE_GRANTS),...(await commerceCompleteOwnerSourceReadLocks(database)),...customerPortalSourceReadLocks(database)];
 }

@@ -32,7 +32,7 @@ export async function authorizePortalAttachmentPurchase(database:SqlDatabase,act
 }
 export async function portalAttachmentSourceReadLocks(database:SqlDatabase,scopes:readonly PortalAttachmentPurchase[]){
  if(!scopes.length||await commercePackageEnforcementMode()==='disabled')return [];
- const locks=[...new Set(scopes.map(scope=>scope.companyId))].sort().map(company=>companyPurchaseReadLocks(database,company));return [...locks.map(items=>items[0]),...commerceCompleteOwnerSourceReadLocks(database),...customerPortalSourceReadLocks(database),...locks.flatMap(items=>items.slice(1))];
+ const locks=[...new Set(scopes.map(scope=>scope.companyId))].sort().map(company=>companyPurchaseReadLocks(database,company));return [...locks.map(items=>items[0]),...(await commerceCompleteOwnerSourceReadLocks(database)),...customerPortalSourceReadLocks(database),...locks.flatMap(items=>items.slice(1))];
 }
 export async function portalAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly PortalAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(mode==='disabled'||!scopes.length)return undefined;

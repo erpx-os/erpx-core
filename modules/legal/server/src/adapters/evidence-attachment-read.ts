@@ -23,7 +23,7 @@ export function hasLegalEvidenceAttachmentReadParent(database:SqlDatabase){retur
  * selected source is re-read under leases before any bytes are accepted. */
 export async function prepareLegalEvidenceAttachmentParentRead(database:SqlDatabase,actor:WorkContext,source:LegalEvidenceSource){
  requireLegalAttachmentReadPreparation(database,actor.companyId);
- const locks=source.ownerType==='employee_request'?[recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK),recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK)]:source.ownerType==='invoice_payment'?legalInvoiceAttachmentSourceLocks(database,actor.companyId):legalPeopleAttachmentSourceLocks(database,source.ownerType);
+ const locks=source.ownerType==='employee_request'?[recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK),recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK)]:source.ownerType==='invoice_payment'?await legalInvoiceAttachmentSourceLocks(database,actor.companyId):legalPeopleAttachmentSourceLocks(database,source.ownerType);
  await executeWithNativeEffects(database,locks,{db:database,companyId:actor.companyId});parents.set(database,{identity:identity(actor),source});
 }
 async function image(database:SqlDatabase,actor:WorkContext,source:LegalEvidenceSource){return source.ownerType==='employee_request'?nativeRecordsReadFirst<string>('records_rd_legal_request_source_image',[source.ownerId,actor.companyId],actor.companyId,database,'image'):source.ownerType==='invoice_payment'?legalInvoiceAttachmentSourceImage(database,actor.companyId,source.ownerId):legalPeopleAttachmentSourceImage(database,actor.companyId,source.ownerType,source.ownerId);}

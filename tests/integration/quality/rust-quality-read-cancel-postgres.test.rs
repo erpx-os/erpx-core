@@ -1217,12 +1217,11 @@ async fn quality_purchase_raw_sources_match_both_actual_typescript_lineages() {
     use erpx_quality_server::public::purchase_lineage_join::{inspect_quality_purchase_lineage_join,lock_quality_purchase_lineage_join};
     let script=r#"
 if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');
-const {qualityPurchaseSourceRows,qualityHoldPurchaseSource}=await import('./modules/quality/server/src/adapters/purchase-sources.ts');
-const end=qualityPurchaseSourceRows.indexOf(' SELECT h.id,h.company_id');if(end<0)throw Error('QUALITY_GLOBAL_LINEAGE_SOURCE_MISSING');
-const queries=[];const row={id:'child',company_id:'company',branch_id:'branch',warehouse_id:'warehouse',product_id:'product',lot_id:null,source_type:'goods_receipt',source_id:'root:remaining:count',spec_id:'spec',spec_version:1,created_by:'maker',held_quantity_milli:500};
-const db={prepare(sql){return{bind(...args){return{first(){queries.push({sql,args});return Promise.resolve(row)}}}}}};
-await qualityHoldPurchaseSource(db,{companyId:'company',branchId:null},'child');if(queries.length!==2)throw Error('QUALITY_SELECTED_LINEAGE_SOURCE_CHANGED');
-process.stdout.write(JSON.stringify({global:qualityPurchaseSourceRows.slice(0,end),selected:queries[1].sql,args:queries[1].args}));
+const {nativeQualityReadSql}=await import('./modules/quality/server/src/adapters/native-quality-read.ts');
+const purchaseSourceRows=(await nativeQualityReadSql('quality_rd_purchase_source_rows',[])).sql;
+const end=purchaseSourceRows.indexOf(' SELECT h.id,h.company_id');if(end<0)throw Error('QUALITY_GLOBAL_LINEAGE_SOURCE_MISSING');
+const selectedSource=await nativeQualityReadSql('quality_rd_hold_source_root',['child','company']);
+process.stdout.write(JSON.stringify({global:purchaseSourceRows.slice(0,end),selected:selectedSource.sql,args:selectedSource.values}));
 "#;
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let out = std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))

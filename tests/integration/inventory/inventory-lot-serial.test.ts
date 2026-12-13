@@ -142,7 +142,7 @@ it('leases physical Count source relations before the first Finance business sna
  const entered=new Promise<void>(resolve=>{ready=resolve;}),released=new Promise<void>(resolve=>{release=resolve;});
  const holder=db.transaction(async tx=>{await tx.prepare('LOCK TABLE inventory_counts IN ROW EXCLUSIVE MODE').run();await tx.prepare("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,created_by,prepared_by,created_at,updated_at) VALUES(?,?,?,?,?,'2026-09-02','Declared concurrent physical count source',?,?,1,1)").bind(marker,f.company,f.branch,warehouse,marker,f.owner.userId,f.owner.userId).run();ready();await released;});
  await entered;
- const reader=db.transaction(async tx=>{await tx.prepare(`SET LOCAL application_name='${name}'`).run();await tx.batch(financeSourceDocumentReadLocks(tx,f.company));return tx.prepare('SELECT id FROM inventory_counts WHERE id=? AND company_id=?').bind(marker,f.company).first<{id:string}>();});
+ const reader=db.transaction(async tx=>{await tx.prepare(`SET LOCAL application_name='${name}'`).run();await tx.batch(await financeSourceDocumentReadLocks(tx,f.company));return tx.prepare('SELECT id FROM inventory_counts WHERE id=? AND company_id=?').bind(marker,f.company).first<{id:string}>();});
  let visible:{id:string}|null=null;
  try{
   let waiting:{backend_xmin:string|null;wait_event_type:string|null}|null=null;

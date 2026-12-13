@@ -67,7 +67,7 @@ export async function withProcurementPurchasedCommand<Result>(actor:WorkContext,
  if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"TRANSACTION_REQUIRED","Purchasing requires its original Holding transaction.");
  try{return await owner.transaction(async database=>{
   const companyLocks=companyPurchaseReadLocks(database,actor.companyId);
-  await database.batch([companyLocks[0],...commerceCompleteOwnerSourceReadLocks(database),...companyLocks.slice(1)]);
+  await database.batch([companyLocks[0],...(await commerceCompleteOwnerSourceReadLocks(database)),...companyLocks.slice(1)]);
   const receipt=await nativeProcurementReadFirst('procurement_rd_command_receipt_replay',[command.key,command.operation,actor.userId,actor.companyId],database);
   const scope={companyId:actor.companyId,capability,purpose:receipt?"history" as const:command.purpose};
   await checkPurchasedCapability(database,mode,scope);

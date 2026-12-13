@@ -19,7 +19,7 @@ import {attachmentDeniedReadAudits} from '@erpx/files-server/adapters/attachment
 type EmployeeEvidenceAttachmentType='employee_request'|'expense_claim'|'leave_request'|'expense_payment'|'invoice_payment';
 export function isEmployeeEvidenceAttachmentType(kind:string):kind is EmployeeEvidenceAttachmentType{return ['employee_request','expense_claim','leave_request','expense_payment','invoice_payment'].includes(kind);}
 const identity=(actor:WorkContext)=>JSON.stringify([actor.holdingId,actor.companyId,actor.userId,actor.email,actor.assignmentId,actor.role,actor.branchId,actor.departmentId,actor.assignmentScope,actor.scope,actor.modules,actor.authority??null,actor.iam??null]);
-function leases(database:SqlDatabase,companyId:string,kind:EmployeeEvidenceAttachmentType){return kind==='employee_request'?[recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK),recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK)]:kind==='invoice_payment'?legalInvoiceAttachmentSourceLocks(database,companyId):legalPeopleAttachmentSourceLocks(database,kind);}
+async function leases(database:SqlDatabase,companyId:string,kind:EmployeeEvidenceAttachmentType){return kind==='employee_request'?[recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK),recordsCallerUnitStatement(database,RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK)]:kind==='invoice_payment'?await legalInvoiceAttachmentSourceLocks(database,companyId):legalPeopleAttachmentSourceLocks(database,kind);}
 function image(database:SqlDatabase,companyId:string,kind:EmployeeEvidenceAttachmentType,id:string){return kind==='employee_request'?nativeRecordsReadFirst<string>('records_rd_legal_request_source_image',[id,companyId],companyId,database,'image'):kind==='invoice_payment'?legalInvoiceAttachmentSourceImage(database,companyId,id):legalPeopleAttachmentSourceImage(database,companyId,kind,id);}
 /** Ordinary self-service and payable evidence keep their original full File
  * owner policy. The lease ports contain native sources only, with no Legal,
@@ -33,7 +33,7 @@ export async function withEmployeeEvidenceAttachmentContentRead<Result extends {
  const outcome=await owner.transaction(async(database):Promise<Outcome>=>{
   const companyLocks=companyPurchaseReadLocks(database,actor.companyId);
   await lockPackageSettlementSources(database);
-  await executeWithNativeEffects(database,[...leases(database,actor.companyId,kind),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)],{db:database,companyId:actor.companyId});
+  await executeWithNativeEffects(database,[...await leases(database,actor.companyId,kind),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)],{db:database,companyId:actor.companyId});
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(companyLocks.slice(1));
   const source=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selected,source);if(!source)throw attachmentReadChanged();
   const before=await image(database,actor.companyId,kind,source.targetId),initiallyCurrent=!!await (await identityAccessWorkforceActorScope(database,actor)).first();

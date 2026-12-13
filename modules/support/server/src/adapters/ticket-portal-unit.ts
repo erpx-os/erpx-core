@@ -28,7 +28,7 @@ export async function withSupportTicketPortalUnit<Result>(owner:SqlDatabase,run:
  try{return await owner.transaction(async database=>{
   await lockPackageSettlementSources(database);
   await database.batch(await nativeSupportLock('support_lock_ticket_portal_unit', [], database));
-  await database.batch(commerceCompleteOwnerSourceReadLocks(database));
+  await database.batch(await commerceCompleteOwnerSourceReadLocks(database));
   await database.batch(await nativeSupportLock('support_lock_ticket_portal_sources', [], database));
   await database.batch([attachmentPrivateReadSourceLocks(database)]);
   if(staff)await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);

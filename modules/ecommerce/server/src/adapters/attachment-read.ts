@@ -27,7 +27,7 @@ export async function withEcommerceAttachmentContentRead<Result extends {object:
  type Outcome={kind:'read';result:Result}|{kind:'denied';error:unknown};
  const outcome=await owner.transaction(async(database):Promise<Outcome>=>{
   const locks=companyPurchaseReadLocks(database,actor.companyId);
-  await database.batch([locks[0],...commerceCompleteOwnerSourceReadLocks(database),...ecommerceCommerceSourceReadLocks(database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
+  await database.batch([locks[0],...(await commerceCompleteOwnerSourceReadLocks(database)),...ecommerceCommerceSourceReadLocks(database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(locks.slice(1));
   const before=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selectedRoute,before);if(!before)throw attachmentReadChanged();
   const image=await ecommerceImage(database,actor,before.targetId);if(!image)throw new ApiError(404,'ATTACHMENT_TARGET_NOT_FOUND','The original Ecommerce listing evidence owner is unavailable.');

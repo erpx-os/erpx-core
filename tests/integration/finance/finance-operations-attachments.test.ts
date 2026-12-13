@@ -51,7 +51,7 @@ describe("Finance, hospitality, Organization and system attachment policy", () =
   it('compiles the exact native Finance private-read owner inventory and its actual child and included-source leases',async()=>{
     const {financeAttachmentReadTables,financeAttachmentReadSourceLocks,financeAttachmentReadSourceImage,isFinanceAttachmentReadTarget}=await import('@erpx/finance-server/public/attachment-read-sources');
     const actual=[...new Set(financeOperationsAttachmentPolicies.map(policy=>policy.targetType).filter(type=>type.startsWith('finance_')&&type!=='finance_tax_identity'))].sort();expect(Object.keys(financeAttachmentReadTables).sort()).toEqual(actual);expect(actual).toHaveLength(29);expect(isFinanceAttachmentReadTarget('finance_tax_identity')).toBe(false);expect(isFinanceAttachmentReadTarget('invoice_payment')).toBe(false);expect(isFinanceAttachmentReadTarget('finance_private_anything')).toBe(false);
-    await db.transaction(async tx=>{await tx.batch(financeAttachmentReadSourceLocks(tx,fixture.company));for(const target of Object.keys(financeAttachmentReadTables)){if(!isFinanceAttachmentReadTarget(target))throw new Error('ACTUAL_FINANCE_TARGET_REQUIRED');expect(await financeAttachmentReadSourceImage(tx,fixture.company,target,`absent-${key()}`)).toBeNull();}});
+    await db.transaction(async tx=>{await tx.batch(await financeAttachmentReadSourceLocks(tx,fixture.company));for(const target of Object.keys(financeAttachmentReadTables)){if(!isFinanceAttachmentReadTarget(target))throw new Error('ACTUAL_FINANCE_TARGET_REQUIRED');expect(await financeAttachmentReadSourceImage(tx,fixture.company,target,`absent-${key()}`)).toBeNull();}});
   });
 
 
