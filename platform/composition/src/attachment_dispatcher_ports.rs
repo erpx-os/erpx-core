@@ -93,6 +93,8 @@ use erpx_files_server::public::remaining_operational_policy::{
     OperationalTargetFacts,
 };
 #[cfg(feature = "existing-business")]
+use erpx_files_server::public::support_ticket_policy::UnresolvedSupportTicketFacts;
+#[cfg(feature = "existing-business")]
 use erpx_identity_access_server::public::effective_authority::effective_authority_permissions;
 #[cfg(feature = "existing-business")]
 use erpx_identity_access_server::public::work_context::{
@@ -673,7 +675,10 @@ impl AttachmentDispatcherPorts for StaffAttachmentDispatcherPorts {
     fn marketing(&self) -> &Self::Marketing {
         &self.marketing
     }
-    unavailable_port!(Support, support);
+    type Support = UnresolvedSupportTicketFacts;
+    fn support(&self) -> &Self::Support {
+        self.inner.support()
+    }
     unavailable_port!(Employee, employee);
     unavailable_port!(ExpenseClaim, expense_claim);
     unavailable_port!(ExpensePayment, expense_payment);
