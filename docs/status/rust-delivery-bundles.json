@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38861,
+    "revision": 38864,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -242540,9 +242540,9 @@
         "claim": {
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T16:06:24.328Z",
-          "heartbeatAt": "2026-12-13T18:46:38.515Z",
-          "expiresAt": "2026-12-13T19:16:38.515Z",
+          "claimedAt": "2026-12-13T18:57:42.115Z",
+          "heartbeatAt": "2026-12-13T18:57:42.115Z",
+          "expiresAt": "2026-12-13T19:27:42.115Z",
           "generation": 355
         },
         "baseSha": null,
@@ -242552,12 +242552,12 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T05:47:41.805Z",
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T18:57:40.870Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
-          "nextAction": "Test-fix slice committed e4bf7c2a5a; package-obligation execution already native caller-unit. Bridges retire when Commercial settlement composition in Rust executes plan_legal_read + lock on same unit (composition-owned)"
+          "reason": "handoff",
+          "nextAction": "Step A landed f69a027d8f (Rust arm + composition registration). Scope widen for Step B oracle migration: adding tests/integration/legal oracle files; then reclaim and execute Step B editor. Step C TS deletion only after Step B parity."
         },
         "scopeRefinementRequired": false,
         "id": "retire.legal.package-obligations",
@@ -242565,12 +242565,14 @@
         "title": "legal package obligation reads",
         "allowedPaths": [
           "modules/legal/server/src/**",
-          "tests/unit/legal/**"
+          "tests/unit/legal/**",
+          "tests/integration/legal/legal.test.ts",
+          "tests/integration/legal/legal-retention-sources.test.ts"
         ],
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "HOLD (Train7, R7T6W08): owner side complete (0->0 bridge SELECTs, Rust contract+lock exported, cargo 3/3 + vitest 30/30 at c3326957a5); live TS bridges via Commercial settlement, platform has 0 Rust consumers — retirement is lead-owned composition (settlement rewire, cf. c360 fam2 step 3.1). Zero-delta packet: needs composition slice + store-rule decision."
+        "nextAction": "Step B: migrate legal oracle tests (legal.test.ts:1174-1176 + retention sources) from TS bridges to Rust arm seeded via Step A executors; PAYROLL-style seed precedent. Step A landed f69a027d8f. Step C deletion after parity."
       },
       {
         "goalId": "G4",
@@ -366915,7 +366917,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T18:57:01.780Z",
+    "updatedAt": "2026-12-13T18:57:42.123Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
