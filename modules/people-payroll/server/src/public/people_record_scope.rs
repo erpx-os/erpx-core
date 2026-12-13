@@ -7,6 +7,13 @@
 //! non-enforced `TRUE` branch, the staff/inbox branch and the
 //! work-surface policy variants stay with the caller (see the
 //! adapter module docs).
+//!
+//! Composition also calls [`people_record_read_frag`] for the
+//! `requirePeopleWorkspaceRecordRead` point gate to obtain the
+//! `(kind, values, runtime_predicate)` triple: `values` are the
+//! registered template binds with the fragment binds appended in
+//! retained order, and the caller splices `runtime_predicate`
+//! into the template via the native-read fragment envelope.
 pub use crate::adapters::people_record_scope::{
-    PeopleRecordScopeActor, people_source_read_scope_records,
+    PeopleRecordScopeActor, people_record_read_frag, people_source_read_scope_records,
 };

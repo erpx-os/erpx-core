@@ -8,5 +8,5 @@
 //! the retained `payrollSourceReadScope` stay with the caller
 //! (see the adapter module docs).
 pub use crate::adapters::payroll_record_scope::{
-    PayrollRecordScopeActor, payroll_source_read_scope_base_records,
+    PayrollRecordScopeActor, payroll_record_read_frag, payroll_source_read_scope_base_records,
 };

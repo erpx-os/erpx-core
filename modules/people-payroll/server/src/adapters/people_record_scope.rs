@@ -27,15 +27,23 @@
 //! Scope limits: this renders only the enforced-mode records
 //! fragment with the retained non-work policies (`work=false`). The
 //! retained non-enforced `TRUE` branch (TS lines 110-111 head), the
-//! staff/inbox clearance branch (lines 112-113), the work-surface
-//! clearance/lifecycle variants (lines 99-101 `work=true` arms), and
-//! `requirePeopleWorkspaceRecordRead` (lines 115-120) stay with the
-//! caller / retained TS.
+//! staff/inbox clearance branch (lines 112-113), and the work-surface
+//! clearance/lifecycle variants (lines 99-101 `work=true` arms) stay
+//! with the caller. The `requirePeopleWorkspaceRecordRead` point
+//! gate (lines 115-119) is rendered by [`people_record_read_frag`]:
+//! the caller gates module/mode/actual and splices the returned
+//! runtime predicate into the registered fragment template.
 
+use crate::adapters::native_read_sql::{
+    RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_ENFORCED_FRAG,
+    RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_OTHER_FRAG,
+    RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_ENFORCED_FRAG,
+    RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_OTHER_FRAG,
+};
 use erpx_commercial_server::public::owner_read::{
     PURCHASE_CAPABILITY_PREDICATE_EVAL, plan_dynamic,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 const CLOCK_NOW_MS: &str =
     "(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)";
@@ -189,11 +197,17 @@ fn authority(
     (where_sql, binds)
 }
 
-/// Retained `baseSourceQuery(actor, kind, RECORD_ID, RECORD_COMPANY,
-/// true, false)` (TS lines 88-105): one clocked per-kind
-/// visible-source SELECT with its policy and history purchase
-/// predicate over the owner company.
-fn base_source_query(actor: &PeopleRecordScopeActor, kind: Kind) -> (String, Vec<Option<String>>) {
+/// Retained `baseSourceQuery(actor, kind, id, company, purchased,
+/// false)` (TS lines 88-105): one clocked per-kind visible-source
+/// SELECT with its policy and, when `purchased`, the history
+/// purchase predicate over the owner company (`TRUE` otherwise).
+fn base_source_query(
+    actor: &PeopleRecordScopeActor,
+    kind: Kind,
+    id: &str,
+    company: &str,
+    purchased: bool,
+) -> (String, Vec<Option<String>>) {
     let from = match kind {
         Kind::Person => format!(
             "{} s LEFT JOIN LATERAL(SELECT x.branch_id,x.department_id FROM hr_engagements x WHERE x.person_id=s.id AND x.company_id=s.company_id ORDER BY CASE WHEN x.status IN ('active','onboarding','suspended') THEN 0 ELSE 1 END,x.start_date DESC,x.id LIMIT 1) people_engagement ON TRUE",
@@ -281,9 +295,13 @@ fn base_source_query(actor: &PeopleRecordScopeActor, kind: Kind) -> (String, Vec
         }
         _ => authority(actor, owner_company, branch, department, Some("people.manage")),
     };
-    let sql = format!(
-        "SELECT s.id target_id FROM {from} CROSS JOIN people_source_clock WHERE s.id={RECORD_ID} AND {owner_company}={RECORD_COMPANY} AND ({policy}) AND {}",
+    let purchase = if purchased {
         purchase_predicate(owner_company, kind.capability())
+    } else {
+        "TRUE".to_owned()
+    };
+    let sql = format!(
+        "SELECT s.id target_id FROM {from} CROSS JOIN people_source_clock WHERE s.id={id} AND {owner_company}={company} AND ({policy}) AND {purchase}"
     );
     (sql, binds)
 }
@@ -296,7 +314,7 @@ fn visible(actor: &PeopleRecordScopeActor) -> (String, Vec<Option<String>>) {
     let mut queries = Vec::new();
     let mut binds = Vec::new();
     for kind in KINDS {
-        let (sql, args) = base_source_query(actor, kind);
+        let (sql, args) = base_source_query(actor, kind, RECORD_ID, RECORD_COMPANY, true);
         queries.push(sql);
         binds.extend(args);
     }
@@ -325,9 +343,84 @@ pub fn people_source_read_scope_records(
     (sql, binds)
 }
 
+/// Scope binds as read-envelope values (`None` branch/department
+/// binds become JSON null, exactly as retained).
+fn value_binds(binds: Vec<Option<String>>) -> Vec<Value> {
+    binds
+        .into_iter()
+        .map(|bind| match bind {
+            Some(bind) => Value::String(bind),
+            None => Value::Null,
+        })
+        .collect()
+}
+
+/// Point-gate fragment for `requirePeopleWorkspaceRecordRead`
+/// (TS lines 115-119): the registered kind for the (`people.manage`
+/// held, `purchased_people`) dimensions, the exact retained bind
+/// list `[record_id, company_id, ...person, ...engagement,
+/// ...compensation, ...lifecycle, ...clearance]`, and the
+/// compensation/lifecycle/clearance `UNION ALL` runtime predicate
+/// over `people_input.id` / `people_input.company_id` with the
+/// `work=false` policies. Person/engagement arms (and their binds)
+/// are already baked into each registered template (16 binds
+/// authorized, 2 denied); only their binds are returned here. The
+/// caller splices the returned predicate via
+/// `assembled_fragment_read` (native-read `runtimePredicate`).
+pub fn people_record_read_frag(
+    actor: &PeopleRecordScopeActor,
+    record_id: &str,
+    purchased_people: bool,
+) -> (&'static str, Vec<Value>, String) {
+    let kind = match (actor.has_permission("people.manage"), purchased_people) {
+        (true, true) => RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_ENFORCED_FRAG,
+        (true, false) => RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_OTHER_FRAG,
+        (false, true) => RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_ENFORCED_FRAG,
+        (false, false) => RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_OTHER_FRAG,
+    };
+    let input_id = "people_input.id";
+    let input_company = "people_input.company_id";
+    let mut values = vec![
+        Value::String(record_id.to_owned()),
+        Value::String(actor.company_id.clone()),
+    ];
+    // Template-baked arms: retained binds only, SQL discarded.
+    for template_kind in [Kind::Person, Kind::Engagement] {
+        let (_, binds) = base_source_query(
+            actor,
+            template_kind,
+            input_id,
+            input_company,
+            purchased_people,
+        );
+        values.extend(value_binds(binds));
+    }
+    let mut fragments = Vec::new();
+    for frag_kind in [Kind::Compensation, Kind::Lifecycle, Kind::Clearance] {
+        let (sql, binds) = base_source_query(
+            actor,
+            frag_kind,
+            input_id,
+            input_company,
+            purchased_people,
+        );
+        fragments.push(sql);
+        values.extend(value_binds(binds));
+    }
+    (kind, values, fragments.join(" UNION ALL "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_read_sql::{
+        RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_ENFORCED_FRAG as AUTH_ENFORCED,
+        RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_OTHER_FRAG as AUTH_OTHER,
+        RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_ENFORCED_FRAG as DENIED_ENFORCED,
+        RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_OTHER_FRAG as DENIED_OTHER, assembled_fragment_read,
+        read_statement,
+    };
+    use serde_json::Value;
 
     fn actor(permissions: &[&str], branch_id: Option<&str>) -> PeopleRecordScopeActor {
         PeopleRecordScopeActor {
@@ -499,5 +592,121 @@ mod tests {
         assert_eq!(binds[3], Some("branch-1".to_owned()));
         assert_eq!(binds[4], Some("branch-1".to_owned()));
         assert_eq!(binds[5], None);
+    }
+
+    #[test]
+    fn record_read_frag_kinds_bind_counts_and_assembled_arity() {
+        let full_actor = full();
+        let manage_denied = actor(
+            &[
+                "people.compensation.read",
+                "people.compensation.payroll",
+                "iam.directory.manage",
+                "payroll.prepare",
+                "finance.write",
+            ],
+            None,
+        );
+        let nobody = actor(&[], None);
+        // (actor, purchased, kind, values, fragment binds, history arms)
+        let cases: Vec<(&PeopleRecordScopeActor, bool, &str, usize, usize, usize)> = vec![
+            // template 16 + comp 14 + lifecycle 7 + clearance 44
+            (&full_actor, true, AUTH_ENFORCED, 81, 65, 3),
+            (&full_actor, false, AUTH_OTHER, 81, 65, 0),
+            // template 2 + comp 14 + lifecycle FALSE 0 + clearance 37
+            (&manage_denied, true, DENIED_ENFORCED, 53, 51, 3),
+            (&manage_denied, false, DENIED_OTHER, 53, 51, 0),
+            // template 2 + clearance 2 assignee/completed + handover/equipment 14
+            (&nobody, true, DENIED_ENFORCED, 18, 16, 3),
+            (&nobody, false, DENIED_OTHER, 18, 16, 0),
+        ];
+        for (who, purchased, expected_kind, expected_values, expected_frag, history) in &cases {
+            let (kind, values, predicate) = people_record_read_frag(who, "record-1", *purchased);
+            assert_eq!(kind, *expected_kind);
+            assert_eq!(values.len(), *expected_values, "kind={kind}");
+            assert_eq!(predicate.matches('?').count(), *expected_frag, "kind={kind}");
+            assert_eq!(values[0], Value::String("record-1".to_owned()));
+            assert_eq!(values[1], Value::String("company".to_owned()));
+            // Native-read envelope arity: template binds + fragment binds.
+            let statement = read_statement(kind).expect("registered frag kind");
+            assert_eq!(
+                statement.bind_count + predicate.matches('?').count(),
+                values.len(),
+                "kind={kind}"
+            );
+            let assembled = assembled_fragment_read(kind, &predicate)
+                .expect("registered frag kind")
+                .expect("valid fragment");
+            assert_eq!(assembled.matches('?').count(), values.len(), "kind={kind}");
+            assert_eq!(
+                predicate.matches("company_package_history_rights").count(),
+                *history,
+                "kind={kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_read_frag_predicate_arms_and_bind_order() {
+        let (kind, values, predicate) = people_record_read_frag(&full(), "record-1", true);
+        assert_eq!(kind, AUTH_ENFORCED);
+        assert!(predicate.starts_with(
+            "SELECT s.id target_id FROM hr_compensation_revisions s JOIN hr_engagements people_engagement ON people_engagement.id=s.engagement_id CROSS JOIN people_source_clock WHERE s.id=people_input.id AND people_engagement.company_id=people_input.company_id AND ("
+        ));
+        for needle in [
+            "FROM people_lifecycle_cases s JOIN hr_engagements people_engagement ON people_engagement.id=s.engagement_id AND people_engagement.company_id=s.company_id CROSS JOIN people_source_clock WHERE s.id=people_input.id AND s.company_id=people_input.company_id AND (",
+            "FROM people_preparation_tasks s JOIN people_lifecycle_cases c ON c.id=s.case_id AND c.company_id=s.company_id JOIN hr_engagements people_engagement ON people_engagement.id=c.engagement_id AND people_engagement.company_id=c.company_id CROSS JOIN people_source_clock WHERE s.id=people_input.id AND s.company_id=people_input.company_id AND (s.clearance_type IS NOT NULL AND (s.assignee_id=? OR s.completed_by=?) AND (",
+            "'people.compensation.read'",
+            "'people.compensation.payroll'",
+            "(s.clearance_type='hr' AND ",
+            "(s.clearance_type='handover' AND ",
+            "(s.clearance_type='equipment' AND ",
+            "(s.clearance_type='directory' AND ",
+            "(s.clearance_type='payroll' AND ",
+            "(s.clearance_type='finance' AND ",
+        ] {
+            assert!(predicate.contains(needle), "missing {needle}");
+        }
+        assert_eq!(predicate.matches(" UNION ALL ").count(), 2);
+        assert!(!predicate.contains("workspace_records"));
+        // Bind order: id, company, person 7, engagement 7, compensation
+        // reader+payroll 14, lifecycle 7, clearance 2 + scopes.
+        let assignment = Value::String("assignment-1".to_owned());
+        let user = Value::String("user-1".to_owned());
+        assert_eq!(values[2], assignment);
+        assert_eq!(values[9], assignment);
+        assert_eq!(values[16], assignment);
+        assert_eq!(values[23], assignment);
+        assert_eq!(values[30], assignment);
+        assert_eq!(values[37], user);
+        assert_eq!(values[38], user);
+        assert_eq!(values[39], assignment);
+        assert_eq!(values.len(), 81);
+        // Other dimension: TRUE purchase per arm, same binds, no history.
+        let (other_kind, other_values, other) = people_record_read_frag(&full(), "record-1", false);
+        assert_eq!(other_kind, AUTH_OTHER);
+        assert_eq!(other_values, values);
+        assert_eq!(other.matches(" AND TRUE").count(), 3);
+        assert!(!other.contains("company_package_history_rights"));
+        // No-permission actor: denied template, FALSE policies, but the
+        // permission-free handover/equipment scopes still bind.
+        let nobody = actor(&[], None);
+        let (kind, values, predicate) = people_record_read_frag(&nobody, "record-1", true);
+        assert_eq!(kind, DENIED_ENFORCED);
+        assert_eq!(values.len(), 18);
+        assert!(predicate.contains("(FALSE)"));
+        assert!(predicate.contains("FROM iam_roles role WHERE role.id=g.role"));
+        assert_eq!(values[2], user);
+        assert_eq!(values[3], user);
+        assert_eq!(values[4], assignment);
+        // Branch-scoped actor: directory/payroll/finance clearance deny.
+        let scoped = actor(ALL, Some("branch-1"));
+        let (_, _, predicate) = people_record_read_frag(&scoped, "record-1", true);
+        for clearance_type in ["directory", "payroll", "finance"] {
+            assert!(
+                predicate.contains(&format!("(s.clearance_type='{clearance_type}' AND FALSE)")),
+                "scoped {clearance_type} must deny FALSE"
+            );
+        }
     }
 }

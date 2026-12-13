@@ -131,6 +131,8 @@ pub mod assistant_quota_sql;
 /// (Organization member-profile view `work` port).
 pub mod native_read_sql {
     pub use crate::adapters::native_read_sql::{
-        NativeReadStatement, RD_PROFILE_WORK_MEMBER, read_statement,
+        FRAGMENT_MARKER, NativeReadStatement, RD_EXPENSE_RECORD_CLAIM_ID,
+        RD_PAYROLL_RECORD_ALLOWED_READ_AUTH_FRAG, RD_PAYROLL_RECORD_ALLOWED_READ_DENIED_FRAG,
+        RD_PROFILE_WORK_MEMBER, assembled_fragment_read, read_statement,
     };
 }

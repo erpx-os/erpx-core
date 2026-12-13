@@ -3013,6 +3013,100 @@ async fn benefit_point_gate(
     }
 }
 
+/// People point-read gate (NV014 A2b / NV028 slice-1c-18): mirrors TS
+/// `requirePeopleWorkspaceRecordRead` — module outside
+/// `people_payroll` or people-disabled admits; actual-source probe
+/// miss admits; otherwise the owner fragment builder's assembled
+/// read (manage/auth × enforced/other dimensions) miss denies 404
+/// `PEOPLE_RECORD_NOT_FOUND`. Probe-less guards admit.
+async fn people_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_people_payroll_server::public::people_record_scope::{
+        PeopleRecordScopeActor, people_record_read_frag,
+    };
+    if module_id != "people_payroll" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let _ = clock;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let exists_statement =
+        erpx_people_payroll_server::public::native_read_sql::read_statement("people_payroll_rd_people_record_actual")
+            .ok_or_else(record_probe_unavailable)?;
+    let exists_sql = renumber(exists_statement.sql);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    let scope_actor = PeopleRecordScopeActor {
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        user_id: actor.user_id.clone(),
+        role: actor.role.clone(),
+        permissions: actor.permissions.clone(),
+    };
+    let (kind, values, predicate) = people_record_read_frag(
+        &scope_actor,
+        id,
+        mode == PackageEnforcementMode::Enforced,
+    );
+    let statement =
+        erpx_people_payroll_server::public::native_read_sql::read_statement(kind).ok_or_else(record_probe_unavailable)?;
+    if statement.sql.matches("__ERPX_PURCHASE_FRAGMENT__").count() != 1 {
+        return Err(record_probe_unavailable());
+    }
+    let assembled = renumber(&statement.sql.replace("__ERPX_PURCHASE_FRAGMENT__", &predicate));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(assembled.as_str()));
+    for value in &values {
+        query = match value {
+            serde_json::Value::Null => query.bind(Option::<String>::None),
+            serde_json::Value::Bool(flag) => query.bind(flag),
+            serde_json::Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => return Err(record_probe_unavailable()),
+            },
+            serde_json::Value::String(text) => query.bind(text.clone()),
+            _ => return Err(record_probe_unavailable()),
+        };
+    }
+    let visible = query
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if visible {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "PEOPLE_RECORD_NOT_FOUND",
+            "The actual People source was not found in this workspace.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -3121,6 +3215,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match benefit_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match people_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -3205,6 +3303,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match benefit_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match people_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -3353,6 +3455,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match benefit_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match people_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),

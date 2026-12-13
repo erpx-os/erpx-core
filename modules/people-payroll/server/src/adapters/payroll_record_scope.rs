@@ -16,16 +16,21 @@
 //! purchased-capability predicate rendered by the Commercial owner
 //! (`plan_dynamic` `purchase.capability-predicate-eval`).
 //!
-//! Scope limits: this renders only the enforced-mode records fragment.
+//! Scope limits: this renders the enforced-mode records fragment and
+//! the point-record gate fragment ([`payroll_record_read_frag`],
+//! TS lines 74-79, purchased `false`).
 //! The retained non-enforced `TRUE` branch (TS lines 57-60) stays with
 //! the caller, which gates on enforcement mode. The Expense sub-fragment
 //! the retained `payrollSourceReadScope` ANDs alongside this fragment
 //! (TS lines 145-147) is out of scope here (B22) and is not rendered.
 
+use crate::adapters::native_read_sql::{
+    RD_PAYROLL_RECORD_ALLOWED_READ_AUTH_FRAG, RD_PAYROLL_RECORD_ALLOWED_READ_DENIED_FRAG,
+};
 use erpx_commercial_server::public::owner_read::{
     PURCHASE_CAPABILITY_PREDICATE_EVAL, plan_dynamic,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 const CLOCK_NOW_MS: &str =
     "(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)";
@@ -189,6 +194,20 @@ fn company_authority(
 /// (TS lines 29-46): one clocked per-kind visible-source SELECT with
 /// its policy and the people.payroll history purchase predicate.
 fn source_query(actor: &PayrollRecordScopeActor, kind: Kind) -> (String, Vec<Option<String>>) {
+    source_query_at(actor, kind, RECORD_ID, RECORD_COMPANY, true)
+}
+
+/// Retained `sourceQuery(actor, kind, id, company, purchased)` (TS
+/// lines 29-46): the per-kind visible-source SELECT over the given
+/// id/company expressions, ending in the history purchase predicate
+/// when `purchased`, else literal `TRUE` (the point-gate form).
+fn source_query_at(
+    actor: &PayrollRecordScopeActor,
+    kind: Kind,
+    id: &str,
+    company: &str,
+    purchased: bool,
+) -> (String, Vec<Option<String>>) {
     let (from, target, extra, policy, binds) = match kind {
         Kind::Run => {
             let (policy, binds) = company_authority(actor, "s.company_id", "payroll.read");
@@ -258,9 +277,13 @@ fn source_query(actor: &PayrollRecordScopeActor, kind: Kind) -> (String, Vec<Opt
             )
         }
     };
-    let sql = format!(
-        "SELECT {target} target_id FROM {from} CROSS JOIN payroll_source_clock WHERE s.id={RECORD_ID} AND s.company_id={RECORD_COMPANY}{extra} AND ({policy}) AND {}",
+    let purchase = if purchased {
         purchase_predicate()
+    } else {
+        "TRUE".to_owned()
+    };
+    let sql = format!(
+        "SELECT {target} target_id FROM {from} CROSS JOIN payroll_source_clock WHERE s.id={id} AND s.company_id={company}{extra} AND ({policy}) AND {purchase}"
     );
     (sql, binds)
 }
@@ -299,6 +322,56 @@ pub fn payroll_source_read_scope_base_records(
         actual_source()
     );
     (sql, binds)
+}
+
+/// Point-record Payroll read fragment for `requirePayrollWorkspaceRecordRead`
+/// (retained TS `adapters/record-purchases.ts` lines 74-79): the
+/// `people_payroll_rd_payroll_record_allowed_read_{auth,denied}_frag`
+/// kind, the full bind assembly `[id, company, ...run, ...correction,
+/// ...advance, ...final-pay, ...payment]`, and the runtime predicate
+/// (advance/final-pay/payment JOIN `UNION ALL`, purchased `false` so
+/// each arm ends `AND TRUE`) the caller splices at
+/// `__ERPX_PURCHASE_FRAGMENT__` via `assembled_fragment_read`.
+///
+/// `readAuth` is `!branchId && !departmentId && hasPermission(
+/// "payroll.read")`. The run/correction binds are the companyAuthority
+/// 7-bind forms under `readAuth` and empty otherwise — the exact
+/// condition the auth/denied templates bake in — so concatenating the
+/// `companyAuthority` binds yields the template placeholder count for
+/// either variant. The Expense delegate probe
+/// (`people_payroll_rd_expense_record_claim_id`) stays with the
+/// caller, which runs it before this gate exactly as retained.
+pub fn payroll_record_read_frag(
+    actor: &PayrollRecordScopeActor,
+    id: &str,
+) -> (&'static str, Vec<Value>, String) {
+    let read_auth = !actor.scoped() && actor.has_permission("payroll.read");
+    let kind = if read_auth {
+        RD_PAYROLL_RECORD_ALLOWED_READ_AUTH_FRAG
+    } else {
+        RD_PAYROLL_RECORD_ALLOWED_READ_DENIED_FRAG
+    };
+    let point_id = "payroll_input.id";
+    let point_company = "payroll_input.company_id";
+    let (_, run_binds) = source_query_at(actor, Kind::Run, point_id, point_company, false);
+    let (_, correction_binds) =
+        source_query_at(actor, Kind::Correction, point_id, point_company, false);
+    let mut fragment_sqls = Vec::new();
+    let mut fragment_binds = Vec::new();
+    for fragment_kind in [Kind::Advance, Kind::FinalPay, Kind::Payment] {
+        let (sql, binds) = source_query_at(actor, fragment_kind, point_id, point_company, false);
+        fragment_sqls.push(sql);
+        fragment_binds.extend(binds);
+    }
+    let mut binds = vec![Some(id.to_owned()), Some(actor.company_id.clone())];
+    binds.extend(run_binds);
+    binds.extend(correction_binds);
+    binds.extend(fragment_binds);
+    let values = binds
+        .into_iter()
+        .map(|bind| bind.map_or(Value::Null, Value::String))
+        .collect();
+    (kind, values, fragment_sqls.join(" UNION ALL "))
 }
 
 #[cfg(test)]
@@ -471,5 +544,131 @@ mod tests {
         assert_eq!(binds[5], Some("branch-1".to_owned()));
         assert_eq!(binds[6], Some("dept-1".to_owned()));
         assert_eq!(binds[7], Some("dept-1".to_owned()));
+    }
+
+    #[test]
+    fn payroll_record_read_frag_auth_binds_and_predicate() {
+        let (kind, values, predicate) = payroll_record_read_frag(&full(), "record-1");
+        assert_eq!(kind, "people_payroll_rd_payroll_record_allowed_read_auth_frag");
+        // id, company + run 7 + correction 7 + advance 15 + final-pay 16 + payment 7.
+        assert_eq!(values.len(), 54);
+        assert_eq!(values[0], Value::String("record-1".to_owned()));
+        assert_eq!(values[1], Value::String("company".to_owned()));
+        assert_eq!(values[2], Value::String("assignment-1".to_owned()));
+        assert_eq!(values[9], Value::String("assignment-1".to_owned()));
+        // Advance fragment starts at 16: person user, then self authority.
+        assert_eq!(values[16], Value::String("user-1".to_owned()));
+        assert_eq!(values[17], Value::String("assignment-1".to_owned()));
+        // Final-pay at 31: assignee, completed_by, documents authority.
+        assert_eq!(values[31], Value::String("user-1".to_owned()));
+        assert_eq!(values[32], Value::String("user-1".to_owned()));
+        assert_eq!(values[33], Value::String("assignment-1".to_owned()));
+        // Payment is the last 7, starting at 47.
+        assert_eq!(values[47], Value::String("assignment-1".to_owned()));
+        assert_eq!(predicate.matches(" UNION ALL ").count(), 2);
+        assert!(predicate.starts_with(
+            "SELECT s.id target_id FROM hr_payroll_advances s JOIN hr_engagements payroll_engagement"
+        ));
+        for needle in [
+            "JOIN hr_people p ON p.id=s.person_id AND p.id=payroll_engagement.person_id",
+            "payroll_engagement.branch_id",
+            "FROM hr_payroll_final_pay_preparations s JOIN people_preparation_tasks t ON t.id=s.task_id",
+            "t.clearance_type='payroll' AND (t.assignee_id=? OR t.completed_by=?)",
+            "FROM hr_payment_batches s JOIN hr_payroll_runs r ON r.id=s.source_id",
+            "s.id=payroll_input.id AND s.company_id=payroll_input.company_id",
+            "s.source_type='payroll'",
+            "AND TRUE",
+        ] {
+            assert!(predicate.contains(needle), "missing {needle}");
+        }
+        assert!(!predicate.contains("workspace_records"));
+        assert!(!predicate.contains("purchase.package_id"));
+        let assembled = crate::public::native_read_sql::assembled_fragment_read(kind, &predicate)
+            .expect("fragment kind")
+            .expect("assemble");
+        assert_eq!(assembled.matches('?').count(), values.len());
+        assert!(!assembled.contains(crate::public::native_read_sql::FRAGMENT_MARKER));
+    }
+
+    #[test]
+    fn payroll_record_read_frag_auth_minimal_perms() {
+        let (kind, values, predicate) =
+            payroll_record_read_frag(&actor(&["payroll.read"], None, None), "record-1");
+        assert_eq!(kind, "people_payroll_rd_payroll_record_allowed_read_auth_frag");
+        // id, company + run 7 + correction 7 + advance 15 + final-pay 2 + payment 0.
+        assert_eq!(values.len(), 33);
+        assert!(predicate.contains("AND FALSE AND FALSE"));
+        assert_eq!(
+            predicate
+                .matches("iam_role_allows(g.role,g.company_id,'payroll.read')")
+                .count(),
+            1
+        );
+        let assembled = crate::adapters::native_read_sql::assembled_fragment_read(kind, &predicate)
+            .expect("fragment kind")
+            .expect("assemble");
+        assert_eq!(assembled.matches('?').count(), values.len());
+    }
+
+    #[test]
+    fn payroll_record_read_frag_denied_binds() {
+        // No payroll.read: run/correction templates bake FALSE (no binds);
+        // fragment binds remain: advance 1+7, final-pay 2, payment 0.
+        let (kind, values, predicate) =
+            payroll_record_read_frag(&actor(&[], None, None), "record-1");
+        assert_eq!(kind, "people_payroll_rd_payroll_record_allowed_read_denied_frag");
+        assert_eq!(values.len(), 12);
+        assert_eq!(values[0], Value::String("record-1".to_owned()));
+        assert_eq!(values[1], Value::String("company".to_owned()));
+        assert_eq!(values[2], Value::String("user-1".to_owned()));
+        assert_eq!(values[3], Value::String("assignment-1".to_owned()));
+        assert!(predicate.contains("FROM iam_roles role WHERE role.id=g.role"));
+        assert!(predicate.contains("AND FALSE AND FALSE"));
+        let assembled = crate::adapters::native_read_sql::assembled_fragment_read(kind, &predicate)
+            .expect("fragment kind")
+            .expect("assemble");
+        assert_eq!(assembled.matches('?').count(), values.len());
+
+        // Branch-scoped full-permission actor is denied the same way, with
+        // no permission-gated authority left in the predicate at all.
+        let scoped = actor(
+            &[
+                "payroll.read",
+                "payroll.payment.read",
+                "payroll.documents.read",
+                "payroll.prepare",
+            ],
+            Some("branch-1"),
+            None,
+        );
+        let (kind, values, predicate) = payroll_record_read_frag(&scoped, "record-1");
+        assert_eq!(kind, "people_payroll_rd_payroll_record_allowed_read_denied_frag");
+        assert_eq!(values.len(), 12);
+        assert!(!predicate.contains("iam_role_allows"));
+
+        // Denied for payroll.read but holding the fragment permissions:
+        // advance 8 + final-pay 16 + payment 7, still the denied template.
+        let (kind, values, _) = payroll_record_read_frag(
+            &actor(
+                &["payroll.payment.read", "payroll.documents.read", "payroll.prepare"],
+                None,
+                None,
+            ),
+            "record-1",
+        );
+        assert_eq!(kind, "people_payroll_rd_payroll_record_allowed_read_denied_frag");
+        assert_eq!(values.len(), 33);
+    }
+
+    #[test]
+    fn payroll_record_read_frag_expense_claim_kind_public() {
+        let statement =
+            crate::public::native_read_sql::read_statement(
+                crate::public::native_read_sql::RD_EXPENSE_RECORD_CLAIM_ID,
+            )
+            .expect("expense claim read kind");
+        assert_eq!(statement.kind, "people_payroll_rd_expense_record_claim_id");
+        assert_eq!(statement.bind_count, 2);
+        assert!(statement.sql.contains("finance_expenses"));
     }
 }
