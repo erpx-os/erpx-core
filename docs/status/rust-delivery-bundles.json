@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39402,
+    "revision": 39410,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T20:52:59.572Z",
-      "expiresAt": "2026-12-13T21:22:59.572Z",
+      "heartbeatAt": "2026-12-13T20:55:24.672Z",
+      "expiresAt": "2026-12-13T21:25:24.672Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -239030,7 +239030,7 @@
         "owner": "commercial",
         "title": "commercial read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -239041,28 +239041,21 @@
         "resources": [
           "owner:commercial"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:50:33.873Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Verified floor 13; only excluded advisory-lock duplicate remains; claim released",
+        "blocker": "handoff",
+        "nextAction": "Blocked-residual (R8W113): floor reconciled 13@718ed83e -> HEAD SELECT=2/7 (4 files). Executable residual r10+r27 builders sole consumer purchased-capability-sql.ts; sync purchasedCapabilityPredicate has 34 cross-owner callers vs async native — no separable safe cut. Advisory duplicate (native_read.rs/purchase_command_boundary) is write-path caller-unit lock, excluded. Dedupe suites 6/6. Packet .scratch/dev/lanes/R8W113/REPORT.md.",
         "handoff": {
-          "runId": "run-20261125-e",
-          "agentId": "wH4n432",
-          "at": "2026-11-25T03:49:13.686Z",
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T20:55:37.932Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Verified floor 13; only excluded advisory-lock duplicate remains; claim released"
+          "nextAction": "Blocked-residual (R8W113): floor reconciled 13@718ed83e -> HEAD SELECT=2/7 (4 files). Executable residual r10+r27 builders sole consumer purchased-capability-sql.ts; sync purchasedCapabilityPredicate has 34 cross-owner callers vs async native — no separable safe cut. Advisory duplicate (native_read.rs/purchase_command_boundary) is write-path caller-unit lock, excluded. Dedupe suites 6/6. Packet .scratch/dev/lanes/R8W113/REPORT.md."
         },
         "scopeRefinementRequired": false
       },
@@ -243919,8 +243912,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:39.881Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246592,22 +246585,61 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:50:36.846Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+        "lastPushedSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/planning/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+            "residual": [],
+            "note": "Kind guard-released-capacity removed from TS GUARDS (1->0 TS); SELECT census 0."
+          },
+          {
+            "command": "bunx vitest targeted planning suites (7 files, 43 passed)",
+            "result": "passed",
+            "sourceSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+            "note": "R8W117: targeted 43 passed; full planning 317 passed + 1 pre-existing failure proven by stash rerun."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/planning/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+            "residual": [],
+            "note": "Kind guard-released-capacity removed from TS GUARDS (1->0 TS); SELECT census 0."
+          },
+          {
+            "command": "bunx vitest targeted planning suites (7 files, 43 passed)",
+            "result": "passed",
+            "sourceSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+            "note": "R8W117: targeted 43 passed; full planning 317 passed + 1 pre-existing failure proven by stash rerun."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/planning/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+            "residual": [],
+            "note": "Kind guard-released-capacity removed from TS GUARDS (1->0 TS); SELECT census 0."
+          },
+          {
+            "command": "bunx vitest targeted planning suites (7 files, 43 passed)",
+            "result": "passed",
+            "sourceSha": "af9e633f41d44e26f470c72b3e095243b891a1d6",
+            "note": "R8W117: targeted 43 passed; full planning 317 passed + 1 pre-existing failure proven by stash rerun."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -246629,7 +246661,7 @@
         "resources": [
           "owner:planning"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family/lead item recorded"
+        "nextAction": "Checkpointed Train R8-15: sum-guard-head cut landed (orphan guard removed, absence pin added); native registry/resources retained."
       },
       {
         "goalId": "G4",
@@ -246762,8 +246794,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:35.428Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -248575,8 +248607,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:36.141Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -256242,8 +256274,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:40.853Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -257540,8 +257572,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:35.972Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -262689,8 +262721,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:37.081Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -262890,8 +262922,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265940,8 +265972,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:38.906Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265982,8 +266014,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:38.118Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266224,8 +266256,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:32.842Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -268360,31 +268392,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:52:42.598Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T20:31:44.669Z",
+          "at": "2026-12-13T20:55:38.652Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "BLOCKED presenter cutover not landed (R8W64): OCW1002 ancestor, 4 presenters still call staffPresentationQueries (staff-tasks/new:23, staff-tasks/[id]:30, projects:17, projects/[id]:39), no native Task presenter port. Residual 4 files/55 lines owns no SQL. Lead presenter-cutover lane: native presenter port + repoint 4 presenters + delete glue + drop 3 exports + replace pin consumers, then re-claim. Tests r35 13/13."
+          "nextAction": "Blocked-presenter (R8W125): presenter cutover still not landed at 2b54b3c1; 4 presenters unchanged calling staffPresentationQueries; no native port in composition/registry. No in-scope separability (residual files on sole live chain). Census SELECT=0 (177 TS files). Next: lead presenter-cutover lane (native port contract -> repoint 4 presenters -> delete 4 glue files -> package exports -> r35 pin), then re-claim glue deletion. Packet .scratch/dev/lanes/R8W125/REPORT.md (r35 pin 13/13)."
         },
         "scopeRefinementRequired": false,
         "id": "retire.work_projection.next-read-family-1",
@@ -268397,7 +268422,7 @@
         "resources": [
           "owner:work_projection"
         ],
-        "nextAction": "BLOCKED presenter cutover not landed (R8W64): OCW1002 ancestor, 4 presenters still call staffPresentationQueries (staff-tasks/new:23, staff-tasks/[id]:30, projects:17, projects/[id]:39), no native Task presenter port. Residual 4 files/55 lines owns no SQL. Lead presenter-cutover lane: native presenter port + repoint 4 presenters + delete glue + drop 3 exports + replace pin consumers, then re-claim. Tests r35 13/13."
+        "nextAction": "Blocked-presenter (R8W125): presenter cutover still not landed at 2b54b3c1; 4 presenters unchanged calling staffPresentationQueries; no native port in composition/registry. No in-scope separability (residual files on sole live chain). Census SELECT=0 (177 TS files). Next: lead presenter-cutover lane (native port contract -> repoint 4 presenters -> delete 4 glue files -> package exports -> r35 pin), then re-claim glue deletion. Packet .scratch/dev/lanes/R8W125/REPORT.md (r35 pin 13/13)."
       },
       {
         "goalId": "G4",
@@ -269621,8 +269646,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:52:41.815Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -293157,8 +293182,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:31.498Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -368217,27 +368242,240 @@
         "owner": "people_payroll",
         "title": "Native payroll-run approve command + composition arm",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:48:43.209Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "e95044857305d5504b31d34f971b56aea2042935",
-        "lastPushedSha": "e95044857305d5504b31d34f971b56aea2042935",
+        "implementedCommit": "e83b3d025e893f803a0d2862b022d2155d743aba",
+        "lastPushedSha": "e83b3d025e893f803a0d2862b022d2155d743aba",
         "checks": [
           {
             "command": "cargo check -p erpx-platform-composition --locked",
             "result": "passed",
             "sourceSha": "e95044857305d5504b31d34f971b56aea2042935",
             "note": "Payroll-run approve command at 02275e3a2b + composition arm at e95044857305"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 89,
+            "after": 89,
+            "sourceSha": "e83b3d025e893f803a0d2862b022d2155d743aba",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r32-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "Symbol-level TS approve deletion; SELECT census at slice commit."
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server payroll_run --locked (16 passed); bunx vitest people-route-branches.test.ts (5 passed); bunx tsc --noEmit -p tests/config/tsconfig.json approvePayrollRun errors = 0 (lead)",
+            "result": "passed",
+            "sourceSha": "e83b3d025e893f803a0d2862b022d2155d743aba",
+            "note": "R8W101 worker tests + lead tsc after seed migration of 4 integration files. Native approve 02275e3a2b+e95044857305, gateway pin live, catch-all arm deleted."
           }
         ],
         "retainedLegacy": [],
@@ -368257,7 +368495,8 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "nextAction": "Payroll-run approve native at e95044857305. Next: integrating claim with fresh retirement delta, TS approve deletion."
+        "nextAction": "Checkpointed Train R8-15: TS approvePayrollRun deleted (native live); integration tests migrated to approvePayrollRunSeed (self-review+freshness+version guard+stmt_30+receipt). Orphaned deep-facts exports sweep remains.",
+        "retireTaskId": "retire.people_payroll.payroll-run-ts"
       },
       {
         "id": "migrate.people_payroll.leave-workflow-approval-bind",
@@ -368317,8 +368556,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:50:32.153Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
+          "heartbeatAt": "2026-12-13T20:55:24.672Z",
+          "expiresAt": "2026-12-13T21:25:24.672Z",
           "generation": 356
         },
         "baseSha": null,
@@ -371703,7 +371942,7 @@
         "title": "Retire TS workspace night.* dispatch to gateway POST pms/night-audit",
         "scope": "W36 Slice B cutover (R7T10W36 drafts/editor-package.md). Native ingress is landed, mounted and migrated (migrate.pms.night-audit-ingress: POST /api/v1/holdings/{holding_slug}/pms/night-audit in native_lane_mounts.rs, gateway pin pms/night-audit in scripts/local/native-api-paths.json:1176, decoders for night.start/night.resume in night_audit_http.rs, night.step worker-only). This task retires the TS workspace dispatch for the user operations night.start/night.resume: the front and backoffice night-audit screen forms and both workspace send paths POST the native gateway route instead of workspace commands; delete the TS start/resume branches in application/pms.ts (nightCommands routing, loadNightCommand target parse, start blocker precheck, validSetup gate entries), the pms-engine.ts night.start/night.resume cases and the resume token in its closing guard, the night.resume token in workspace-command.ts receipt targets, and the night.start/night.resume rows in workspace-command-rejections.ts; remove the night. prefix capability/permission mapping only if the lead confirms it is dead after cutover. night.step stays worker-only in TS for now: the worker gate, pms-engine.ts night.step case and drainPms (application/pms.ts:2006, live caller platform/runtime/server/src/adapters/runtime/jobs.ts:249) remain until the native night_audit_worker is wired and scheduled; that step residual needs its own follow-on task and is outside this task's retirement ruler. Census at HEAD 89cd636781af64784504846ca6cd43d35ac45cbb (byte-identical counts at c612a89847): quoted night.start/night.resume lines 15 across 6 files -> 0 at migration; quoted night.step-only lines 5 retained under the follow-on condition.",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [
           "migrate.pms.night-audit-ingress"
         ],
@@ -371726,24 +371965,24 @@
         "resources": [
           "owner:pms-night-dispatch"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:48:48.685Z",
-          "heartbeatAt": "2026-12-13T20:52:59.572Z",
-          "expiresAt": "2026-12-13T21:22:59.572Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T20:55:37.232Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Blocked-decision (R8W105): native night-audit shape differs (deny_unknown_fields, hoisted resume id, holdings-slug URL + branch/department context needs lead live probe); decisive: live legacy backoffice send pms-backoffice-workspace.tsx:477 outside allowedPaths — deleting TS branches breaks night-audit buttons. Q1 night. prefix for retained TS night.step worker + Q4 screen-level POST ruling needed, then re-claim with widened scope. Packet .scratch/dev/lanes/R8W105/REPORT.md (tests at HEAD: vitest 100 passed, cargo night_audit 17 passed)."
+        },
         "scopeRefinementRequired": false,
         "planRef": "docs/production-plan.md#rust-migration-current",
-        "nextAction": "Claim-ready: dependsOn migrate.pms.night-audit-ingress is already migrated. Cut over night.start/night.resume from TS workspace dispatch to gateway POST pms/night-audit per R7T10W36 Slice B: screen emitters (front pms-front-night-audit-screen.tsx:137/156, backoffice :141/160) and send paths (pms-front-workspace.tsx send:708 POST:733, standard-pms-front-workspace.tsx send:843 via sendPmsWorkspaceCommand:808 in workspace-command.ts) POST the native router; delete application/pms.ts start/resume branches (:1094/:1099/:1866/:1945-1946), pms-engine.ts cases (:2432/:2451, guard token :482), workspace-command.ts:44 resume token, rejections :92-93. Keep night.step worker-only in TS (gate pms.ts:1607, engine case :2468, drainPms :2006/:2014) until native worker wiring lands under a follow-on task. Retirement ruler: quoted start/resume census 15->0; step census untouched. Editor test list: R7T10W49 REPORT.md section 4."
+        "nextAction": "Blocked-decision (R8W105): native night-audit shape differs (deny_unknown_fields, hoisted resume id, holdings-slug URL + branch/department context needs lead live probe); decisive: live legacy backoffice send pms-backoffice-workspace.tsx:477 outside allowedPaths — deleting TS branches breaks night-audit buttons. Q1 night. prefix for retained TS night.step worker + Q4 screen-level POST ruling needed, then re-claim with widened scope. Packet .scratch/dev/lanes/R8W105/REPORT.md (tests at HEAD: vitest 100 passed, cargo night_audit 17 passed)."
       },
       {
         "id": "retire.sales.plan-calendar-facts",
@@ -372376,20 +372615,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3043,
+      "migratedPackets": 3045,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 16,
+        "in_progress": 12,
         "ready_for_integration": 6,
-        "integrating": 1,
-        "migrated": 3043,
-        "blocked": 315,
+        "integrating": 0,
+        "migrated": 3045,
+        "blocked": 318,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T20:53:01.742Z",
+    "updatedAt": "2026-12-13T20:55:38.661Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
