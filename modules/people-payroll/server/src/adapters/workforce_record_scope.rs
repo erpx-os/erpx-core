@@ -162,7 +162,10 @@ const HR_SEAT_SQL: &str = "SELECT 1 FROM (SELECT \"company_id\",\"kind\",\"scope
 /// the HR-seat arm when an HR appointment version is present. A
 /// mapped-but-unheld permission renders literal `FALSE` with no
 /// binds. Integer pins bind as decimal text (`None` = SQL NULL).
-fn current_assignment(
+/// Crate-visible for the Expense records-search fence
+/// (`expense_records_search::expense_current_sql`), which renders
+/// the same no-permission scope over `workforce_actor_scope`.
+pub(crate) fn current_assignment(
     actor: &WorkforceRecordScopeActor,
     permission: Option<&str>,
 ) -> (String, Vec<Option<String>>) {

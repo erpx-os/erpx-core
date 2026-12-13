@@ -34,7 +34,9 @@ use erpx_platform_runtime_server::public::{
     http_support::HeaderMap,
     postgres::{PgTransactionError, PgWorkFuture},
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, TimestampMillis,
+};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -53,10 +55,138 @@ impl HoldingWorkSourcePreparation for SearchSources {
     }
 }
 
+/// Expense fence ports (NV016): settlement locks, queued-authority
+/// leases, company purchase read locks past the writer fence
+/// (`companyPurchaseReadLocks(...).slice(1)` = advisory + grant rows),
+/// and the deferred-effects flush. `expense_from_database` stays the
+/// owner default — the search fence never calls it (`require_` only).
+struct ExpenseSearchPorts;
+
+impl erpx_people_payroll_server::public::expense_records_search::ExpenseRecordsSearchPorts
+    for ExpenseSearchPorts
+{
+    fn lock_settlement_sources<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { lock_commercial_authority_sources(connection).await })
+    }
+
+    fn lock_queued_command_authority<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            erpx_identity_access_server::public::queued_command_lock::lock_queued_command_authority(
+                connection,
+            )
+            .await
+        })
+    }
+
+    fn lock_company_purchase_reads<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let company = CompanyId::new(company_id).map_err(PgTransactionError::from)?;
+            erpx_commercial_server::public::purchase_command_boundary::lock_company_purchase_advisory_sources(
+                connection,
+                &company,
+            )
+            .await
+        })
+    }
+
+    fn flush_deferred_effects<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            erpx_finance_server::public::finance_deferred_effects::flush_finance_deferred_effects(
+                connection,
+            )
+            .await
+        })
+    }
+}
+
+/// Fence callback: computes the expense B22 predicate from the leased
+/// unit (owner parts via NV027 renderers; mode from the people gate)
+/// and runs the candidates under the precomputed guards. Deviation
+/// (NV016 surgical option): finance/learning history predicates are
+/// computed before the fence leases inside the same transaction —
+/// values are identical absent a concurrent commit mid-statement.
+struct ExpenseSearchRun<'a, 'c> {
+    guards: &'a RecordSearchGuards<'c>,
+    actor: &'a SearchActor,
+    query: &'a SearchQuery,
+    expense_actor: &'a erpx_people_payroll_server::public::expense_records_search::WorkforceRecordScopeActor,
+    unit_key: &'a str,
+    company_id: &'a str,
+}
+
+impl erpx_people_payroll_server::public::expense_records_search::ExpenseRecordsSearchRun<
+    Vec<RecordHit>,
+> for ExpenseSearchRun<'_, '_>
+{
+    fn run_records_search<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        unit: Option<
+            &'a erpx_people_payroll_server::public::expense_records_search::ExpenseRecordReadUnit,
+        >,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+        'a,
+        Vec<RecordHit>,
+        BusinessError,
+    > {
+        Box::pin(async move {
+            use erpx_people_payroll_server::public::expense_records_search as expense;
+            let mode = package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
+            let parts = expense::expense_source_scope_parts(self.expense_actor);
+            let unit = unit.filter(|unit| unit.matches(self.unit_key, self.company_id));
+            let scope = expense::expense_source_read_scope_for_mode(
+                mode,
+                expense::ExpenseRecordSurface::Records,
+                &parts,
+                unit,
+            );
+            let mut predicates = vec![OwnerPredicate {
+                sql: scope.where_sql,
+                binds: scope.args,
+            }];
+            predicates.extend(
+                self.guards
+                    .owner_predicates
+                    .iter()
+                    .map(|predicate| OwnerPredicate {
+                        sql: predicate.sql.clone(),
+                        binds: predicate.binds.clone(),
+                    }),
+            );
+            let guards = RecordSearchGuards {
+                field_probe: self.guards.field_probe,
+                finance_predicate: self.guards.finance_predicate,
+                assignment_role: self.guards.assignment_role,
+                now_ms: self.guards.now_ms,
+                owner_predicates: predicates,
+            };
+            read_search_candidates(connection, self.actor, self.query, &guards)
+                .await
+                .map_err(PgTransactionError::from)
+        })
+    }
+}
+
 struct SearchRead<'c> {
     holding: &'c mut PgConnection,
     control: &'c mut PgConnection,
     guards: RecordSearchGuards<'c>,
+    expense_bundle: erpx_people_payroll_server::public::expense_records_search::ExpenseRecordSearchActor,
+    expense_actor: erpx_people_payroll_server::public::expense_records_search::WorkforceRecordScopeActor,
+    expense_now: TimestampMillis,
 }
 
 impl RecordSearchRead for SearchRead<'_> {
@@ -65,12 +195,38 @@ impl RecordSearchRead for SearchRead<'_> {
         actor: &'a SearchActor,
         query: &'a SearchQuery,
     ) -> SearchFuture<'a, Vec<RecordHit>> {
-        Box::pin(read_search_candidates(
-            self.holding,
-            actor,
-            query,
-            &self.guards,
-        ))
+        Box::pin(async move {
+            use erpx_people_payroll_server::public::expense_records_search as expense;
+            let SearchRead {
+                holding,
+                guards,
+                expense_bundle,
+                expense_actor,
+                expense_now,
+                ..
+            } = self;
+            let run = ExpenseSearchRun {
+                guards,
+                actor,
+                query,
+                expense_actor,
+                unit_key: &expense_bundle.unit_key,
+                company_id: &expense_bundle.purchase.company_id,
+            };
+            expense::with_expense_workspace_record_read(
+                holding,
+                &ExpenseSearchPorts,
+                &run,
+                Some(expense_bundle),
+                None,
+                *expense_now,
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
     }
 
     fn principal_hits<'a>(
@@ -634,8 +790,8 @@ impl RecordSearchBackend for RecordsSearchBackend {
                             // mode only; NOT(actual payroll source) OR the
                             // per-kind visible union with people.payroll
                             // history, per TS payrollSourceReadScopeBase.
-                            // The TS expense sub-frag (B22) is not AND-ed
-                            // yet — fence wiring pending (NV016).
+                            // The TS expense sub-frag (B22) is AND-ed
+                            // first by the fence callback (NV016/NV027).
                             if package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?
                                 == PackageEnforcementMode::Enforced
                             {
@@ -908,6 +1064,81 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     )?;
                                 owner_predicates.push(OwnerPredicate { sql, binds });
                             }
+                            // Expense fence bundle (B22, NV016): purchase
+                            // actor without authority context (search
+                            // presentation carries none), workforce actor
+                            // per expenses_r3 precedent, hashed unit key.
+                            let expense_bundle = {
+                                use erpx_people_payroll_server::public::expense_records_search as expense;
+                                use erpx_people_payroll_server::public::workforce::WorkforceCommandActor;
+                                let assignment = selected.assignment();
+                                let iam = &presentation.iam;
+                                let unit_key = {
+                                    use sha2::Digest as _;
+                                    let canonical = serde_json::json!({
+                                        "assignmentId": assignment.id.as_str(),
+                                        "assignmentVersion": assignment.version,
+                                        "branchId": actor.branch_id.as_deref(),
+                                        "companyId": actor.company_id.as_str(),
+                                        "departmentId": actor.department_id.as_deref(),
+                                        "holdingId": current.holding_id().as_str(),
+                                        "revision": selected.revision(),
+                                        "roleRevision": iam.role_revision,
+                                        "userId": actor.user_id.as_str(),
+                                    })
+                                    .to_string();
+                                    hex::encode(sha2::Sha256::digest(canonical.as_bytes()))
+                                };
+                                expense::ExpenseRecordSearchActor {
+                                    purchase: erpx_people_payroll_server::public::expense_route::ExpensePurchaseAuthorityActor {
+                                        user_id: actor.user_id.clone(),
+                                        assignment_id: actor.assignment_id.clone(),
+                                        role: assignment.role.clone(),
+                                        company_id: actor.company_id.clone(),
+                                        branch_id: actor.branch_id.clone(),
+                                        department_id: actor.department_id.clone(),
+                                        has_authority_context: false,
+                                        session_id: None,
+                                        authority_revision: None,
+                                        assignment_version: Some(assignment.version),
+                                        role_revision: Some(iam.role_revision),
+                                        identity_version: Some(iam.identity_version),
+                                        emergency_until: iam.emergency_until,
+                                    },
+                                    workforce: WorkforceCommandActor {
+                                        user_id: actor.user_id.clone(),
+                                        holding_id: current.holding_id().clone(),
+                                        company_id: workspace.company_id.clone(),
+                                        branch_id: workspace.branch_id.clone(),
+                                        department_id: workspace.department_id.clone(),
+                                        assignment_id: actor.assignment_id.clone(),
+                                        role: assignment.role.clone(),
+                                        permissions: iam.permissions.clone(),
+                                        work_context: unit_key.clone(),
+                                        expires_at: current.expires_at(),
+                                        beta: presentation.beta,
+                                    },
+                                    unit_key,
+                                }
+                            };
+                            let expense_actor = {
+                                let iam = &presentation.iam;
+                                erpx_people_payroll_server::public::expense_records_search::WorkforceRecordScopeActor {
+                                    company_id: actor.company_id.clone(),
+                                    branch_id: actor.branch_id.clone(),
+                                    department_id: actor.department_id.clone(),
+                                    assignment_id: actor.assignment_id.clone(),
+                                    user_id: actor.user_id.clone(),
+                                    role: selected.assignment().role.clone(),
+                                    permissions: iam.permissions.clone(),
+                                    authority: None,
+                                    queued_assignment_version: None,
+                                    role_revision: Some(iam.role_revision),
+                                    identity_version: Some(iam.identity_version),
+                                    emergency_until: iam.emergency_until,
+                                    hr_appointment_version: iam.hr_appointment_version,
+                                }
+                            };
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
@@ -918,6 +1149,9 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     now_ms: now,
                                     owner_predicates,
                                 },
+                                expense_bundle,
+                                expense_actor,
+                                expense_now: search_time,
                             };
                             let result = execute_search(&mut read, &actor, &query, now).await?;
                             if clock.now().get() >= current.expires_at() {

@@ -58,9 +58,12 @@
 //! settlement-source locks, queued-authority locks, Company
 //! purchase-read locks past the first, the Finance deferred-effects
 //! flush, the TS `expenseFromDatabase` get chain, the Holding
-//! transaction itself, and — for `expense_source_read_scope_sql` —
-//! the catalogue purchase predicate SQL and the identity
-//! current-assignment scope SQL/args the retained TS imports.
+//! transaction itself. For `expense_source_read_scope_sql` the
+//! owner now renders the catalogue purchase predicate and the
+//! identity current-assignment scope itself
+//! ([`expense_source_scope_parts`]); composition projects the
+//! actor onto [`WorkforceRecordScopeActor`] and supplies the
+//! transaction and ports above.
 use crate::adapters::assistant_quota_sql::expense_authority_snapshot;
 use crate::adapters::expense_attachment_authority::{
     read_expense_current_reader, read_expense_visible_row,
@@ -75,7 +78,12 @@ use crate::adapters::native_read_sql::{
     RD_EXPENSE_RECORD_AUTHORITY_PROBE, RD_EXPENSE_RECORD_CANDIDATES, RD_EXPENSE_RECORD_CLAIM_ID,
     RD_EXPENSE_RECORD_PREFLIGHT, read_statement,
 };
+use crate::adapters::workforce_record_scope::current_assignment;
 use crate::domain::workforce::WorkforceCommandActor;
+pub use crate::adapters::workforce_record_scope::WorkforceRecordScopeActor;
+use erpx_commercial_server::public::owner_read::{
+    PURCHASE_CAPABILITY_PREDICATE_EVAL, plan_dynamic,
+};
 use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
@@ -194,25 +202,26 @@ impl ExpenseRecordReadUnit {
     }
 }
 
-/// Composition-supplied enforced-mode scope parts the retained TS
-/// imports: the catalogue history purchase predicate SQL (bind-free;
-/// package ids/versions are code-owned literals) and the identity
-/// current-assignment scope SQL with its text binds, in retained
-/// placeholder order. The owner asserts bind counts so a mismatched
-/// composition binding fails loud instead of shifting binds.
-#[derive(Clone, Copy, Debug)]
-pub struct ExpenseSourceScopeParts<'a> {
-    pub purchase_sql: &'a str,
-    pub current_sql: &'a str,
-    pub current_args: &'a [String],
+/// Owned enforced-mode scope parts rendered by this owner
+/// ([`expense_source_scope_parts`]): the catalogue history purchase
+/// predicate SQL (bind-free; package ids/versions are code-owned
+/// literals) and the identity current-assignment scope SQL with its
+/// text binds, in retained placeholder order (`None` = SQL NULL, as
+/// the retained TS `null` binds). The owner asserts bind counts so
+/// a mismatched rendering fails loud instead of shifting binds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExpenseSourceScopeParts {
+    pub purchase_sql: String,
+    pub current_sql: String,
+    pub current_args: Vec<Option<String>>,
 }
 
 /// One assembled retained scope fragment: `where_sql` with `?`
-/// placeholders in `args` order (all text binds).
+/// placeholders in `args` order (text binds; `None` = SQL NULL).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpenseRecordSourceScope {
     pub where_sql: String,
-    pub args: Vec<String>,
+    pub args: Vec<Option<String>>,
 }
 
 /// Retained `expenseSourceReadScope` enforced fragment assembly:
@@ -221,7 +230,7 @@ pub struct ExpenseRecordSourceScope {
 /// only; no/mismatched unit denies actual Expense sources).
 pub fn expense_source_read_scope_sql(
     surface: ExpenseRecordSurface,
-    parts: &ExpenseSourceScopeParts<'_>,
+    parts: &ExpenseSourceScopeParts,
     unit: Option<&ExpenseRecordReadUnit>,
 ) -> ExpenseRecordSourceScope {
     assert_eq!(
@@ -235,11 +244,11 @@ pub fn expense_source_read_scope_sql(
         "expense source current-assignment binds drift"
     );
     let actual = expense_source_actual_sql(surface);
-    let (record_where, record_args): (String, Vec<String>) = match surface {
+    let (record_where, record_args): (String, Vec<Option<String>>) = match surface {
         ExpenseRecordSurface::Records => match unit {
             Some(unit) => (
                 "workspace_records.id IN(SELECT value FROM erpx_json_each(?))".to_owned(),
-                vec![serde_json::json!(unit.ids).to_string()],
+                vec![Some(serde_json::json!(unit.ids).to_string())],
             ),
             None => ("FALSE".to_owned(), Vec::new()),
         },
@@ -267,7 +276,7 @@ pub fn expense_source_read_scope_sql(
 /// handed unconditionally.
 pub fn expense_source_read_scope_sql_for_actor(
     surface: ExpenseRecordSurface,
-    parts: &ExpenseSourceScopeParts<'_>,
+    parts: &ExpenseSourceScopeParts,
     unit: Option<&ExpenseRecordReadUnit>,
     actor_key: &str,
     company_id: &str,
@@ -282,7 +291,7 @@ pub fn expense_source_read_scope_sql_for_actor(
 pub fn expense_source_read_scope_for_mode(
     mode: PackageEnforcementMode,
     surface: ExpenseRecordSurface,
-    parts: &ExpenseSourceScopeParts<'_>,
+    parts: &ExpenseSourceScopeParts,
     unit: Option<&ExpenseRecordReadUnit>,
 ) -> ExpenseRecordSourceScope {
     if mode != PackageEnforcementMode::Enforced {
@@ -292,6 +301,55 @@ pub fn expense_source_read_scope_for_mode(
         };
     }
     expense_source_read_scope_sql(surface, parts, unit)
+}
+
+// ---------------------------------------------------------------------------
+// Owner scope renderers (retained TS lines 26-27 imports)
+// ---------------------------------------------------------------------------
+
+/// Retained `purchasedCapabilityPredicate('expense_source.company_id',
+/// 'people.expenses', 'history', 'expense_source_clock.now_ms')`
+/// rendered by the Commercial owner planner (byte-exact, bind-free).
+/// The planner already returns the retained parenthesized fragment,
+/// which [`expense_source_read_scope_sql`] splices as
+/// `WHERE {purchase} AND {current} AND {record}`, exactly as retained;
+/// the `FALSE` fallback fails closed if the planner ever declines.
+pub fn expense_purchase_sql() -> String {
+    let values = [
+        serde_json::json!("expense_source.company_id"),
+        serde_json::json!(EXPENSE_RECORDS_CAPABILITY),
+        serde_json::json!("history"),
+        serde_json::json!("expense_source_clock.now_ms"),
+    ];
+    match plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values) {
+        Some((sql, _)) => sql,
+        None => "FALSE".to_owned(),
+    }
+}
+
+/// Retained `currentAssignmentReadScope(actor, 'workforce_actor_scope')`
+/// with no permission, rendered by the crate's workforce
+/// current-assignment renderer (byte-exact; `?` order equals the
+/// returned bind order, `None` = SQL NULL).
+pub fn expense_current_sql(
+    actor: &WorkforceRecordScopeActor,
+) -> (String, Vec<Option<String>>) {
+    current_assignment(actor, None)
+}
+
+/// Assemble both retained scope parts for one actor: the bind-free
+/// history purchase predicate and the no-permission
+/// current-assignment scope. Composition passes the result to
+/// [`expense_source_read_scope_sql`] (or its actor/mode variants).
+pub fn expense_source_scope_parts(
+    actor: &WorkforceRecordScopeActor,
+) -> ExpenseSourceScopeParts {
+    let (current_sql, current_args) = expense_current_sql(actor);
+    ExpenseSourceScopeParts {
+        purchase_sql: expense_purchase_sql(),
+        current_sql,
+        current_args,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -777,12 +835,30 @@ mod tests {
         }
     }
 
-    fn parts() -> ExpenseSourceScopeParts<'static> {
-        // Leak-free static fragments for the pure assembly tests.
+    fn parts() -> ExpenseSourceScopeParts {
+        // Static fragments for the pure assembly tests.
         ExpenseSourceScopeParts {
-            purchase_sql: "PURCHASE",
-            current_sql: "CURRENT",
-            current_args: &[],
+            purchase_sql: "PURCHASE".to_owned(),
+            current_sql: "CURRENT".to_owned(),
+            current_args: Vec::new(),
+        }
+    }
+
+    fn scope_actor() -> WorkforceRecordScopeActor {
+        WorkforceRecordScopeActor {
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: "assignment-1".into(),
+            user_id: "user-1".into(),
+            role: "expense_role".into(),
+            permissions: Vec::new(),
+            authority: None,
+            queued_assignment_version: None,
+            role_revision: None,
+            identity_version: None,
+            emergency_until: None,
+            hr_appointment_version: None,
         }
     }
 
@@ -822,11 +898,10 @@ mod tests {
 
     #[test]
     fn scope_records_with_unit_restricts_to_permitted_ids() {
-        let current = ["assignment".to_owned(), "user".to_owned()];
         let bound_parts = ExpenseSourceScopeParts {
-            purchase_sql: "PURCHASE",
-            current_sql: "CURRENT(?,?)",
-            current_args: &current,
+            purchase_sql: "PURCHASE".to_owned(),
+            current_sql: "CURRENT(?,?)".to_owned(),
+            current_args: vec![Some("assignment".to_owned()), Some("user".to_owned())],
         };
         let scope = expense_source_read_scope_sql(
             ExpenseRecordSurface::Records,
@@ -838,7 +913,14 @@ mod tests {
                 .where_sql
                 .contains("workspace_records.id IN(SELECT value FROM erpx_json_each(?))")
         );
-        assert_eq!(scope.args, vec!["assignment", "user", "[\"r1\",\"r2\"]"]);
+        assert_eq!(
+            scope.args,
+            vec![
+                Some("assignment".to_owned()),
+                Some("user".to_owned()),
+                Some("[\"r1\",\"r2\"]".to_owned())
+            ]
+        );
         assert!(scope.where_sql.contains("WITH expense_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"));
         assert!(
             scope
@@ -865,7 +947,7 @@ mod tests {
             "company",
         );
         assert!(matched.where_sql.contains("erpx_json_each(?)"));
-        assert_eq!(matched.args, vec!["[\"r1\"]"]);
+        assert_eq!(matched.args, vec![Some("[\"r1\"]".to_owned())]);
         for (key, company) in [("other", "company"), ("k", "other-company")] {
             let scope = expense_source_read_scope_sql_for_actor(
                 ExpenseRecordSurface::Records,
@@ -911,6 +993,157 @@ mod tests {
             assert_eq!(scope.where_sql, "TRUE");
             assert!(scope.args.is_empty());
         }
+    }
+
+    #[test]
+    fn purchase_sql_is_bind_free_history_predicate() {
+        let sql = expense_purchase_sql();
+        assert_eq!(sql.matches('?').count(), 0, "purchase predicate binds");
+        assert!(sql.starts_with('(') && sql.ends_with(')'), "parenthesized");
+        for needle in [
+            "purchase.package_id='people-expenses'",
+            "parent.package_id='people'",
+            "company_package_history_rights",
+            "company_package_grants",
+            "expense_source.company_id",
+            "expense_source_clock.now_ms",
+            "starts_at<=expense_source_clock.now_ms",
+            "retained_at<=expense_source_clock.now_ms",
+        ] {
+            assert!(sql.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn current_sql_placeholders_match_args_without_permission() {
+        let (sql, args) = expense_current_sql(&scope_actor());
+        assert_eq!(sql.matches('?').count(), args.len());
+        assert_eq!(args.len(), 16);
+        assert!(
+            sql.contains("g.company_id=workforce_actor_scope.company_id"),
+            "workforce_actor_scope alias"
+        );
+        assert!(!sql.contains("iam_role_allows"), "no permission arm");
+        assert!(!sql.contains("active_work_contexts"), "no authority arm");
+        assert!(!sql.contains("authority_seats"), "no HR arm");
+        assert_eq!(args[0], Some("assignment-1".to_owned()));
+        assert_eq!(args[1], Some("user-1".to_owned()));
+        assert_eq!(args[2], Some("expense_role".to_owned()));
+        assert_eq!(args[3], None, "assignment-version pin");
+        assert_eq!(args[5], None, "role-revision pin");
+        assert_eq!(args[7], None, "revoked-session probe session");
+        assert_eq!(args[8], Some("company".to_owned()));
+        assert_eq!(args[10], None, "identity-version pin");
+        assert_eq!(args[14], None, "emergency bound");
+    }
+
+    #[test]
+    fn current_sql_renders_authority_and_hr_arms_when_present() {
+        let mut rich = scope_actor();
+        rich.authority = Some(crate::adapters::workforce_record_scope::WorkforceRecordScopeAuthority {
+            session_id: "session-1".into(),
+            revision: 3,
+            assignment_version: 7,
+        });
+        rich.queued_assignment_version = Some(5);
+        rich.role_revision = Some(11);
+        rich.identity_version = Some(13);
+        rich.emergency_until = Some(17);
+        rich.hr_appointment_version = Some(19);
+        let (sql, args) = expense_current_sql(&rich);
+        assert_eq!(sql.matches('?').count(), args.len());
+        assert_eq!(args.len(), 26, "16 base + 6 authority + 4 HR");
+        assert!(sql.contains("FROM active_work_contexts c WHERE c.session_id=?"));
+        assert!(sql.contains("FROM authority_seats) s JOIN"));
+        assert_eq!(args[3], Some("7".to_owned()), "authority version wins");
+        assert_eq!(args[4], Some("7".to_owned()));
+        assert_eq!(args[5], Some("11".to_owned()));
+        assert_eq!(args[7], Some("session-1".to_owned()));
+        assert_eq!(args[16], Some("session-1".to_owned()), "authority arm");
+        assert_eq!(args[20], Some("3".to_owned()), "authority revision");
+        assert_eq!(args[21], Some("7".to_owned()), "authority assignment version");
+        assert_eq!(args[22], Some("company".to_owned()), "HR arm company");
+        assert_eq!(args[24], Some("19".to_owned()), "HR appointment version");
+        assert_eq!(args[25], Some("user-1".to_owned()), "HR arm user");
+    }
+
+    #[test]
+    fn source_scope_parts_assemble_both_renderers() {
+        let parts = expense_source_scope_parts(&scope_actor());
+        assert_eq!(parts.purchase_sql, expense_purchase_sql());
+        let (current_sql, current_args) = expense_current_sql(&scope_actor());
+        assert_eq!(parts.current_sql, current_sql);
+        assert_eq!(parts.current_args, current_args);
+        assert_eq!(parts.purchase_sql.matches('?').count(), 0);
+        assert_eq!(
+            parts.current_sql.matches('?').count(),
+            parts.current_args.len()
+        );
+    }
+
+    #[test]
+    fn end_to_end_scope_orders_current_args_then_unit_json() {
+        let parts = expense_source_scope_parts(&scope_actor());
+        let scope = expense_source_read_scope_sql(
+            ExpenseRecordSurface::Records,
+            &parts,
+            Some(&unit("k", "company", &["r1", "r2"])),
+        );
+        assert!(
+            scope
+                .where_sql
+                .contains("workspace_records.id IN(SELECT value FROM erpx_json_each(?))"),
+            "unit IN clause"
+        );
+        let purchase_at = scope
+            .where_sql
+            .find(&parts.purchase_sql)
+            .expect("purchase spliced");
+        let current_at = scope
+            .where_sql
+            .find(&parts.current_sql)
+            .expect("current spliced");
+        let unit_at = scope
+            .where_sql
+            .find("workspace_records.id IN(SELECT value FROM erpx_json_each(?))")
+            .expect("unit spliced");
+        assert!(purchase_at < current_at && current_at < unit_at, "splice order");
+        assert_eq!(scope.where_sql.matches('?').count(), scope.args.len());
+        assert_eq!(scope.args.len(), parts.current_args.len() + 1);
+        assert_eq!(
+            &scope.args[..parts.current_args.len()],
+            parts.current_args.as_slice()
+        );
+        assert_eq!(
+            scope.args.last(),
+            Some(&Some("[\"r1\",\"r2\"]".to_owned()))
+        );
+    }
+
+    #[test]
+    fn public_facade_exports_scope_renderers() {
+        use crate::public::expense_records_search as facade;
+        let actor = facade::WorkforceRecordScopeActor {
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: "assignment-1".into(),
+            user_id: "user-1".into(),
+            role: "expense_role".into(),
+            permissions: Vec::new(),
+            authority: None,
+            queued_assignment_version: None,
+            role_revision: None,
+            identity_version: None,
+            emergency_until: None,
+            hr_appointment_version: None,
+        };
+        assert_eq!(facade::expense_purchase_sql().matches('?').count(), 0);
+        let (sql, args) = facade::expense_current_sql(&actor);
+        assert_eq!(sql.matches('?').count(), args.len());
+        let parts = facade::expense_source_scope_parts(&actor);
+        assert_eq!(parts.current_args, args);
+        assert_eq!(parts.purchase_sql, facade::expense_purchase_sql());
     }
 
     #[test]
