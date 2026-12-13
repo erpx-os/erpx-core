@@ -113,8 +113,6 @@ describe('native Commercial owner-read client', () => {
       'projection.principal-coverage',
       'projection.snapshot-header-lock',
       'projection.history-months',
-      'projection.seat-snapshot',
-      'projection.seat-summary-rows',
     ]) expect(await nativeCommercialOwnerRead(kind)).toBe(snapshotSql);
     expect(kinds).toEqual([
       'package-grants.current-grant',
@@ -126,8 +124,6 @@ describe('native Commercial owner-read client', () => {
       'projection.principal-coverage',
       'projection.snapshot-header-lock',
       'projection.history-months',
-      'projection.seat-snapshot',
-      'projection.seat-summary-rows',
     ]);
   });
 

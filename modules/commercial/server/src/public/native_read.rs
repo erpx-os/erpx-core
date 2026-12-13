@@ -52,8 +52,8 @@ pub const RD_SEAT_COVERAGE: &str = "projection.seat-coverage";
 pub const RD_SEAT_ASSIGNMENT_EVENTS: &str = "projection.seat-assignment-events";
 pub const RD_SEAT_MEMBER_EVENTS: &str = "projection.seat-member-events";
 pub const RD_SEAT_ROLE_EVENTS: &str = "projection.seat-role-events";
-pub const RD_SEAT_SNAPSHOT: &str = "projection.seat-snapshot";
-pub const RD_SEAT_SUMMARY_ROWS: &str = "projection.seat-summary-rows";
+// The seat snapshot/summary pair has no caller-unit plan: lane 37 executes
+// both reads natively (read-tail r2 read-execute).
 
 /// A bind position in a planned statement, in wire order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,10 +173,7 @@ const SQL_SEAT_ROLE_EVENTS: &str = concat!(
     " FROM billing_seat_role_events WHERE captured_at<?",
     " ORDER BY company_id,role_id,captured_at,event_id"
 );
-const SQL_SEAT_SNAPSHOT: &str =
-    "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?";
-const SQL_SEAT_SUMMARY_ROWS: &str =
-    "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?";
+
 
 const COMPANY: ScopeRequirement = ScopeRequirement {
     company: true,
@@ -421,24 +418,6 @@ pub const PLANS: &[ReadPlan] = &[
         scope: END,
         authority: PROJECTION_LOCKS,
     },
-    ReadPlan {
-        kind: RD_SEAT_SNAPSHOT,
-        category: CATEGORY_PROJECTION,
-        caller: "seats.repository.snapshot",
-        sql: SQL_SEAT_SNAPSHOT,
-        binds: &[BindField::HoldingId, BindField::Month],
-        scope: HOLDING_MONTH,
-        authority: PROJECTION_LOCKS,
-    },
-    ReadPlan {
-        kind: RD_SEAT_SUMMARY_ROWS,
-        category: CATEGORY_PROJECTION,
-        caller: "seats.repository.summaryRows",
-        sql: SQL_SEAT_SUMMARY_ROWS,
-        binds: &[BindField::HoldingId, BindField::Month],
-        scope: HOLDING_MONTH,
-        authority: PROJECTION_LOCKS,
-    },
 ];
 
 // Dynamically shaped shells. The predicate is generated from the versioned
@@ -579,10 +558,10 @@ mod tests {
 
     #[test]
     fn closed_registry_of_caller_unit_reads() {
-        assert_eq!(kinds().count(), 23);
+        assert_eq!(kinds().count(), 21);
         assert_eq!(
             kinds().collect::<std::collections::BTreeSet<_>>().len(),
-            23,
+            21,
             "read kinds must be unique"
         );
         for kind in kinds() {

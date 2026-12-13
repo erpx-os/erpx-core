@@ -7,7 +7,7 @@ use erpx_platform_shared_server::public::BusinessError;
 
 use crate::adapters::native_lane_37::domain::{
     response, unavailable_meter, valid_month, validate_window, ProjectionFacts,
-    SeatHistoryResponse, SeatHistoryRows,
+    SeatHistoryResponse, SeatHistoryRows, SeatSummaryFacts,
 };
 
 pub type SeatHistoryFuture<'a, T> =
@@ -92,6 +92,52 @@ impl ProjectionFactsRead for EmptyProjectionFactsRead {
     }
 }
 
+/// Read-tail r2 control-DB seat-summary port. The owner executes the two
+/// retired statements itself (read-execute): the summary reads run on the
+/// control pool with no caller transaction, snapshot fence or row lock, and
+/// the retained TypeScript derivation revalidates the pair before use.
+pub type SeatSummaryFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+pub trait SeatSummaryRead: Send + Sync {
+    fn summary<'a>(
+        &'a self,
+        holding_id: &'a str,
+        month: &'a str,
+    ) -> SeatSummaryFuture<'a, SeatSummaryFacts>;
+}
+
+pub fn seat_summary_handler(
+    reader: Arc<dyn SeatSummaryRead>,
+    holding_id: &str,
+    month: &str,
+) -> SeatSummaryFuture<'static, SeatSummaryFacts> {
+    if !valid_month(month) {
+        return Box::pin(async {
+            Err(BusinessError::invalid(
+                "LANE37_MONTH_INVALID",
+                "Use a bounded billing month.",
+            ))
+        });
+    }
+    let holding_id = holding_id.to_owned();
+    let month = month.to_owned();
+    Box::pin(async move { reader.summary(&holding_id, &month).await })
+}
+
+/// A no-op seat-summary reader for the seat-only constructors and tests.
+pub struct EmptySeatSummaryRead;
+
+impl SeatSummaryRead for EmptySeatSummaryRead {
+    fn summary<'a>(
+        &'a self,
+        _holding_id: &'a str,
+        _month: &'a str,
+    ) -> SeatSummaryFuture<'a, SeatSummaryFacts> {
+        Box::pin(async { Ok(SeatSummaryFacts::default()) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +168,24 @@ mod tests {
         );
         assert_eq!(
             projection_facts_handler(reader, "2026-13")
+                .await
+                .unwrap_err()
+                .code,
+            "LANE37_MONTH_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn seat_summary_validates_the_month() {
+        let reader: Arc<dyn SeatSummaryRead> = Arc::new(EmptySeatSummaryRead);
+        assert_eq!(
+            seat_summary_handler(reader.clone(), "holding-1", "2026-11")
+                .await
+                .expect("summary"),
+            SeatSummaryFacts::default()
+        );
+        assert_eq!(
+            seat_summary_handler(reader, "holding-1", "2026-13")
                 .await
                 .unwrap_err()
                 .code,

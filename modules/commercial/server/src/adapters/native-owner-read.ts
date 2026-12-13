@@ -94,8 +94,7 @@ type CommercialOwnerReadKind =
   | 'package-grants.change-set-receipt' | 'package-grants.company-grants'
   | 'package-grants.company-grants-for-share'
   | 'projection.principal-coverage' | 'projection.snapshot-header-lock'
-  | 'projection.history-months' | 'projection.seat-snapshot'
-  | 'projection.seat-summary-rows';
+  | 'projection.history-months';
 
 const COMMERCIAL_RD_USAGE_SNAPSHOT: CommercialOwnerReadKind = 'usage.snapshot';
 const COMMERCIAL_RD_USAGE_METER: CommercialOwnerReadKind = 'usage.meter';
@@ -120,8 +119,8 @@ const COMMERCIAL_RD_COMPANY_GRANTS_SHARE: CommercialOwnerReadKind = 'package-gra
 const COMMERCIAL_RD_PRINCIPAL_COVERAGE: CommercialOwnerReadKind = 'projection.principal-coverage';
 const COMMERCIAL_RD_SNAPSHOT_HEADER_LOCK: CommercialOwnerReadKind = 'projection.snapshot-header-lock';
 const COMMERCIAL_RD_HISTORY_MONTHS: CommercialOwnerReadKind = 'projection.history-months';
-const COMMERCIAL_RD_SEAT_SNAPSHOT: CommercialOwnerReadKind = 'projection.seat-snapshot';
-const COMMERCIAL_RD_SEAT_SUMMARY_ROWS: CommercialOwnerReadKind = 'projection.seat-summary-rows';
+// The seat snapshot/summary pair has no owner-read kind: lane 37 executes
+// both reads natively (read-tail r2 read-execute, no caller-unit semantics).
 /** Dynamic purchase-boundary kinds planned from compact values. */
 const COMMERCIAL_RD_PURCHASE_ASSERTION_EVAL = 'purchase.assertion-eval';
 const COMMERCIAL_RD_PURCHASE_OBSERVATION_EVAL = 'purchase.observation-eval';
@@ -149,8 +148,6 @@ const KINDS = new Set<string>([
   COMMERCIAL_RD_PRINCIPAL_COVERAGE,
   COMMERCIAL_RD_SNAPSHOT_HEADER_LOCK,
   COMMERCIAL_RD_HISTORY_MONTHS,
-  COMMERCIAL_RD_SEAT_SNAPSHOT,
-  COMMERCIAL_RD_SEAT_SUMMARY_ROWS,
 ]);
 
 /** Return the exact owner-owned query registered for `kind`. */

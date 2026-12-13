@@ -9,12 +9,15 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
-use crate::adapters::native_lane_37::application::{SeatHistoryFuture, SeatHistoryRead};
+use crate::adapters::native_lane_37::application::{
+    SeatHistoryFuture, SeatHistoryRead, SeatSummaryFuture, SeatSummaryRead,
+};
 use crate::adapters::native_lane_37::domain::{
     AssignmentEvent, CurrentSnapshotFact, MemberEvent, MeterRowFact, ProjectionFacts, RoleEvent,
-    SeatEvent, SeatHistoryRows, SnapshotHeaderFact, SQL_ASSIGNMENTS_PG, SQL_COVERAGE_PG,
-    SQL_MEMBERS_PG, SQL_PROJECTION_CURRENT_PG, SQL_PROJECTION_METERS_PG,
-    SQL_PROJECTION_SNAPSHOTS_PG, SQL_ROLES_PG,
+    SeatEvent, SeatHistoryRows, SeatSnapshotFact, SeatSummaryFacts, SeatSummaryRowFact,
+    SnapshotHeaderFact, SQL_ASSIGNMENTS_PG, SQL_COVERAGE_PG, SQL_MEMBERS_PG,
+    SQL_PROJECTION_CURRENT_PG, SQL_PROJECTION_METERS_PG, SQL_PROJECTION_SNAPSHOTS_PG,
+    SQL_ROLES_PG, SQL_SEAT_SUMMARY_ROWS_PG, SQL_SEAT_SUMMARY_SNAPSHOT_PG,
 };
 
 fn unavailable() -> BusinessError {
@@ -300,6 +303,73 @@ impl crate::adapters::native_lane_37::application::ProjectionFactsRead for PgPro
     }
 }
 
+/// Read-tail r2 owner reader: the control-DB seat-summary pair. Both
+/// statements are byte-identical to the retired owner-read plan literals and
+/// execute here in one unit, so the pair shares one snapshot.
+pub struct PgSeatSummaryRead {
+    pool: DatabasePool,
+}
+
+impl PgSeatSummaryRead {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl SeatSummaryRead for PgSeatSummaryRead {
+    fn summary<'a>(
+        &'a self,
+        holding_id: &'a str,
+        month: &'a str,
+    ) -> SeatSummaryFuture<'a, SeatSummaryFacts> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let holding_id = holding_id.to_owned();
+        let month = month.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let holding_id = holding_id.clone();
+                let month = month.clone();
+                Box::pin(async move {
+                    let snapshot = sqlx::query(SQL_SEAT_SUMMARY_SNAPSHOT_PG)
+                        .bind(&holding_id)
+                        .bind(&month)
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?
+                        .map(|row| -> Result<SeatSnapshotFact, BusinessError> {
+                            Ok(SeatSnapshotFact {
+                                snapshot_id: text(&row, "snapshot_id")?,
+                                seat_coverage: text(&row, "seat_coverage")?,
+                                seat_source_count: integer(&row, "seat_source_count")?,
+                            })
+                        })
+                        .transpose()?;
+                    let rows = sqlx::query(SQL_SEAT_SUMMARY_ROWS_PG)
+                        .bind(&holding_id)
+                        .bind(&month)
+                        .fetch_all(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?
+                        .into_iter()
+                        .map(|row| {
+                            Ok(SeatSummaryRowFact {
+                                intervals_json: text(&row, "intervals_json")?,
+                                snapshot_id: text(&row, "snapshot_id")?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, BusinessError>>()?;
+                    Ok(SeatSummaryFacts { snapshot, rows })
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +385,19 @@ mod tests {
             assert_eq!(sql.matches("$1").count(), 1, "{sql}");
             assert!(!sql.contains('?'), "{sql}");
             assert!(!sql.contains("INSERT"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn seat_summary_statements_bind_holding_and_month_and_stay_read_only() {
+        for sql in [SQL_SEAT_SUMMARY_SNAPSHOT_PG, SQL_SEAT_SUMMARY_ROWS_PG] {
+            assert!(sql.starts_with("SELECT "), "{sql}");
+            assert_eq!(sql.matches("$1").count(), 1, "{sql}");
+            assert_eq!(sql.matches("$2").count(), 1, "{sql}");
+            assert!(!sql.contains('?'), "{sql}");
+            assert!(!sql.contains("FOR UPDATE"), "{sql}");
+            assert!(!sql.contains("FOR SHARE"), "{sql}");
+            assert!(!sql.contains("pg_advisory"), "{sql}");
         }
     }
 

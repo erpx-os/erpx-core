@@ -72,21 +72,21 @@ function nativeFactsToRepository(facts:ProjectionFacts,current:ProjectionFacts):
  }));
  return {snapshots,sourceRows,currentSnapshots};
 }
-function repository(control:SqlDatabase,actor?:Lane37Actor):UsageProjectionRepository{return {async projectionFacts(month,currentMonth){
-  if(!actor)throw new ApiError(503,'LANE37_ACTOR_REQUIRED','The native Commercial projection read requires the current Holding.');
+function repository(control:SqlDatabase,actors?:ReadonlyMap<string,Lane37Actor>):UsageProjectionRepository{return {async projectionFacts(month,currentMonth){
+  const actor=actors?.values().next().value;if(!actor)throw new ApiError(503,'LANE37_ACTOR_REQUIRED','The native Commercial projection read requires the current Holding.');
   const [facts,current]=await Promise.all([readNativeProjectionFacts(actor,month),readNativeProjectionFacts(actor,currentMonth)]);
-  return nativeFactsToRepository(facts,current);},seatSummary:(holdingId,month)=>readControlSeatSummary(control,holdingId,month),async history(binding){const source = (await holdingResources(binding.id)).write;
+  return nativeFactsToRepository(facts,current);},seatSummary:(holdingId,month)=>{const actor=actors?.get(holdingId);if(!actor)throw new ApiError(503,'LANE37_ACTOR_REQUIRED','The native Commercial projection read requires the current Holding.');return readControlSeatSummary(control,actor,month);},async history(binding){const source = (await holdingResources(binding.id)).write;
       const [ai, storage, existing] = await Promise.all([
         commercialEarliestAIUsage(source,),
         commercialEarliestOriginal(source,{holdingId:binding.id,holdingSlug:binding.slug}),
         executeNativeAll<{ month: string }>(control,{sql:await nativeCommercialOwnerRead('projection.history-months'),values:[binding.id]}),
       ]);
       return {ai,storage,existing:existing.results};}};}
-function application(control:SqlDatabase,actor?:Lane37Actor){return createUsageProjectionApplication({repository:repository(control,actor),transactions:isTransactionalSqlDatabase(control)?{run:action=>control.transaction(tx=>action(transaction(tx)))}:undefined,clock:{now:()=>Date.now()},identifiers:{next:randomUUID},hash:value=>createHash('sha256').update(value).digest('hex'),readHolding:readHoldingUsage});}
+function application(control:SqlDatabase,actors?:ReadonlyMap<string,Lane37Actor>){return createUsageProjectionApplication({repository:repository(control,actors),transactions:isTransactionalSqlDatabase(control)?{run:action=>control.transaction(tx=>action(transaction(tx)))}:undefined,clock:{now:()=>Date.now()},identifiers:{next:randomUUID},hash:value=>createHash('sha256').update(value).digest('hex'),readHolding:readHoldingUsage});}
 export function readPlatformUsageProjection(control:SqlDatabase,bindings:Binding[],month:string,selectedId:string|null=null){
-  const selected=selectedId?bindings.filter(binding=>binding.id===selectedId):bindings,first=selected[0];
-  const actor=first?{holdingId:first.id,holdingSlug:first.slug}:undefined;
-  return application(control,actor).readPlatformUsageProjection(bindings,month,selectedId);}
+  const selected=selectedId?bindings.filter(binding=>binding.id===selectedId):bindings;
+  const actors=new Map(selected.map(binding=>[binding.id,{holdingId:binding.id,holdingSlug:binding.slug}]));
+  return application(control,actors).readPlatformUsageProjection(bindings,month,selectedId);}
 export function refreshRecentUsageProjections(control:SqlDatabase,bindings:Binding[],now=Date.now()){return application(control).refreshRecentUsageProjections(bindings,now);}
 export function bootstrapUsageProjectionHistory(control:SqlDatabase,bindings:Binding[],now=Date.now(),lookbackMonths=24){return application(control).bootstrapUsageProjectionHistory(bindings,now,lookbackMonths);}
 

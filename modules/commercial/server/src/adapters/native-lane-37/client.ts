@@ -90,6 +90,15 @@ export type ProjectionFacts = {
   }[];
 };
 
+export type SeatSummaryFacts = {
+  snapshot: {
+    snapshotId: string;
+    seatCoverage: string;
+    seatSourceCount: number;
+  } | null;
+  rows: { intervalsJson: string; snapshotId: string }[];
+};
+
 type Holding = Readonly<{
   origin: string;
   host: string;
@@ -198,6 +207,23 @@ function parseProjectionFacts(value: unknown): value is ProjectionFacts {
     value.snapshots.every(snapshot) &&
     value.sourceRows.every(meter) &&
     value.currentSnapshots.every(current)
+  );
+}
+
+/** Strict seat-summary validator: no field is coerced or defaulted. */
+function parseSeatSummaryFacts(value: unknown): value is SeatSummaryFacts {
+  if (!object(value) || !("snapshot" in value) || !Array.isArray(value.rows))
+    return false;
+  const snapshot = (row: unknown): boolean =>
+    object(row) &&
+    text(row.snapshotId, 200) &&
+    text(row.seatCoverage, 40) &&
+    integer(row.seatSourceCount);
+  const summaryRow = (row: unknown): boolean =>
+    object(row) && text(row.intervalsJson, 65536) && text(row.snapshotId, 200);
+  return (
+    (value.snapshot === null || snapshot(value.snapshot)) &&
+    value.rows.every(summaryRow)
   );
 }
 
@@ -427,6 +453,50 @@ export async function readNativeProjectionFacts(
   }
   const payload: unknown = await response.json().catch((): unknown => null);
   if (!parseProjectionFacts(payload)) return unavailable("LANE37_RESPONSE_INVALID");
+  return payload;
+}
+
+/** Read the owner-owned control-DB seat summary for one billing month
+ * (read-tail r2). The owner executes both retired statements in one unit;
+ * this bridge emits no SQL, holds no caller transaction and fails closed
+ * with 503 on any transport or validation failure. */
+export async function readNativeSeatSummary(
+  actor: Lane37Actor,
+  period: string,
+): Promise<SeatSummaryFacts> {
+  if (!month(period)) return unavailable("LANE37_INPUT_INVALID");
+  const cfg = configuration();
+  const target = selectTarget(cfg, actor);
+  const companyId = actor.companyId ?? target.companyId;
+  let response: Response;
+  try {
+    const url = new URL(
+      `/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/commercial/seat-summary?month=${period}`,
+      cfg.base,
+    );
+    response = await fetch(url, {
+      method: "GET",
+      headers: new Headers({
+        host: target.host,
+        origin: target.origin,
+        accept: "application/json",
+        "cache-control": "no-cache",
+        "x-erpx-context-holding": target.holdingId,
+        ...(companyId === undefined ? {} : { "x-erpx-context-company": companyId }),
+      }),
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(cfg.timeoutMs),
+    });
+  } catch {
+    return unavailable();
+  }
+  if (response.status !== 200) {
+    void response.body?.cancel().catch(() => undefined);
+    return unavailable();
+  }
+  const payload: unknown = await response.json().catch((): unknown => null);
+  if (!parseSeatSummaryFacts(payload)) return unavailable("LANE37_RESPONSE_INVALID");
   return payload;
 }
 

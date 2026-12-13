@@ -119,7 +119,7 @@ mod tests {
             "COMMERCIAL_READ_SCOPE_REQUIRED"
         );
         assert_eq!(
-            bind(kinds::RD_SEAT_SNAPSHOT, &ReadScope::default())
+            bind(kinds::RD_SNAPSHOT_HEADER_LOCK, &ReadScope::default())
                 .unwrap_err()
                 .code,
             "COMMERCIAL_READ_SCOPE_REQUIRED"

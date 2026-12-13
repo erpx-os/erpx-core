@@ -2,7 +2,7 @@ use erpx_commercial_server::public::owner_read::{
     CHANGE_SET_EXISTS, CHANGE_SET_RECEIPT, COMPANY_FENCE, COMPANY_GRANT_IDS, COMPANY_GRANTS,
     COMPANY_GRANTS_SHARE, GRANT_CURRENT, GRANT_HISTORY, GRANT_RECEIPT, HISTORY_MONTHS,
     HOLDING_GRANT_PAIRS, HOLDING_SWEEP, OWNER_READ_OPERATION, PRINCIPAL_COVERAGE, PRINCIPAL_EVENTS,
-    SEAT_SNAPSHOT, SEAT_SUMMARY_ROWS, SETTLEMENT_SOURCES, SNAPSHOT_HEADER_LOCK,
+    SETTLEMENT_SOURCES, SNAPSHOT_HEADER_LOCK,
     SQL_PRINCIPAL_EVENTS, SQL_USAGE_METER, SQL_USAGE_SEAT, SQL_USAGE_SNAPSHOT, USAGE_METER,
     USAGE_SEAT, USAGE_SNAPSHOT, WRITER_FENCE, fragment, is_owner_read, statement,
 };
@@ -103,14 +103,6 @@ fn retired_read_tail_and_lock_kinds_are_owner_planned() {
         (
             HISTORY_MONTHS,
             "SELECT month FROM billing_usage_snapshots WHERE holding_id=?",
-        ),
-        (
-            SEAT_SNAPSHOT,
-            "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?",
-        ),
-        (
-            SEAT_SUMMARY_ROWS,
-            "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?",
         ),
         (
             WRITER_FENCE,

@@ -35,12 +35,12 @@ pub const CHANGE_SET_EXISTS: &str = "package-grants.change-set-exists";
 pub const CHANGE_SET_RECEIPT: &str = "package-grants.change-set-receipt";
 pub const COMPANY_GRANTS: &str = "package-grants.company-grants";
 pub const COMPANY_GRANTS_SHARE: &str = "package-grants.company-grants-for-share";
-/// Projection and seat reads retired from the usage repositories.
+/// Projection reads retired from the usage repositories. The seat
+/// snapshot/summary pair is no longer planned here: it carries no
+/// caller-unit semantics and executes natively in lane 37 (read-execute).
 pub const PRINCIPAL_COVERAGE: &str = "projection.principal-coverage";
 pub const SNAPSHOT_HEADER_LOCK: &str = "projection.snapshot-header-lock";
 pub const HISTORY_MONTHS: &str = "projection.history-months";
-pub const SEAT_SNAPSHOT: &str = "projection.seat-snapshot";
-pub const SEAT_SUMMARY_ROWS: &str = "projection.seat-summary-rows";
 
 /// Fixed caller-unit lock plans. The bytes live in the owner JSON contract
 /// below; the TypeScript callers read the same contract only where an existing
@@ -305,14 +305,6 @@ mod tests {
             (
                 HISTORY_MONTHS,
                 "SELECT month FROM billing_usage_snapshots WHERE holding_id=?",
-            ),
-            (
-                SEAT_SNAPSHOT,
-                "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?",
-            ),
-            (
-                SEAT_SUMMARY_ROWS,
-                "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?",
             ),
         ] {
             assert_eq!(statement(kind), Some(sql), "{kind}");

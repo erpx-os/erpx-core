@@ -93,6 +93,23 @@ pub const PROJECTION_SQL_ORACLE: &[&str] = &[
     SQL_PROJECTION_CURRENT,
 ];
 
+// Read-tail r2: the control-DB seat-summary pair. Byte-identical to the
+// retired owner-read plan literals; only `?` becomes `$1`/`$2` for sqlx.
+// These reads carry no caller-unit transaction or lock semantics, so the
+// owner executes them here (read-execute) instead of planning them for the
+// caller to run.
+pub const SQL_SEAT_SUMMARY_SNAPSHOT: &str =
+    "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?";
+pub const SQL_SEAT_SUMMARY_ROWS: &str =
+    "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?";
+pub const SQL_SEAT_SUMMARY_SNAPSHOT_PG: &str =
+    "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=$1 AND month=$2";
+pub const SQL_SEAT_SUMMARY_ROWS_PG: &str =
+    "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=$1 AND month=$2";
+
+pub const SEAT_SUMMARY_SQL_ORACLE: &[&str] =
+    &[SQL_SEAT_SUMMARY_SNAPSHOT, SQL_SEAT_SUMMARY_ROWS];
+
 /// One historical event row, projected identically to the TS `Event` type.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SeatEvent {
@@ -307,6 +324,30 @@ pub struct ProjectionFacts {
     pub snapshots: Vec<SnapshotHeaderFact>,
     pub source_rows: Vec<MeterRowFact>,
     pub current_snapshots: Vec<CurrentSnapshotFact>,
+}
+
+// -- control-DB seat summary (read-tail r2) -----------------------------------
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatSnapshotFact {
+    pub snapshot_id: String,
+    pub seat_coverage: String,
+    pub seat_source_count: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatSummaryRowFact {
+    pub intervals_json: String,
+    pub snapshot_id: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatSummaryFacts {
+    pub snapshot: Option<SeatSnapshotFact>,
+    pub rows: Vec<SeatSummaryRowFact>,
 }
 
 pub fn valid_month(value: &str) -> bool {

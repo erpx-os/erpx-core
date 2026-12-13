@@ -15,11 +15,13 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
 
 use crate::adapters::native_lane_37::application::{
-    handler, projection_facts_handler, EmptyProjectionFactsRead, ProjectionFactsRead, ReadRequest,
-    SeatHistoryRead,
+    handler, projection_facts_handler, seat_summary_handler, EmptyProjectionFactsRead,
+    EmptySeatSummaryRead, ProjectionFactsRead, ReadRequest, SeatHistoryRead, SeatSummaryRead,
 };
 use crate::adapters::native_lane_37::domain::{valid_id, valid_month, valid_slug};
-use crate::adapters::native_lane_37::postgres::{PgProjectionFactsRead, PgSeatHistoryRead};
+use crate::adapters::native_lane_37::postgres::{
+    PgProjectionFactsRead, PgSeatHistoryRead, PgSeatSummaryRead,
+};
 
 const CONTEXT_HOLDING: HeaderName = HeaderName::from_static("x-erpx-context-holding");
 const SEAT_CUTOFF_DEPENDENCY: HeaderName =
@@ -51,6 +53,7 @@ struct TargetReaders {
     holding_id: String,
     seat: Arc<dyn SeatHistoryRead>,
     projection: Arc<dyn ProjectionFactsRead>,
+    seat_summary: Arc<dyn SeatSummaryRead>,
 }
 
 struct Lane37State {
@@ -127,16 +130,17 @@ fn parse_i64(value: Option<String>) -> Result<i64, BusinessError> {
         .map_err(|_| invalid())
 }
 
-/// Validate and index both owner readers per exact (Host, Holding slug) target.
+/// Validate and index all owner readers per exact (Host, Holding slug) target.
 fn configured_state(
     entries: Vec<(
         LaneTarget,
         Arc<dyn SeatHistoryRead>,
         Arc<dyn ProjectionFactsRead>,
+        Arc<dyn SeatSummaryRead>,
     )>,
 ) -> Result<Arc<Lane37State>, BusinessError> {
     let mut configured: BTreeMap<(String, String), TargetReaders> = BTreeMap::new();
-    for (target, seat, projection) in entries {
+    for (target, seat, projection, seat_summary) in entries {
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_id(&target.holding_id)
@@ -147,6 +151,7 @@ fn configured_state(
                         holding_id: target.holding_id.clone(),
                         seat,
                         projection,
+                        seat_summary,
                     },
                 )
                 .is_some()
@@ -172,20 +177,33 @@ fn router_from_state(state: Arc<Lane37State>) -> Router {
             "/api/v1/holdings/{holding_slug}/commercial/usage-projection-facts",
             get(projection_facts),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commercial/seat-summary",
+            get(seat_summary),
+        )
         .with_state(state)
 }
 
 /// Reader-injection path: one distinct reader per target, used by tests and by
-/// the per-Holding pool constructor below. The projection reader defaults to a
-/// no-op so the original seat-only constructors keep their behaviour.
+/// the per-Holding pool constructor below. The projection and seat-summary
+/// readers default to no-ops so the original seat-only constructors keep
+/// their behaviour.
 pub fn router_with_readers(
     entries: Vec<(LaneTarget, Arc<dyn SeatHistoryRead>)>,
 ) -> Result<Router, BusinessError> {
     let projection: Arc<dyn ProjectionFactsRead> = Arc::new(EmptyProjectionFactsRead);
+    let seat_summary: Arc<dyn SeatSummaryRead> = Arc::new(EmptySeatSummaryRead);
     Ok(router_from_state(configured_state(
         entries
             .into_iter()
-            .map(|(target, seat)| (target, seat, projection.clone()))
+            .map(|(target, seat)| {
+                (
+                    target,
+                    seat,
+                    projection.clone(),
+                    seat_summary.clone(),
+                )
+            })
             .collect(),
     )?))
 }
@@ -218,9 +236,11 @@ pub fn router_for_holdings(
         .into_iter()
         .map(|(target, pool)| {
             let seat: Arc<dyn SeatHistoryRead> = Arc::new(PgSeatHistoryRead::new(pool.clone()));
+            let seat_summary: Arc<dyn SeatSummaryRead> =
+                Arc::new(PgSeatSummaryRead::new(pool.clone()));
             let projection: Arc<dyn ProjectionFactsRead> =
                 Arc::new(PgProjectionFactsRead::new(pool));
-            (target, seat, projection)
+            (target, seat, projection, seat_summary)
         })
         .collect();
     Ok(router_from_state(configured_state(entries)?))
@@ -305,6 +325,42 @@ async fn projection_facts(
     }
 }
 
+async fn seat_summary(
+    State(state): State<Arc<Lane37State>>,
+    Path(slug): Path<String>,
+    Query(query): Query<MonthQuery>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let host = unique_header(request.headers(), header::HOST)?
+            .filter(|host| !host.is_empty())
+            .ok_or_else(missing)?;
+        let target_readers = state
+            .targets
+            .get(&(host.to_owned(), slug.clone()))
+            .ok_or_else(missing)?;
+        let holding = unique_header(request.headers(), CONTEXT_HOLDING)?
+            .filter(|value| valid_id(value))
+            .ok_or_else(invalid)?;
+        if holding != target_readers.holding_id {
+            return Err(invalid());
+        }
+        let month = query.month.as_deref().ok_or_else(invalid)?;
+        if !valid_month(month) {
+            return Err(invalid());
+        }
+        let holding_id = target_readers.holding_id.clone();
+        let value =
+            seat_summary_handler(target_readers.seat_summary.clone(), &holding_id, month).await?;
+        Ok::<_, BusinessError>(serde_json::json!(value))
+    }
+    .await;
+    match result {
+        Ok(body) => bounded(body),
+        Err(error) => error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,17 +418,21 @@ mod tests {
         assert!(!Arc::ptr_eq(&acme, &northstar));
         let acme_projection: Arc<dyn ProjectionFactsRead> = Arc::new(EmptyProjectionFactsRead);
         let northstar_projection: Arc<dyn ProjectionFactsRead> = Arc::new(EmptyProjectionFactsRead);
+        let acme_seat_summary: Arc<dyn SeatSummaryRead> = Arc::new(EmptySeatSummaryRead);
+        let northstar_seat_summary: Arc<dyn SeatSummaryRead> = Arc::new(EmptySeatSummaryRead);
         let entries = || {
             vec![
                 (
                     target("acme.jesadakorn.com", "acme", "holding-1"),
                     acme.clone(),
                     acme_projection.clone(),
+                    acme_seat_summary.clone(),
                 ),
                 (
                     target("northstar.jesadakorn.com", "northstar", "holding-2"),
                     northstar.clone(),
                     northstar_projection.clone(),
+                    northstar_seat_summary.clone(),
                 ),
             ]
         };
@@ -403,6 +463,18 @@ mod tests {
         assert!(!Arc::ptr_eq(
             &acme_target.projection,
             &northstar_target.projection
+        ));
+        assert!(Arc::ptr_eq(
+            &acme_target.seat_summary,
+            &acme_seat_summary
+        ));
+        assert!(Arc::ptr_eq(
+            &northstar_target.seat_summary,
+            &northstar_seat_summary
+        ));
+        assert!(!Arc::ptr_eq(
+            &acme_target.seat_summary,
+            &northstar_target.seat_summary
         ));
     }
 

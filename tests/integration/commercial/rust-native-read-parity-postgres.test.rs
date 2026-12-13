@@ -142,14 +142,6 @@ const FROZEN_PLANS: &[(&str, &str)] = &[
         "projection.seat-role-events",
         "SELECT event_id,company_id,role_id,captured_at,present,state::text state_json FROM billing_seat_role_events WHERE captured_at<? ORDER BY company_id,role_id,captured_at,event_id",
     ),
-    (
-        "projection.seat-snapshot",
-        "SELECT snapshot_id,seat_coverage,seat_source_count FROM billing_usage_snapshots WHERE holding_id=? AND month=?",
-    ),
-    (
-        "projection.seat-summary-rows",
-        "SELECT intervals_json::text intervals_json,snapshot_id FROM billing_seat_usage WHERE holding_id=? AND month=?",
-    ),
 ];
 
 const FROZEN_FRAGMENTS: &[(&str, &str)] = &[
@@ -664,21 +656,6 @@ async fn package_grants_boundary_and_projection_reads_match_native_rows_on_one_t
         parity_num(&mut tx, plans::RD_SEAT_ASSIGNMENT_EVENTS, &end, &[END]).await;
         parity_num(&mut tx, plans::RD_SEAT_MEMBER_EVENTS, &end, &[END]).await;
         parity_num(&mut tx, plans::RD_SEAT_ROLE_EVENTS, &end, &[END]).await;
-        parity(
-            &mut tx,
-            plans::RD_SEAT_SNAPSHOT,
-            &holding_month,
-            &["holding", "2026-11"],
-        )
-        .await;
-        parity(
-            &mut tx,
-            plans::RD_SEAT_SUMMARY_ROWS,
-            &holding_month,
-            &["holding", "2026-11"],
-        )
-        .await;
-
         tx.rollback().await.unwrap();
     })
     .await;

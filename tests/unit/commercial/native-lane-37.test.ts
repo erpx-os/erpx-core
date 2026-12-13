@@ -7,8 +7,10 @@ vi.mock('server-only', () => ({}));
 import {
   readNativeProjectionFacts,
   readNativeSeatHistory,
+  readNativeSeatSummary,
   type Lane37Actor,
   type ProjectionFacts,
+  type SeatSummaryFacts,
 } from '../../../modules/commercial/server/src/adapters/native-lane-37/client';
 
 const ENV = 'ERPX_NATIVE_LANE37_COMMERCIAL_CONFIG';
@@ -77,6 +79,10 @@ const facts: ProjectionFacts = {
   currentSnapshots: [
     { holdingId: 'h002', activeSeatCount: 4, activeSeatObservedAt: 1760000000002 },
   ],
+};
+const summaryFacts: SeatSummaryFacts = {
+  snapshot: { snapshotId: 'snapshot-1', seatCoverage: 'measured', seatSourceCount: 1 },
+  rows: [{ intervalsJson: '[[1760000000000,1760000001000]]', snapshotId: 'snapshot-1' }],
 };
 const config = (overrides: Record<string, unknown> = {}) => {
   const value = JSON.parse(DEV_ENV_JSON) as Record<string, unknown>;
@@ -182,6 +188,8 @@ describe('native lane 37 Commercial seat-history transport', () => {
     expect(client).not.toContain('nativeLane37Configured');
     expect(client).toContain('/commercial/usage-projection-facts?month=');
     expect(client.match(/readNativeProjectionFacts\(/g) ?? []).toHaveLength(1);
+    expect(client).toContain('/commercial/seat-summary?month=');
+    expect(client.match(/readNativeSeatSummary\(/g) ?? []).toHaveLength(1);
   });
 
   it('pins the exact three-holding development configuration', () => {
@@ -360,6 +368,54 @@ describe('native lane 37 Commercial seat-history transport', () => {
     await expect(readNativeSeatHistory(ACME, 100, 200, false)).rejects.toMatchObject({
       status: 503,
       code: 'LANE37_CONFIGURATION_REQUIRED',
+    });
+  });
+
+  it('reads the seat summary from the selected Holding with a bounded month', async () => {
+    process.env[ENV] = config();
+    const fetch = vi.fn().mockImplementation(async () => ok(summaryFacts));
+    vi.stubGlobal('fetch', fetch);
+    expect(await readNativeSeatSummary(NORTHSTAR, '2026-11')).toEqual(summaryFacts);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0] as [URL, RequestInit];
+    expect(url.pathname).toBe(
+      '/api/v1/holdings/northstar/commercial/seat-summary',
+    );
+    expect(url.searchParams.get('month')).toBe('2026-11');
+    const headers = init.headers as Headers;
+    expect(headers.get('host')).toBe('northstar.jesadakorn.com');
+    expect(headers.get('x-erpx-context-holding')).toBe('h002');
+    expect(headers.get('x-erpx-context-company')).toBe('company-northstar');
+  });
+
+  it('fails closed for the seat summary on bad months, unknown targets and malformed payloads', async () => {
+    process.env[ENV] = config();
+    const fetch = vi.fn().mockImplementation(async () => ok(summaryFacts));
+    vi.stubGlobal('fetch', fetch);
+    for (const period of ['2026-13', '2026-1', '2026-00', '', '2026-11-01'])
+      await expect(readNativeSeatSummary(ACME, period)).rejects.toMatchObject({
+        status: 503,
+        code: 'LANE37_INPUT_INVALID',
+      });
+    await expect(
+      readNativeSeatSummary({ holdingId: 'h001', holdingSlug: 'northstar' }, '2026-11'),
+    ).rejects.toMatchObject({ status: 503, code: 'LANE37_TARGET_UNAVAILABLE' });
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok({ snapshot: null, rows: [{}] })));
+    await expect(readNativeSeatSummary(ACME, '2026-11')).rejects.toMatchObject({
+      status: 503,
+      code: 'LANE37_RESPONSE_INVALID',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ok({ rows: [] })));
+    await expect(readNativeSeatSummary(ACME, '2026-11')).rejects.toMatchObject({
+      status: 503,
+      code: 'LANE37_RESPONSE_INVALID',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('{}', { status: 502 })));
+    await expect(readNativeSeatSummary(ACME, '2026-11')).rejects.toMatchObject({
+      status: 503,
+      code: 'LANE37_READ_UNAVAILABLE',
     });
   });
 });
