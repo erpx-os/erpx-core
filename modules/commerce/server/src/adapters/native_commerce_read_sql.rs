@@ -264,6 +264,57 @@ const READ_WAREHOUSE_BRANCH_ACTIVE: NativeCommerceReadStatement = NativeCommerce
     bind_count: 2,
 };
 
+/// Native successor of the TypeScript `pmsHospitalitySetupCommerceFacts.commerce`
+/// settings+chart read (retire.commerce.hospitality-setup-facts). The finance
+/// charts projection is embedded byte-for-byte from the retired render. The
+/// caller binds `[company_id]`.
+pub const RD_HOSPITALITY_SETUP_COMMERCE: &str = "commerce_rd_hospitality_setup_commerce";
+const SQL_HOSPITALITY_SETUP_COMMERCE: &str =
+    "SELECT s.currency,s.chart_id,c.base_currency chart_currency,c.status chart_status FROM commerce_settings s LEFT JOIN (SELECT \"id\",\"company_id\",\"name\",\"base_currency\",\"accounting_basis\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\" FROM finance_charts) c ON c.id=s.chart_id AND c.company_id=s.company_id WHERE s.company_id=?";
+const READ_HOSPITALITY_SETUP_COMMERCE: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_HOSPITALITY_SETUP_COMMERCE,
+    sql: SQL_HOSPITALITY_SETUP_COMMERCE,
+    bind_count: 1,
+};
+
+/// Native successor of the TypeScript `pmsHospitalitySetupCommerceFacts.products`
+/// active-catalog read. The POS catalog projection is embedded byte-for-byte
+/// from the retired render. The caller binds `[company_id]`.
+pub const RD_HOSPITALITY_SETUP_PRODUCTS: &str = "commerce_rd_hospitality_setup_products";
+const SQL_HOSPITALITY_SETUP_PRODUCTS: &str =
+    "SELECT p.id,p.name,p.sku,p.unit,p.price_minor,p.tax_bps,p.version,c.kind,c.station,c.recipe_json,COALESCE(c.version,0) catalog_version FROM commerce_products p LEFT JOIN (SELECT \"product_id\",\"company_id\",\"barcode\",\"category\",\"kind\",\"station\",\"recipe_json\",\"modifiers_json\",\"tax_inclusive\",\"version\",\"enabled\",\"image_id\" FROM pos_catalog) c ON c.product_id=p.id WHERE p.company_id=? AND p.status='active' ORDER BY p.name";
+const READ_HOSPITALITY_SETUP_PRODUCTS: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_HOSPITALITY_SETUP_PRODUCTS,
+    sql: SQL_HOSPITALITY_SETUP_PRODUCTS,
+    bind_count: 1,
+};
+
+/// Native successor of the TypeScript `pmsHospitalitySetupCommerceFacts.stock`
+/// positive-stock count read. The inventory stock projection is embedded
+/// byte-for-byte from the retired render. The caller binds
+/// `[company_id, branch_id]`.
+pub const RD_HOSPITALITY_SETUP_STOCK: &str = "commerce_rd_hospitality_setup_stock";
+const SQL_HOSPITALITY_SETUP_STOCK: &str =
+    "SELECT COUNT(*) n FROM (SELECT \"warehouse_id\",\"product_id\",\"quantity_milli\",\"value_minor\",\"version\" FROM commerce_stock) s JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=? AND w.branch_id=? AND s.quantity_milli>0";
+const READ_HOSPITALITY_SETUP_STOCK: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_HOSPITALITY_SETUP_STOCK,
+    sql: SQL_HOSPITALITY_SETUP_STOCK,
+    bind_count: 2,
+};
+
+/// Native successor of the TypeScript `posCoreCommerceFacts.readCommerceProducts3`
+/// register-catalog product point read. Both POS projections are embedded
+/// byte-for-byte from the retired render. The caller binds
+/// `[register_id, product_id, company_id]`.
+pub const RD_POS_CORE_CATALOG_PRODUCT: &str = "commerce_rd_pos_core_catalog_product";
+const SQL_POS_CORE_CATALOG_PRODUCT: &str =
+    "SELECT p.*,c.kind,c.station,c.recipe_json,c.modifiers_json,c.tax_inclusive,c.version catalog_version FROM commerce_products p JOIN (SELECT \"product_id\",\"company_id\",\"barcode\",\"category\",\"kind\",\"station\",\"recipe_json\",\"modifiers_json\",\"tax_inclusive\",\"version\",\"enabled\",\"image_id\" FROM pos_catalog) c ON c.product_id=p.id AND c.company_id=p.company_id AND c.enabled=true JOIN (SELECT \"register_id\",\"product_id\",\"enabled\" FROM pos_register_catalog) rc ON rc.product_id=c.product_id AND rc.register_id=? AND rc.enabled=true WHERE p.id=? AND p.company_id=? AND p.status='active'";
+const READ_POS_CORE_CATALOG_PRODUCT: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_POS_CORE_CATALOG_PRODUCT,
+    sql: SQL_POS_CORE_CATALOG_PRODUCT,
+    bind_count: 3,
+};
+
 /// Native successor of the r27 expense posting-setup settings-image read. The
 /// caller binds `[company_id]`; the `s` alias is part of the retired literal.
 pub const RD_EXPENSE_SETTINGS_IMAGE: &str = "commerce_rd_expense_settings_image";
@@ -3110,6 +3161,10 @@ const STATEMENTS: &[NativeCommerceReadStatement] = &[
     READ_WAREHOUSE_ACTIVE,
     READ_WAREHOUSES_ACTIVE,
     READ_WAREHOUSE_BRANCH_ACTIVE,
+    READ_HOSPITALITY_SETUP_COMMERCE,
+    READ_HOSPITALITY_SETUP_PRODUCTS,
+    READ_HOSPITALITY_SETUP_STOCK,
+    READ_POS_CORE_CATALOG_PRODUCT,
     READ_EXPENSE_SETTINGS_IMAGE,
     READ_MFG_EXISTING_SETTINGS_IMAGE,
     READ_EXPENSE_RECEIPT_IMAGE,
@@ -4270,6 +4325,22 @@ mod tests {
             (RD_WAREHOUSE_ACTIVE, SQL_WAREHOUSE_ACTIVE, 4usize),
             (RD_WAREHOUSES_ACTIVE, SQL_WAREHOUSES_ACTIVE, 3usize),
             (RD_WAREHOUSE_BRANCH_ACTIVE, SQL_WAREHOUSE_BRANCH_ACTIVE, 2usize),
+            (
+                RD_HOSPITALITY_SETUP_COMMERCE,
+                SQL_HOSPITALITY_SETUP_COMMERCE,
+                1usize,
+            ),
+            (
+                RD_HOSPITALITY_SETUP_PRODUCTS,
+                SQL_HOSPITALITY_SETUP_PRODUCTS,
+                1usize,
+            ),
+            (RD_HOSPITALITY_SETUP_STOCK, SQL_HOSPITALITY_SETUP_STOCK, 2usize),
+            (
+                RD_POS_CORE_CATALOG_PRODUCT,
+                SQL_POS_CORE_CATALOG_PRODUCT,
+                3usize,
+            ),
             (RD_EXPENSE_SETTINGS_IMAGE, SQL_EXPENSE_SETTINGS_IMAGE, 1usize),
             (
                 RD_MFG_EXISTING_SETTINGS_IMAGE,
@@ -4672,7 +4743,7 @@ mod tests {
             );
             assert_eq!(sql.matches('?').count(), bind_count);
         }
-        assert_eq!(STATEMENTS.len(), 240);
+        assert_eq!(STATEMENTS.len(), 244);
     }
 
     /// The posting and flow replay receipts and the posting-absence guard keep
@@ -5731,6 +5802,37 @@ mod tests {
         );
     }
 
+    /// Hospitality-setup and POS-core catalog reads keep the exact retired
+    /// TypeScript renders (census `.scratch/dev/hosp-retire/old.json`, extracted
+    /// from the owner projection sources and template literals with zero
+    /// rendering drift) including lengths, digests and bind counts.
+    #[test]
+    fn hospitality_setup_and_pos_core_catalog_reads_keep_their_exact_literals() {
+        for (kind, len, binds, digest) in [
+            (RD_HOSPITALITY_SETUP_COMMERCE, 335usize, 1usize, "6a904133d6d9be17040cff669efc685d582e5a137123df12149ccf100ba270b4"),
+            (RD_HOSPITALITY_SETUP_PRODUCTS, 419usize, 1usize, "7b0c26a3d87d138af68cbcc7d09bb281245b6720864101cf66e502c635d9d9a9"),
+            (RD_HOSPITALITY_SETUP_STOCK, 234usize, 2usize, "28818d7556bf4bf6f773b2d034aee879beb302d6284ac54a99165c30b95e03dc"),
+            (RD_POS_CORE_CATALOG_PRODUCT, 575usize, 3usize, "e4e3f11cc60efc6a555e76351bd19f1d46fef0995df0016dc628ce3d55660d9a"),
+        ] {
+            let statement = read_statement(kind).expect("hospitality/pos-core read");
+            assert_eq!(statement.kind, kind);
+            assert_eq!(statement.sql.len(), len, "{kind}");
+            assert_eq!(statement.bind_count, binds, "{kind}");
+            assert_eq!(statement.sql.matches('?').count(), binds, "{kind}");
+            assert!(!statement.sql.contains(';'), "{kind}");
+            let mut hasher = Sha256::new();
+            hasher.update(statement.sql.as_bytes());
+            assert_eq!(format!("{:x}", hasher.finalize()), digest, "{kind}");
+        }
+        // Cross-owner projections stay embedded byte-for-byte (no runtime
+        // composition): finance charts, POS catalog/register, inventory stock.
+        assert!(SQL_HOSPITALITY_SETUP_COMMERCE.contains("FROM finance_charts) c ON c.id=s.chart_id AND c.company_id=s.company_id"));
+        assert!(SQL_HOSPITALITY_SETUP_PRODUCTS.contains("FROM pos_catalog) c ON c.product_id=p.id WHERE p.company_id=?"));
+        assert!(SQL_HOSPITALITY_SETUP_STOCK.contains("FROM commerce_stock) s JOIN commerce_warehouses w"));
+        assert!(SQL_POS_CORE_CATALOG_PRODUCT.contains("FROM pos_register_catalog) rc ON rc.product_id=c.product_id AND rc.register_id=?"));
+        assert_eq!(SQL_POS_CORE_CATALOG_PRODUCT.matches("enabled=true").count(), 2);
+    }
+
     #[test]
     fn unknown_and_mismatched_read_kinds_fail_closed() {
         assert!(read_statement("SELECT 1 FROM commerce_settings").is_none());
@@ -5814,7 +5916,7 @@ mod tests {
             assert_eq!(statement.sql.matches('?').count(), binds, "{kind}");
             assert!(!statement.sql.contains(';'), "{kind}");
         }
-        assert_eq!(STATEMENTS.len(), 240);
+        assert_eq!(STATEMENTS.len(), 244);
     }
     /// The commerce fix wave attachment version-step writes keep their exact
     /// literals (census `.scratch/dev/render/comfix-census.ts`) in the

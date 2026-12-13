@@ -1,7 +1,6 @@
-import { commerceFinalOwnerProjectionSources as posProjectionSources } from "@erpx/pos-server/public/commerce-final-owner-projection-sources";
 import {commercePosCoreFactsStockEffects} from '@erpx/inventory-server/public/commerce-stock-owner-effects';
 import "server-only";
-import { one, type SqlValueRow } from '@erpx/platform-runtime-server/public/runtime/sql';
+import { type SqlValueRow } from '@erpx/platform-runtime-server/public/runtime/sql';
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import {nativeCommerceReadFirst} from './native-commerce-read';
 import {COMMERCE_LOCK_SETTINGS_ROW_UPDATE,COMMERCE_LOCK_STOCK_PRODUCT_UPDATE,COMMERCE_LOCK_STOCK_ROW_UPDATE,COMMERCE_LOCK_WAREHOUSES_ACTIVE_SHARE,COMMERCE_LOCK_WAREHOUSE_ACTIVE_SHARE,nativeCommerceLock} from './native-commerce-lock';
@@ -64,7 +63,7 @@ export function posCoreCommerceFacts(db: SqlDatabase) {
             register_id: string | number | boolean | null;
             productId: string;
             company: string;
-        }) => one(db, `SELECT p.*,c.kind,c.station,c.recipe_json,c.modifiers_json,c.tax_inclusive,c.version catalog_version FROM commerce_products p JOIN (${posProjectionSources.pos_catalog}) c ON c.product_id=p.id AND c.company_id=p.company_id AND c.enabled=true JOIN (${posProjectionSources.pos_register_catalog}) rc ON rc.product_id=c.product_id AND rc.register_id=? AND rc.enabled=true WHERE p.id=? AND p.company_id=? AND p.status='active'`, facts.register_id, facts.productId, facts.company),
+        }) => nativeCommerceReadFirst<SqlValueRow>('commerce_rd_pos_core_catalog_product', [facts.register_id, facts.productId, facts.company], db),
         writeCommerceStock3: (facts: {
             warehouse_id: string | number | boolean | null;
             product_id: string | number | boolean | null;

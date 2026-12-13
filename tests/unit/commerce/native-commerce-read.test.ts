@@ -520,7 +520,7 @@ describe('commerce read-tail r13 posting receipt native cutover', () => {
     expect(plans).toContain("pub const RD_GUARD_POSTING_ABSENT: &str = \"commerce_rd_guard_posting_absent\";");
     expect(plans).toContain('"NOT EXISTS(SELECT 1 FROM commerce_settings WHERE company_id=?)"');
     expect(bridge).not.toContain("export const RD_GUARD_POSTING_ABSENT = 'commerce_rd_guard_posting_absent';");
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
     expect(plans).toContain("pub const RD_POSTING_HISTORY_STATE: &str = \"commerce_rd_posting_history_state\";");
     // Lane472 P1 cutover round4: RD_POSTING_HISTORY_STATE bridge const
     // retired; posting-setup.ts carries its exact wire literal now.
@@ -736,7 +736,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
           `export const ${kind} = '${wire}';`,
         );
     }
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
     expect(plans).toContain('fn schema_ready_probes_keep_their_exact_literals()');
     expect(readFileSync(adapters('read-tail-r15-dedupe-sql.ts'), 'utf8')).not.toContain('to_regclass');
   });
@@ -774,7 +774,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(plans).toContain(`"${sql}"`);
     expect(plans).toContain('kind: RD_LEGACY_ATTACHMENT_SCOPE,');
     expect(plans).toContain('fn legacy_attachment_scope_keeps_its_exact_literal()');
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
     // Lane527 P1 cutover round14: RD_LEGACY_ATTACHMENT_SCOPE bridge const
     // retired; attachment-migration-owner carries the exact wire literal.
     expect(readFileSync(adapters('native-commerce-read.ts'), 'utf8')).not.toContain(
@@ -1409,7 +1409,7 @@ describe('Commerce guards and probes are native command-plan kinds', () => {
       if (retiredBridgeGuards.has(kind)) expect(literalConsumers, kind).toContain(`'${wire}'`);
       else expect(bridge).toContain(`export const ${kind} = '${wire}';`);
     }
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
     expect(plans).not.toContain('assert_eq!(STATEMENTS.len(), 83);');
     expect(bridge).toContain('export function nativeCommerceGuard(');
     expect(bridge).toContain('assertionPlan(context?.db ?? db, context?.key ?? key, step, { sql: statement.sql, values: statement.values })');
@@ -1592,7 +1592,7 @@ describe('Commerce r32 source witnesses are native command-plan kinds', () => {
       else expect(bridge).not.toContain(`export const ${kind} = '${wire}';`);
     }
     expect(plans).toContain('fn order_attachment_return_and_service_sources_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
   });
 
   it('rewires every caller and deletes the owner SQL literal', () => {
@@ -1782,5 +1782,91 @@ describe('native Commerce lock-plan contract', () => {
     }
     expect(readFileSync(adapters('attachment-purchases.ts'), 'utf8')).toContain('COMMERCE_LOCK_FULFILLMENT_SHARE');
     expect(readFileSync(adapters('records-source-facts.ts'), 'utf8')).toContain('COMMERCE_LOCK_ORDER_SHARE');
+  });
+});
+
+/** retire.commerce.hospitality-setup-facts: the four retired TS renders
+ * (hospitality-setup commerce/products/stock + POS-core register-catalog
+ * product) now live only as native Commerce read kinds. Expected literals
+ * are the exact pre-retirement renders (owner projections substituted). */
+describe('native Commerce hospitality-setup reads', () => {
+  const cases = [
+    {
+      rd: 'RD_HOSPITALITY_SETUP_COMMERCE',
+      wire: 'commerce_rd_hospitality_setup_commerce',
+      sqlConst: 'SQL_HOSPITALITY_SETUP_COMMERCE',
+      binds: 1,
+      literal:
+        'SELECT s.currency,s.chart_id,c.base_currency chart_currency,c.status chart_status FROM commerce_settings s LEFT JOIN (SELECT "id","company_id","name","base_currency","accounting_basis","status","version","created_by","created_at","updated_at" FROM finance_charts) c ON c.id=s.chart_id AND c.company_id=s.company_id WHERE s.company_id=?',
+    },
+    {
+      rd: 'RD_HOSPITALITY_SETUP_PRODUCTS',
+      wire: 'commerce_rd_hospitality_setup_products',
+      sqlConst: 'SQL_HOSPITALITY_SETUP_PRODUCTS',
+      binds: 1,
+      literal:
+        'SELECT p.id,p.name,p.sku,p.unit,p.price_minor,p.tax_bps,p.version,c.kind,c.station,c.recipe_json,COALESCE(c.version,0) catalog_version FROM commerce_products p LEFT JOIN (SELECT "product_id","company_id","barcode","category","kind","station","recipe_json","modifiers_json","tax_inclusive","version","enabled","image_id" FROM pos_catalog) c ON c.product_id=p.id WHERE p.company_id=? AND p.status=\'active\' ORDER BY p.name',
+    },
+    {
+      rd: 'RD_HOSPITALITY_SETUP_STOCK',
+      wire: 'commerce_rd_hospitality_setup_stock',
+      sqlConst: 'SQL_HOSPITALITY_SETUP_STOCK',
+      binds: 2,
+      literal:
+        'SELECT COUNT(*) n FROM (SELECT "warehouse_id","product_id","quantity_milli","value_minor","version" FROM commerce_stock) s JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=? AND w.branch_id=? AND s.quantity_milli>0',
+    },
+    {
+      rd: 'RD_POS_CORE_CATALOG_PRODUCT',
+      wire: 'commerce_rd_pos_core_catalog_product',
+      sqlConst: 'SQL_POS_CORE_CATALOG_PRODUCT',
+      binds: 3,
+      literal:
+        'SELECT p.*,c.kind,c.station,c.recipe_json,c.modifiers_json,c.tax_inclusive,c.version catalog_version FROM commerce_products p JOIN (SELECT "product_id","company_id","barcode","category","kind","station","recipe_json","modifiers_json","tax_inclusive","version","enabled","image_id" FROM pos_catalog) c ON c.product_id=p.id AND c.company_id=p.company_id AND c.enabled=true JOIN (SELECT "register_id","product_id","enabled" FROM pos_register_catalog) rc ON rc.product_id=c.product_id AND rc.register_id=? AND rc.enabled=true WHERE p.id=? AND p.company_id=? AND p.status=\'active\'',
+    },
+  ];
+
+  it('keeps byte-exact Rust literals with exact binds and digests', () => {
+    const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
+    for (const { rd, wire, sqlConst, binds, literal } of cases) {
+      expect(plans, wire).toContain(`pub const ${rd}: &str = "${wire}";`);
+      const match = plans.match(new RegExp(`const ${sqlConst}: &str =\\s*\\n\\s*"((?:[^"\\\\]|\\\\.)*)";`));
+      expect(match, sqlConst).not.toBeNull();
+      const sql = JSON.parse(`"${match![1]}"`) as string;
+      expect(sql, wire).toBe(literal);
+      expect(sql.length, wire).toBe(literal.length);
+      expect(createHash('sha256').update(sql).digest('hex'), wire).toBe(
+        createHash('sha256').update(literal).digest('hex'),
+      );
+      expect(sql.split('?').length - 1, wire).toBe(binds);
+      expect(plans, wire).toContain(`kind: ${rd},\n    sql: ${sqlConst},\n    bind_count: ${binds},`);
+    }
+  });
+
+  it('cuts both TS factories to strict native kinds with no SQL or projection imports left', () => {
+    const hospitality = readFileSync(adapters('pms-hospitality-setup-facts.ts'), 'utf8');
+    for (const wire of [
+      'commerce_rd_hospitality_setup_commerce',
+      'commerce_rd_hospitality_setup_products',
+      'commerce_rd_hospitality_setup_stock',
+    ])
+      expect(hospitality, wire).toContain(`'${wire}'`);
+    expect(hospitality).toContain(
+      "nativeCommerceReadFirst<SqlValueRow>('commerce_rd_hospitality_setup_commerce', [facts.company], db)",
+    );
+    expect(hospitality).toContain(
+      "nativeCommerceReadAll<SqlValueRow>('commerce_rd_hospitality_setup_products', [facts.company], db)",
+    );
+    expect(hospitality).toContain(
+      "nativeCommerceReadFirst<SqlValueRow>('commerce_rd_hospitality_setup_stock', [facts.company, facts.branch], db)",
+    );
+    const posCore = readFileSync(adapters('pos-core-facts.ts'), 'utf8');
+    expect(posCore).toContain(
+      "nativeCommerceReadFirst<SqlValueRow>('commerce_rd_pos_core_catalog_product', [facts.register_id, facts.productId, facts.company], db)",
+    );
+    for (const text of [hospitality, posCore]) {
+      expect(text).not.toContain('SELECT ');
+      expect(text).not.toContain('ProjectionSources');
+      expect(text).not.toMatch(/\b(one|all)\(db,/);
+    }
   });
 });

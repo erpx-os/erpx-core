@@ -106,7 +106,7 @@ describe('Commerce r28 products master-selector family native cutover', () => {
       expect(plans).toContain(`"${site.sql}"`);
       expect(plans).toContain(`kind: ${constant},`);
     }
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
     expect(plans).toContain('fn inventory_count_product_selectors_keep_their_exact_literals()');
     expect(sha(FAMILY.map((site) => site.sql).join('\n'))).toBe(
       '8e79df210ce8ad27cffa3c548605370f0c5085579c6fb949db45574a0300f397',
@@ -133,7 +133,7 @@ describe('Commerce r28 products master-selector family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(91);
+    expect(count(src, /SELECT /g)).toBe(87);
     expect((read('initial-physical-stock-count-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('inventory-counts-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
