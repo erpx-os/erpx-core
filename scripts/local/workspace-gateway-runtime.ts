@@ -180,6 +180,27 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
       }
     }
   }
+  if (holdingRoutingEnabled(environment)) {
+    const base = nativeApiBase(environment);
+    if (base && base.hostname === '127.0.0.1' && base.port && !base.username && !base.password) {
+      const firstHolding = activeHoldingHosts(originProfile()).find(holding => holding.holdingId === 'h001');
+      if (!environment.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG && firstHolding) {
+        childEnvironment.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          timeoutMs: 10000,
+          portalHoldingSlug: firstHolding.holdingSlug,
+          holdings: [{ origin: `https://${firstHolding.hostname}`, holdingSlug: firstHolding.holdingSlug, holdingId: firstHolding.holdingId, companyId: 'acme-co' }],
+        });
+      }
+      if (!environment.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG && firstHolding) {
+        childEnvironment.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          timeoutMs: 10000,
+          holdings: [{ origin: `https://${firstHolding.hostname}`, holdingSlug: firstHolding.holdingSlug, holdingId: firstHolding.holdingId }],
+        });
+      }
+    }
+  }
   const contributor=environment.NODE_ENV==='development'&&environment.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE==='container-localhost';
   if(contributor&&['account','apps','service'].includes(id)){
     const selectedKey=readContributorActionKey(resolve(repository,'.runtime/local/config'),id as ContributorActionApp);

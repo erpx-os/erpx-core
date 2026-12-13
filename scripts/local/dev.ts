@@ -69,6 +69,8 @@ try {
       process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
     if (!process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG && portalHoldings.length)
       process.env.ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_CUSTOMER_360_READ_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, portalHoldingSlug: portalHoldings[0].holdingSlug, holdings: portalHoldings.map(h => ({ ...h, companyId: 'acme-co' })) });
   }
   const styles=await import('../assets/workspace-styles');
   styleWatcher=(await import('./workspace-style-watcher')).watchWorkspaceStyleSources(root,styles.refreshWorkspaceStyles().files);
