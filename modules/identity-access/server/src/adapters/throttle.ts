@@ -1,6 +1,6 @@
 import { nativePrepare } from '@erpx/identity-access-server/public/native-identity-write';
 import "server-only";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { runtimeEnv } from "../../../../../platform/runtime/server/src/public/runtime";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { BusinessRuleError } from "@erpx/platform-shared-server/domain/error";
@@ -11,7 +11,8 @@ export async function iamThrottle(category: string, identity: string, limit = 8,
   const db = (await runtimeEnv()).CONTROL_DB;
   const application = createIamThrottleApplication({
     async increment(key, now, windowBefore) {
-      const row = await nativePrepare("w_a2e9726082b9")
+      // Each attempt is a distinct command: a content-derived key would collapse same-ms attempts.
+      const row = await nativePrepare("w_a2e9726082b9", randomUUID())
         .bind(key, now, windowBefore, windowBefore).first<{ attempts: number }>();
       return row?.attempts ?? null;
     },

@@ -129,17 +129,17 @@ function contentKey(kind: string, values: unknown[]): string {
  * object is a thenable so it can replace a statement inside `Promise.all` and
  * still expose `run`/`first`/`all` for the retained application call sites.
  */
-export function nativePrepare(kind: string) {
+export function nativePrepare(kind: string, key?: string) {
   const values: unknown[] = [];
   const run = async (): Promise<void> => {
-    await nativeIdentityWrite(kind, values);
+    await nativeIdentityWrite(kind, values, key);
   };
   const first = async <T,>(): Promise<T | null> => {
-    const reply = await nativeIdentityWrite(kind, values);
+    const reply = await nativeIdentityWrite(kind, values, key);
     return (reply.returning[0] ?? null) as T | null;
   };
   const all = async <T,>(): Promise<{ results: T[]; success: boolean }> => {
-    const reply = await nativeIdentityWrite(kind, values);
+    const reply = await nativeIdentityWrite(kind, values, key);
     return { results: reply.returning as T[], success: true };
   };
   const bound = {
