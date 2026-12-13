@@ -491,6 +491,7 @@ describe("Retired dead Brand native-transport type exports", () => {
       ["../../../modules/brand/ui/src/adapters/server/native-brand-presentation.ts", ["NativeBrandProfileEvidence", "NativeBrandProfiles", "NativeBrandDocumentScope"]],
       ["../../../modules/brand/server/src/adapters/native-lane-39/client.ts", ["NativeWorkspaceBrandChoice"]],
       ["../../../modules/brand/server/src/adapters/native-lane-39/evidence-client.ts", ["NativeEvidenceRow", "EvidenceCursorScope", "EvidenceScope"]],
+      ["../../../modules/brand/server/src/adapters/native-brand-read-ports.ts", ["BrandMetricRow"]],
     ];
     await expect(readFile(new URL("../../../modules/brand/server/src/adapters/native-brand-presentation.ts", import.meta.url), "utf8")).rejects.toThrow();
     for (const [path, names] of cases) {

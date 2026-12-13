@@ -178,8 +178,6 @@ async function boundedJson(reply: Response, signal: AbortSignal): Promise<unknow
   }
 }
 
-export type BrandMetricRow = Readonly<{ label: string; value: string }>;
-
 /** Execute one registered Brand metric kind on the native owner and return
  * its label/value rows. The kind strings mirror the Rust owner allow-list
  * (RD_METRIC_*); updates kinds carry the millisecond range, profiles do not. */
@@ -187,7 +185,7 @@ export async function executeBrandMetric(
   kind: string,
   actor: Pick<WorkContext, "holdingId" | "holdingSlug" | "companyId">,
   range: Readonly<{ branchId?: string; from?: number; toExclusive?: number }>,
-): Promise<BrandMetricRow[]> {
+): Promise<Readonly<{ label: string; value: string }>[]> {
   const config = configuration(process.env[LANE39_CONFIG_ENV]);
   const target = selectHolding(config, actor);
 
