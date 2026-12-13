@@ -57,7 +57,7 @@ it('shares context within a session while separating devices and companies',asyn
  const f=await fixture(),otherDevice=await f.otherDevice();await f.choose('employee',0);await f.choose('treasury',0,otherDevice);
  expect((await readWorkSelection(db,f.sessionId,f.userId,f.companyId,f.headers))?.assignment_id).toBe(f.grants.employee);
  expect((await readWorkSelection(db,otherDevice.sessionId,f.userId,f.companyId,otherDevice.headers))?.assignment_id).toBe(f.grants.treasury);
- const other=await fixture();await other.choose('holding_owner',0,f.sessionId);
+ const other=await fixture();await other.choose('holding_owner',0);
  expect((await readWorkSelection(db,f.sessionId,f.userId,f.companyId,f.headers))?.assignment_id).toBe(f.grants.employee);
 });
 it('preserves the actual authority in audit and prevents cross-role replay',async()=>{
@@ -81,17 +81,17 @@ it('allows recovery after revocation without using the revoked assignment',async
  const f=await fixture();await f.choose('finance_approver',0);
  await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),f.grants.finance_approver).run();
  await expect(f.write('finance_approver',1)).rejects.toMatchObject({status:409});
- await expect(f.choose('finance_approver',1)).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});
+ await expect(f.choose('finance_approver',1)).rejects.toMatchObject({code:'ASSIGNMENT_UNAVAILABLE'});
  expect((await f.choose('employee',1)).revision).toBe(2);
 });
 it('rejects expired, future, changed and foreign assignments',async()=>{
  const f=await fixture(),other=await fixture();
- for(const patch of ['valid_until=1','valid_from=9999999999998','version=2']){
+ for(const [patch,code] of [['valid_until=1','ASSIGNMENT_UNAVAILABLE'],['valid_from=9999999999998','ASSIGNMENT_UNAVAILABLE'],['version=2','WORK_CONTEXT_CHANGED']] as const){
  await db.prepare(`UPDATE assignments SET valid_from=0,valid_until=9999999999999,version=1 WHERE id=?`).bind(f.grants.employee).run();
  await db.prepare(`UPDATE assignments SET ${patch} WHERE id=?`).bind(f.grants.employee).run();
- await expect(f.choose('employee',0)).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});
+ await expect(f.choose('employee',0)).rejects.toMatchObject({code});
  }
- await expect(selectWorkRole(db,{sessionId:f.sessionId,userId:f.userId,companyId:f.companyId,assignmentId:other.grants.employee,assignmentVersion:1,revision:0,expiresAt:Date.now()+60000},f.headers)).rejects.toMatchObject({code:'WORK_CONTEXT_CHANGED'});
+ await expect(selectWorkRole(db,{sessionId:f.sessionId,userId:f.userId,companyId:f.companyId,assignmentId:other.grants.employee,assignmentVersion:1,revision:0,expiresAt:Date.now()+60000},f.headers)).rejects.toMatchObject({code:'ASSIGNMENT_UNAVAILABLE'});
 });
 
 it('separates identically named branch assignments and inherits only into their own departments',async()=>{
@@ -116,7 +116,7 @@ it('restores a saved role into a new session without changing an existing sessio
  expect(restored).toMatchObject({assignment_id:f.grants.finance_approver,revision:1});
  await f.choose('employee',1);
  expect((await restoreWorkSelection(db,input,assignments,restoredSession.headers))?.assignment_id).toBe(f.grants.finance_approver);
- expect((await restoreWorkSelection(db,{...input,sessionId:restoredSession.sessionId},assignments,restoredSession.headers))?.assignment_id).toBe(f.grants.employee);
+ const freshSession=await f.newSession();expect((await restoreWorkSelection(db,{sessionId:freshSession.sessionId,userId:f.userId,companyId:f.companyId,expiresAt:freshSession.expiresAt},assignments,freshSession.headers))?.assignment_id).toBe(f.grants.employee);
 });
 it('never restores an expired, revoked, or changed saved grant',async()=>{
  for(const change of ["revoked_at=1","valid_until=1","version=version+1"]){
