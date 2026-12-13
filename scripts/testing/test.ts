@@ -227,7 +227,8 @@ for (const kind of ["unit", "integration", "provider"] as const) {
       || suite.id === "operations.staff-work.integration"
       || suite.id === "organization.channels.integration"
       || suite.id === "organization.organization.integration"
-      || suite.id === "people_payroll.expense.integration");
+      || suite.id === "people_payroll.expense.integration"
+      || suite.id === "people_payroll.employee-services.integration");
     const integrationEnvironment = kind === "integration" ? { ...env, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
     const childEnv = vitestChildEnvironment({ ...integrationEnvironment, ERPX_SELECTED_TEST_FILES: JSON.stringify(selectedFiles), ERPX_SELECTED_PROVIDER: kind === "provider" ? "1" : "0", ERPX_TEST_NAME_PATTERN: namePattern }, postgres);
     const exactPatternArgs = registeredCase?.runner === "vitest" ? ["--testNamePattern", exactNativeCasePattern(registeredCase.title)] : [];
