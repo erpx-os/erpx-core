@@ -1,9 +1,7 @@
 import "server-only";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { bookingDatabase, bookingCatalog } from "@erpx/pms-server/public/pms-booking";
+import { bookingDatabase } from "@erpx/pms-server/public/pms-booking";
 import { nativeBookingPaymentStatusCommand } from "@erpx/pms-server/adapters/native-public-booking-command";
-
-type ReadArguments<F extends (...args: never[]) => unknown> = Parameters<F> extends [unknown, ...infer Rest] ? Rest : never;
 
 /** The fields the SSR booking page consumes from the payment poll. Extra
  * native fields pass through; missing or mistyped consumed fields fail
@@ -47,13 +45,6 @@ function toPresentationStatus(data: Readonly<Record<string, unknown>>): BookingP
     checkoutUrl: typeof data.checkoutUrl === "string" ? data.checkoutUrl : null,
     managementToken: typeof data.managementToken === "string" ? data.managementToken : undefined,
     refundState: typeof data.refundState === "string" ? data.refundState : null,
-  };
-}
-
-export async function bookingPresentationQueries(holdingSlug: string) {
-  const db = await bookingDatabase(holdingSlug);
-  return {
-    bookingCatalog: (...args: ReadArguments<typeof bookingCatalog>) => bookingCatalog(db, ...args),
   };
 }
 

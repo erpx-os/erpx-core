@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({
   actor: { userId: "user", holdingId: "holding", companyId: "company", branchId: null },
   holding: vi.fn(), env: vi.fn(), iam: vi.fn(), staff: vi.fn(), booking: vi.fn(),
   settings: vi.fn(), organization: vi.fn(), lifecycle: vi.fn(), management: vi.fn(), project: vi.fn(),
-  catalog: vi.fn(), nativePayment: vi.fn(), provisioning: vi.fn(), bindings: vi.fn(), operations: vi.fn(),
+  nativePayment: vi.fn(), provisioning: vi.fn(), bindings: vi.fn(), operations: vi.fn(),
   workspace: vi.fn(),
 }));
 vi.mock("@erpx/platform-runtime-server/public/runtime", () => ({ holdingResources: state.holding, runtimeEnv: state.env, activeHoldingBindings: state.bindings }));
@@ -17,13 +17,13 @@ vi.mock("@erpx/identity-access-server/public/iam-context", () => ({ iamContext: 
 vi.mock("@erpx/identity-access-server/public/user-management", () => ({ readManagement: state.management }));
 vi.mock("@erpx/work-projection-server/adapters/staff-page", () => ({ staffPage: state.staff }));
 vi.mock("@erpx/operations-server/public/staff-tasks", () => ({ getProject: state.project, listTasks: vi.fn(), taskDetail: vi.fn() }));
-vi.mock("@erpx/pms-server/public/pms-booking", () => ({ bookingDatabase: state.booking, bookingCatalog: state.catalog }));
+vi.mock("@erpx/pms-server/public/pms-booking", () => ({ bookingDatabase: state.booking }));
 vi.mock("@erpx/pms-server/adapters/native-public-booking-command", () => ({ nativeBookingPaymentStatusCommand: state.nativePayment }));
 vi.mock("@erpx/work-projection-server/public/workspace-preferences", () => ({ readWorkspacePreference: state.workspace }));
 import { peoplePayrollPresentationQueries } from "@erpx/people-payroll-server/public/presentation-queries";
 import { iamPresentationQueries } from "@erpx/identity-access-server/public/presentation-context-queries";
 import { staffPresentationQueries } from "@erpx/work-projection-server/public/presentation-context-queries";
-import { bookingPresentationQueries, bookingPaymentPresentationQueries } from "@erpx/pms-server/public/presentation-context-queries";
+import { bookingPaymentPresentationQueries } from "@erpx/pms-server/public/presentation-context-queries";
 import { publicBetaEnabled } from "@erpx/platform-runtime-server/public/presentation-configuration";
 import { savedWorkspaceForPresentation } from "@erpx/work-projection-server/public/workspace-entry-presentation-query";
 const actor = state.actor as unknown as WorkContext;
@@ -34,7 +34,7 @@ beforeEach(() => {
   state.iam.mockResolvedValue({ db: state.db, actor });
   state.staff.mockResolvedValue({ write: state.db, actor, base: "/holdings/acme", options: { levels: [] }, projects: [], staff: null });
   state.booking.mockResolvedValue(state.db);
-  for (const mock of [state.settings, state.organization, state.lifecycle, state.management, state.project, state.catalog, state.workspace]) mock.mockResolvedValue([]);
+  for (const mock of [state.settings, state.organization, state.lifecycle, state.management, state.project, state.workspace]) mock.mockResolvedValue([]);
 });
 
 describe("Owner presentation query composition", () => {
@@ -82,21 +82,12 @@ describe("Owner presentation query composition", () => {
     state.staff.mockResolvedValueOnce({write:state.db,actor,base:'/holdings/acme',options:{levels:[]},projects:[],staff:null,projectPickerStrict:true});
     const query=await staffPresentationQueries('acme',{projectOptions:'optional'});expect(state.staff).toHaveBeenCalledExactlyOnceWith('acme',{projectOptions:'optional'});expect(query).not.toHaveProperty('projectPickerStrict');expect(query).not.toHaveProperty('write');
   });
-  it("separates booking resource resolution from catalogue reading and preserves each error", async () => {
-    const missing = Error("HOLDING_NOT_FOUND"); state.booking.mockRejectedValueOnce(missing);
-    await expect(bookingPresentationQueries("absent")).rejects.toBe(missing); expect(state.catalog).not.toHaveBeenCalled();
-    const query = await bookingPresentationQueries("acme");
-    expect(Object.keys(query)).toEqual(["bookingCatalog"]);
-    const failure = Error("catalogue unavailable"); state.catalog.mockRejectedValueOnce(failure);
-    await expect(query.bookingCatalog()).rejects.toBe(failure);
-    expect(state.catalog).toHaveBeenCalledExactlyOnceWith(state.db);
-  });
   it("delegates the booking payment poll to the native owner behind the page shape", async () => {
     const payload = { hotel: { id: "prop-1", name: "Published hotel" }, number: "BOOKING-001", state: "confirmed", paymentState: "received", checkoutUrl: null, managementToken: "management.token", refundState: null, attemptToken: "pay.sig" };
     state.nativePayment.mockResolvedValue(payload);
     const query = await bookingPaymentPresentationQueries("acme");
     expect(Object.keys(query)).toEqual(["bookingPaymentStatus"]);
-    expect(state.booking).toHaveBeenCalledExactlyOnceWith("acme"); expect(state.catalog).not.toHaveBeenCalled();
+    expect(state.booking).toHaveBeenCalledExactlyOnceWith("acme");
     await expect(query.bookingPaymentStatus("pay.sig")).resolves.toEqual(payload);
     expect(state.nativePayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ get: expect.any(Function) }), "acme", "pay.sig");
     expect(state.nativePayment.mock.calls[0]![0].get("cookie")).toBeNull();
@@ -108,7 +99,6 @@ describe("Owner presentation query composition", () => {
     await expect(query.bookingPaymentStatus("pay.sig")).rejects.toBe(unconfigured);
     state.nativePayment.mockResolvedValueOnce({ state: "confirmed" });
     await expect(query.bookingPaymentStatus("pay.sig")).rejects.toMatchObject({ status: 503, code: "NATIVE_PMS_PUBLIC_BOOKING_RESPONSE_INVALID" });
-    expect(state.catalog).not.toHaveBeenCalled();
   });
   it("projects public registration and onboarding scalars without exposing the runtime environment", async () => {
     expect(await publicBetaEnabled()).toBe(true);
