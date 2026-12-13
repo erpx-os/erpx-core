@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 vi.mock('server-only', () => ({}));
 import { selectOneFrom } from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
-import { nativeBenefitLock } from '../../../modules/benefits/server/src/adapters/native-benefit-read';
+import { nativeBenefitLock, validateEngScheduled } from '../../../modules/benefits/server/src/adapters/native-benefit-read';
 import { benefitAssignmentSelectSql } from '../../../modules/benefits/server/src/adapters/purchases';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
@@ -88,8 +88,8 @@ describe('benefits read-tail r30 select-one head dedupe', () => {
     expect(record.match(/benefitAssignmentSelectSql/g) ?? []).toHaveLength(2); // import + one EXISTS caller
   });
 
-  test('retirement:ts-statements is 12, strictly below the r29/r30 BEFORE=26 baseline', () => {
-    expect(kpi()).toBe(12);
+  test('retirement:ts-statements is 10, strictly below the r29/r30 BEFORE=26 baseline', () => {
+    expect(kpi()).toBe(10);
     expect(kpi()).toBeLessThan(26);
   });
 });
@@ -162,5 +162,108 @@ describe('benefits read-tail r31 native lock registry', () => {
     }
     expect(rust).toContain('pub fn lock_statement(kind: &str)');
     expect(rust).toContain('include_str!("benefits-lock-plans.json")');
+  });
+});
+
+// r32 folds (appended to this catalogued suite; lead may split into a
+// dedicated r32 suite when registering the catalogue): the ENG validator
+// heads and the workspace-record dispatch duplicate.
+// Independent byte oracle: the wrapper is rebuilt here from literals, not
+// from the implementation heads, so acceptance proves the fold preserved
+// the exact reconstruction.
+const engWrapper = (expr: string) => {
+  const fp = 'ab'.repeat(32), mf = 'cd'.repeat(32), run = '0123456789ab';
+  const identity = `current_database() IN ('erpx_browser_${run}_h001_db','erpx_browser_${run}_h002_db','erpx_browser_${run}_h003_db')`;
+  return `(SELECT (FALSE OR (${identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=${expr} AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT ${expr}::text company_id) engineering_subject)`;
+};
+
+describe('benefits read-tail r32 eng validator head dedupe', () => {
+  test('each shared head is defined once and both call sites delegate to it', () => {
+    const bridge = src('native-benefit-read.ts');
+    expect(bridge.match(/const ENG_FALSE_HEAD = /g) ?? []).toHaveLength(1);
+    expect(bridge.match(/const ENG_EXISTS_HEAD = /g) ?? []).toHaveLength(1);
+    expect(bridge).toContain("const ENG_FALSE_HEAD = '(SELECT (FALSE OR (';");
+    expect(bridge).toContain("const ENG_EXISTS_HEAD = 'EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ';");
+    expect(bridge).toContain('if (!scheduled.startsWith(ENG_FALSE_HEAD)) return false;');
+    expect(bridge).toContain('const engMarker = ` AND ${ENG_EXISTS_HEAD}`;');
+    expect(bridge).toContain('${ENG_FALSE_HEAD}${identity} AND ${ENG_EXISTS_HEAD}engineering.company_id=${companyExpr}');
+    expect(bridge).not.toContain("startsWith('(SELECT");
+    expect(bridge).not.toContain("' AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE '");
+    expect(bridge.match(/SELECT /g) ?? []).toHaveLength(5);
+  });
+
+  test('validator verdicts are unchanged on the wrapper corpus', () => {
+    const workforce = engWrapper('workforce_actor_scope.company_id');
+    const benefitSource = engWrapper('benefit_source.company_id');
+    expect(validateEngScheduled('FALSE', 'workforce_actor_scope.company_id')).toBe(true);
+    expect(validateEngScheduled('TRUE', 'workforce_actor_scope.company_id')).toBe(true);
+    expect(validateEngScheduled(workforce, 'workforce_actor_scope.company_id')).toBe(true);
+    expect(validateEngScheduled(benefitSource, 'benefit_source.company_id')).toBe(true);
+    expect(validateEngScheduled(workforce, 'benefit_source.company_id')).toBe(false);
+    expect(validateEngScheduled(benefitSource, 'workforce_actor_scope.company_id')).toBe(false);
+    expect(validateEngScheduled(workforce.replace("software_version='release-", "software_version='release-00"), 'workforce_actor_scope.company_id')).toBe(false);
+    expect(validateEngScheduled(`${workforce};`, 'workforce_actor_scope.company_id')).toBe(false);
+    expect(validateEngScheduled(workforce.replace('engineering.enabled', 'engineering.enabled?'), 'workforce_actor_scope.company_id')).toBe(false);
+    expect(validateEngScheduled(`${workforce}/*erpx-native-engineering-fence*/`, 'workforce_actor_scope.company_id')).toBe(false);
+    expect(validateEngScheduled('', 'workforce_actor_scope.company_id')).toBe(false);
+    expect(validateEngScheduled('FALSE; DROP TABLE t', 'benefit_source.company_id')).toBe(false);
+  });
+});
+
+// Pre-fold oracle: both 16-entry maps captured segments-by-segment. The
+// generated cross-product must reproduce exactly these 32 kinds, and the
+// Rust registry must carry every one.
+const oracleKinds = [
+  ...(['perm', 'noperm'] as const).flatMap(perm =>
+    (['rev', 'norev'] as const).flatMap(review =>
+      (['noauth_nohr', 'noauth_hr', 'auth_nohr', 'auth_hr'] as const).map(current =>
+        `benefits_rd_workspace_record_read_${perm}_${review}_${current}`))),
+  ...(['perm', 'noperm'] as const).flatMap(perm =>
+    (['rev', 'norev'] as const).flatMap(review =>
+      (['noauth_nohr', 'noauth_hr', 'auth_nohr', 'auth_hr'] as const).map(current =>
+        `benefits_rd_workspace_record_eng_${perm}_${review}_${current}`))),
+] as const;
+
+describe('benefits read-tail r32 workspace-record dispatch dedupe', () => {
+  test('one helper serves both arms and the duplicate maps are gone', () => {
+    const record = src('record-purchases.ts');
+    expect(record).toContain('const workspaceRecordKind=(where:string,argsLength:number,eng=false)=>{');
+    expect(record).toContain("if(!eng&&!where.endsWith('AND TRUE)'))return '';");
+    expect(record).toContain("return `benefits_rd_workspace_record_${eng?'eng':'read'}_${perm}_${review}_${current}`;");
+    expect(record).toContain('workspaceRecordKind(source.sql,source.args.length,true)');
+    expect(record.match(/workspaceRecordKind\(source\.sql,source\.args\.length\)/g) ?? []).toHaveLength(1);
+    expect(record).not.toContain('workspaceRecordEngKind');
+    expect(record.match(/benefits_rd_workspace_record_/g) ?? []).toHaveLength(1);
+    expect(record.match(/\{24:'noauth_nohr',28:'noauth_hr',30:'auth_nohr',34:'auth_hr'\}/g) ?? []).toHaveLength(1);
+    expect(record.match(/\{22:'noauth_nohr',26:'noauth_hr',28:'auth_nohr',32:'auth_hr'\}/g) ?? []).toHaveLength(1);
+    expect(record.match(/AND TRUE AND EXISTS\(/g) ?? []).toHaveLength(1);
+    expect(record.match(/benefit_source\.kind='election' AND iam_role_allows/g) ?? []).toHaveLength(1);
+  });
+
+  test('the generated 32 kinds are exactly the pre-fold oracle and Rust-registered', () => {
+    expect(new Set(oracleKinds).size).toBe(32);
+    const rust = src('native_owner_read_sql.rs');
+    for (const kind of oracleKinds) expect(rust, kind).toContain(`"${kind}"`);
+    // The template in the source generates the oracle set: segment order is
+    // pinned by the literal template above plus these registry hits.
+    const record = src('record-purchases.ts');
+    expect(record).toContain("benefits_rd_workspace_record_${eng?'eng':'read'}_${perm}_${review}_${current}");
+    for (const kind of oracleKinds) expect(record, kind).not.toContain(kind);
+  });
+
+  test('the fold adds no write, row-lock or caller-unit execution', () => {
+    // The bridge names the LOCK TABLE contract in its header comment (the
+    // statements live in benefits-lock-plans.json, pinned by r31 above), so
+    // the lock-text check applies to the record adapter only.
+    expect(src('native-benefit-read.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
+    expect(src('record-purchases.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    const record = src('record-purchases.ts');
+    expect(record).toContain("nativeBenefitReadFirst('benefits_rd_native_source_probe',[id],database)");
+    expect(record).toContain('nativeBenefitEngReadFirst<{allowed:boolean}>(engKind,[...source.args,id,actor.companyId],scheduled,database)');
+  });
+
+  test('retirement:ts-statements is 10, strictly below the r32 BEFORE=12 baseline', () => {
+    expect(kpi()).toBe(10);
+    expect(kpi()).toBeLessThan(12);
   });
 });

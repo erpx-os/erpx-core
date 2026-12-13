@@ -313,6 +313,11 @@ export function nativeBenefitWriteStatement(
 }
 
 const ENG_FENCE_MARKER = '/*erpx-native-engineering-fence*/';
+/** Shared engineering-wrapper heads: the prefix check and the byte-exact
+ * reconstruction in `validateEngScheduled` render through one renderer each,
+ * so the validated bytes are unchanged. */
+const ENG_FALSE_HEAD = '(SELECT (FALSE OR (';
+const ENG_EXISTS_HEAD = 'EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ';
 function engLiteral(scheduled: string, marker: string): string | null {
   const i = scheduled.indexOf(marker);
   if (i < 0) return null;
@@ -375,13 +380,13 @@ export function validateEngScheduled(scheduled: string, companyExpr = 'benefit_s
   if (scheduled.split(ENG_FENCE_MARKER).length - 1 > 1) return false;
   const banChecked = scheduled.split(ENG_FENCE_MARKER).join('');
   if (banChecked.includes(';') || banChecked.includes('--') || banChecked.includes('/*') || banChecked.includes('*/')) return false;
-  if (!scheduled.startsWith('(SELECT (FALSE OR (')) return false;
+  if (!scheduled.startsWith(ENG_FALSE_HEAD)) return false;
   const run = engLiteral(scheduled, "engineering.run_id='");
   const fingerprint = engLiteral(scheduled, "engineering.source_fingerprint='");
   const version = engLiteral(scheduled, "engineering.software_version='");
   const manifest = engLiteral(scheduled, "engineering.release_manifest_sha256='");
   if (!run || !/^[0-9a-f]{12}$/.test(run) || !fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint) || !manifest || !/^[0-9a-f]{64}$/.test(manifest) || version !== `release-${fingerprint}`) return false;
-  const engMarker = ' AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ';
+  const engMarker = ` AND ${ENG_EXISTS_HEAD}`;
   const engIdx = scheduled.indexOf(engMarker);
   if (engIdx < 0) return false;
   const dbMarker = ' OR (current_database() IN (';
@@ -396,7 +401,7 @@ export function validateEngScheduled(scheduled: string, companyExpr = 'benefit_s
     identity = scheduled.slice(fenceIdx + ' OR ('.length, engIdx);
     if (!validateRosterIdentity(identity)) return false;
   } else return false;
-  const expected = `(SELECT (FALSE OR (${identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=${companyExpr} AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fingerprint}' AND engineering.software_version='${version}' AND engineering.release_manifest_sha256='${manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT ${companyExpr}::text company_id) engineering_subject)`;
+  const expected = `${ENG_FALSE_HEAD}${identity} AND ${ENG_EXISTS_HEAD}engineering.company_id=${companyExpr} AND engineering.run_id='${run}' AND engineering.source_fingerprint='${fingerprint}' AND engineering.software_version='${version}' AND engineering.release_manifest_sha256='${manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT ${companyExpr}::text company_id) engineering_subject)`;
   return expected === scheduled;
 }
 /** Planned engineering-template read returning a single row. The scheduled

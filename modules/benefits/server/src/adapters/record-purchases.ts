@@ -58,31 +58,21 @@ export async function benefitSourceReadScope(database:SqlDatabase,actor:WorkCont
  * the parameterized ENG template kinds (scheduled string revalidated and
  * spliced by the Rust planner); together these cover every form the
  * retained builder could render for this arm, so no TS fallback remains. */
-const workspaceRecordKind=(where:string,argsLength:number)=>{
- if(!where.endsWith('AND TRUE)'))return '';
+const workspaceRecordKind=(where:string,argsLength:number,eng=false)=>{
+ if(!eng&&!where.endsWith('AND TRUE)'))return '';
  const perm=where.includes('AND TRUE AND EXISTS(')?'perm':where.includes('AND FALSE AND EXISTS(')?'noperm':'';
  const review=where.includes("benefit_source.kind='election' AND iam_role_allows(?,?,'benefits.review')")?'rev':where.includes("benefit_source.kind='election' AND FALSE")?'norev':'';
  if(!perm||!review)return '';
  const current=(review==='rev'?{24:'noauth_nohr',28:'noauth_hr',30:'auth_nohr',34:'auth_hr'}:{22:'noauth_nohr',26:'noauth_hr',28:'auth_nohr',32:'auth_hr'} as Record<number,string>)[argsLength]??'';
  if(!current)return '';
- const kinds:Record<string,string>={perm_rev_noauth_nohr:'benefits_rd_workspace_record_read_perm_rev_noauth_nohr',perm_rev_noauth_hr:'benefits_rd_workspace_record_read_perm_rev_noauth_hr',perm_rev_auth_nohr:'benefits_rd_workspace_record_read_perm_rev_auth_nohr',perm_rev_auth_hr:'benefits_rd_workspace_record_read_perm_rev_auth_hr',perm_norev_noauth_nohr:'benefits_rd_workspace_record_read_perm_norev_noauth_nohr',perm_norev_noauth_hr:'benefits_rd_workspace_record_read_perm_norev_noauth_hr',perm_norev_auth_nohr:'benefits_rd_workspace_record_read_perm_norev_auth_nohr',perm_norev_auth_hr:'benefits_rd_workspace_record_read_perm_norev_auth_hr',noperm_rev_noauth_nohr:'benefits_rd_workspace_record_read_noperm_rev_noauth_nohr',noperm_rev_noauth_hr:'benefits_rd_workspace_record_read_noperm_rev_noauth_hr',noperm_rev_auth_nohr:'benefits_rd_workspace_record_read_noperm_rev_auth_nohr',noperm_rev_auth_hr:'benefits_rd_workspace_record_read_noperm_rev_auth_hr',noperm_norev_noauth_nohr:'benefits_rd_workspace_record_read_noperm_norev_noauth_nohr',noperm_norev_noauth_hr:'benefits_rd_workspace_record_read_noperm_norev_noauth_hr',noperm_norev_auth_nohr:'benefits_rd_workspace_record_read_noperm_norev_auth_nohr',noperm_norev_auth_hr:'benefits_rd_workspace_record_read_noperm_norev_auth_hr'};
- return kinds[`${perm}_${review}_${current}`]??'';
-};
-const workspaceRecordEngKind=(where:string,argsLength:number)=>{
- const perm=where.includes('AND TRUE AND EXISTS(')?'perm':where.includes('AND FALSE AND EXISTS(')?'noperm':'';
- const review=where.includes("benefit_source.kind='election' AND iam_role_allows(?,?,'benefits.review')")?'rev':where.includes("benefit_source.kind='election' AND FALSE")?'norev':'';
- if(!perm||!review)return '';
- const current=(review==='rev'?{24:'noauth_nohr',28:'noauth_hr',30:'auth_nohr',34:'auth_hr'}:{22:'noauth_nohr',26:'noauth_hr',28:'auth_nohr',32:'auth_hr'} as Record<number,string>)[argsLength]??'';
- if(!current)return '';
- const kinds:Record<string,string>={perm_rev_noauth_nohr:'benefits_rd_workspace_record_eng_perm_rev_noauth_nohr',perm_rev_noauth_hr:'benefits_rd_workspace_record_eng_perm_rev_noauth_hr',perm_rev_auth_nohr:'benefits_rd_workspace_record_eng_perm_rev_auth_nohr',perm_rev_auth_hr:'benefits_rd_workspace_record_eng_perm_rev_auth_hr',perm_norev_noauth_nohr:'benefits_rd_workspace_record_eng_perm_norev_noauth_nohr',perm_norev_noauth_hr:'benefits_rd_workspace_record_eng_perm_norev_noauth_hr',perm_norev_auth_nohr:'benefits_rd_workspace_record_eng_perm_norev_auth_nohr',perm_norev_auth_hr:'benefits_rd_workspace_record_eng_perm_norev_auth_hr',noperm_rev_noauth_nohr:'benefits_rd_workspace_record_eng_noperm_rev_noauth_nohr',noperm_rev_noauth_hr:'benefits_rd_workspace_record_eng_noperm_rev_noauth_hr',noperm_rev_auth_nohr:'benefits_rd_workspace_record_eng_noperm_rev_auth_nohr',noperm_rev_auth_hr:'benefits_rd_workspace_record_eng_noperm_rev_auth_hr',noperm_norev_noauth_nohr:'benefits_rd_workspace_record_eng_noperm_norev_noauth_nohr',noperm_norev_noauth_hr:'benefits_rd_workspace_record_eng_noperm_norev_noauth_hr',noperm_norev_auth_nohr:'benefits_rd_workspace_record_eng_noperm_norev_auth_nohr',noperm_norev_auth_hr:'benefits_rd_workspace_record_eng_noperm_norev_auth_hr'};
- return kinds[`${perm}_${review}_${current}`]??'';
+ return `benefits_rd_workspace_record_${eng?'eng':'read'}_${perm}_${review}_${current}`;
 };
 export async function requireBenefitWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
  const mode=await peoplePackageEnforcementMode();if(mode==="disabled")return;
  const actual=await nativeBenefitReadFirst('benefits_rd_native_source_probe',[id],database);if(moduleId!=="benefits"&&!actual)return;
  if(mode==="shadow"){await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"people.benefits"});return;}
  await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:"people.benefits",purpose:"history"});
- if(actual){const source=visible(actor,"benefit_input.id","benefit_input.company_id",false);const kind=workspaceRecordKind(source.sql,source.args.length);if(kind){const row=await nativeBenefitReadFirst<{allowed:boolean}>(kind,[...source.args,id,actor.companyId],database);if(!row?.allowed)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");}else{const scheduled=scheduledFeaturePredicate('benefit_source.company_id','benefits'),engKind=workspaceRecordEngKind(source.sql,source.args.length);if(!engKind||!validateEngScheduled(scheduled))throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");const row=await nativeBenefitEngReadFirst<{allowed:boolean}>(engKind,[...source.args,id,actor.companyId],scheduled,database);if(!row?.allowed)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");}}
+ if(actual){const source=visible(actor,"benefit_input.id","benefit_input.company_id",false);const kind=workspaceRecordKind(source.sql,source.args.length);if(kind){const row=await nativeBenefitReadFirst<{allowed:boolean}>(kind,[...source.args,id,actor.companyId],database);if(!row?.allowed)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");}else{const scheduled=scheduledFeaturePredicate('benefit_source.company_id','benefits'),engKind=workspaceRecordKind(source.sql,source.args.length,true);if(!engKind||!validateEngScheduled(scheduled))throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");const row=await nativeBenefitEngReadFirst<{allowed:boolean}>(engKind,[...source.args,id,actor.companyId],scheduled,database);if(!row?.allowed)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");}}
 }
 /** Repeat after generic Flow enrichment so stale private sources or action
  * flags cannot be reintroduced into a later shared Work presentation. */
