@@ -28,16 +28,17 @@
 //! boundary (`adapters/commerce.ts` wrappers: purpose
 //! settle-existing, `finance.write`, financial scope by kind).
 //!
-//! NO-GO (fail-closed, OC117): the payment-slip binding's
-//! `authorizeTarget` thick owner needs composition bindings that
-//! have not landed — `FinanceDocumentHistoryPorts` and the invoice
-//! flow resolver (`PgInvoiceFlowResolver` ports) exist only as test
-//! stubs. The marker/finance-read/snapshot/payable/status checks
-//! run inline; the document-history + flow gate then fails closed
-//! with 503 `INVOICE_OWNER_UNAVAILABLE` (the port-default outcome)
-//! until the lead binds those ports. Payable settlement with a
-//! legacy `paymentSlipId`, receivable settlement and expense-claim
-//! settlement are unaffected.
+//! Payment-slip owner bindings (follow-up to the OC117 NO-GO):
+//! the authorize gate's document-history and invoice-flow ports
+//! are now bound in this file — document history through the
+//! backend's landed purchase port plus the
+//! `ERPX_FINANCE_PACKAGE_ENFORCEMENT` mode, flow through the
+//! Finance `resolve_invoice_payment_flow` facade with Records /
+//! People external facts. The marker/finance-read/snapshot/
+//! payable/status checks still run inline here (the Finance
+//! `invoice_payment_owner` facade order differs and its
+//! native-service rejection needs request plumbing this backend
+//! does not carry); only the former fail-closed tail is replaced.
 //!
 //! Accepted parity divergences (Slice A/B style): query strings are
 //! 422 `COMMERCE_INVOICING_REQUEST_INVALID`, present-mismatched
@@ -57,11 +58,20 @@ use erpx_commerce_server::public::commerce_invoicing_http::{
     CommerceInvoicingHttpBackend, CommerceInvoicingHttpFuture, CommerceInvoicingHttpRequest,
     CommerceInvoicingHttpTarget, commerce_invoicing_http_router,
 };
+use erpx_commercial_server::public::asset_package_mode::{
+    ResolvedPackageEnvironment, resolve_assets_package_mode,
+};
+use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_finance_server::public::FinanceActor;
 use erpx_finance_server::public::document_history::{
-    FinanceCapabilityPurpose, FinanceEnforcementMode, FinancePurchasedAccess,
+    FINANCE_DOCUMENT_FOUNDATIONS, FinanceCapabilityPurpose, FinanceDocumentHistoryActor,
+    FinanceDocumentHistoryPorts, FinanceDocumentKind, FinanceEnforcementMode,
+    FinancePurchasedAccess, require_finance_document_history,
 };
 use erpx_finance_server::public::finance_owner_write_adapter::statement_sql;
+use erpx_finance_server::public::invoice_payment_flow::{
+    InvoicePaymentExternalFactsPort, resolve_invoice_payment_flow,
+};
 use erpx_finance_server::public::money_snapshot::{MoneySnapshotInput, prepare_money_snapshot};
 use erpx_finance_server::public::native_finance_read::{
     FINANCE_RD_INVOICE_PAYMENT_NATIVE_MARKER, RD_INVOICE2_INVOICE_SNAPSHOT, read_statement,
@@ -74,12 +84,16 @@ use erpx_identity_access_server::public::AccountPolicy;
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
 use erpx_platform_runtime_server::public::http_support::Router;
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis, UserId,
 };
 use erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg;
+use erpx_workflow_server::public::flow_resolution::{
+    BLOCKER_INELIGIBLE_PRIMARY, BLOCKER_NO_ELIGIBLE, BLOCKER_REPAIR, BLOCKER_SELECT_PRIMARY,
+    FlowResolutionActor, InvoiceRequestFact,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
@@ -1191,11 +1205,11 @@ fn environment() -> impl Fn(&str) -> Option<String> {
 
 /// Staged payment-slip binding (TS `prepareAttachmentBinding` for the
 /// `invoice_payment`/`payment_slip`/`legacy-upload-adapter` contract).
-/// The authorize gate's document-history + flow ports are unbound
-/// (module NO-GO): after the marker/permission/snapshot/kind/status
-/// checks this fails closed with `INVOICE_OWNER_UNAVAILABLE`.
+/// The authorize gate runs the bound document-history + invoice-flow
+/// ports after the marker/permission/snapshot/kind/status checks.
 async fn prepare_binding(
     connection: &mut PgConnection,
+    purchases: &Arc<dyn PostingPrereqPurchasePort>,
     session: &PostingPrereqSession,
     set_ids: &[String],
     invoice_id: &str,
@@ -1294,7 +1308,7 @@ async fn prepare_binding(
                 "Create a file set for the current record version.",
             )));
         }
-        authorize_invoice_payment_attach(connection, session, invoice_id).await?;
+        authorize_invoice_payment_attach(connection, purchases, session, invoice_id, now).await?;
         // Owner version guard for `invoice_payment` (TS chain has no
         // landed handler; the equivalent finance-invoice guard):
         let version_ok = guard_true(
@@ -1471,15 +1485,206 @@ async fn apply_binding(
     Ok(())
 }
 
-/// Inline `invoicePaymentOwner` authorize (editable) minus the two
-/// unbound composition gates (module NO-GO): marker, finance.read,
-/// invoice snapshot, payable kind and posted status run here; the
-/// document-history and invoice-flow gates fail closed as the
-/// unbound ports do.
+/// Records linked-request + People spending-pool facts for the
+/// invoice payment-flow facade, bound 1:1 on the caller's
+/// connection (the two facts Finance cannot read itself).
+struct InvoiceExternalFacts;
+
+impl InvoicePaymentExternalFactsPort for InvoiceExternalFacts {
+    fn invoice_request<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a FlowResolutionActor,
+        source_id: Option<&'a str>,
+        _now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<InvoiceRequestFact>, BusinessError> {
+        Box::pin(async move {
+            let fact = erpx_records_server::public::flow_routing_request::read_definitions_request(
+                connection,
+                &actor.company_id,
+                source_id,
+            )
+            .await?;
+            Ok(fact.map(|fact| InvoiceRequestFact {
+                requester_user_id: fact.requester_user_id,
+                created_by: fact.created_by,
+                approval_json: fact.approval_json,
+            }))
+        })
+    }
+
+    fn invoice_spending_users<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a FlowResolutionActor,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        role: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+        Box::pin(async move {
+            erpx_people_payroll_server::public::spending_users::spending_user_ids(
+                connection,
+                &actor.company_id,
+                branch_id,
+                department_id,
+                role,
+                now,
+            )
+            .await
+        })
+    }
+}
+
+/// `ERPX_FINANCE_PACKAGE_ENFORCEMENT` resolution (TS
+/// `financePackageEnforcementMode`): disabled unless explicitly
+/// set, non-disabled only in the local environment, invalid
+/// values fail 503 `PACKAGE_ENFORCEMENT_CONFIGURATION`.
+fn finance_enforcement_mode() -> Result<FinanceEnforcementMode, BusinessError> {
+    let raw = std::env::var_os("ERPX_FINANCE_PACKAGE_ENFORCEMENT");
+    let mode = resolve_assets_package_mode(
+        raw.as_deref().map(|value| value.to_str().unwrap_or("")),
+        || {
+            Ok(ResolvedPackageEnvironment::from_trusted_runtime(
+                std::env::var("ERPX_ENVIRONMENT").unwrap_or_default(),
+            ))
+        },
+    )?;
+    Ok(match mode {
+        PackageEnforcementMode::Disabled => FinanceEnforcementMode::Disabled,
+        PackageEnforcementMode::Shadow => FinanceEnforcementMode::Shadow,
+        PackageEnforcementMode::Enforced => FinanceEnforcementMode::Enforced,
+    })
+}
+
+/// Static spelling of a document-history capability (see the
+/// check impl): the two base kinds and the initial-stock sets are
+/// literals here, the foundations come from the Finance table.
+fn static_document_capability(capability: &str) -> Option<&'static str> {
+    if let Some(foundation) = FINANCE_DOCUMENT_FOUNDATIONS
+        .iter()
+        .find(|foundation| **foundation == capability)
+    {
+        return Some(foundation);
+    }
+    match capability {
+        "finance.accounting" => Some("finance.accounting"),
+        "finance.banking" => Some("finance.banking"),
+        "service.orders" => Some("service.orders"),
+        "service.parts-assets" => Some("service.parts-assets"),
+        "pos.sales" => Some("pos.sales"),
+        "inventory.stock-core" => Some("inventory.stock-core"),
+        "manufacturing.materials" => Some("manufacturing.materials"),
+        "manufacturing.costs" => Some("manufacturing.costs"),
+        "sales.orders" => Some("sales.orders"),
+        _ => None,
+    }
+}
+
+/// Document-history ports backed by this backend's landed purchase
+/// port. Current authority is the session resolved for this
+/// request: the actor identity is re-checked fail-closed against
+/// it (403 `FINANCE_ACCESS_CHANGED`, the port-default denial).
+struct InvoiceDocumentHistoryPorts {
+    purchases: Arc<dyn PostingPrereqPurchasePort>,
+    user_id: String,
+    company_id: String,
+    assignment_id: String,
+}
+
+impl FinanceDocumentHistoryPorts for InvoiceDocumentHistoryPorts {
+    fn enforcement_mode<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _company_id: &'a str,
+    ) -> PgWorkFuture<'a, FinanceEnforcementMode, BusinessError> {
+        Box::pin(async move { finance_enforcement_mode().map_err(PgTransactionError::Business) })
+    }
+
+    fn read_purchased_accesses<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        mode: FinanceEnforcementMode,
+        company_id: &'a str,
+        capabilities: &'a [&'static str],
+    ) -> PgWorkFuture<'a, BTreeMap<String, FinancePurchasedAccess>, BusinessError> {
+        self.purchases
+            .read_purchased_accesses(connection, mode, company_id, capabilities)
+    }
+
+    fn check_purchased_capability<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        mode: FinanceEnforcementMode,
+        company_id: &'a str,
+        capability: &'a str,
+        purpose: FinanceCapabilityPurpose,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            if mode == FinanceEnforcementMode::Disabled {
+                return Ok(());
+            }
+            // The purchase port takes `&'static str` capabilities;
+            // the document-history gate only ever passes its own
+            // static tables (base kinds, foundations, initial-stock
+            // sets). Anything else fails closed unavailable.
+            let capability = match static_document_capability(capability) {
+                Some(capability) => capability,
+                None => return Err(unavailable().into()),
+            };
+            let wanted = [capability];
+            let accesses = self
+                .purchases
+                .read_purchased_accesses(connection, mode, company_id, &wanted)
+                .await?;
+            let verdict = purchase_verdict(&accesses, &[capability], purpose)?;
+            // Shadow observes without throwing; enforced throws the
+            // decision code through the verdict (TS boundary).
+            if mode == FinanceEnforcementMode::Shadow {
+                return Ok(());
+            }
+            verdict.require().map_err(PgTransactionError::Business)
+        })
+    }
+
+    fn require_current_authority<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        actor: &'a FinanceDocumentHistoryActor,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            if actor.user_id == self.user_id
+                && actor.company_id == self.company_id
+                && actor.assignment_id == self.assignment_id
+            {
+                Ok(())
+            } else {
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "FINANCE_ACCESS_CHANGED",
+                    "Choose a current Finance assignment.",
+                )
+                .into())
+            }
+        })
+    }
+}
+
+/// Inline `invoicePaymentOwner` authorize (editable): marker,
+/// finance.read, invoice snapshot, payable kind and posted status
+/// run here; the document-history gate (TS `getInvoice` ->
+/// `requireFinanceDocumentHistory`, kind invoice, history purpose)
+/// and the invoice-flow gate (Finance facade over
+/// `PgInvoiceFlowResolver`) run bound below. The treasury denial
+/// keeps the workflow blocker constant when the blocker is one,
+/// else the retained default message (`BusinessError` messages
+/// are `&'static str`).
 async fn authorize_invoice_payment_attach(
     connection: &mut PgConnection,
+    purchases: &Arc<dyn PostingPrereqPurchasePort>,
     session: &PostingPrereqSession,
     invoice_id: &str,
+    now: i64,
 ) -> PgResult<()> {
     let company_id = session.actor.company_id.as_str();
     let marker_sql = renumbered(
@@ -1538,14 +1743,80 @@ async fn authorize_invoice_payment_attach(
             "The independent assigned Finance payer must attach payment evidence.",
         )));
     }
-    // NO-GO: FinanceDocumentHistoryPorts and the invoice flow
-    // resolver have no landed composition binding; fail closed
-    // exactly as their unbound defaults do.
-    Err(PgTransactionError::Business(BusinessError::new(
-        FailureKind::Unavailable,
-        "INVOICE_OWNER_UNAVAILABLE",
-        "The invoice owner could not be verified.",
-    )))
+    // Document-history gate (TS `getInvoice`):
+    // `requireFinanceDocumentHistory(actor, "invoice", id)` with
+    // the default history purpose, no strict purchase.
+    let history_actor = FinanceDocumentHistoryActor {
+        user_id: session.actor.user_id.clone(),
+        company_id: company_id.to_owned(),
+        assignment_id: session.actor.assignment_id.clone(),
+        role: session.actor.role.clone(),
+        branch_id: session.actor.branch_id.clone(),
+        department_id: session.actor.department_id.clone(),
+        permissions: session.permissions.clone(),
+    };
+    let history_ports = InvoiceDocumentHistoryPorts {
+        purchases: purchases.clone(),
+        user_id: session.actor.user_id.clone(),
+        company_id: company_id.to_owned(),
+        assignment_id: session.actor.assignment_id.clone(),
+    };
+    require_finance_document_history(
+        connection,
+        &history_ports,
+        &history_actor,
+        FinanceDocumentKind::Invoice,
+        invoice_id,
+        FinanceCapabilityPurpose::History,
+        false,
+    )
+    .await?;
+    // Invoice-flow gate (TS editable `invoiceFlow`): the assigned
+    // Treasury payer must be able to act on this invoice.
+    let flow_actor = FlowResolutionActor {
+        user_id: session.actor.user_id.clone(),
+        company_id: company_id.to_owned(),
+        assignment_id: session.actor.assignment_id.clone(),
+        role: session.actor.role.clone(),
+        branch_id: session.actor.branch_id.clone(),
+        department_id: session.actor.department_id.clone(),
+        has_inventory_read: session.has_permission("inventory.read"),
+        has_commerce_read: session.has_permission("commerce.read"),
+        has_leave_evidence_read: session.has_permission("leave.evidence.read"),
+        has_authority_context: session.authority.is_some(),
+        session_id: Some(session.actor.session_id.clone()),
+        authority_revision: Some(session.actor.revision),
+        assignment_version: Some(session.actor.assignment_version),
+        role_revision: session.role_revision,
+        identity_version: session.identity_version,
+        emergency_until: None,
+        hr_appointment_version: session.hr_appointment_version,
+        permissions: Some(session.permissions.clone()),
+        display_name: None,
+    };
+    let outcome = resolve_invoice_payment_flow(
+        connection,
+        &flow_actor,
+        invoice_id,
+        TimestampMillis::new(now),
+        &InvoiceExternalFacts,
+    )
+    .await?;
+    if !outcome.can_act {
+        let message: &'static str = match outcome.blocker.as_deref() {
+            Some(BLOCKER_REPAIR) => BLOCKER_REPAIR,
+            Some(BLOCKER_NO_ELIGIBLE) => BLOCKER_NO_ELIGIBLE,
+            Some(BLOCKER_SELECT_PRIMARY) => BLOCKER_SELECT_PRIMARY,
+            Some(BLOCKER_INELIGIBLE_PRIMARY) => BLOCKER_INELIGIBLE_PRIMARY,
+            _ => "The independent assigned Finance payer must attach payment evidence.",
+        };
+        return Err(PgTransactionError::Business(BusinessError::new(
+            FailureKind::Forbidden,
+            "TREASURY_REQUIRED",
+            message,
+        )));
+    }
+    Ok(())
 }
 
 async fn settle_unit(
@@ -1751,6 +2022,7 @@ async fn settle_unit(
         Some(
             prepare_binding(
                 connection,
+                purchases,
                 &session,
                 &set_ids,
                 &invoice_id,
