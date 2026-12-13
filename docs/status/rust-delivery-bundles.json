@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39626,
+    "revision": 39631,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:16:32.770Z",
-      "expiresAt": "2026-12-13T21:46:32.770Z",
+      "heartbeatAt": "2026-12-13T21:16:55.274Z",
+      "expiresAt": "2026-12-13T21:46:55.274Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19047,8 +19047,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:33.761Z",
-          "heartbeatAt": "2026-12-13T21:16:33.761Z",
-          "expiresAt": "2026-12-13T21:46:33.761Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19214,8 +19214,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:34.462Z",
-          "heartbeatAt": "2026-12-13T21:16:34.462Z",
-          "expiresAt": "2026-12-13T21:46:34.462Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19330,8 +19330,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:35.091Z",
-          "heartbeatAt": "2026-12-13T21:16:35.091Z",
-          "expiresAt": "2026-12-13T21:46:35.091Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -50706,8 +50706,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:16:32.770Z",
-          "expiresAt": "2026-12-13T21:46:32.770Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -173319,8 +173319,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:17.480Z",
-          "heartbeatAt": "2026-12-13T21:16:32.770Z",
-          "expiresAt": "2026-12-13T21:46:32.770Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -254415,22 +254415,658 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:11:06.742Z",
-          "heartbeatAt": "2026-12-13T21:16:32.770Z",
-          "expiresAt": "2026-12-13T21:46:32.770Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+        "lastPushedSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 88,
+            "after": 86,
+            "sourceSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              }
+            ],
+            "note": "r32 folded via r28 pattern: Rust JSON template + render_pp_rd32_two_col_projection, TS shim same export."
+          },
+          {
+            "command": "parity probe 4/4; vitest r32+r28 11/11; cargo pp_read_tail_r32 5/5",
+            "result": "passed",
+            "sourceSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+            "note": "R8W149 worker. Follow-up: sweep ~27 stale 137-pin tests + r42/r46 stale oracles."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 88,
+            "after": 86,
+            "sourceSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              }
+            ],
+            "note": "r32 folded via r28 pattern: Rust JSON template + render_pp_rd32_two_col_projection, TS shim same export."
+          },
+          {
+            "command": "parity probe 4/4; vitest r32+r28 11/11; cargo pp_read_tail_r32 5/5",
+            "result": "passed",
+            "sourceSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+            "note": "R8W149 worker. Follow-up: sweep ~27 stale 137-pin tests + r42/r46 stale oracles."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 88,
+            "after": 86,
+            "sourceSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling people_payroll retire packet closes this residual."
+              }
+            ],
+            "note": "r32 folded via r28 pattern: Rust JSON template + render_pp_rd32_two_col_projection, TS shim same export."
+          },
+          {
+            "command": "parity probe 4/4; vitest r32+r28 11/11; cargo pp_read_tail_r32 5/5",
+            "result": "passed",
+            "sourceSha": "3cffe8ee285cded6b0c0c4b1873c6718e2e52727",
+            "note": "R8W149 worker. Follow-up: sweep ~27 stale 137-pin tests + r42/r46 stale oracles."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -254452,7 +255088,7 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "Checkpointed Train R8-36. Follow-up lanes: 137-pin sweep, r42/r46 oracles."
       },
       {
         "goalId": "G4",
@@ -266989,8 +267625,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:16:32.770Z",
-          "expiresAt": "2026-12-13T21:46:32.770Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -330975,8 +331611,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:16:32.770Z",
-          "expiresAt": "2026-12-13T21:46:32.770Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -373703,8 +374339,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:19.629Z",
-          "heartbeatAt": "2026-12-13T21:16:32.770Z",
-          "expiresAt": "2026-12-13T21:46:32.770Z",
+          "heartbeatAt": "2026-12-13T21:16:55.274Z",
+          "expiresAt": "2026-12-13T21:46:55.274Z",
           "generation": 356
         },
         "baseSha": null,
@@ -387809,20 +388445,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3077,
+      "migratedPackets": 3078,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 9,
+        "in_progress": 8,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3077,
+        "migrated": 3078,
         "blocked": 292,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:16:35.099Z",
+    "updatedAt": "2026-12-13T21:16:57.466Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
