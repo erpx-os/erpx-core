@@ -161,6 +161,24 @@ describe('quality final-head audit: why the head is irreducible', () => {
     expect(http).toContain('values.len() != plan.bind_count');
   });
 
+  test('the fixed purchase-source-rows successor kind is byte-identical to the TS const', () => {
+    // Owner-side staged piece (R7T8W18): the registry gains one fixed,
+    // bind-free plan kind whose statement is exactly the rendered
+    // qualityPurchaseSourceRows. It is not a generic head: no caller fragment
+    // crosses the wire (kind + zero values only, quality_http bind check).
+    // No TS caller uses it yet; the synchronous const stays live until the
+    // inventory quality-count consumer migrates off it (outside this task).
+    const registry = read('adapters/native_quality_read_sql.rs');
+    const match = registry.match(/pub const RD_PURCHASE_SOURCE_ROWS: &str = "quality_rd_purchase_source_rows";\nconst SQL_PURCHASE_SOURCE_ROWS: &str = r#"([\s\S]*?)"#;/);
+    expect(match, 'SQL_PURCHASE_SOURCE_ROWS literal').not.toBeNull();
+    expect(match![1]).toBe(qualityPurchaseSourceRows);
+    expect(sha(match![1])).toBe('f161074e50938ee151471ba5e865d661e8e6dd9cb9017ff563d4eeea283f3c71');
+    expect(registry).toContain('RD_PURCHASE_SOURCE_ROWS => Some(&READ_PURCHASE_SOURCE_ROWS),');
+    expect(registry).toContain('const READ_PURCHASE_SOURCE_ROWS: QualityReadStatement = QualityReadStatement {\n    kind: RD_PURCHASE_SOURCE_ROWS,\n    sql: SQL_PURCHASE_SOURCE_ROWS,\n    bind_count: 0,\n};');
+    const dataFn = registry.slice(registry.indexOf('pub fn data_statement'), registry.indexOf('#[cfg(test)]'));
+    expect(dataFn).not.toContain('PURCHASE_SOURCE_ROWS');
+  });
+
   test('the synchronous exported string and its retained consumers stay pinned', () => {
     // evidenceHead is expanded synchronously inside an exported const string;
     // the async native HTTP transport cannot replace it without migrating

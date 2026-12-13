@@ -210,6 +210,42 @@ const SQL_ATTACHMENT_PURCHASE_HOLD_SOURCE: &str = r#"SELECT id,company_id,branch
 pub const RD_ATTACHMENT_PURCHASE_SPEC_SOURCE: &str = "quality_rd_attachment_purchase_spec_source";
 const SQL_ATTACHMENT_PURCHASE_SPEC_SOURCE: &str = r#"SELECT id,company_id,NULL::text branch_id,NULL::text department_id,'advanced' kind,(to_jsonb(s)-'version'-'updated_at')::text image FROM inventory_quality_specs s WHERE id=? AND company_id=?"#;
 
+/// Purchase-source row relation: fixed plan successor for the synchronous
+/// `qualityPurchaseSourceRows` const in purchase-sources.ts. Bind-free; the
+/// inventory quality-count consumer still interpolates the TS const, so this
+/// kind is registered but has no TS caller yet (see final-head-audit pin).
+pub const RD_PURCHASE_SOURCE_ROWS: &str = "quality_rd_purchase_source_rows";
+const SQL_PURCHASE_SOURCE_ROWS: &str = r#"WITH RECURSIVE lineage AS (
+ SELECT id hold_id,id root_id,0 depth FROM inventory_quality_holds
+ UNION ALL SELECT walk.hold_id,parent.id,walk.depth+1 FROM lineage walk JOIN inventory_quality_holds child ON child.id=walk.root_id JOIN inventory_quality_holds parent ON parent.company_id=child.company_id AND parent.branch_id=child.branch_id AND parent.warehouse_id=child.warehouse_id AND parent.product_id=child.product_id AND parent.lot_id IS NOT DISTINCT FROM child.lot_id AND parent.created_by=child.created_by AND parent.spec_id IS NOT DISTINCT FROM child.spec_id AND parent.spec_version IS NOT DISTINCT FROM child.spec_version AND parent.source_type IS NOT DISTINCT FROM child.source_type AND parent.status='disposed'
+ JOIN inventory_counts c ON c.id=parent.disposition_count_id AND c.quality_hold_id=parent.id AND c.company_id=parent.company_id AND c.branch_id=parent.branch_id AND c.warehouse_id=parent.warehouse_id AND c.status='posted'
+ JOIN inventory_quality_disposition_events e ON e.hold_id=parent.id AND e.count_id=c.id AND e.action='post'
+ WHERE walk.depth<64 AND child.id=parent.id||'-remaining-'||c.id AND child.source_id=parent.source_id||':remaining:'||c.id AND child.held_quantity_milli=parent.held_quantity_milli-parent.disposition_quantity_milli AND child.held_quantity_milli>0
+ ), roots AS (SELECT DISTINCT ON(hold_id) hold_id,root_id FROM lineage ORDER BY hold_id,depth DESC)
+ SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,
+ COALESCE(origin.kind,'advanced') kind,CASE WHEN origin.kind='customer-return' THEN 'inventory.stock-core' ELSE 'supply.stock' END stock_capability,
+ CASE WHEN origin.kind='customer-return' THEN 'finance.sales-posting' ELSE 'finance.inventory-valuation' END finance_capability,
+ jsonb_build_array(jsonb_build_object('id',h.id,'company',h.company_id,'branch',h.branch_id,'warehouse',h.warehouse_id,'product',h.product_id,'lot',h.lot_id,'sourceType',h.source_type,'sourceId',h.source_id,'spec',h.spec_id,'specVersion',h.spec_version,'creator',h.created_by,'quantity',h.held_quantity_milli),jsonb_build_object('id',root.id,'company',root.company_id,'branch',root.branch_id,'warehouse',root.warehouse_id,'product',root.product_id,'lot',root.lot_id,'sourceType',root.source_type,'sourceId',root.source_id,'spec',root.spec_id,'specVersion',root.spec_version,'creator',root.created_by,'quantity',root.held_quantity_milli),to_jsonb(origin)) witness
+ FROM roots JOIN inventory_quality_holds h ON h.id=roots.hold_id JOIN inventory_quality_holds root ON root.id=roots.root_id
+ LEFT JOIN (SELECT 'receipt'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id owner_id,a.quantity_milli,a.value_minor,NULL::text created_by
+ FROM inventory_fulfillment_lot_allocations a JOIN commerce_fulfillment_lines line ON line.id=a.fulfillment_line_id
+ JOIN commerce_order_lines ol ON ol.id=line.order_line_id AND ol.item_type<>'service'
+ JOIN commerce_fulfillments f ON f.id=line.fulfillment_id JOIN commerce_orders o ON o.id=f.order_id AND o.id=ol.order_id AND o.kind='purchase'
+ WHERE a.quality_hold_id IS NOT NULL AND a.disposition='quarantine' UNION ALL SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales'
+ JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id
+ JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
+ JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
+ JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id) UNION ALL SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text||'-'||allocation.lot_ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales'
+ JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id
+ JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
+ JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
+ JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id
+ JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id
+ JOIN inventory_fulfillment_lot_allocations original ON original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted')) origin ON root.spec_id IS NULL AND origin.hold_id=root.id AND origin.company_id=root.company_id AND origin.branch_id=root.branch_id AND origin.warehouse_id=root.warehouse_id AND origin.product_id=root.product_id AND origin.lot_id IS NOT DISTINCT FROM root.lot_id AND origin.quantity_milli=root.held_quantity_milli
+ AND ((origin.kind='receipt' AND root.source_type='goods_receipt') OR (origin.kind='customer-return' AND root.source_type='customer_return' AND origin.source_id=root.source_id AND origin.created_by=root.created_by))"#;
+
 /// Hold attachment read image retired from attachment-read-sources.
 pub const RD_ATTACHMENT_IMAGE_HOLD: &str = "quality_rd_attachment_image_hold";
 const SQL_ATTACHMENT_IMAGE_HOLD: &str = r#"SELECT jsonb_build_object('hold',to_jsonb(h),'root',to_jsonb(root),'purchase',source.witness,'commerce',origin.image,'specification',spec.image,
@@ -941,6 +977,12 @@ const READ_ATTACHMENT_PURCHASE_SPEC_SOURCE: QualityReadStatement = QualityReadSt
     bind_count: 2,
 };
 
+const READ_PURCHASE_SOURCE_ROWS: QualityReadStatement = QualityReadStatement {
+    kind: RD_PURCHASE_SOURCE_ROWS,
+    sql: SQL_PURCHASE_SOURCE_ROWS,
+    bind_count: 0,
+};
+
 const READ_ATTACHMENT_IMAGE_HOLD: QualityReadStatement = QualityReadStatement {
     kind: RD_ATTACHMENT_IMAGE_HOLD,
     sql: SQL_ATTACHMENT_IMAGE_HOLD,
@@ -1191,6 +1233,7 @@ pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
         RD_ALERTS => Some(&READ_ALERTS),
         RD_ATTACHMENT_PURCHASE_HOLD_SOURCE => Some(&READ_ATTACHMENT_PURCHASE_HOLD_SOURCE),
         RD_ATTACHMENT_PURCHASE_SPEC_SOURCE => Some(&READ_ATTACHMENT_PURCHASE_SPEC_SOURCE),
+        RD_PURCHASE_SOURCE_ROWS => Some(&READ_PURCHASE_SOURCE_ROWS),
         RD_ATTACHMENT_IMAGE_HOLD => Some(&READ_ATTACHMENT_IMAGE_HOLD),
         RD_ATTACHMENT_IMAGE_SPEC => Some(&READ_ATTACHMENT_IMAGE_SPEC),
         RD_HOLD_EVIDENCE_PARENT => Some(&READ_HOLD_EVIDENCE_PARENT),
@@ -1305,6 +1348,7 @@ mod tests {
             (RD_ALERTS, 4, "a4a995ef8f76d4d41ed4f43d47c1eb1bae7b62499d0d8a66b306e0ecd4b26303"),
             (RD_ATTACHMENT_PURCHASE_HOLD_SOURCE, 2, "f43a021c4b9060f771b29a1cadb1bbad90af03415271922c094f1d32a372937e"),
             (RD_ATTACHMENT_PURCHASE_SPEC_SOURCE, 2, "accb851cd449aaa9bfef339b2a1e8961473f1d46a849fa5f2e6818dc2f72b4e5"),
+            (RD_PURCHASE_SOURCE_ROWS, 0, "f161074e50938ee151471ba5e865d661e8e6dd9cb9017ff563d4eeea283f3c71"),
             (RD_ATTACHMENT_IMAGE_HOLD, 2, "8dcbc9c41d8805a6b73622deb7143670048cca85a838be523258088c1bb166ef"),
             (RD_ATTACHMENT_IMAGE_SPEC, 2, "5ad8b9057e3775b62dfd2d162c9ad25d167a880f697536456d80e62d522f7841"),
             (RD_HOLD_EVIDENCE_PARENT, 6, "1a0d9d195e9e48cfd1fb875f4c80bbc432ac6e4605f49608168ed1b6acd0e624"),

@@ -27,7 +27,7 @@ const kinds = [
 
 describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   it('registers seven closed kinds with exact SQL and bind counts', () => {
-    expect(plans.match(/pub const RD_[A-Z_]+: &str = /g)).toHaveLength(53);
+    expect(plans.match(/pub const RD_[A-Z_]+: &str = /g)).toHaveLength(54);
     for (const { kind, const: k, sql, binds } of kinds) {
       expect(plans).toContain(`pub const ${k}: &str = "${kind}";`);
       expect(plans).toContain(`"${sql}"`);
