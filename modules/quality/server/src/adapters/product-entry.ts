@@ -51,7 +51,7 @@ export async function qualitySourceRecordBackdrop(actor:WorkContext,target:Quali
   const detail=await nativeQualityHoldDetail(actor,target.id),hold=detail.hold;
   return {kind:"hold",title:`Quality hold · ${hold.productName}`,description:hold.warehouseName,status:hold.status};
  }
- const {countDetail}=await import("@erpx/inventory-server/public/inventory-counts"),{count}=await countDetail(actor,target.id);
+ const {readScopedCount}=await import("@erpx/inventory-server/public/inventory-counts"),count=await readScopedCount(database,actor,target.id);
   if(strictScope){await strictSourceScope(database,actor,target,strictScope);if(!await qualityProductSourceEntry(database,strictScope,target))throw new ApiError(404,"QUALITY_SOURCE_NOT_FOUND","The original purchased Quality source is unavailable.");}
  return {kind:"count",title:`Stock count · ${String(count.number)}`,description:String(count.warehouse_name),status:String(count.status)};
 }

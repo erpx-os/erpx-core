@@ -190,3 +190,28 @@ describe('quality final-head audit: why the head is irreducible', () => {
     expect(inventory).toContain('JOIN (${qualityPurchaseSourceRows}) source');
   });
 });
+
+describe('quality next-read-family audit: Rust owns every TS-planned kind (R8W289)', () => {
+  test('every quality_rd kind named in TS resolves in the Rust registry', () => {
+    const registry = read('adapters/native_quality_read_sql.rs');
+    const tsKinds = new Set<string>();
+    for (const f of tsFiles) {
+      for (const m of read(f).matchAll(/quality_rd_[a-z_]+/g)) tsKinds.add(m[0]);
+    }
+    expect(tsKinds.size).toBeGreaterThanOrEqual(44);
+    for (const kind of [...tsKinds].sort()) {
+      expect(registry, kind).toContain(`"${kind}"`);
+    }
+    // No TS file executes SQL directly; planning goes through the bridge.
+    for (const f of tsFiles) {
+      expect(read(f), f).not.toMatch(/executeCommand|database\.prepare\(|db\.prepare\(/);
+    }
+  });
+
+  test('product-entry count backdrop uses the live inventory public reader, not the retired countDetail', () => {
+    const entry = read('adapters/product-entry.ts');
+    expect(entry).not.toContain('countDetail');
+    expect(entry).toContain('readScopedCount(database,actor,target.id)');
+    expect(entry).toContain('import("@erpx/inventory-server/public/inventory-counts")');
+  });
+});
