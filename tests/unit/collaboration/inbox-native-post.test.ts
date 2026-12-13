@@ -21,7 +21,8 @@ describe('native inbox POSTs (W11)', () => {
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/inbox/notices"');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/inbox/notifications/{notification_id}/state"');
     expect(retainedRoute).toContain('path[0]==="notices"');
-    expect(retainedRoute).toContain('path[2]==="state"');
+    // TS state arm deleted (N507): gateway pin owns POST notifications/{id}/state.
+    expect(retainedRoute).not.toContain('changeInboxState');
     // Absent Origin passes; a present one must equal the target origin.
     expect(http).toContain('Some(value) if value == target.origin => Ok(())');
     expect(http).toContain('"ORIGIN_FORBIDDEN",\n            "Use the application origin."');
@@ -43,8 +44,7 @@ describe('native inbox POSTs (W11)', () => {
     expect(domain).toContain('parse_notice_input');
   });
 
-  it('mirrors the route state-body guard (422 INVALID_INBOX_STATE)', () => {
-    expect(retainedRoute).toContain('"INVALID_INBOX_STATE","Choose a read or archive state."');
+  it('mirrors the state-body guard (422 INVALID_INBOX_STATE) in native domain', () => {
     expect(domain).toContain('"INVALID_INBOX_STATE",\n        "Choose a read or archive state."');
     expect(domain).toContain('pub fn parse_state_input');
     expect(domain).toContain('value.as_bool().ok_or_else(invalid_state)?');
