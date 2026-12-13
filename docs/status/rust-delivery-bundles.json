@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37984,
+    "revision": 37989,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T08:23:05.177Z",
-      "expiresAt": "2026-12-13T08:53:05.177Z",
+      "heartbeatAt": "2026-12-13T08:26:54.782Z",
+      "expiresAt": "2026-12-13T08:56:54.783Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T08:23:05.177Z",
-          "expiresAt": "2026-12-13T08:53:05.177Z",
+          "heartbeatAt": "2026-12-13T08:26:54.782Z",
+          "expiresAt": "2026-12-13T08:56:54.783Z",
           "generation": 354
         },
         "baseSha": null,
@@ -311691,7 +311691,7 @@
         "owner": "shared.integration",
         "title": "Cut public operator readiness over to the native jobs heartbeat",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -311902,8 +311902,8 @@
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T05:45:59.667Z",
-          "previousStatus": "ready_for_integration",
+          "at": "2026-12-13T08:27:08.074Z",
+          "previousStatus": "integrating",
           "reason": "released with work preserved",
           "nextAction": "Blocked scripts outside allowedPaths: browser-simulation.ts launches server.js directly; isolated-app-build.ts entry.mjs template 404s /api/ready. Lead re-scopes both, then full candidate+rollback drill before dropping server.js fallback."
         },
@@ -364095,8 +364095,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:56:26.386Z",
-          "heartbeatAt": "2026-12-13T08:23:05.177Z",
-          "expiresAt": "2026-12-13T08:53:05.177Z",
+          "heartbeatAt": "2026-12-13T08:26:54.782Z",
+          "expiresAt": "2026-12-13T08:56:54.783Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364207,23 +364207,23 @@
         "resources": [
           "owner:runtime-readiness-scripts"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T08:12:40.782Z",
-          "heartbeatAt": "2026-12-13T08:23:05.177Z",
-          "expiresAt": "2026-12-13T08:53:05.177Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "19f4b00a1428962133888691e57e31b314ec4fc8",
+        "lastPushedSha": "19f4b00a1428962133888691e57e31b314ec4fc8",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Claim (lead), read dep task cutover.runtime.public-operator-readiness evidence, rewire scripts, run drill, freeze for lead.",
-        "handoff": null
+        "blocker": "released with work preserved",
+        "nextAction": "drill 21/21; workspace-gateway dev-smoke readiness is follow-up slice",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T08:27:06.880Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "drill 21/21; workspace-gateway dev-smoke readiness is follow-up slice"
+        }
       }
     ],
     "migrationProgress": {
@@ -364236,17 +364236,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 3,
+        "in_progress": 2,
         "ready_for_integration": 124,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 365,
+        "blocked": 366,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T08:23:05.185Z",
+    "updatedAt": "2026-12-13T08:27:08.082Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
