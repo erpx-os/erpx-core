@@ -528,6 +528,23 @@ impl PosWorkspaceHttpState {
             Err(error) => error_response(error),
         }
     }
+    /// Exact `GET .../pos` handler: mirrors the retained Next route, which
+    /// serves `tab=settings|reports` from the backoffice read and every
+    /// other query (including `cursor` and `finance=1`) from the workspace
+    /// read. The tab peek only picks the branch; both branches re-parse
+    /// and validate the full query exactly as their dedicated routes do.
+    pub async fn read_exact(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+    ) -> Response {
+        if exact_is_backoffice(query) {
+            self.read_backoffice(headers, holding_slug, query).await
+        } else {
+            self.read(headers, holding_slug, query).await
+        }
+    }
     pub async fn read_day_report(
         &self,
         headers: &HeaderMap,
@@ -760,8 +777,23 @@ fn bounded(value: serde_json::Value) -> Response {
     response
 }
 
+fn exact_is_backoffice(query: Option<&str>) -> bool {
+    let Some(query) = query else { return false };
+    query.split('&').any(|pair| {
+        pair.split_once('=').is_some_and(|(name, value)| {
+            decode(name).is_ok_and(|name| name == "tab")
+                && decode(value)
+                    .is_ok_and(|value| value == "settings" || value == "reports")
+        })
+    })
+}
+
 pub fn pos_workspace_router(targets: Vec<PosWorkspaceHttpTarget>) -> Result<Router, BusinessError> {
     Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/pos",
+            get(read_exact_workspace),
+        )
         .route(
             "/api/v1/holdings/{holding_slug}/pos/backoffice-workspace",
             get(read_backoffice_workspace),
@@ -802,6 +834,16 @@ async fn read_workspace(
 ) -> Response {
     state
         .read(request.headers(), &slug, request.uri().query())
+        .await
+}
+
+async fn read_exact_workspace(
+    State(state): State<Arc<PosWorkspaceHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    state
+        .read_exact(request.headers(), &slug, request.uri().query())
         .await
 }
 

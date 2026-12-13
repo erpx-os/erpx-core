@@ -101,6 +101,10 @@ name = "pos_missing_routes_http"
 path = "tests/missing_routes_http.rs"
 
 [[test]]
+name = "pos_exact_http"
+path = "tests/exact_pos_http.rs"
+
+[[test]]
 name = "pos_exception_commands"
 path = "tests/exception_commands.rs"
 

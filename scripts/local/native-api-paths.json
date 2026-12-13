@@ -109,6 +109,10 @@
     },
     {
       "method": "GET",
+      "path": "pos"
+    },
+    {
+      "method": "GET",
       "path": "pos/checkout/return"
     },
     {
