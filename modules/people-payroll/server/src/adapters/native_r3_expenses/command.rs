@@ -10,22 +10,27 @@
 //! settlement stay composition ports behind factories, exactly as
 //! the leave backend binds its cross ports
 //! (`native_r3_leave_requests::backend`). The default constructor
-//! binds the fail-closed `No*` ports, so every branch that needs a
-//! cross-owner write fails closed with its exact
-//! `EXPENSE_*_PORT_UNAVAILABLE` code instead of fabricating effects.
-//! Blocked until composition binds real bridges (no workflow/files/
-//! finance dependency exists in this crate):
-//! - approval open/prepare/apply/close/view/payers — production
-//!   workflow writes are `open_owner_approval`
-//!   (`modules/workflow/server/src/adapters/staff_approval.rs:705`),
-//!   `prepare_owner_decision` (`:1312`) and `close_owner_approvals`
-//!   (`:1682`); the only application-port impls here are the
-//!   fail-closed defaults (`application/expense.rs:236`).
-//! - evidence facts/binding/removal — only the fail-closed default
-//!   (`application/expense.rs:369`) exists for this port shape.
-//! - settlement payable/post/confirm/reverse — only the fail-closed
-//!   default (`application/expense.rs:501`) exists; the Finance
-//!   journal/invoice writes stay with the finance owner.
+//! binds the fail-closed `No*` ports, so an unbound command port
+//! fails every cross-owner write with its exact
+//! `EXPENSE_*_PORT_UNAVAILABLE` code instead of fabricating
+//! effects. The production mount binds the real bridges behind
+//! the same factories:
+//! - approval open/prepare/apply/close — composition forwards
+//!   1:1 to the Workflow owner writes (`open_owner_approval`,
+//!   `prepare_owner_decision_override` /
+//!   `prepare_owner_decision_with_evidence`,
+//!   `close_owner_approvals`); view/payers stay owner-local
+//!   reads in `bridges`/`cross_ports`.
+//! - evidence facts/binding/removal/promotion — owner-local
+//!   facts over the Files attachment rows plus the real Pg
+//!   remove/promote ports in `bridges`.
+//! - settlement payable/post/confirm/reverse — composition
+//!   forwards 1:1 to the Finance-owned settlement fns on the
+//!   caller's unit; the Finance journal/invoice writes stay
+//!   with the finance owner.
+//! Remaining gap: pooled-step non-override decision evidence
+//! (see `bridges`) is the one branch still failing closed on
+//! the mounted path.
 
 use super::application::{ExpenseCommandPort, OwnerFuture};
 use super::domain::{ExpenseActor, ExpensePath, invalid, not_found};

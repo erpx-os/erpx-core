@@ -4,8 +4,10 @@
 //! purchase presentation; preview and AI-status assembly mirror the
 //! retired application flows. Write branches execute through the
 //! production `ExpenseCommandPort` in `command` (People rows plus
-//! receipt ledger in one serializable unit; Workflow/Files/Finance
-//! write ports are composition factories, fail-closed until bound).
+//! receipt ledger in one serializable unit; the composition mount
+//! binds the real Workflow/Files/Finance bridges — the fail-closed
+//! defaults serve only unbound constructions, and pooled
+//! non-override decision evidence stays fail-closed, see `bridges`).
 //! AI request stays behind `ExpenseAiPort`. Cross-owner facts
 //! (Workflow approval/flow, Operations staff, Records routes, IAM
 //! eligibility, provider config, Runtime heartbeat, commercial purchase)

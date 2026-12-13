@@ -15,10 +15,13 @@
 //! `expense_pool_evidence_json` arm) is sequenced after an evidence
 //! receipts read port: a pooled non-override decision currently
 //! fails closed with `EXPENSE_APPROVAL_PORT_UNAVAILABLE` instead of
-//! recording plain-shaped evidence (OC596 packet risk (a)). Evidence
-//! *removal* stays fail-closed behind the mirror port until the
-//! Files-owned `remove_expense_evidence` fn lands (the packet
-//! sketches it without an exact detach/supersede contract).
+//! recording plain-shaped evidence (OC596 packet risk (a)) — the
+//! assignments/receipts `Value` readers it consumes do not exist
+//! yet, so this branch must not be treated as covered. Evidence
+//! *removal* and slip *promotion* are real Pg ports
+//! ([`PgExpenseEvidenceRemovePort`], [`PgExpenseEvidencePromotePort`])
+//! bound by the composition mount; the `No*` mirrors remain the
+//! fail-loud defaults for unbound constructions only.
 
 use crate::adapters::expense_approval::approval_view_value;
 use crate::adapters::expense_flow_facts::{
