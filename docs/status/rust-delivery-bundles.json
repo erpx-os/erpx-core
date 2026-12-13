@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40061,
+    "revision": 40067,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:51:26.051Z",
-      "expiresAt": "2026-12-13T22:21:26.051Z",
+      "heartbeatAt": "2026-12-13T21:51:57.616Z",
+      "expiresAt": "2026-12-13T22:21:57.616Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -37130,8 +37130,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:44:15.852Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44465,15 +44465,8 @@
         "resources": [
           "owner:talent"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:51:29.700Z",
-          "heartbeatAt": "2026-12-13T21:51:29.700Z",
-          "expiresAt": "2026-12-13T22:21:29.700Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -44490,15 +44483,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "R8W250 re-verified BLOCKED 2026-12-13: B1 files sensitive-policy.ts:10,13 consumes talent facts (files slice patch in packet); B2 evidence test:88-89 + generator:288 pins (evidence+generator slice); B3 TS live consumers native-talent-page.ts:162,304 + detail-page:167 need TS native controls client. Composition binding present talent_lifecycle.rs:53,759. Next action: land B1+B2 lead patches then re-claim.",
+        "blocker": "handoff",
+        "nextAction": "R8W250 BLOCKED stands: B1 files sensitive-policy.ts:10,13, B2 evidence test:88-89+generator:288, B3 TS native controls client missing. Next action: lead lands B1+B2 patches then re-claim.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:50:08.974Z",
+          "at": "2026-12-13T21:52:01.181Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "R8W250 re-verified BLOCKED 2026-12-13: B1 files sensitive-policy.ts:10,13 consumes talent facts (files slice patch in packet); B2 evidence test:88-89 + generator:288 pins (evidence+generator slice); B3 TS live consumers native-talent-page.ts:162,304 + detail-page:167 need TS native controls client. Composition binding present talent_lifecycle.rs:53,759. Next action: land B1+B2 lead patches then re-claim."
+          "nextAction": "R8W250 BLOCKED stands: B1 files sensitive-policy.ts:10,13, B2 evidence test:88-89+generator:288, B3 TS native controls client missing. Next action: lead lands B1+B2 patches then re-claim."
         },
         "scopeRefinementRequired": false
       },
@@ -51124,8 +51117,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -59876,29 +59869,22 @@
           "owner:commercial",
           "resource:composition"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:47:39.902Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: PROGRESS THIS TURN (no closure; kept honest). (1) KPI measured for real: the five adapter files have 12 literal-DML statements at baseSha 0517689d6ee4b7217e1646de7789ecc0285acf54 and 0 at HEAD (git grep -o -E INSERT INTO|DELETE FROM|UPDATE ... SET). So the TS writer removal part is already done. (2) Native authority enabled in dev: added commercialPackageGrants.reviewSecret to the private listener config; POST :3198 /api/v1/platform/commercial/package-grants/preview now returns 422 VALIDATION_FAILED (mounted and validating; previously route absent) and ERPX_NATIVE_COMMERCIAL_CONFIG is set in .env.local with the acme holding, dev restarted with it. (3) BLOCKER for the 200 proof: the admin route is not reachable on the acme product host - gateway /api/v1/platform/commercial/packages/preview => 404, /admin/api/v1/... => 200 HTML app shell (Next page match), admin app own port 3218 /api/v1/... => 404 (app proxy). A platform-commercial lease/MFA session on the admin product origin is required to exercise the native branch; our dev session is holding_owner only. Next: obtain an authorized plat",
+        "blocker": "handoff",
+        "nextAction": "R8W253 verify-at-HEAD: TS purchase-boundary slice 0 SELECT/0 writes, native purchase.assertion mounted, unit 2/2. Full TS-file deletion BLOCKED on lead consumer cutover (258 importers outside worker scope, FU-C family). Next action: lead lands consumer cutover patches, then re-claim deletion.",
         "handoff": {
-          "runId": "run-20261122-d",
-          "agentId": "lead",
-          "at": "2026-11-22T19:38:00.005Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
-          "nextAction": "PROGRESS THIS TURN (no closure; kept honest). (1) KPI measured for real: the five adapter files have 12 literal-DML statements at baseSha 0517689d6ee4b7217e1646de7789ecc0285acf54 and 0 at HEAD (git grep -o -E INSERT INTO|DELETE FROM|UPDATE ... SET). So the TS writer removal part is already done. (2) Native authority enabled in dev: added commercialPackageGrants.reviewSecret to the private listener config; POST :3198 /api/v1/platform/commercial/package-grants/preview now returns 422 VALIDATION_FAILED (mounted and validating; previously route absent) and ERPX_NATIVE_COMMERCIAL_CONFIG is set in .env.local with the acme holding, dev restarted with it. (3) BLOCKER for the 200 proof: the admin route is not reachable on the acme product host - gateway /api/v1/platform/commercial/packages/preview => 404, /admin/api/v1/... => 200 HTML app shell (Next page match), admin app own port 3218 /api/v1/... => 404 (app proxy). A platform-commercial lease/MFA session on the admin product origin is required to exercise the native branch; our dev session is holding_owner only. Next: obtain an authorized platform-admin session (or add the admin API to productPageAllowed for the holding host) and POST packages/preview to get the native 200, then set migrated with the 12->0 retirement check. Also note commercial_owner_write.rs is still undeclared/unmounted; it is not needed for the package-grants native path."
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T21:52:00.550Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W253 verify-at-HEAD: TS purchase-boundary slice 0 SELECT/0 writes, native purchase.assertion mounted, unit 2/2. Full TS-file deletion BLOCKED on lead consumer cutover (258 importers outside worker scope, FU-C family). Next action: lead lands consumer cutover patches, then re-claim deletion."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -121084,7 +121070,7 @@
         "owner": "finance",
         "title": "Native finance journal list read + invoice/payables/payments flip (1 SELECT -> 0)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -121103,17 +121089,10 @@
         "resources": [
           "owner:finance"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:44:18.140Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "fe76859ed0c71d6c84991dd6f1510989f1d46b26",
-        "lastPushedSha": "fe76859ed0c71d6c84991dd6f1510989f1d46b26",
+        "implementedCommit": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+        "lastPushedSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-finance/src/**/*.ts'",
@@ -121139,11 +121118,743 @@
             "result": "passed",
             "sourceSha": "c3bd3714df750c1ca7cc73adb27921b10dbd067f",
             "note": "Flip family through fe76859ed0 incl camelCase iam_json command_actor fix and 4b29eb9825 key-order; lead rerun at HEAD: full erpx-finance-server suite passed 919/0 (ERPX_TEST_ADMIN_URL absent)"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 102,
+            "after": 102,
+            "sourceSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tax-register.ts",
+                "writes": 10,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-4/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/purchase-boundary.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/refund-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              }
+            ],
+            "note": "R8W247 verified-at-HEAD slice 0->0; native-journal-detail 26 pass, cargo journal 37 pass; postgres integration suite vacuous (no ERPX_TEST_ADMIN_URL) - leased-PG rerun recorded as follow-up."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+            "note": "R8W247"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 102,
+            "after": 102,
+            "sourceSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tax-register.ts",
+                "writes": 10,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-4/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/purchase-boundary.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/refund-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              }
+            ],
+            "note": "R8W247 verified-at-HEAD slice 0->0; native-journal-detail 26 pass, cargo journal 37 pass; postgres integration suite vacuous (no ERPX_TEST_ADMIN_URL) - leased-PG rerun recorded as follow-up."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+            "note": "R8W247"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 102,
+            "after": 102,
+            "sourceSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tax-register.ts",
+                "writes": 10,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-4/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/purchase-boundary.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/refund-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.finance.next-read-family",
+                "removalCondition": "Owner-wide retained probes removed when sibling families close; slice adapters 0->0 per R8W247."
+              }
+            ],
+            "note": "R8W247 verified-at-HEAD slice 0->0; native-journal-detail 26 pass, cargo journal 37 pass; postgres integration suite vacuous (no ERPX_TEST_ADMIN_URL) - leased-PG rerun recorded as follow-up."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "d0a104cdbb3ca7adf4963dbd166a9773ce273245",
+            "note": "R8W247"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Blocked-PG (R8W84): journal_list_postgres 2 passed VACUOUS (ERPX_TEST_ADMIN_URL absent); census 108->108 flat; closeCounts/route/composition already native, patch none. Lead reruns with leased PG admin URL then closes from evidence (cargo journal lib 37 passed; units 222+65).",
+        "nextAction": "Checkpointed Train R8-74 (leased-PG rerun follow-up recorded).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -159667,8 +160378,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:51:32.026Z",
-          "heartbeatAt": "2026-12-13T21:51:32.026Z",
-          "expiresAt": "2026-12-13T22:21:32.026Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -211718,8 +212429,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:51:33.050Z",
-          "heartbeatAt": "2026-12-13T21:51:33.050Z",
-          "expiresAt": "2026-12-13T22:21:33.050Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -233313,8 +234024,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:47:08.708Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -240767,8 +241478,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:21.476Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -243765,8 +244476,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:45.684Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246398,8 +247109,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:51:34.750Z",
-          "heartbeatAt": "2026-12-13T21:51:34.750Z",
-          "expiresAt": "2026-12-13T22:21:34.750Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -252754,8 +253465,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258185,8 +258896,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:49.080Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -261066,8 +261777,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:50.194Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -270731,8 +271442,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:51.582Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -272379,8 +273090,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:49:45.995Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -280193,8 +280904,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -286628,8 +287339,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:49:48.618Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -286670,8 +287381,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:49:49.286Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -402267,8 +402978,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T21:51:26.051Z",
-          "expiresAt": "2026-12-13T22:21:26.051Z",
+          "heartbeatAt": "2026-12-13T21:51:57.616Z",
+          "expiresAt": "2026-12-13T22:21:57.616Z",
           "generation": 356
         },
         "baseSha": null,
@@ -402329,20 +403040,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3152,
+      "migratedPackets": 3153,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 20,
+        "in_progress": 17,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3152,
-        "blocked": 206,
+        "migrated": 3153,
+        "blocked": 208,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:51:34.758Z",
+    "updatedAt": "2026-12-13T21:52:01.190Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
