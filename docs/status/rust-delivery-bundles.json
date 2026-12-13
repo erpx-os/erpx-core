@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40356,
+    "revision": 40360,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:14:48.269Z",
-      "expiresAt": "2026-12-13T22:44:48.269Z",
+      "heartbeatAt": "2026-12-13T22:15:30.798Z",
+      "expiresAt": "2026-12-13T22:45:30.798Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19461,8 +19461,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:10:12.260Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44530,8 +44530,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:58.125Z",
-          "heartbeatAt": "2026-12-13T22:14:58.125Z",
-          "expiresAt": "2026-12-13T22:44:58.125Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
@@ -51840,8 +51840,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -120841,8 +120841,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:15.403Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -121004,8 +121004,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:59.875Z",
-          "heartbeatAt": "2026-12-13T22:14:59.875Z",
-          "expiresAt": "2026-12-13T22:44:59.875Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "implementedCommit": null,
@@ -122285,8 +122285,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:44.655Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -125330,8 +125330,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:45.443Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -242233,8 +242233,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:47.881Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -257520,8 +257520,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265712,8 +265712,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:12:22.049Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -267754,8 +267754,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:08:23.616Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -281883,8 +281883,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:12:24.032Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -287274,8 +287274,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288699,8 +288699,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:08:26.495Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288741,8 +288741,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:20.599Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -294458,8 +294458,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:08:27.893Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -295134,8 +295134,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:13:01.692Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -297842,8 +297842,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:07.783Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -350575,8 +350575,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:23.595Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -350629,8 +350629,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:06:07.886Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -406379,8 +406379,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:11:43.628Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -409238,8 +409238,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:11.215Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -411589,8 +411589,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:07:00.350Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -412097,7 +412097,7 @@
         "title": "Retire TS workspace night.* dispatch to gateway POST pms/night-audit",
         "scope": "W36 Slice B cutover (R7T10W36 drafts/editor-package.md). Native ingress is landed, mounted and migrated (migrate.pms.night-audit-ingress: POST /api/v1/holdings/{holding_slug}/pms/night-audit in native_lane_mounts.rs, gateway pin pms/night-audit in scripts/local/native-api-paths.json:1176, decoders for night.start/night.resume in night_audit_http.rs, night.step worker-only). This task retires the TS workspace dispatch for the user operations night.start/night.resume: the front and backoffice night-audit screen forms and both workspace send paths POST the native gateway route instead of workspace commands; delete the TS start/resume branches in application/pms.ts (nightCommands routing, loadNightCommand target parse, start blocker precheck, validSetup gate entries), the pms-engine.ts night.start/night.resume cases and the resume token in its closing guard, the night.resume token in workspace-command.ts receipt targets, and the night.start/night.resume rows in workspace-command-rejections.ts; remove the night. prefix capability/permission mapping only if the lead confirms it is dead after cutover. night.step stays worker-only in TS for now: the worker gate, pms-engine.ts night.step case and drainPms (application/pms.ts:2006, live caller platform/runtime/server/src/adapters/runtime/jobs.ts:249) remain until the native night_audit_worker is wired and scheduled; that step residual needs its own follow-on task and is outside this task's retirement ruler. Census at HEAD 89cd636781af64784504846ca6cd43d35ac45cbb (byte-identical counts at c612a89847): quoted night.start/night.resume lines 15 across 6 files -> 0 at migration; quoted night.step-only lines 5 retained under the follow-on condition.",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "migrate.pms.night-audit-ingress"
         ],
@@ -412120,18 +412120,384 @@
         "resources": [
           "owner:pms-night-dispatch"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:09:11.877Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+        "lastPushedSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 53,
+            "after": 53,
+            "sourceSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/addon-package-obligations.ts",
+                "writes": 18,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/package-obligations.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-booking.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W330 packet; see .scratch/dev/lanes/R8W330/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+            "note": "R8W330 packet; see .scratch/dev/lanes/R8W330/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 53,
+            "after": 53,
+            "sourceSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/addon-package-obligations.ts",
+                "writes": 18,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/package-obligations.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-booking.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W330 packet; see .scratch/dev/lanes/R8W330/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+            "note": "R8W330 packet; see .scratch/dev/lanes/R8W330/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 53,
+            "after": 53,
+            "sourceSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/addon-package-obligations.ts",
+                "writes": 18,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/package-obligations.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-booking.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W330 packet; see .scratch/dev/lanes/R8W330/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "164a67b125eecb3f5ef9cc98c16be10ebd692efe",
+            "note": "R8W330 packet; see .scratch/dev/lanes/R8W330/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -412144,7 +412510,7 @@
         },
         "scopeRefinementRequired": false,
         "planRef": "docs/production-plan.md#rust-migration-current",
-        "nextAction": "Blocked-decision (R8W105): native night-audit shape differs (deny_unknown_fields, hoisted resume id, holdings-slug URL + branch/department context needs lead live probe); decisive: live legacy backoffice send pms-backoffice-workspace.tsx:477 outside allowedPaths — deleting TS branches breaks night-audit buttons. Q1 night. prefix for retained TS night.step worker + Q4 screen-level POST ruling needed, then re-claim with widened scope. Packet .scratch/dev/lanes/R8W105/REPORT.md (tests at HEAD: vitest 100 passed, cargo night_audit 17 passed)."
+        "nextAction": "Checkpointed Train R8-113."
       },
       {
         "id": "retire.sales.plan-calendar-facts",
@@ -412729,8 +413095,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -412760,8 +413126,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:10:23.103Z",
-          "heartbeatAt": "2026-12-13T22:14:48.269Z",
-          "expiresAt": "2026-12-13T22:44:48.269Z",
+          "heartbeatAt": "2026-12-13T22:15:30.798Z",
+          "expiresAt": "2026-12-13T22:45:30.798Z",
           "generation": 356
         },
         "baseSha": null,
@@ -412798,20 +413164,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3198,
+      "migratedPackets": 3199,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 24,
+        "in_progress": 23,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3198,
+        "migrated": 3199,
         "blocked": 157,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:14:59.885Z",
+    "updatedAt": "2026-12-13T22:15:35.668Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
