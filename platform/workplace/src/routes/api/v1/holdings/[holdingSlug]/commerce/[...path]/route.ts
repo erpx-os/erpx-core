@@ -47,7 +47,7 @@ export async function GET(_request:Request,context:Context) {
   try{const {holdingSlug,path}=await context.params;if(path[0]==='sales-goods-posting-setup')throw new ApiError(404,'NOT_FOUND','Workflow action not found.');if(path[0]==='sales-posting-setup'){await requireWorkContext(holdingSlug);throw new ApiError(404,'NOT_FOUND','Workflow action not found.');}if(path[0]==='posting-setup'){
     await requireWorkContext(holdingSlug);throw new ApiError(404,'NOT_FOUND','Workflow action not found.');
   }}catch(e){return errorResponse(e);}
-  try{const {holdingSlug,path}=await context.params;const actor=await requireWorkContext(holdingSlug);if(path[0]==='orders'&&path[1])throw new ApiError(404,'NOT_FOUND','Workflow action not found.');return Response.json(canonicalDestinationLinks({data:path[0]==='pricing'?await pricingWorkspace(actor):await commerceOverview(actor)}),{headers:{"Cache-Control":"private, no-store"}});}catch(e){return errorResponse(e);}
+  try{const {holdingSlug,path}=await context.params;const actor=await requireWorkContext(holdingSlug);if(path[0]==='orders'&&path[1])throw new ApiError(404,'NOT_FOUND','Workflow action not found.');if(path[0]==='sales-service-products')throw new ApiError(404,'NOT_FOUND','Workflow action not found.');return Response.json(canonicalDestinationLinks({data:path[0]==='pricing'?await pricingWorkspace(actor):await commerceOverview(actor)}),{headers:{"Cache-Control":"private, no-store"}});}catch(e){return errorResponse(e);}
 }
 export async function POST(request:Request,context:Context) {
   try{
