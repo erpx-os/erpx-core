@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37875,
+    "revision": 37882,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -221799,7 +221799,7 @@
         "owner": "agent",
         "title": "agent read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -221811,17 +221811,10 @@
         "resources": [
           "owner:agent"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:39.331Z",
-          "heartbeatAt": "2026-12-13T07:14:38.912Z",
-          "expiresAt": "2026-12-13T07:44:38.912Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
+        "lastPushedSha": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-agent/src/**/*.ts'",
@@ -221839,15 +221832,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Blocked on atomic native execution: Agent owner-write is single-kind and composition's one-transaction backend is out of path; pre-running guards commits command_assertions separately. Requires NativeCommand-style family envelope + one PgUnitOfWork + collaboration writePhase cutover. See .scratch/dev/rust-migration/agent-r25-migration-report.md; unsafe/text-relocation edits reverted.",
+        "blocker": "released with work preserved",
+        "nextAction": "BLOCKED verified: r25 dedupe present+green at base (agent lib 78); atomic native execution needs composition family-envelope forwarding + identity/workflow guard producers + collaboration writePhase cutover (lead scope)",
         "handoff": {
-          "runId": "run-20261130-g5g",
-          "agentId": "opencode-lead",
-          "at": "2026-11-30T14:10:12.590Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Blocked on atomic native execution: Agent owner-write is single-kind and composition's one-transaction backend is out of path; pre-running guards commits command_assertions separately. Requires NativeCommand-style family envelope + one PgUnitOfWork + collaboration writePhase cutover. See .scratch/dev/rust-migration/agent-r25-migration-report.md; unsafe/text-relocation edits reverted."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:18:22.762Z",
+          "previousStatus": "blocked",
+          "reason": "released with work preserved",
+          "nextAction": "BLOCKED verified: r25 dedupe present+green at base (agent lib 78); atomic native execution needs composition family-envelope forwarding + identity/workflow guard producers + collaboration writePhase cutover (lead scope)"
         },
         "scopeRefinementRequired": false
       },
@@ -277541,31 +277534,24 @@
       {
         "goalId": "G3",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:06:18.856Z",
-          "heartbeatAt": "2026-12-13T07:14:38.912Z",
-          "expiresAt": "2026-12-13T07:44:38.912Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "4d3d68b93210340e2501628afe75fea264aa18b0",
+        "lastPushedSha": "4d3d68b93210340e2501628afe75fea264aa18b0",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261127-codex-api",
-          "agentId": "deepseek-existing",
-          "at": "2026-11-27T04:09:11.427Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "After expanded Axum startup verify feed and collaboration on three Holding hosts before retirement. Keep stories GET until owner implementation exists. DeepSeek unit evidence: 126 tests."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:17:32.849Z",
+          "previousStatus": "blocked",
+          "reason": "released with work preserved",
+          "nextAction": "test pins integrated 4d3d68b93210340e2501628afe75fea264aa18b0; remaining lead composition: bind post_detail port, mount beta_router or record refusal, retire posts/stories TS routes, delete messaging-files + organization-channels dead chains with exports/ownership"
         },
         "scopeRefinementRequired": false,
         "id": "cutover.collaboration.apps-routes",
@@ -277580,7 +277566,7 @@
           "owner:collaboration",
           "route:apps-social"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: After expanded Axum startup verify feed and collaboration on three Holding hosts before retirement. Keep stories GET until owner implementation exists. DeepSeek unit evidence: 126 tests."
+        "nextAction": "test pins integrated 4d3d68b93210340e2501628afe75fea264aa18b0; remaining lead composition: bind post_detail port, mount beta_router or record refusal, retire posts/stories TS routes, delete messaging-files + organization-channels dead chains with exports/ownership"
       },
       {
         "goalId": "G3",
@@ -357906,7 +357892,7 @@
         "owner": "learning",
         "title": "Learning exec metric eng and built shapes",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -357921,28 +357907,21 @@
         "resources": [
           "owner:learning"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:52.251Z",
-          "heartbeatAt": "2026-12-13T07:14:38.912Z",
-          "expiresAt": "2026-12-13T07:44:38.912Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
+        "lastPushedSha": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Enforced eng/built dynamic shapes retained builder (rollout EXISTS built / engineering wrapper) need validated scheduled-fragment planner branch (legal/PMS precedent in learning JSON planner). Also modules/learning people-evaluation-facts.ts (2 sites) un-sliced - census/register next (ops people-evaluation fragment precedent).",
+        "blocker": "released with work preserved",
+        "nextAction": "integrated 2f5fd9d38fa33f96f464c9749a8d7c7adf779922; full learning dir pre-existing fails tracked separately",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r14",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T20:07:36.602Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: Coordinator r14 heartbeat expired (30-min window lapsed; heartbeat stopped 2026-12-10T18:25:56Z). Lead reviewed working-tree WIP (refs/takeover/wip-20261211-r3 = 773c99c1) and proceeds with partitioned fresh claims; in-flight slices finish and are re-claimed at completion. Prior coordinator activity already idle (no fresh heartbeat for >30min until re-claim).",
-          "nextAction": "Enforced eng/built dynamic shapes retained builder (rollout EXISTS built / engineering wrapper) need validated scheduled-fragment planner branch (legal/PMS precedent in learning JSON planner). Also modules/learning people-evaluation-facts.ts (2 sites) un-sliced - census/register next (ops people-evaluation fragment precedent)."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:18:18.339Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "integrated 2f5fd9d38fa33f96f464c9749a8d7c7adf779922; full learning dir pre-existing fails tracked separately"
         },
         "scopeRefinementRequired": false
       },
@@ -364088,8 +364067,15 @@
         "resources": [
           "owner:ecommerce-pb-sql"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:17:34.722Z",
+          "heartbeatAt": "2026-12-13T07:17:34.722Z",
+          "expiresAt": "2026-12-13T07:47:34.722Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -364109,18 +364095,18 @@
       "totalPackets": 3361,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 12,
-        "in_progress": 19,
-        "ready_for_integration": 97,
+        "pending": 11,
+        "in_progress": 17,
+        "ready_for_integration": 98,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 364,
+        "blocked": 366,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:17:10.847Z",
+    "updatedAt": "2026-12-13T07:18:22.790Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
