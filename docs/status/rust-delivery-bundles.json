@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37429,
+    "revision": 37432,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -117009,18 +117009,11 @@
         "resources": [
           "owner:inventory"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T05:24:22.452Z",
-          "heartbeatAt": "2026-12-13T05:28:57.580Z",
-          "expiresAt": "2026-12-13T05:58:57.580Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "1d7b3f44191aa536fb5c012c79e77ca70e809491",
-        "lastPushedSha": "2afeb902fc0471809e1b6a18c06fe0fec01a3816",
+        "implementedCommit": "601bf58ab967d5650818d0021afa5ed552650758",
+        "lastPushedSha": "601bf58ab967d5650818d0021afa5ed552650758",
         "checks": [
           {
             "command": "helper rewrite to finance-only",
@@ -117069,19 +117062,31 @@
             "result": "passed",
             "sourceSha": "1d7b3f44191aa536fb5c012c79e77ca70e809491",
             "note": "finance-only helper landed; integration rerun was blocked by TEST_INVENTORY_MISMATCH now cleared by clean-base restore"
+          },
+          {
+            "command": "bun scripts/testing/test.ts integration --suite=inventory.transit.integration",
+            "result": "22/22 failed in beforeEach: COMMERCE_WAVE2_UNAVAILABLE (ERPX_NATIVE_COMMERCE_WAVE2_CONFIG not injected under catalogue runner); no transit assertion ran"
+          },
+          {
+            "command": "bunx vitest run tests/unit/inventory/read-tail-r43-dedupe.test.ts",
+            "result": "6/6 passed"
+          },
+          {
+            "command": "consumer census: predicate live importers jobs.ts:16, service-count-job-claim.ts:12",
+            "result": "predicate deletion BLOCKED pending jobs-quarantine slice"
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "scopeRefinementRequired": false,
-        "nextAction": "Rerun inventory.transit.integration on clean base (catalogue mismatch cleared); predicate deletion only in jobs-quarantine slice",
+        "nextAction": "Lead reruns inventory.transit.integration on clean base (COMMERCE_WAVE2 env injection under catalogue runner to fix); predicate deletion waits for jobs-quarantine slice (live importers: scripts/local/jobs.ts, service-count-job-claim fixture).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T04:15:53.098Z",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T05:38:47.757Z",
           "previousStatus": "ready_for_integration",
-          "reason": "handoff",
-          "nextAction": "Rerun inventory.transit.integration on clean base (catalogue mismatch cleared); predicate deletion only in jobs-quarantine slice"
+          "reason": "released with work preserved",
+          "nextAction": "Lead reruns inventory.transit.integration on clean base (COMMERCE_WAVE2 env injection under catalogue runner to fix); predicate deletion waits for jobs-quarantine slice (live importers: scripts/local/jobs.ts, service-count-job-claim fixture)."
         }
       },
       {
@@ -310668,30 +310673,23 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T05:24:59.049Z",
-          "heartbeatAt": "2026-12-13T05:28:57.580Z",
-          "expiresAt": "2026-12-13T05:58:57.580Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261202-withdraw-verified",
-          "agentId": "agent_audit",
-          "at": "2026-12-02T23:02:03.496Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T05:38:48.402Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "released with work preserved",
           "nextAction": "Staff Task cannot be a persisted Ticket source under Holding constraint 1048. Apply existing native prerequisites to the separate Staff Task Files owner after linked Social authority is complete."
         },
         "scopeRefinementRequired": false,
@@ -364182,7 +364180,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T05:33:27.911Z",
+    "updatedAt": "2026-12-13T05:38:48.415Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
