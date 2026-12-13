@@ -433,6 +433,99 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     binds,
                                 });
                             }
+                            // Enforced assets source scope (B11): assets
+                            // mode only; NOT(actual asset/maintenance
+                            // sources) OR per-kind visible, with denied
+                            // kinds for actors without records.read or the
+                            // kind module, per TS assetSourceReadScope.
+                            if package_mode("ERPX_ASSETS_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                use erpx_assets_server::public::native_read as assets_read;
+                                let has_records_read = current
+                                    .permissions()
+                                    .iter()
+                                    .any(|permission| permission == "records.read");
+                                let bind_value = |field: assets_read::BindField| {
+                                    match field {
+                                        assets_read::BindField::CompanyId => {
+                                            Ok(Some(actor.company_id.clone()))
+                                        }
+                                        assets_read::BindField::BranchId => {
+                                            Ok(actor.branch_id.clone())
+                                        }
+                                        assets_read::BindField::DepartmentId => {
+                                            Ok(actor.department_id.clone())
+                                        }
+                                        assets_read::BindField::AssignmentId => {
+                                            Ok(Some(actor.assignment_id.clone()))
+                                        }
+                                        assets_read::BindField::UserId => {
+                                            Ok(Some(actor.user_id.clone()))
+                                        }
+                                        assets_read::BindField::Role => {
+                                            Ok(Some(selected.assignment().role.clone()))
+                                        }
+                                        _ => Err(unavailable()),
+                                    }
+                                };
+                                let planned = |kind: &str,
+                                               with_binds: bool|
+                                 -> Result<(String, Vec<Option<String>>), BusinessError> {
+                                    let plan = assets_read::plan(kind).ok_or_else(unavailable)?;
+                                    let binds = if with_binds {
+                                        plan.binds
+                                            .iter()
+                                            .map(|field| bind_value(*field))
+                                            .collect::<Result<Vec<_>, _>>()?
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    Ok((plan.sql.to_owned(), binds))
+                                };
+                                let sources = [
+                                    (
+                                        assets_read::PD_VISIBLE_RECORDS_ASSET,
+                                        assets_read::PD_DENIED_RECORDS_ASSET,
+                                        assets_read::PD_ACTUAL_ASSET,
+                                        "assets",
+                                    ),
+                                    (
+                                        assets_read::PD_VISIBLE_RECORDS_MAINTENANCE_WORK,
+                                        assets_read::PD_DENIED_RECORDS_MAINTENANCE_WORK,
+                                        assets_read::PD_ACTUAL_MAINTENANCE_WORK,
+                                        "maintenance",
+                                    ),
+                                    (
+                                        assets_read::PD_VISIBLE_RECORDS_MAINTENANCE_PLAN,
+                                        assets_read::PD_DENIED_RECORDS_MAINTENANCE_PLAN,
+                                        assets_read::PD_ACTUAL_MAINTENANCE_PLAN,
+                                        "maintenance",
+                                    ),
+                                ];
+                                let mut actuals = Vec::new();
+                                let mut visibles = Vec::new();
+                                let mut binds = Vec::new();
+                                for (visible_kind, denied_kind, actual_kind, module) in sources {
+                                    let denied = !has_records_read
+                                        || !actor.modules.iter().any(|value| value == module);
+                                    let (sql, args) = planned(
+                                        if denied { denied_kind } else { visible_kind },
+                                        !denied,
+                                    )?;
+                                    visibles.push(sql);
+                                    binds.extend(args);
+                                    actuals.push(planned(actual_kind, false)?.0);
+                                }
+                                owner_predicates.push(OwnerPredicate {
+                                    sql: format!(
+                                        "(NOT((module_id='assets' AND {}) OR (module_id='maintenance' AND {}) OR (module_id='maintenance' AND {})) OR {} OR {} OR {})",
+                                        actuals[0], actuals[1], actuals[2], visibles[0],
+                                        visibles[1], visibles[2],
+                                    ),
+                                    binds,
+                                });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
