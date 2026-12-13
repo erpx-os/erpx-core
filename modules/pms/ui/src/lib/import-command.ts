@@ -34,6 +34,12 @@ function scope(source:PmsImportSource|null){
   return JSON.stringify([source.api,source.propertyId,source.companyId??node?.dataset.workCompany,node?[node.dataset.workUser,node.dataset.workRevision,node.dataset.workCompany,node.dataset.workAssignment,node.dataset.workAssignmentVersion]:null]);
 }
 function changed(){return Object.assign(new Error("Your account, Company, role or hotel changed. Return to the original work context before retrying."),{code:"WORK_CONTEXT_CHANGED"});}
+function actorUser(){
+  const node=typeof document==="undefined"?null:document.querySelector<HTMLElement>("[data-work-revision]");
+  const user=node?.dataset.workUser;
+  if(!user)throw changed();
+  return user;
+}
 function captureForm():WorkCommandCompletion|undefined{
   const form=typeof document==="undefined"?null:document.activeElement?.closest<HTMLFormElement>("form");
   return form?{form,formEditVersion:form.getAttribute("data-erpx-edit-version")}:undefined;
@@ -94,7 +100,7 @@ export function createPmsImportCommands(currentSource:()=>PmsImportSource|null,s
     const assertCurrent=captureWorkCommandContext(),completion=attempt.completion();
     assertCurrent();
     ++attempt.sends;
-    const response=await send(attempt.source.api,{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":attempt.key},body:attempt.body},completion,"caller");
+    const response=await send(attempt.source.api,{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":attempt.key,"x-erpx-actor-user":actorUser()},body:attempt.body},completion,"caller");
     let data:unknown;
     try{data=await responseData(response);}catch(error){
       assertCurrent();assertSource(attempt);
