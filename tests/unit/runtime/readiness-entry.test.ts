@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 // (import.meta.dir); stub it so the entry-source assertions run under vitest.
 vi.mock("../../../scripts/assets/prepare-pdf-assets", () => ({ preparePdfAssets: () => undefined }));
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isolatedEntrySource } from "../../../scripts/local/isolated-app-build";
 
 const source = isolatedEntrySource("launcher");
@@ -35,6 +36,14 @@ describe("isolated app entry readiness proxy", () => {
     expect(source).toContain("if(!nativeTarget)");
     expect(source).toContain("JSON.stringify({status:'unavailable'})");
     expect(source).toContain("{Allow:'GET, HEAD, OPTIONS'}");
+  });
+
+  it("retires every legacy Next ready route (native process owns /api/ready)", () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+    const apps = ["account", "admin", "assets", "booking", "finance", "forms", "launcher", "learn", "legal-portal", "legal", "manufacturing", "people", "pms", "portal", "pos", "projects", "recruit", "sales", "service", "supply", "support"];
+    for (const app of apps) expect(existsSync(join(root, "apps", app, "src/app/api/ready/route.ts")), app).toBe(false);
+    expect(existsSync(join(root, "platform/workplace/src/routes/api/ready/route.ts"))).toBe(false);
+    for (const app of readdirSync(join(root, "apps"))) expect(existsSync(join(root, "apps", app, "src/app/api/ready/route.ts")), app).toBe(false);
   });
 
   it("renders the configured app id and is valid node syntax", () => {
