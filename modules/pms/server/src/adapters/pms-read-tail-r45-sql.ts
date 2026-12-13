@@ -5,9 +5,10 @@
  * transfer-list and CRM attachment-image heads retired to the mounted native
  * read registry (`native_read_sql.rs` / `native_read_dynamic_sql.rs` behind
  * the PMS command-plan route). Locking reads stay at call sites. */
+import { pmsRecordPropertyJoinFromSql } from './pms-read-tail-r60-sql';
 type JoinHead = 'sourceIdentity' | 'crmGuestSource';
 const OWNER_JOIN_HEAD: Record<Exclude<JoinHead, 'crmGuestSource'>, string> = {
-  sourceIdentity: "SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  FROM pms_records r JOIN pms_properties p ON p.id=r.property_id",
+  sourceIdentity: `SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at,\n    p.company_id,p.branch_id,p.name property_name,p.business_date\n  ${pmsRecordPropertyJoinFromSql('records')}`,
 };
 const CRM_GUEST_HEAD = {
   projection: 'guest.id,property.company_id,property.branch_id,property.id property_id',

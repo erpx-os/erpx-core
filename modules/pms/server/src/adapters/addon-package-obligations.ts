@@ -7,6 +7,7 @@ import { assertPosAddonPackageObligationSources, posAddonPackageSettlementSource
 import { pmsSettlementSourceKeySql } from "./pms-read-tail-r49-sql";
 import { pmsSettledProjectionHeadSql } from "./pms-read-tail-r50-sql";
 import { pmsPropertyJoinFromSql } from "./pms-read-tail-r59-sql";
+import { pmsRecordPropertyJoinFromSql } from "./pms-read-tail-r60-sql";
 import { nativePmsReadAll } from "./native-pms-read";
 
 type Input = { companyId:string;packageId:string;packageVersion:number;moduleId:string;now:number };
@@ -19,7 +20,7 @@ function sourceSql(packageId:string) {
       JOIN (${pos('pos-hotel-charge').sales}) sale ON sale.company_id=p.company_id AND s.source_key='pos:'||sale.id||':'||sale.id`:
     `SELECT 'pms-minibar-linen'::text package_id,m.company_id,m.property_id,'minibar:'||m.id source_key,s.record_id entry_id,NULL::bigint expected_total FROM records m LEFT JOIN pms_sources s ON s.property_id=m.property_id AND s.source_key='minibar:'||m.id
       WHERE m.kind='movement' AND m.data->>'kind'='minibar.charge'`;
- return `WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
+ return `WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data ${pmsRecordPropertyJoinFromSql('records')}),
   origins AS MATERIALIZED (${origins}),
   entries(package_id,company_id,property_id,id) AS (
     SELECT o.package_id,o.company_id,e.property_id,e.id FROM origins o JOIN records e ON e.property_id=o.property_id AND e.id=o.entry_id AND e.kind='entry'
