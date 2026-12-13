@@ -4,7 +4,7 @@ import { holdingResources } from "../../../../../../../../../../../platform/runt
 import { errorResponse, ApiError } from "@erpx/platform-runtime-server/public/http";
 import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-origin";
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { sendNotice, changeInboxState } from "@erpx/collaboration-server/public/inbox";
+import { sendNotice } from "@erpx/collaboration-server/public/inbox";
 
 export const dynamic = "force-dynamic";
 type Context={params:Promise<{holdingSlug:string;path?:string[]}>};
@@ -24,14 +24,8 @@ export async function POST(request:Request,context:Context){
       if(!isTransactionalSqlDatabase(write))throw new Error("TRANSACTION_REQUIRED");
       return response(await sendNotice(write,actor,input,key));
     }
-    if(path.length===3&&path[0]==="notifications"&&path[2]==="state"){
-      if(!input||typeof input!=="object"||
-        !("read" in input||"archived" in input)||
-        ("read" in input&&typeof input.read!=="boolean")||
-        ("archived" in input&&typeof input.archived!=="boolean"))
-        throw new ApiError(422,"INVALID_INBOX_STATE","Choose a read or archive state.");
-      return response(await changeInboxState(write,actor,path[1],input,key));
-    }
+    // POST notifications/{id}/state arm deleted (N507, N478 200-path proof):
+    // gateway pin inbox/notifications/{id}/state owns it natively.
     throw new ApiError(404,"INBOX_RESOURCE_NOT_FOUND","Inbox resource not found.");
   }catch(error){return errorResponse(error);}
 }
