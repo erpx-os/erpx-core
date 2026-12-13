@@ -249,6 +249,7 @@ pub fn mount(
     // Profile-media byte read: mount per Holding only when every Holding's
     // MinIO store constructs from env; otherwise leave unmounted so boot
     // never fails on this slice (TS route keeps serving until its rewire).
+    let storage_env = storage_environment(config);
     let mut profile_targets = Vec::new();
     let mut profile_media_ready = true;
     for (index, spec) in specs.iter().enumerate() {
@@ -257,7 +258,7 @@ pub fn mount(
             profile_media_ready = false;
             break;
         };
-        let Ok(files) = MinioProfileMediaFileStore::from_env(config.environment(), &holding_id)
+        let Ok(files) = MinioProfileMediaFileStore::from_env(&storage_env, &holding_id)
         else {
             profile_media_ready = false;
             break;
