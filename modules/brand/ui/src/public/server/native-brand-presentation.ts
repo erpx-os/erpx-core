@@ -1,1 +1,1 @@
-export { nativeBrandProfileEvidence, nativeListBrandProfiles, nativeResolveDocumentBrand, nativeResolveWorkspaceBrand } from "../../adapters/server/native-brand-presentation";
+export { nativeBrandProfileEvidence, nativeBrandRecordBranch, nativeListBrandProfiles, nativeResolveDocumentBrand, nativeResolveWorkspaceBrand } from "../../adapters/server/native-brand-presentation";
