@@ -615,6 +615,8 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
       ERPX_NATIVE_ACCOUNT_SESSION_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, accountOrigin: ACCOUNT_HOST.startsWith('http') ? ACCOUNT_HOST : `https://${ACCOUNT_HOST}`, holdingOrigins: [acme.origin, 'https://admin-dev-erpx.jesadakorn.com', 'https://apps-dev-erpx.jesadakorn.com', 'https://assets-dev-erpx.jesadakorn.com', 'https://booking-dev-erpx.jesadakorn.com', 'https://console-dev-erpx.jesadakorn.com', 'https://finance-dev-erpx.jesadakorn.com', 'https://forms-dev-erpx.jesadakorn.com', 'https://learn-dev-erpx.jesadakorn.com', 'https://legal-portal-dev-erpx.jesadakorn.com', 'https://people-dev-erpx.jesadakorn.com', 'https://pms-dev-erpx.jesadakorn.com', 'https://portal-dev-erpx.jesadakorn.com', 'https://pos-dev-erpx.jesadakorn.com', 'https://sales-dev-erpx.jesadakorn.com', 'https://shop-dev-erpx.jesadakorn.com', 'https://supply-dev-erpx.jesadakorn.com', 'https://support-dev-erpx.jesadakorn.com'] },
       ERPX_NATIVE_FINANCE_OWNER_WRITE_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ ...acme }] },
       ERPX_NATIVE_MANUFACTURING_POSTING_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
+      ERPX_NATIVE_ASSETS_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
+      ERPX_NATIVE_ASSETS_READ_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
       ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, systemHoldingId: 'h001', holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }] },
     };
     if (suite === TRANSIT_SUITE) {
@@ -669,6 +671,8 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
     ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG: { privateBaseUrl: baseUrl, host: 'acme.jesadakorn.com', holdingSlug: 'acme', origin: 'https://acme.jesadakorn.com', timeoutMs: 10000 },
     ERPX_NATIVE_FINANCE_OWNER_WRITE_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ ...acme }] },
     ERPX_NATIVE_MANUFACTURING_POSTING_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
+    ERPX_NATIVE_ASSETS_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
+    ERPX_NATIVE_ASSETS_READ_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
     ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000 },
   };
   console.log('BOOT_SUITE_ENV_MATRIX_BEGIN:test.ts injects these shell exports for the lane');

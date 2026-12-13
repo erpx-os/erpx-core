@@ -375,6 +375,19 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
   process.env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG = ownerWrite;
   process.env.ERPX_NATIVE_COMMERCIAL_OWNER_WRITE_CONFIG = ownerWrite;
   process.env.ERPX_NATIVE_MANUFACTURING_OWNER_WRITE_CONFIG = ownerWrite;
+  // Assets attachment descriptor read (native-assets-read.ts): both keys
+  // absent fail closed 503 before any fetch; publish the proxy loopback.
+  const assetsReadConfig = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+    })),
+  });
+  process.env.ERPX_NATIVE_ASSETS_CONFIG = assetsReadConfig;
+  process.env.ERPX_NATIVE_ASSETS_READ_CONFIG = assetsReadConfig;
   // Work owner-write transport (native-owner-write.ts): without this
   // publication the ambient .env.local dev-PDA config (127.0.0.1:3197)
   // wins, so calendar command receipts land in the dev database while
