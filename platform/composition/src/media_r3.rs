@@ -214,6 +214,11 @@ fn assistant_targets_match(
                 .iter()
                 .any(|holding| holding.host == spec.host && holding.slug == spec.holding_slug)
         })
+        || expected.iter().any(|holding| {
+            !specs
+                .iter()
+                .any(|spec| spec.host == holding.host && spec.holding_slug == holding.slug)
+        })
     {
         return Err(BACKEND_MISMATCH);
     }
@@ -342,8 +347,8 @@ pub fn mount(
 /// Fail-closed is otherwise preserved: any per-Holding MinIO,
 /// holding-id or router construction failure leaves the whole slice
 /// unmounted (boot never fails on it, TS keeps serving), mirroring
-/// profile-media in `mount`. POST create authorization is the
-/// separate D-post lead decision (no probe on create yet).
+/// profile-media in `mount`. POST create probes publish authorization
+/// in the owner HTTP handler before any source read or write.
 pub fn mount_publications(
     router: Router,
     config: &DevelopmentApiConfiguration,

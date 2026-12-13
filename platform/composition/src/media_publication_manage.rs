@@ -227,7 +227,6 @@ where
     map_result(result).map_err(|error| PgTransactionError::Business(error))
 }
 
-#[cfg(feature = "existing-business")]
 /// Read pre-check: holding scope and registry purpose only. Unlike the
 /// publish pre-check, the attachments-v2 read-only posture still probes —
 /// TS runs `publicationTargetPolicy(..., "read")` in every posture.
