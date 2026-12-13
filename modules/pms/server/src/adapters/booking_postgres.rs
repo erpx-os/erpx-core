@@ -547,6 +547,27 @@ impl PmsPublicBookingRepository for PgPmsBookingMailRepository<'_> {
         })
     }
 
+    fn property_id_for_reservation<'a>(
+        &'a mut self,
+        reservation_id: &'a str,
+    ) -> PmsBoardFuture<'a, String, Self::Error> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                "SELECT property_id FROM pms_records \
+                 WHERE kind='reservation' AND id=$1 LIMIT 1",
+            )
+            .bind(reservation_id)
+            .fetch_optional(&mut *self.connection)
+            .await?
+            .ok_or_else(|| Error::from(not_found()))?;
+            let property_id: String = row.try_get("property_id")?;
+            if property_id.is_empty() {
+                return Err(Error::from(not_found()));
+            }
+            Ok(property_id)
+        })
+    }
+
     fn load_public_catalog<'a>(&'a mut self) -> PmsBoardFuture<'a, PmsBookingCatalog, Self::Error> {
         Box::pin(async move {
             // `PMS_RD_PUBLIC_BOOKING_HOTELS` (native_read_sql.rs): open or

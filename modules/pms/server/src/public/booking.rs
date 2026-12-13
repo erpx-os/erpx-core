@@ -20,8 +20,10 @@
 //! ([`public_change_quote`]/[`confirm_booking_change`]) and the
 //! composite [`cancel_public_reservation`] are landed with their
 //! PostgreSQL adapter (`pms_w002`–`pms_w004` binds plus the write-context
-//! guard). Staff proposals keep the retained TypeScript producer: the
-//! guest confirm refuses any proposal carrying staff authority.
+//! guard). The staff quote/confirm dispatch ([`staff_booking_change`]
+//! over [`staff_change_quote`]/[`staff_change_confirm`]) lands with the
+//! same bodies behind a proven [`PmsStaffBookingAuthority`]; the guest
+//! confirm still refuses any proposal carrying staff authority.
 pub use crate::adapters::booking_postgres::{
     PgPmsBookingMailRepository, drain_booking_mail_turn, queue_booking_mail_on_postgres,
 };
@@ -40,14 +42,16 @@ pub use crate::application::booking::{
     PmsPublicBookingPaymentInsert, PmsPublicBookingPaymentIntentFacts, PmsPublicBookingPaymentRow,
     PmsPublicBookingReceipt, PmsPublicBookingRefundSourceRow, PmsPublicBookingRepository,
     PmsPublicBookingSnapshot, PmsPublicBookingStripe, PmsPublicBookingStripeReader,
-    PmsPublicOffersHotel, PmsRecoveryMatch, PublicBookingPaymentStatus, PublicBookingResponse,
-    PublicChangeQuoteResponse, PublicQuoteResponse, UnavailablePmsBookingRefundProcessor,
+    PmsPublicOffersHotel, PmsRecoveryMatch, PmsStaffBookingAuthority, PublicBookingPaymentStatus,
+    PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
+    StaffBookingChangeOutcome, UnavailablePmsBookingRefundProcessor,
     UnavailablePmsBookingStripeReader, authorize_booking_link, booking_mail_body,
     booking_mail_idempotency_key, booking_management_summary, booking_payment_status,
     booking_rate_limit, cancel_public_reservation, confirm_booking_change,
     create_public_reservation, deliver_booking_emails, drain_pending_booking_payments,
     guest_booking_document, manage_booking, public_catalog, public_change_quote, public_offers,
     public_quote, queue_booking_mail, reconcile_booking_payment, recover_booking_access,
+    staff_booking_change, staff_change_confirm, staff_change_quote,
 };
 pub use crate::application::quote::StaffBookingScope;
 pub use crate::application::room_board::PmsBoardFuture;

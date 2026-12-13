@@ -624,6 +624,15 @@ pub trait PmsPublicBookingRepository: PmsBookingMailRepository {
         property_id: &'a str,
     ) -> PmsBoardFuture<'a, PmsPublicBookingSnapshot, Self::Error>;
 
+    /// Property owning one reservation record (`readPmsRecords({reservationId})`
+    /// in the retained staff lane). Default fails closed until bound.
+    fn property_id_for_reservation<'a>(
+        &'a mut self,
+        _reservation_id: &'a str,
+    ) -> PmsBoardFuture<'a, String, Self::Error> {
+        Box::pin(async { Err(change_settlement_unavailable().into()) })
+    }
+
     /// The retained `bookingCatalog` read: published hotels and the
     /// approved publication ids referenced by their booking images.
     fn load_public_catalog<'a>(&'a mut self) -> PmsBoardFuture<'a, PmsBookingCatalog, Self::Error>;
@@ -5527,9 +5536,12 @@ where
 // exactly as at the payment-status call site, and the snapshot loads
 // through the same locked read every sibling producer uses (the
 // retained quote read is unlocked — the locked read is the sibling
-// pattern, strictly stronger). Staff proposals are refused here: the
-// staff surface keeps its retained TS producer (see the module note in
-// `public/booking.rs`). Quoting reuses the settled trial helpers: the
+// pattern, strictly stronger). The staff lane branches the same bodies
+// inside `change_quote_with_authority` /
+// `confirm_booking_change_with_authority` behind a proven
+// `PmsStaffBookingAuthority` and the `staff_booking_change` dispatch;
+// the guest lane still refuses any proposal carrying a staff stamp.
+// Quoting reuses the settled trial helpers: the
 // planner trial renders each item's `bookingQuote` on a trial snapshot
 // whose originals are cancelled and whose earlier proposed rooms are
 // assigned, exactly as retained. The caller owns the unit (including
@@ -5714,6 +5726,31 @@ fn change_today(config: &Value, now: i64) -> Result<String, BusinessError> {
     Ok(stamp.to_zoned(zone).date().to_string())
 }
 
+/// Proven staff authority for one booking change (retained
+/// `StaffAuthority`, `application/pms-booking-changes.ts:303-308`).
+/// Composition has already required `pms.reservations` (and
+/// `pms.approve` when `override_flag`) on its authorizer unit; this
+/// struct carries only transport facts plus that proof's scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsStaffBookingAuthority {
+    pub user_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub beta: bool,
+    pub reservation_id: String,
+    pub reason: String,
+    pub override_flag: bool,
+}
+
+/// Result of the staff booking-change dispatch: a signed quote or an
+/// applied/pending confirm, mirroring the guest response shapes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StaffBookingChangeOutcome {
+    Quote(PublicChangeQuoteResponse),
+    Confirm(PublicBookingResponse),
+}
+
 /// Retained `authorizedBooking` for the guest lane: bounded presented
 /// token, hash lookup, history guard, then the locked snapshot.
 async fn authorize_change_booking<R, G>(
@@ -5740,6 +5777,55 @@ where
         return Err(not_found().into());
     }
     Ok((snapshot, reference.reservation_id))
+}
+
+/// Retained `bookingAuthority` staff lane (`pms-booking-changes.ts:349-365`
+/// minus the composition-bound permission and module gates): beta /
+/// department / short-reason refusals fire before any read; the property
+/// resolves from the reservation record, then company/branch scope reads
+/// as not-found (never a scope oracle).
+async fn authorize_staff_change<R, G>(
+    repository: &mut R,
+    guard: &G,
+    authority: &PmsStaffBookingAuthority,
+) -> Result<PmsPublicBookingSnapshot, R::Error>
+where
+    R: PmsPublicBookingRepository,
+    G: PmsBookingPurchaseGuard + ?Sized,
+{
+    if authority.beta
+        || authority
+            .department_id
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+        || ecma_trim(&authority.reason).chars().count() < 3
+    {
+        return Err(R::Error::from(BusinessError::new(
+            FailureKind::InvalidInput,
+            "PMS_REVISION_REASON",
+            "Use an authorized hotel workspace and enter a change reason",
+        )));
+    }
+    let property_id = repository
+        .property_id_for_reservation(&authority.reservation_id)
+        .await?;
+    guard.require_history(&property_id).await?;
+    let snapshot = repository.load_locked_snapshot(&property_id).await?;
+    let branch_blocked = authority
+        .branch_id
+        .as_deref()
+        .is_some_and(|branch| !branch.is_empty() && branch != snapshot.property.branch_id);
+    if snapshot.property.id != property_id
+        || snapshot.property.company_id != authority.company_id
+        || branch_blocked
+        || !snapshot
+            .records
+            .iter()
+            .any(|record| record.kind == "reservation" && record.id == authority.reservation_id)
+    {
+        return Err(R::Error::from(not_found()));
+    }
+    Ok(snapshot)
 }
 
 /// Assign one proposed room onto a trial stay, exactly as retained:
@@ -5778,6 +5864,55 @@ where
     R: PmsPublicBookingRepository,
     G: PmsBookingPurchaseGuard + ?Sized,
 {
+    change_quote_with_authority(repository, guard, config, None, Some(token), kind, raw, now).await
+}
+
+/// Issue one signed staff change/cancel proposal (retained staff lane,
+/// `pms-booking-changes.ts:377-433` with `staff`): authority-scoped
+/// snapshot, override eligibility, business-date earliest arrival with
+/// no public-rate gate, manual advance funding captured per item, and
+/// the staff stamp signed into the proposal.
+pub async fn staff_change_quote<R, G>(
+    repository: &mut R,
+    guard: &G,
+    config: &PmsBookingMailConfig,
+    authority: &PmsStaffBookingAuthority,
+    kind: &str,
+    raw: &Value,
+    now: i64,
+) -> Result<PublicChangeQuoteResponse, R::Error>
+where
+    R: PmsPublicBookingRepository,
+    G: PmsBookingPurchaseGuard + ?Sized,
+{
+    change_quote_with_authority(
+        repository,
+        guard,
+        config,
+        Some(authority),
+        None,
+        kind,
+        raw,
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn change_quote_with_authority<R, G>(
+    repository: &mut R,
+    guard: &G,
+    config: &PmsBookingMailConfig,
+    authority: Option<&PmsStaffBookingAuthority>,
+    token: Option<&str>,
+    kind: &str,
+    raw: &Value,
+    now: i64,
+) -> Result<PublicChangeQuoteResponse, R::Error>
+where
+    R: PmsPublicBookingRepository,
+    G: PmsBookingPurchaseGuard + ?Sized,
+{
     let invalid = || R::Error::from(record_invalid());
     let change = match kind {
         "change" => true,
@@ -5785,8 +5920,13 @@ where
         _ => return Err(invalid()),
     };
     let items_in = parse_change_items(raw).map_err(R::Error::from)?;
-    let (snapshot, reservation_id) =
-        authorize_change_booking(repository, guard, token, now).await?;
+    let (snapshot, reservation_id) = match authority {
+        Some(staff) => (
+            authorize_staff_change(repository, guard, staff).await?,
+            staff.reservation_id.clone(),
+        ),
+        None => authorize_change_booking(repository, guard, token.unwrap_or_default(), now).await?,
+    };
     let property = snapshot.property.clone();
     let config_value: Value = serde_json::from_str(&property.config_json).map_err(|_| invalid())?;
     let mut trial = snapshot.records.clone();
@@ -5797,7 +5937,7 @@ where
             &item.stay_id,
             now,
             change,
-            false,
+            authority.map(|staff| staff.override_flag).unwrap_or(false),
         )
         .map_err(R::Error::from)?;
         let stay =
@@ -5855,19 +5995,26 @@ where
                 .as_ref()
                 .ok_or_else(|| R::Error::from(change_input()))?;
             let (line, rendered_room) = parse_change_room(room_raw).map_err(R::Error::from)?;
-            let rate = settle_record_ref(&snapshot.records, "rate", &line.rate_id)
-                .map_err(R::Error::from)?;
-            let authorized = config_value
-                .get("booking")
-                .and_then(|booking| booking.get("rateIds"))
-                .and_then(Value::as_array)
-                .is_some_and(|ids| {
-                    ids.iter()
-                        .any(|id| id.as_str() == Some(line.rate_id.as_str()))
-                })
-                && rate.data.get("market").and_then(Value::as_str) == Some("public");
-            let today = change_today(&config_value, now).map_err(R::Error::from)?;
-            if line.quantity != 1 || line.arrival < today || !authorized {
+            // Staff lane: earliest is the business date and the
+            // published-public-rate gate is skipped (TS `:398-401`).
+            let authorized = authority.is_some() || {
+                let rate = settle_record_ref(&snapshot.records, "rate", &line.rate_id)
+                    .map_err(R::Error::from)?;
+                config_value
+                    .get("booking")
+                    .and_then(|booking| booking.get("rateIds"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| {
+                        ids.iter()
+                            .any(|id| id.as_str() == Some(line.rate_id.as_str()))
+                    })
+                    && rate.data.get("market").and_then(Value::as_str) == Some("public")
+            };
+            let earliest = match authority {
+                Some(_) => property.business_date.clone(),
+                None => change_today(&config_value, now).map_err(R::Error::from)?,
+            };
+            if line.quantity != 1 || line.arrival < earliest || !authorized {
                 return Err(R::Error::from(change_input()));
             }
             if cutover.is_none() {
@@ -5941,8 +6088,81 @@ where
             .and_then(Value::as_i64);
         let target = quote_due_now.unwrap_or(fee);
         let new_total = quote_total.unwrap_or(fee);
-        let online_target = target.max(0);
-        let due_at_hotel = if change {
+        // Staff lane only (TS `:411-423`): capture the manual advance
+        // sources left after the online receipt sources, refuse shared
+        // guest-account routing and mixed manual/online refunds, then
+        // split the target between manual and online legs.
+        let mut manual_funding: Option<Value> = None;
+        let mut manual_total: i64 = 0;
+        let mut manual_refund: i64 = 0;
+        if authority.is_some() {
+            let guest_account_id = stay
+                .data
+                .get("guestAccountId")
+                .and_then(Value::as_str)
+                .ok_or_else(&invalid)?;
+            let online_ids: Vec<String> = sources
+                .iter()
+                .map(|source| source.entry_id.clone())
+                .collect();
+            let funding: Vec<(String, i64)> =
+                available_advance_sources(&snapshot.records, guest_account_id)
+                    .into_iter()
+                    .filter(|(entry_id, _)| !online_ids.contains(entry_id))
+                    .collect();
+            for (_, amount) in &funding {
+                manual_total = manual_total.checked_add(*amount).ok_or_else(&invalid)?;
+            }
+            if manual_total > 0
+                && snapshot
+                    .records
+                    .iter()
+                    .filter(|record| {
+                        record.kind == "stay"
+                            && settle_data_str(&record.data, "guestAccountId") == guest_account_id
+                            && matches!(
+                                settle_data_str(&record.data, "state"),
+                                "reserved" | "in_house"
+                            )
+                    })
+                    .count()
+                    > 1
+            {
+                return Err(R::Error::from(BusinessError::new(
+                    FailureKind::Conflict,
+                    "PMS_GUEST_ACCOUNT_ROUTING_REQUIRED",
+                    "Review the manual advance on the shared Guest Account before changing this room",
+                )));
+            }
+            manual_refund = (manual_total - new_total).max(0);
+            if manual_refund > 0 && retained > 0 {
+                return Err(R::Error::from(BusinessError::new(
+                    FailureKind::Conflict,
+                    "PMS_REFUND_FUNDING_CHANGED",
+                    "Review mixed manual and online refund sources in the Guest Account first",
+                )));
+            }
+            manual_funding = Some(Value::Array(
+                funding
+                    .iter()
+                    .map(|(entry_id, amount)| {
+                        serde_json::json!({"entryId": entry_id, "amount": amount})
+                    })
+                    .collect(),
+            ));
+        }
+        let online_target = if authority.is_some() {
+            (target - manual_total.min(new_total)).max(0)
+        } else {
+            target.max(0)
+        };
+        let due_at_hotel = if authority.is_some() {
+            if change {
+                (new_total - manual_total.min(new_total) - online_target).max(0)
+            } else {
+                (fee - retained - manual_total).max(0)
+            }
+        } else if change {
             (new_total - online_target.min(new_total)).max(0)
         } else {
             (fee - retained).max(0)
@@ -5952,7 +6172,7 @@ where
         } else {
             0
         };
-        let refund = (retained - online_target).max(0);
+        let refund = (retained - online_target).max(0) + manual_refund;
         total_due_now = total_due_now.checked_add(due_now).ok_or_else(&invalid)?;
         total_refund = total_refund.checked_add(refund).ok_or_else(&invalid)?;
         total_fee = total_fee.checked_add(fee).ok_or_else(&invalid)?;
@@ -5970,6 +6190,10 @@ where
         object.insert("dueAtHotel".into(), Value::from(due_at_hotel));
         object.insert("dueNow".into(), Value::from(due_now));
         object.insert("refund".into(), Value::from(refund));
+        if let Some(funding) = manual_funding {
+            object.insert("manualFunding".into(), funding);
+            object.insert("manualRefund".into(), Value::from(manual_refund));
+        }
         proposal_items.push(Value::Object(object));
     }
     let mut proposal = serde_json::Map::new();
@@ -5984,6 +6208,16 @@ where
     proposal.insert("dueNow".into(), Value::from(total_due_now));
     proposal.insert("refund".into(), Value::from(total_refund));
     proposal.insert("fee".into(), Value::from(total_fee));
+    if let Some(staff) = authority {
+        proposal.insert(
+            "staff".into(),
+            serde_json::json!({
+                "userId": staff.user_id,
+                "reason": ecma_trim(&staff.reason),
+                "override": staff.override_flag,
+            }),
+        );
+    }
     let proposal = Value::Object(proposal);
     let token = sign_change_proposal(&config.secret, &proposal.to_string());
     Ok(PublicChangeQuoteResponse { proposal, token })
@@ -6048,6 +6282,92 @@ where
     C: PmsBookingMailCipher + ?Sized,
     G: PmsBookingPurchaseGuard + ?Sized,
 {
+    confirm_booking_change_with_authority(
+        repository,
+        stripe,
+        reader,
+        cipher,
+        guard,
+        config,
+        slug,
+        Some(token),
+        None,
+        proposal_token,
+        key,
+        expected_kind,
+        now,
+    )
+    .await
+}
+
+/// Confirm one signed staff proposal (retained staff lane,
+/// `pms-booking-changes.ts:488-588` with `staff`): the proposal must
+/// carry the same staff user, trimmed reason and override flag as the
+/// proven authority, then the guest body applies unchanged (inline
+/// `settle_apply_booking_change` refund reserve at zero due-now).
+#[allow(clippy::too_many_arguments)]
+pub async fn staff_change_confirm<R, S, T, C, G>(
+    repository: &mut R,
+    stripe: &S,
+    reader: &T,
+    cipher: &C,
+    guard: &G,
+    config: &PmsBookingMailConfig,
+    authority: &PmsStaffBookingAuthority,
+    slug: &str,
+    proposal_token: &str,
+    key: &str,
+    expected_kind: Option<&str>,
+    now: i64,
+) -> Result<PublicBookingResponse, R::Error>
+where
+    R: PmsPublicBookingRepository,
+    S: PmsPublicBookingStripe + ?Sized,
+    T: PmsPublicBookingStripeReader + ?Sized,
+    C: PmsBookingMailCipher + ?Sized,
+    G: PmsBookingPurchaseGuard + ?Sized,
+{
+    confirm_booking_change_with_authority(
+        repository,
+        stripe,
+        reader,
+        cipher,
+        guard,
+        config,
+        slug,
+        None,
+        Some(authority),
+        proposal_token,
+        key,
+        expected_kind,
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn confirm_booking_change_with_authority<R, S, T, C, G>(
+    repository: &mut R,
+    stripe: &S,
+    reader: &T,
+    cipher: &C,
+    guard: &G,
+    config: &PmsBookingMailConfig,
+    slug: &str,
+    token: Option<&str>,
+    staff: Option<&PmsStaffBookingAuthority>,
+    proposal_token: &str,
+    key: &str,
+    expected_kind: Option<&str>,
+    now: i64,
+) -> Result<PublicBookingResponse, R::Error>
+where
+    R: PmsPublicBookingRepository,
+    S: PmsPublicBookingStripe + ?Sized,
+    T: PmsPublicBookingStripeReader + ?Sized,
+    C: PmsBookingMailCipher + ?Sized,
+    G: PmsBookingPurchaseGuard + ?Sized,
+{
     let invalid = || R::Error::from(record_invalid());
     if !valid_uuid(key) {
         return Err(public_invalid().into());
@@ -6068,15 +6388,36 @@ where
             "Review the selected booking action",
         )));
     }
-    if proposal.get("staff").is_some_and(|value| !value.is_null()) {
+    // Guest lane keeps its verbatim refusal; the staff lane instead
+    // requires the signed stamp to match the proven authority exactly
+    // (TS `:493`), before any repository read.
+    let authority_refused = match staff {
+        None => proposal.get("staff").is_some_and(|value| !value.is_null()),
+        Some(authority) => !proposal
+            .get("staff")
+            .filter(|value| !value.is_null())
+            .is_some_and(|stamp| {
+                stamp.get("userId").and_then(Value::as_str) == Some(authority.user_id.as_str())
+                    && stamp.get("reason").and_then(Value::as_str)
+                        == Some(ecma_trim(&authority.reason))
+                    && stamp.get("override").and_then(Value::as_bool)
+                        == Some(authority.override_flag)
+            }),
+    };
+    if authority_refused {
         return Err(R::Error::from(BusinessError::new(
             FailureKind::Forbidden,
             "PMS_PROPOSAL_AUTHORITY",
             "Review the proposal using the same authorized person",
         )));
     }
-    let (snapshot, reservation_id) =
-        authorize_change_booking(repository, guard, token, now).await?;
+    let (snapshot, reservation_id) = match staff {
+        Some(authority) => (
+            authorize_staff_change(repository, guard, authority).await?,
+            authority.reservation_id.clone(),
+        ),
+        None => authorize_change_booking(repository, guard, token.unwrap_or_default(), now).await?,
+    };
     repository.write_context().await?;
     let proposal_reservation = proposal
         .get("reservationId")
@@ -6177,7 +6518,9 @@ where
             stay_id,
             now,
             change,
-            false,
+            staff
+                .map(|authority| authority.override_flag)
+                .unwrap_or(false),
         )
         .map_err(R::Error::from)?;
     }
@@ -6493,6 +6836,72 @@ where
         now,
     )
     .await
+}
+
+/// Staff booking-change dispatch behind the composition mount
+/// (`POST /api/v1/holdings/{holding_slug}/pms/booking-changes`): the
+/// quote actions issue a signed staff proposal from the forwarded
+/// `items` array, the confirm actions apply one signed proposal under
+/// the proven authority. Any other action is unreachable through the
+/// router allow-list and refuses as an invalid record here.
+#[allow(clippy::too_many_arguments)]
+pub async fn staff_booking_change<R, S, T, C, G>(
+    repository: &mut R,
+    stripe: &S,
+    reader: &T,
+    cipher: &C,
+    guard: &G,
+    config: &PmsBookingMailConfig,
+    authority: &PmsStaffBookingAuthority,
+    slug: &str,
+    action: &str,
+    items: Option<&Value>,
+    proposal_token: Option<&str>,
+    key: &str,
+    now: i64,
+) -> Result<StaffBookingChangeOutcome, R::Error>
+where
+    R: PmsPublicBookingRepository,
+    S: PmsPublicBookingStripe + ?Sized,
+    T: PmsPublicBookingStripeReader + ?Sized,
+    C: PmsBookingMailCipher + ?Sized,
+    G: PmsBookingPurchaseGuard + ?Sized,
+{
+    let invalid = || R::Error::from(record_invalid());
+    let (kind, confirm) = match action {
+        "change-quote" => ("change", false),
+        "cancel-quote" => ("cancel", false),
+        "change-confirm" => ("change", true),
+        "cancel-confirm" => ("cancel", true),
+        _ => return Err(invalid()),
+    };
+    if confirm {
+        let token = proposal_token
+            .filter(|value| !value.is_empty())
+            .ok_or_else(invalid)?;
+        let confirmed = staff_change_confirm(
+            repository,
+            stripe,
+            reader,
+            cipher,
+            guard,
+            config,
+            authority,
+            slug,
+            token,
+            key,
+            Some(kind),
+            now,
+        )
+        .await?;
+        Ok(StaffBookingChangeOutcome::Confirm(confirmed))
+    } else {
+        let items = items.ok_or_else(invalid)?;
+        let raw = serde_json::json!({"items": items});
+        let quoted =
+            staff_change_quote(repository, guard, config, authority, kind, &raw, now).await?;
+        Ok(StaffBookingChangeOutcome::Quote(quoted))
+    }
 }
 
 /// Cancel every still-reserved room of the presented booking
@@ -7008,6 +7417,9 @@ mod tests {
         change_marks: Vec<(String, String)>,
         refund_sources: BTreeMap<String, Vec<PmsPublicBookingRefundSourceRow>>,
         booking_refund_calls: Vec<(String, String, i64)>,
+        booking_refund_detail: Vec<(i64, String, String)>,
+        reservation_property: BTreeMap<String, String>,
+        property_lookups: Vec<String>,
         write_contexts: usize,
         changes_by_key: BTreeMap<String, (String, PmsPublicBookingChangeLookup)>,
         change_payment_ids: BTreeMap<String, String>,
@@ -7192,6 +7604,15 @@ mod tests {
             _property_id: &'a str,
         ) -> PmsBoardFuture<'a, PmsPublicBookingSnapshot, Self::Error> {
             Box::pin(async move { self.snapshot.clone().ok_or_else(not_found) })
+        }
+
+        fn property_id_for_reservation<'a>(
+            &'a mut self,
+            reservation_id: &'a str,
+        ) -> PmsBoardFuture<'a, String, Self::Error> {
+            self.property_lookups.push(reservation_id.to_owned());
+            let property_id = self.reservation_property.get(reservation_id).cloned();
+            Box::pin(async move { property_id.ok_or_else(not_found) })
         }
 
         fn load_public_catalog<'a>(
@@ -7475,8 +7896,8 @@ mod tests {
             payment_id: &'a str,
             stay_id: &'a str,
             amount_minor: i64,
-            _reason: &'a str,
-            _requested_by: &'a str,
+            reason: &'a str,
+            requested_by: &'a str,
             _now: i64,
             _records: &'a mut [PmsRecord],
         ) -> PmsBoardFuture<'a, (), Self::Error> {
@@ -7484,6 +7905,11 @@ mod tests {
                 payment_id.to_owned(),
                 stay_id.to_owned(),
                 amount_minor,
+            ));
+            self.booking_refund_detail.push((
+                amount_minor,
+                reason.to_owned(),
+                requested_by.to_owned(),
             ));
             Box::pin(async { Ok(()) })
         }
@@ -9968,6 +10394,631 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "PMS_CONTACT_HOTEL");
         assert!(err.message.contains("can no longer be changed"));
+    }
+
+    struct RecordingGuard(std::sync::Mutex<Vec<String>>);
+    impl PmsBookingPurchaseGuard for RecordingGuard {
+        fn require_history<'a>(
+            &'a self,
+            property_id: &'a str,
+        ) -> PmsBoardFuture<'a, (), BusinessError> {
+            self.0.lock().unwrap().push(property_id.to_owned());
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    fn staff_authority() -> PmsStaffBookingAuthority {
+        PmsStaffBookingAuthority {
+            user_id: "staff-1".into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: None,
+            beta: false,
+            reservation_id: "reservation-1".into(),
+            reason: "Guest requested".into(),
+            override_flag: false,
+        }
+    }
+
+    fn staff_repo(method: &str) -> FakeRepository {
+        let mut repository = change_guest_repo(method);
+        repository
+            .reservation_property
+            .insert("reservation-1".to_owned(), "property".to_owned());
+        repository
+    }
+
+    #[tokio::test]
+    async fn staff_authorize_refuses_beta_department_short_reason() {
+        let now = public_now();
+        for mutate in [
+            (|authority: &mut PmsStaffBookingAuthority| authority.beta = true) as fn(&mut _),
+            (|authority: &mut PmsStaffBookingAuthority| {
+                authority.department_id = Some("dept".into());
+            }) as fn(&mut _),
+            (|authority: &mut PmsStaffBookingAuthority| {
+                authority.reason = " ab ".into();
+            }) as fn(&mut _),
+        ] {
+            let mut repository = staff_repo("pay_at_hotel");
+            let guard = RecordingGuard(std::sync::Mutex::new(Vec::new()));
+            let mut authority = staff_authority();
+            mutate(&mut authority);
+            let err = staff_change_quote(
+                &mut repository,
+                &guard,
+                &config(),
+                &authority,
+                "cancel",
+                &json!({"items": [{"stayId": "stay-1"}]}),
+                now,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "PMS_REVISION_REASON");
+            assert!(repository.property_lookups.is_empty());
+            assert!(guard.0.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn staff_authorize_scope_mismatch_is_not_found() {
+        let now = public_now();
+        // Company mismatch reads as not-found after the guard ran on the
+        // resolved property.
+        let mut repository = staff_repo("pay_at_hotel");
+        let guard = RecordingGuard(std::sync::Mutex::new(Vec::new()));
+        let mut authority = staff_authority();
+        authority.company_id = "other-company".into();
+        let err = staff_change_quote(
+            &mut repository,
+            &guard,
+            &config(),
+            &authority,
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_NOT_FOUND");
+        assert_eq!(guard.0.lock().unwrap().as_slice(), ["property".to_owned()]);
+        // Branch mismatch reads as not-found too.
+        let mut repository = staff_repo("pay_at_hotel");
+        let mut authority = staff_authority();
+        authority.branch_id = Some("other-branch".into());
+        let err = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &authority,
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_NOT_FOUND");
+        // Unknown reservation never resolves a property.
+        let mut repository = staff_repo("pay_at_hotel");
+        let mut authority = staff_authority();
+        authority.reservation_id = "reservation-9".into();
+        let err = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &authority,
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_NOT_FOUND");
+        assert_eq!(repository.property_lookups, ["reservation-9".to_owned()]);
+    }
+
+    fn with_manual_entry(repository: &mut FakeRepository) {
+        repository.snapshot.as_mut().unwrap().records.push(record(
+            "entry-manual",
+            "entry",
+            json!({"guestAccountId": "account-1", "kind": "payment", "total": 1_500, "at": 1}),
+        ));
+    }
+
+    fn online_source() -> PmsPublicBookingRefundSourceRow {
+        PmsPublicBookingRefundSourceRow {
+            entry_id: "entry-online".to_owned(),
+            payment_id: "pay-1".to_owned(),
+            amount_minor: 1_000,
+            refunded: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn staff_quote_stamps_staff_and_manual_fields() {
+        let now = public_now();
+        // Happy lane: the manual advance is captured and refunded
+        // manually; the signed proposal carries the staff stamp.
+        let mut repository = staff_repo("pay_at_hotel");
+        with_manual_entry(&mut repository);
+        let quoted = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        let item = &quoted.proposal["items"][0];
+        assert_eq!(
+            item["manualFunding"],
+            json!([{"entryId": "entry-manual", "amount": 1_500}])
+        );
+        assert_eq!(item["manualRefund"], 1_500);
+        assert_eq!(item["refund"], 1_500);
+        assert_eq!(item["dueNow"], 0);
+        assert_eq!(item["dueAtHotel"], 0);
+        assert_eq!(quoted.proposal["refund"], 1_500);
+        assert_eq!(
+            quoted.proposal["staff"],
+            json!({"userId": "staff-1", "reason": "Guest requested", "override": false})
+        );
+        // Mixed manual + online refund sources refuse at quote time.
+        let mut repository = staff_repo("pay_at_hotel");
+        with_manual_entry(&mut repository);
+        repository
+            .refund_sources
+            .insert("stay-1".to_owned(), vec![online_source()]);
+        let err = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_REFUND_FUNDING_CHANGED");
+        // A second live stay on the same guest account refuses routing.
+        let mut repository = staff_repo("pay_at_hotel");
+        with_manual_entry(&mut repository);
+        repository
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .records
+            .push(record(
+                "stay-2",
+                "stay",
+                json!({"reservationId": "reservation-1", "guestAccountId": "account-1", "state": "reserved"}),
+            ));
+        let err = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_GUEST_ACCOUNT_ROUTING_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn staff_quote_skips_public_rate_gate_uses_business_date() {
+        // One day before the business date so the trial can price a
+        // same-day arrival; the fixture business date stays 2026-11-04.
+        let now = public_now() - 86_400_000;
+        let mut repository = staff_repo("pay_at_hotel");
+        let member_rate = repository
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .records
+            .iter()
+            .find(|record| record.id == "rate-1")
+            .unwrap()
+            .clone();
+        repository
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .records
+            .push(PmsRecord {
+                id: "rate-2".into(),
+                data: {
+                    let mut data = member_rate.data.clone();
+                    data["market"] = json!("member");
+                    data["name"] = json!("Member");
+                    data
+                },
+                ..member_rate
+            });
+        let room = json!({
+            "typeId": "type-1", "rateId": "rate-2",
+            "arrival": "2026-11-04", "departure": "2026-11-05",
+            "adults": 2, "childAges": [], "quantity": 1
+        });
+        // Staff: non-public rate at the business date quotes.
+        let quoted = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "change",
+            &json!({"items": [{"stayId": "stay-1", "room": room}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(quoted.proposal["items"][0]["room"]["rateId"], "rate-2");
+        assert_eq!(quoted.proposal["items"][0]["room"]["arrival"], "2026-11-04");
+        // Guest: the same room refuses on the public-rate gate.
+        let err = public_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            CHANGE_TOKEN,
+            "change",
+            &json!({"items": [{"stayId": "stay-1", "room": room}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_CHANGE_INPUT");
+        // Staff still refuses an arrival before the business date.
+        let mut early = room.clone();
+        early["arrival"] = json!("2026-11-03");
+        early["departure"] = json!("2026-11-04");
+        let err = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "change",
+            &json!({"items": [{"stayId": "stay-1", "room": early}]}),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_CHANGE_INPUT");
+    }
+
+    fn staff_refund_repo() -> FakeRepository {
+        let mut repository = staff_repo("pay_at_hotel");
+        repository
+            .refund_sources
+            .insert("stay-1".to_owned(), vec![online_source()]);
+        repository.snapshot.as_mut().unwrap().records.push(record(
+            "entry-online",
+            "entry",
+            json!({"guestAccountId": "account-1", "kind": "payment", "total": 1_000, "at": 1}),
+        ));
+        repository
+    }
+
+    #[tokio::test]
+    async fn staff_confirm_requires_same_staff() {
+        let now = public_now();
+        let stripe = fake_stripe();
+        // Mismatched user, reason or override refuses before any write;
+        // a guest proposal refuses in the staff lane too.
+        for mutate in [
+            (|authority: &mut PmsStaffBookingAuthority| {
+                authority.user_id = "staff-2".into();
+            }) as fn(&mut _),
+            (|authority: &mut PmsStaffBookingAuthority| {
+                authority.reason = "Other reason".into();
+            }) as fn(&mut _),
+            (|authority: &mut PmsStaffBookingAuthority| {
+                authority.override_flag = true;
+            }) as fn(&mut _),
+        ] {
+            let mut repository = staff_refund_repo();
+            let quoted = staff_change_quote(
+                &mut repository,
+                &FakeGuard(None),
+                &config(),
+                &staff_authority(),
+                "cancel",
+                &json!({"items": [{"stayId": "stay-1"}]}),
+                now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(quoted.proposal["refund"], 1_000);
+            assert_eq!(quoted.proposal["items"][0]["manualRefund"], 0);
+            let mut authority = staff_authority();
+            mutate(&mut authority);
+            let err = staff_change_confirm(
+                &mut repository,
+                &stripe,
+                &UnavailablePmsBookingStripeReader,
+                &ReverseCipher,
+                &FakeGuard(None),
+                &config(),
+                &authority,
+                "acme",
+                &quoted.token,
+                PUBLIC_KEY,
+                Some("cancel"),
+                now,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "PMS_PROPOSAL_AUTHORITY");
+            assert!(repository.inserted_changes.is_empty());
+            assert!(repository.booking_refund_calls.is_empty());
+        }
+        let mut repository = staff_refund_repo();
+        let guest_quoted = public_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            CHANGE_TOKEN,
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        let err = staff_change_confirm(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            &guest_quoted.token,
+            PUBLIC_KEY,
+            Some("cancel"),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_PROPOSAL_AUTHORITY");
+
+        // Matching staff confirm applies inline and reserves the online
+        // refund once, with the staff reason and actor.
+        let mut repository = staff_refund_repo();
+        let quoted = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        let confirmed = staff_change_confirm(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            &quoted.token,
+            PUBLIC_KEY,
+            Some("cancel"),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.summary.state, "cancelled");
+        assert_eq!(settled_stay(&repository).data["state"], "cancelled");
+        assert_eq!(
+            repository.booking_refund_calls,
+            [("pay-1".to_owned(), "stay-1".to_owned(), 1_000)]
+        );
+        assert_eq!(
+            repository.booking_refund_detail,
+            [(1_000, "Guest requested".to_owned(), "staff-1".to_owned())]
+        );
+        let reservation = repository
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .records
+            .iter()
+            .find(|record| record.id == "reservation-1")
+            .unwrap();
+        let history = reservation.data["history"].as_array().unwrap();
+        assert_eq!(history.last().unwrap()["actor"], "staff-1");
+        assert!(
+            history.last().unwrap()["action"]
+                .as_str()
+                .unwrap()
+                .contains("Guest requested")
+        );
+    }
+
+    #[tokio::test]
+    async fn guest_confirm_still_refuses_staff_proposal() {
+        let now = public_now();
+        let mut repository = staff_repo("pay_at_hotel");
+        let quoted = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        let err = confirm_booking_change(
+            &mut repository,
+            &fake_stripe(),
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            "acme",
+            CHANGE_TOKEN,
+            &quoted.token,
+            PUBLIC_KEY,
+            Some("cancel"),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_PROPOSAL_AUTHORITY");
+        assert!(repository.inserted_changes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn staff_confirm_replay_and_kind() {
+        let now = public_now();
+        let stripe = fake_stripe();
+        let mut repository = staff_repo("pay_at_hotel");
+        // Dispatch quote: the forwarded items array issues a staff quote.
+        let items = json!([{"stayId": "stay-1"}]);
+        let dispatched = staff_booking_change(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            "cancel-quote",
+            Some(&items),
+            None,
+            "",
+            now,
+        )
+        .await
+        .unwrap();
+        let token = match &dispatched {
+            StaffBookingChangeOutcome::Quote(quoted) => {
+                assert_eq!(quoted.proposal["staff"]["userId"], "staff-1");
+                quoted.token.clone()
+            }
+            StaffBookingChangeOutcome::Confirm(_) => panic!("quote expected"),
+        };
+        // Dispatch confirm applies; the same key + token replays.
+        let dispatched = staff_booking_change(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            "cancel-confirm",
+            None,
+            Some(token.as_str()),
+            PUBLIC_KEY,
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(dispatched, StaffBookingChangeOutcome::Confirm(_)));
+        assert_eq!(settled_stay(&repository).data["state"], "cancelled");
+        assert_eq!(repository.inserted_changes.len(), 1);
+        let replayed = staff_change_confirm(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            &token,
+            PUBLIC_KEY,
+            Some("cancel"),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.summary.state, "cancelled");
+        assert_eq!(repository.inserted_changes.len(), 1);
+        assert_eq!(repository.emails.len(), 1);
+        // Kind mismatch and empty key refuse before any write.
+        let mut repository = staff_repo("pay_at_hotel");
+        let quoted = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        let err = staff_change_confirm(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            &quoted.token,
+            PUBLIC_KEY,
+            Some("change"),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "PMS_PROPOSAL_KIND");
+        let err = staff_change_confirm(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            &quoted.token,
+            "",
+            Some("cancel"),
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, public_invalid().code);
+        assert!(repository.inserted_changes.is_empty());
+        // Unknown dispatch action refuses as an invalid record.
+        let err = staff_booking_change(
+            &mut repository,
+            &stripe,
+            &UnavailablePmsBookingStripeReader,
+            &ReverseCipher,
+            &FakeGuard(None),
+            &config(),
+            &staff_authority(),
+            "acme",
+            "refund-quote",
+            None,
+            None,
+            PUBLIC_KEY,
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, record_invalid().code);
     }
 
     fn access_token() -> String {

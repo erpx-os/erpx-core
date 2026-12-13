@@ -271,8 +271,9 @@ pub struct PmsHttpStaffBookingSearchRequest<'a> {
 /// validated action, reservation id, trimmed reason, override flag, the
 /// untouched `items` value (quote actions) and proposal token (confirm
 /// actions), plus the `Idempotency-Key` header collapsed to empty when
-/// absent exactly as the retained route presents it. Authority and the
-/// quote/confirm effects stay composition-owned.
+/// absent exactly as the retained route presents it. Authority stays
+/// composition-owned; the quote/confirm effects run through the owner
+/// `staff_booking_change` dispatch behind the proven staff authority.
 pub struct PmsHttpStaffBookingChangeRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
