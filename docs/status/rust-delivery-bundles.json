@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40616,
+    "revision": 40628,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:52:52.567Z",
-      "expiresAt": "2026-12-13T23:22:52.567Z",
+      "heartbeatAt": "2026-12-13T22:53:32.978Z",
+      "expiresAt": "2026-12-13T23:23:32.978Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -44415,15 +44415,61 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "af6ac322eded9db400b73e939cb40d133aae4179",
+        "lastPushedSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-authority/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+            "residual": [],
+            "note": "W382-retry2 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+            "note": "W382-retry2 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-authority/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+            "residual": [],
+            "note": "W382-retry2 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+            "note": "W382-retry2 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-authority/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+            "residual": [],
+            "note": "W382-retry2 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "af6ac322eded9db400b73e939cb40d133aae4179",
+            "note": "W382-retry2 packet; see lane REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked on the portal-support/customer-360 split; released.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-154.",
         "handoff": {
           "runId": "run-20261113-g",
           "agentId": "worker-ca-portal-tail",
@@ -52247,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -121427,7 +121473,7 @@
           "owner:commercial"
         ],
         "status": "blocked",
-        "nextAction": "R8W399 probe claimed accidentally; zero edits; R8W314 frozen HOLD applies - restore blocked. FU-C inventory R8W343, wave-1 prep R8W412.",
+        "nextAction": "FU-C wave-1 landed Train R8-154 (50/261 statements converted to development-package-enforcement, codemod R8W412). Remaining 211 statements in waves per R8W343/R8W412 packets; sibling purchased-capability-sql last. See .scratch/dev/lanes/R8W343/REPORT.md.",
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "baseSha": null,
@@ -121453,10 +121499,10 @@
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T22:51:17.556Z",
+          "at": "2026-12-13T22:54:09.507Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "R8W399 probe claimed accidentally; zero edits; R8W314 frozen HOLD applies - restore blocked. FU-C inventory R8W343, wave-1 prep R8W412."
+          "nextAction": "FU-C wave-1 landed Train R8-154 (50/261 statements converted to development-package-enforcement, codemod R8W412). Remaining 211 statements in waves per R8W343/R8W412 packets; sibling purchased-capability-sql last. See .scratch/dev/lanes/R8W343/REPORT.md."
         }
       },
       {
@@ -244103,8 +244149,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:10.898Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258354,8 +258400,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288611,8 +288657,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290974,8 +291020,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:15.449Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -295914,17 +295960,63 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+        "lastPushedSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+            "residual": [],
+            "note": "W352-retry2 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+            "note": "W352-retry2 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+            "residual": [],
+            "note": "W352-retry2 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+            "note": "W352-retry2 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/work-projection/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+            "residual": [],
+            "note": "W352-retry2 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "038db3eb62806fc0c831dc56a9c6d53acf8ada3b",
+            "note": "W352-retry2 packet; see lane REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -295944,7 +296036,7 @@
         "resources": [
           "owner:work_projection"
         ],
-        "nextAction": "R8W327 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W327/REPORT.md."
+        "nextAction": "Checkpointed Train R8-154."
       },
       {
         "goalId": "G4",
@@ -299445,17 +299537,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:53:48.938Z",
+          "heartbeatAt": "2026-12-13T22:53:48.938Z",
+          "expiresAt": "2026-12-13T23:23:48.938Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "Recovery: Operator stopped all subagents at 2026-11-26 11:48 +07; stale generation-177 claims reviewed, WIP preserved on disk and committed through 0fea582cd; lead resumes with Rust-execution route-retirement plan.",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-collaboration",
@@ -417933,8 +418032,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:52:37.188Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -418248,8 +418347,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:52:52.567Z",
-          "expiresAt": "2026-12-13T23:22:52.567Z",
+          "heartbeatAt": "2026-12-13T22:53:32.978Z",
+          "expiresAt": "2026-12-13T23:23:32.978Z",
           "generation": 356
         },
         "baseSha": null,
@@ -418377,20 +418476,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3223,
+      "migratedPackets": 3225,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 7,
+        "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3223,
-        "blocked": 156,
+        "migrated": 3225,
+        "blocked": 153,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:53:01.469Z",
+    "updatedAt": "2026-12-13T22:54:09.515Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
