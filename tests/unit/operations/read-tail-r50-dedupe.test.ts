@@ -78,7 +78,7 @@ describe('operations read-tail r50 closed-head retirement', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(14);
+    expect(total).toBe(12);
     expect(total).toBeLessThan(84);
   });
 });

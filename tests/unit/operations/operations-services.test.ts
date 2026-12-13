@@ -902,7 +902,7 @@ describe('Operations read-tail r41 retirement',()=>{
     walk(root);
     // r42 deduped the social task-origin EXISTS family and r43 deduped the
     // command-receipt version guard; the r41 BEFORE=110 baseline is unchanged.
-    expect(space).toBe(14);
+    expect(space).toBe(12);
     expect(space).toBeLessThan(110);
   });
 });
@@ -941,7 +941,7 @@ describe('Operations read-tail r42 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(14);
+    expect(space).toBe(12);
     expect(space).toBeLessThan(110);
   });
 });
@@ -976,7 +976,7 @@ describe('Operations read-tail r43 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(14);
+    expect(space).toBe(12);
     expect(space).toBeLessThan(109);
   });
 });
@@ -1018,7 +1018,7 @@ describe('Operations read-tail r44 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(14);
+    expect(space).toBe(12);
     expect(space).toBeLessThan(108);
   });
 });
@@ -1041,7 +1041,10 @@ describe('Operations read-tail r45 retirement',()=>{
     expect(rust).toContain('FROM staff_projects) sp WHERE sp.id=t.project_id AND sp.company_id=t.company_id');
     expect(rust).toContain('FROM staff_project_members) pm WHERE pm.project_id=t.project_id AND pm.user_id=?');
     expect(source('project-source-exists.ts').match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(source('read-tail-r55-sources.ts').match(/SELECT 1 FROM /g)).toHaveLength(1);
+    // The canonical EXISTS head is planned by the native caller-unit
+    // fragment contract; no SELECT literal remains in the r55 bridge.
+    expect(source('read-tail-r55-sources.ts').match(/SELECT 1 FROM /g) ?? []).toHaveLength(0);
+    expect(source('operations-caller-unit-plans.json')).toContain('"operations_fragment_exists_head": "EXISTS(SELECT 1 FROM "');
   });
   test('LOCK TABLE and the r29-r44 helpers remain untouched',()=>{
     expect(source('work-package-obligation-sources.ts')).toContain('OPERATIONS_LOCK_WORK_SETTLEMENT_SOURCES');
@@ -1063,7 +1066,7 @@ describe('Operations read-tail r45 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(14);
+    expect(space).toBe(12);
     expect(space).toBeLessThan(107);
   });
 });
@@ -1105,7 +1108,7 @@ describe('Operations read-tail r46 retirement',()=>{
       }
     };
     walk(root);
-    expect(space).toBe(14);
+    expect(space).toBe(12);
     expect(space).toBeLessThan(106);
   });
 });

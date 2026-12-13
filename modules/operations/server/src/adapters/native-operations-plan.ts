@@ -7,10 +7,12 @@ import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/pu
 /**
  * Strict owner bridge for the native Operations caller-unit plan registry.
  *
- * Allow-listed lock and fixed-write kinds select one statement from
+ * Allow-listed lock, fixed-write and fragment kinds select one statement from
  * `operations-caller-unit-plans.json`, which Rust binds with `include_str!`.
  * The statement executes on the caller's already-open unit, so batch order and
- * transaction scope are unchanged. This bridge accepts no caller SQL and has
+ * transaction scope are unchanged. Fragment kinds return their exact text for
+ * the trusted caller to compose; any `?` binds inside a fragment stay owned
+ * by that caller's statement. This bridge accepts no caller SQL and has
  * no TypeScript fallback.
  */
 export const OPERATIONS_LOCK_PROJECT_TASK_SOURCE = "operations_lock_project_task_source";
@@ -21,12 +23,25 @@ export const OPERATIONS_LOCK_TASK_ATTACHMENT_READ_SOURCES = "operations_lock_tas
 export const OPERATIONS_LOCK_WORK_TASK_PURCHASE_SOURCES = "operations_lock_work_task_purchase_sources";
 export const OPERATIONS_LOCK_EVALUATION_TASK_SOURCES = "operations_lock_evaluation_task_sources";
 export const OPERATIONS_WRITE_STAFF_TASK_VERSION_STEP = "operations_write_staff_task_version_step";
+export const OPERATIONS_FRAGMENT_EXISTS_HEAD = "operations_fragment_exists_head";
+export const OPERATIONS_FRAGMENT_EXISTS_HEAD_OPEN_NL4 = "operations_fragment_exists_head_open_nl4";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_TASKS = "operations_fragment_settlement_tasks";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_TEMPLATES = "operations_fragment_settlement_templates";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_SCHEDULES = "operations_fragment_settlement_schedules";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_PAUSES = "operations_fragment_settlement_pauses";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_DELEGATIONS = "operations_fragment_settlement_delegations";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_EXCEPTIONS = "operations_fragment_settlement_exceptions";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_POLICIES = "operations_fragment_settlement_policies";
+export const OPERATIONS_FRAGMENT_SETTLEMENT_EXCEPTION_EVENTS = "operations_fragment_settlement_exception_events";
+export const OPERATIONS_FRAGMENT_TASK_START_APPROVER = "operations_fragment_task_start_approver";
+export const OPERATIONS_FRAGMENT_TASK_COMPLETION_APPROVER = "operations_fragment_task_completion_approver";
+export const OPERATIONS_FRAGMENT_EXECUTIVE_DELEGATION_WINDOW = "operations_fragment_executive_delegation_window";
 
-type Group = "lock" | "write";
+type Group = "lock" | "write" | "fragment";
 const plans = contract as Readonly<Record<Group, Readonly<Record<string, string>>>>;
 
 function planned(group: Group, kind: string, database: SqlDatabase, values: readonly unknown[]): SqlStatement {
-  if (!/^operations_(?:lock|write)_[a-z0-9_]{1,100}$/.test(kind) || !Object.hasOwn(plans[group], kind))
+  if (!/^operations_(?:lock|write|fragment)_[a-z0-9_]{1,100}$/.test(kind) || !Object.hasOwn(plans[group], kind))
     throw new ApiError(503, "OPERATIONS_NATIVE_PLAN_UNAVAILABLE", "The native Operations plan is unavailable.");
   const sql = plans[group][kind]!;
   if (sql.split("?").length - 1 !== values.length)
@@ -42,4 +57,12 @@ export function nativeOperationsLock(kind: string, database: SqlDatabase, values
 /** Prepare one allow-listed fixed owner write for the caller's open unit. */
 export function nativeOperationsWrite(kind: string, database: SqlDatabase, values: readonly unknown[]): SqlStatement {
   return planned("write", kind, database, values);
+}
+
+/** Return the exact SQL text of one allow-listed fragment kind for a trusted
+ * caller to compose into its own statement. Unknown kinds fail closed. */
+export function nativeOperationsFragment(kind: string): string {
+  if (!/^operations_fragment_[a-z0-9_]{1,100}$/.test(kind) || !Object.hasOwn(plans.fragment, kind))
+    throw new ApiError(503, "OPERATIONS_NATIVE_PLAN_UNAVAILABLE", "The native Operations plan is unavailable.");
+  return plans.fragment[kind]!;
 }

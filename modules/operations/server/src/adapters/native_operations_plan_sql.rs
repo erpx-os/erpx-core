@@ -1,11 +1,15 @@
-//! Native-owned caller-unit lock and fixed-write plans for Operations.
+//! Native-owned caller-unit lock, fixed-write and fragment plans for
+//! Operations.
 //!
-//! The exact `LOCK TABLE` statements and the attachments version-step write
-//! formerly embedded in Operations TypeScript adapters live in one owner JSON
-//! contract. Rust binds the contract with `include_str!`; the TypeScript bridge
-//! imports the same file and prepares the selected statement on the caller's
-//! already-open unit, so lock order and transaction scope are unchanged.
-//! Unknown kinds fail closed and no caller SQL is accepted.
+//! The exact `LOCK TABLE` statements, the attachments version-step write and
+//! the fixed SQL fragments formerly embedded in Operations TypeScript
+//! adapters live in one owner JSON contract. Rust binds the contract with
+//! `include_str!`; the TypeScript bridge imports the same file and prepares
+//! the selected statement on the caller's already-open unit, so lock order
+//! and transaction scope are unchanged. Fragment kinds return their exact
+//! text for the trusted caller to compose into its own statement; any `?`
+//! binds inside a fragment stay owned by that embedding caller. Unknown
+//! kinds fail closed and no caller SQL is accepted.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -19,6 +23,7 @@ pub const OPERATIONS_CALLER_UNIT_PLANS_JSON: &str =
 struct Plans {
     lock: BTreeMap<String, String>,
     write: BTreeMap<String, String>,
+    fragment: BTreeMap<String, String>,
 }
 
 static PLANS: OnceLock<Plans> = OnceLock::new();
@@ -50,6 +55,18 @@ pub fn write_plan_bind_count(kind: &str) -> Option<usize> {
     write_plan(kind).map(|sql| sql.matches('?').count())
 }
 
+/// Resolve one allow-listed fragment kind to its exact owner SQL text. The
+/// embedding caller owns any `?` binds inside the fragment.
+pub fn fragment_plan(kind: &str) -> Option<&'static str> {
+    plans().fragment.get(kind).map(String::as_str)
+}
+
+/// Positional bind count of one allow-listed fragment kind. Binds inside a
+/// fragment are carried by the embedding caller's statement, in place.
+pub fn fragment_plan_bind_count(kind: &str) -> Option<usize> {
+    fragment_plan(kind).map(|sql| sql.matches('?').count())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,10 +79,11 @@ mod tests {
 
     #[test]
     fn contract_is_closed_bounded_and_lock_or_fixed_write_only() {
-        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0x37acaf1265158459);
+        assert_eq!(fnv(OPERATIONS_CALLER_UNIT_PLANS_JSON), 0x57098801cdd2a6a9);
         let plans = plans();
         assert_eq!(plans.lock.len(), 10);
         assert_eq!(plans.write.len(), 1);
+        assert_eq!(plans.fragment.len(), 13);
         for (kind, sql) in &plans.lock {
             assert!(kind.starts_with("operations_lock_"), "{kind}");
             assert!(sql.starts_with("LOCK TABLE "), "{kind}:{sql}");
@@ -80,9 +98,65 @@ mod tests {
             assert!(!sql.contains(';'), "{kind}");
             assert_eq!(write_plan_bind_count(kind), Some(3), "{kind}");
         }
+        for (kind, sql) in &plans.fragment {
+            assert!(kind.starts_with("operations_fragment_"), "{kind}");
+            assert!(
+                sql.starts_with("SELECT ") || sql.starts_with("EXISTS("),
+                "{kind}:{sql}"
+            );
+            assert!(!sql.contains(';'), "{kind}");
+        }
         assert!(lock_plan("operations_lock_unknown").is_none());
         assert!(lock_plan("SELECT 1").is_none());
         assert!(write_plan("operations_lock_legacy_routine_sources").is_none());
+        assert!(fragment_plan("operations_fragment_unknown").is_none());
+        assert!(fragment_plan("operations_lock_project_task_source").is_none());
+        assert!(lock_plan("operations_fragment_exists_head").is_none());
+    }
+
+    #[test]
+    fn fragments_keep_the_retired_literals_byte_exact() {
+        assert_eq!(
+            fragment_plan("operations_fragment_exists_head"),
+            Some("EXISTS(SELECT 1 FROM ")
+        );
+        assert_eq!(
+            fragment_plan("operations_fragment_exists_head_open_nl4"),
+            Some("EXISTS(\n    SELECT 1 FROM ")
+        );
+        assert_eq!(fragment_plan_bind_count("operations_fragment_exists_head"), Some(0));
+        for (kind, table) in [
+            ("operations_fragment_settlement_tasks", "staff_tasks"),
+            ("operations_fragment_settlement_templates", "routine_templates"),
+            ("operations_fragment_settlement_schedules", "routine_schedules"),
+            ("operations_fragment_settlement_pauses", "routine_schedule_pauses"),
+            ("operations_fragment_settlement_delegations", "staff_task_delegations"),
+            ("operations_fragment_settlement_exceptions", "operations_exceptions"),
+            ("operations_fragment_settlement_policies", "operations_queue_policies"),
+            ("operations_fragment_settlement_exception_events", "operations_exception_events"),
+        ] {
+            assert_eq!(
+                fragment_plan(kind).map(str::to_string),
+                Some(format!("SELECT * FROM {table}")),
+                "{kind}"
+            );
+            assert_eq!(fragment_plan_bind_count(kind), Some(0), "{kind}");
+        }
+        assert_eq!(
+            fragment_plan("operations_fragment_task_start_approver"),
+            Some("EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=?)")
+        );
+        assert_eq!(
+            fragment_plan("operations_fragment_task_completion_approver"),
+            Some("EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=?)")
+        );
+        assert_eq!(fragment_plan_bind_count("operations_fragment_task_start_approver"), Some(1));
+        assert_eq!(fragment_plan_bind_count("operations_fragment_task_completion_approver"), Some(1));
+        assert_eq!(
+            fragment_plan("operations_fragment_executive_delegation_window"),
+            Some("SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1")
+        );
+        assert_eq!(fragment_plan_bind_count("operations_fragment_executive_delegation_window"), Some(2));
     }
 
     #[test]

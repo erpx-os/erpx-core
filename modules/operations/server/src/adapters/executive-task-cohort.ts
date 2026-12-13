@@ -4,8 +4,7 @@ import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import {participantSql} from '@erpx/workflow-server/public/approval-participant-projection';
 import {socialPostScope} from '@erpx/collaboration-server/public/social-source-policy';
-import {OPERATIONS_TASK_START_APPROVER_SQL,OPERATIONS_TASK_COMPLETION_APPROVER_SQL} from './task-approver-access-source';
-import {operationsActiveDelegationSql} from './task-delegation-source';
+import {nativeOperationsFragment,OPERATIONS_FRAGMENT_EXECUTIVE_DELEGATION_WINDOW,OPERATIONS_FRAGMENT_TASK_COMPLETION_APPROVER,OPERATIONS_FRAGMENT_TASK_START_APPROVER} from './native-operations-plan';
 import {operationsSocialTaskOriginExists} from './social-task-origin-exists';
 import {operationsProjectSourceExists} from './project-source-exists';
 import {operationsJoinSourceExists} from './join-source-exists';
@@ -40,12 +39,12 @@ export async function operationsTaskVisibility(actor: WorkContext, referenceAt =
   const access = `(
     iam_same_person(t.creator_user_id,?,t.company_id)
     OR iam_same_person(t.assignee_user_id,?,t.company_id)
-    OR iam_same_person((${operationsActiveDelegationSql('sd.delegate_user_id','sd','t.id','t.company_id','?','\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1','\n      ')},?,t.company_id)
+    OR iam_same_person((${nativeOperationsFragment(OPERATIONS_FRAGMENT_EXECUTIVE_DELEGATION_WINDOW)},?,t.company_id)
     OR ${operationsProjectSourceExists(projectsProjectionSources.staff_projects,'sp',`sp.id=t.project_id AND sp.company_id=t.company_id
       AND iam_same_person(sp.owner_user_id,?,t.company_id)`)}
     OR ${operationsProjectSourceExists(projectsProjectionSources.staff_project_members,'pm','pm.project_id=t.project_id AND pm.user_id=?')}
-    OR ${OPERATIONS_TASK_START_APPROVER_SQL}
-    OR ${OPERATIONS_TASK_COMPLETION_APPROVER_SQL}
+    OR ${nativeOperationsFragment(OPERATIONS_FRAGMENT_TASK_START_APPROVER)}
+    OR ${nativeOperationsFragment(OPERATIONS_FRAGMENT_TASK_COMPLETION_APPROVER)}
     OR ${participantSql("task", "t")}
   )`;
   return {

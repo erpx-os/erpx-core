@@ -42,14 +42,17 @@ const oracle = {
 };
 
 describe('operations read-tail r55 EXISTS-head consolidation', () => {
-  it('renders the four openSep head variants byte-identically', () => {
+  it('renders the two closed openSep head variants byte-identically and fails closed on others', () => {
     expect(OPERATIONS_EXISTS_HEAD()).toBe('EXISTS(SELECT 1 FROM ');
-    expect(OPERATIONS_EXISTS_HEAD(' ')).toBe('EXISTS( SELECT 1 FROM ');
     expect(OPERATIONS_EXISTS_HEAD('\n    ')).toBe('EXISTS(\n    SELECT 1 FROM ');
-    expect(OPERATIONS_EXISTS_HEAD('\n          ')).toBe('EXISTS(\n          SELECT 1 FROM ');
-    for (const sep of ['', ' ', '\n    ', '\n          ']) {
+    for (const sep of ['', '\n    ']) {
       expect(OPERATIONS_EXISTS_HEAD(sep).match(/SELECT /g)).toHaveLength(1);
       expect(OPERATIONS_EXISTS_HEAD(sep).endsWith('SELECT 1 FROM ')).toBe(true);
+    }
+    for (const sep of [' ', '\n          ']) {
+      let code: unknown;
+      try { OPERATIONS_EXISTS_HEAD(sep); } catch (error) { code = (error as { code?: unknown }).code; }
+      expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');
     }
   });
 
@@ -158,7 +161,7 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
     for (const text of [OPERATIONS_EXISTS_HEAD(), scope]) expect(text).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE/i);
   });
 
-  it('retirement:ts-statements lowers the operations SELECT KPI from 71 to 68', async () => {
+  it('retirement:ts-statements lowers the operations SELECT KPI from 14 to 12', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -168,7 +171,88 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(14);
+    expect(total).toBe(12);
     expect(total).toBeLessThan(71);
+  });
+});
+
+
+import { operationsTaskVisibility } from '../../../modules/operations/server/src/adapters/executive-task-cohort';
+import { workOperationsSettlementSources } from '../../../modules/operations/server/src/adapters/work-package-obligation-sources';
+import { nativeOperationsFragment } from '../../../modules/operations/server/src/adapters/native-operations-plan';
+
+const W470_DELEGATION = "SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1";
+const W470_APPROVER_START = 'EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=?)';
+const W470_APPROVER_COMPLETION = 'EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=?)';
+
+describe('operations caller-unit fragment contract (W470)', () => {
+  it('pins the closed fragment contract byte-for-byte against the retired literals', async () => {
+    const contract = JSON.parse(await src('operations-caller-unit-plans.json')) as Record<string, Record<string, string>>;
+    expect(Object.keys(contract)).toEqual(['lock', 'write', 'fragment']);
+    const fragment = contract.fragment!;
+    expect(Object.keys(fragment).sort()).toEqual([
+      'operations_fragment_executive_delegation_window',
+      'operations_fragment_exists_head',
+      'operations_fragment_exists_head_open_nl4',
+      'operations_fragment_settlement_delegations',
+      'operations_fragment_settlement_exception_events',
+      'operations_fragment_settlement_exceptions',
+      'operations_fragment_settlement_pauses',
+      'operations_fragment_settlement_policies',
+      'operations_fragment_settlement_schedules',
+      'operations_fragment_settlement_tasks',
+      'operations_fragment_settlement_templates',
+      'operations_fragment_task_completion_approver',
+      'operations_fragment_task_start_approver',
+    ]);
+    expect(fragment.operations_fragment_exists_head).toBe('EXISTS(SELECT 1 FROM ');
+    expect(fragment.operations_fragment_exists_head_open_nl4).toBe('EXISTS(\n    SELECT 1 FROM ');
+    expect(fragment.operations_fragment_task_start_approver).toBe(W470_APPROVER_START);
+    expect(fragment.operations_fragment_task_completion_approver).toBe(W470_APPROVER_COMPLETION);
+    expect(fragment.operations_fragment_executive_delegation_window).toBe(W470_DELEGATION);
+    for (const sql of Object.values(fragment)) expect(sql).not.toContain(';');
+    const rust = await src('native_operations_plan_sql.rs');
+    for (const kind of Object.keys(fragment)) expect(rust).toContain(kind);
+    expect(rust).toContain('pub fn fragment_plan');
+    expect(nativeOperationsFragment('operations_fragment_task_start_approver')).toBe(W470_APPROVER_START);
+    expect(() => nativeOperationsFragment('operations_fragment_unknown')).toThrow('The native Operations plan is unavailable.');
+    expect(() => nativeOperationsFragment('operations_lock_project_task_source')).toThrow('The native Operations plan is unavailable.');
+  });
+
+  it('renders the eight settlement sources byte-identically from the native contract', () => {
+    expect(workOperationsSettlementSources).toEqual({
+      tasks: 'SELECT * FROM staff_tasks',
+      templates: 'SELECT * FROM routine_templates',
+      schedules: 'SELECT * FROM routine_schedules',
+      pauses: 'SELECT * FROM routine_schedule_pauses',
+      delegations: 'SELECT * FROM staff_task_delegations',
+      exceptions: 'SELECT * FROM operations_exceptions',
+      policies: 'SELECT * FROM operations_queue_policies',
+      exceptionEvents: 'SELECT * FROM operations_exception_events',
+    });
+  });
+
+  it('keeps the executive visibility bytes and bind count on the native fragments', async () => {
+    const actor = { userId: 'u1', companyId: 'c1', branchId: 'b1', departmentId: 'd1' } as never;
+    const visibility = await operationsTaskVisibility(actor, 1700000000000);
+    expect(visibility.sql).toContain(`iam_same_person((${W470_DELEGATION},?,t.company_id)`);
+    expect(visibility.sql).toContain(`OR ${W470_APPROVER_START}`);
+    expect(visibility.sql).toContain(`OR ${W470_APPROVER_COMPLETION}`);
+    expect(visibility.sql.match(/\?/g)).toHaveLength(21);
+    const cohort = await src('executive-task-cohort.ts');
+    expect(cohort).not.toContain('staff_task_delegations sd');
+    expect(cohort).not.toContain('t.start_approvers_json');
+    expect(cohort).not.toContain('OPERATIONS_TASK_START_APPROVER_SQL');
+    expect(cohort).toContain('nativeOperationsFragment(');
+  });
+
+  it('leaves no SELECT literal in the rewired fragment files', async () => {
+    for (const name of ['read-tail-r55-sources.ts', 'work-package-obligation-sources.ts', 'native-operations-plan.ts']) {
+      expect(await src(name)).not.toContain('SELECT ');
+    }
+    const approver = await src('task-approver-access-source.ts');
+    expect(approver).not.toContain('OPERATIONS_TASK_START_APPROVER_SQL');
+    expect(approver).not.toContain('OPERATIONS_TASK_COMPLETION_APPROVER_SQL');
+    expect(approver).toContain('approverJsonExistsSql');
   });
 });

@@ -71,7 +71,7 @@ describe('operations read-tail r56 bare select head is kind-fetch owned', () => 
     expect(OPERATIONS_EXISTS_HEAD()).toBe('EXISTS(SELECT 1 FROM ');
   });
 
-  it('retirement:ts-statements pins the operations SELECT KPI at 14', async () => {
+  it('retirement:ts-statements pins the operations SELECT KPI at 12', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -81,7 +81,7 @@ describe('operations read-tail r56 bare select head is kind-fetch owned', () => 
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(14);
+    expect(total).toBe(12);
     expect(total).toBeLessThan(89);
   });
 });

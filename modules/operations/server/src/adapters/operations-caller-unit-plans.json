@@ -13,5 +13,20 @@
   },
   "write": {
     "operations_write_staff_task_version_step": "UPDATE staff_tasks SET version=version+1,updated_at=? WHERE id=? AND version=?"
+  },
+  "fragment": {
+    "operations_fragment_exists_head": "EXISTS(SELECT 1 FROM ",
+    "operations_fragment_exists_head_open_nl4": "EXISTS(\n    SELECT 1 FROM ",
+    "operations_fragment_settlement_tasks": "SELECT * FROM staff_tasks",
+    "operations_fragment_settlement_templates": "SELECT * FROM routine_templates",
+    "operations_fragment_settlement_schedules": "SELECT * FROM routine_schedules",
+    "operations_fragment_settlement_pauses": "SELECT * FROM routine_schedule_pauses",
+    "operations_fragment_settlement_delegations": "SELECT * FROM staff_task_delegations",
+    "operations_fragment_settlement_exceptions": "SELECT * FROM operations_exceptions",
+    "operations_fragment_settlement_policies": "SELECT * FROM operations_queue_policies",
+    "operations_fragment_settlement_exception_events": "SELECT * FROM operations_exception_events",
+    "operations_fragment_task_start_approver": "EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=?)",
+    "operations_fragment_task_completion_approver": "EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=?)",
+    "operations_fragment_executive_delegation_window": "SELECT sd.delegate_user_id FROM staff_task_delegations sd WHERE sd.task_id=t.id AND sd.company_id=t.company_id\n      AND sd.status='active' AND sd.starts_at<=? AND sd.expires_at>?\n      ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1"
   }
 }
