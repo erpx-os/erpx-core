@@ -124,7 +124,7 @@ interface ApprovalsPorts<Effect> {
         companyId: string;
         reason: string;
     }): void;
-    batch(effects: Effect[]): Promise<unknown>;
+    batch(effects: Effect[], context: {companyId: string; key?: string; now?: number}): Promise<unknown>;
     policyRead<Result>(key: string, read: () => Promise<Result>): Promise<Result>;
     policyNow(): number;
     departmentRoute(...args: Tail<Parameters<typeof departmentRoute>>): PortResult<ReturnType<typeof departmentRoute>, Effect>;
@@ -313,7 +313,7 @@ async function initializeLegacyApproval(instance: ApprovalInstance): Promise<App
                 }), now),
                 await ports.notification(route.scope, route.steps[0].userId, instance.record_type, instance.record_id, instance.version, "Request approval needs your decision"),
                 await r.stageInitializeLegacyApprovalEffect7(key, instance.company_id),
-            ]);
+            ], {companyId: instance.company_id, key, now});
         }
         catch (error) {
             if (!/constraint|UNIQUE/i.test(String(error)))
