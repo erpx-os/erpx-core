@@ -881,6 +881,30 @@ pub fn mount(
         );
     }
 
+    // Customer 360 metric read-execute route (autocommit pair). The
+    // TypeScript executive-metric bridge posts only the two allow-listed
+    // timeline-metric kinds here; the planner statement executes on the
+    // Holding pool in Rust and returns typed {label, value} rows.
+    router = router.merge(
+        erpx_customer_360_server::public::native_360_read_exec::router_for_holdings(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        erpx_customer_360_server::public::native_360_read_exec::Customer360MetricReadTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+        )
+        .map_err(|_| "PRIVATE_API_CUSTOMER_360_READ_EXECUTE_INVALID")?,
+    );
+
     // Benefits: native settlement event history.
     router = router.merge(
         erpx_benefits_server::public::native_settlement_events::router_for_holdings(
