@@ -42,6 +42,7 @@ use erpx_files_server::public::native_r3_profile_media::{
     HeaderProfileMediaAuthority, MinioProfileMediaFileStore, PgProfileMediaRowStore,
     ProfileMediaFileStore, ProfileMediaRowStore, ProfileMediaTarget,
 };
+use erpx_files_server::public::native_r3_profile_media_writes::profile_media_writes_router_per_target;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::HoldingId;
 use std::{
@@ -260,6 +261,21 @@ pub fn mount(
     // routers with the same {holding_slug} path panics in Axum.
     let profile_media = if profile_media_ready {
         erpx_files_server::public::native_r3_profile_media::router_per_target(
+            profile_targets.clone(),
+            Arc::new(HeaderProfileMediaAuthority),
+        )
+        .unwrap_or_default()
+    } else {
+        Router::new()
+    };
+
+    // Profile-media writes (N491 prep): same all-Holdings MinIO gate and the
+    // same per-Holding targets as the byte read above. The owner module
+    // `native_r3_profile_media_writes` does not exist yet at this base; this
+    // merge compiles only once that handler lands. Never pin the gateway
+    // (patch 001) before this router is mounted.
+    let profile_media_writes = if profile_media_ready {
+        profile_media_writes_router_per_target(
             profile_targets,
             Arc::new(HeaderProfileMediaAuthority),
         )
@@ -275,13 +291,13 @@ pub fn mount(
         // error here made the caller soft-skip the whole mount, so
         // profile-media answered plain Axum 404 while the independent
         // `mount_publications` slice served its JSON errors.
-        return Ok(router.merge(commands).merge(profile_media));
+        return Ok(router.merge(commands).merge(profile_media).merge(profile_media_writes));
     }
     assistant_targets_match(&registered, &specs)?;
     let assistant =
         assistant_get_router_for_holdings(registered.into_iter().map(Into::into).collect())
             .map_err(|_| ASSISTANT_ERROR)?;
-    Ok(router.merge(commands).merge(assistant).merge(profile_media))
+    Ok(router.merge(commands).merge(assistant).merge(profile_media).merge(profile_media_writes))
 }
 
 /// Native media-publications GET/POST root, one router per Holding.
