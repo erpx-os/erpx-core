@@ -228,3 +228,108 @@ describe('work_projection read-tail r35 fixed caller-unit reads', () => {
     expect(registry).toContain('valid_list_page_fragment_shape(fragment)');
   });
 });
+
+/** retire.work_projection.next-read-family-1 (OCW1002) — staff-page family.
+ *
+ * The work-owned TS SQL census stays 0 and all 37 plan kinds above have
+ * live callers, so no dead kind or work-owned SQL literal remains to cut.
+ * What remains is the `staffPage` composition glue: it owns no SQL and no
+ * work-projection tables; its three reads execute natively in the
+ * Operations / Projects / Identity-Access owners (pinned below). Retiring
+ * the glue requires repointing the four workplace presenters in
+ * `platform/workplace/src/**` to a native Task presenter port and removing
+ * the package exports — both outside the OCW1002 allowlist. This pin
+ * freezes that blocked state; remove/replace it with the lead cutover. */
+describe('work_projection next-read-family-1 staff-page retained anchors', () => {
+  const root = new URL('../../../', import.meta.url);
+  const at = (path: string) => new URL(path, root);
+
+  it('pins the staff-page glue and its cross-owner reads', async () => {
+    const page = await readFile(src('staff-page.ts'), 'utf8');
+    for (const anchor of [
+      'import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";',
+      'import { staffSettings } from "@erpx/operations-server/public/staff-settings";',
+      "import {optionalProjectOptions} from '@erpx/projects-server/public/optional-project-options';",
+      'import { activeStaff } from "@erpx/operations-server/public/staff-policy";',
+      "options?.projectOptions==='optional'&&productHostForHost((await headers()).get('host'))==='apps'",
+      'settings:actor=>staffSettings(write,actor)',
+      'staff:actor=>activeStaff(write,actor.companyId,actor.userId)',
+      'expectedAbsence:error=>error instanceof ApiError',
+    ]) {
+      expect(page).toContain(anchor);
+    }
+    // The glue executes no work-owned SQL and plans no wp_ kind.
+    expect(page).not.toContain('wp_rd_');
+    expect(page).not.toContain('wp_lock_');
+    expect(page).not.toContain('.prepare(');
+
+    const service = await readFile(
+      at('modules/work-projection/server/src/application/staff-page.ts'),
+      'utf8',
+    );
+    expect(service).toContain('export function createStaffPageService');
+    expect(service).toContain('ports.settings(actor)');
+    expect(service).toContain('ports.staff(actor).catch');
+    expect(service).toContain('if(ports.expectedAbsence(error))return null');
+
+    const queries = await readFile(src('presentation-context-queries.ts'), 'utf8');
+    for (const name of [
+      'projectPurchases',
+      'getProject',
+      'listTasks',
+      'listProjectMilestones',
+      'listProjectWorkLogs',
+      'projectMemberIds',
+      'getWorkCapabilities',
+      'taskDetail',
+      'taskSocialOrigin',
+      'readablePost',
+    ]) {
+      expect(queries).toContain(`${name}:`);
+    }
+    expect(queries).toContain(
+      'await (presentation?staffPage(holdingSlug,presentation):staffPage(holdingSlug))',
+    );
+  });
+
+  it('pins the native execution anchors in the owning modules', async () => {
+    const anchors: Array<[string, string]> = [
+      ['modules/identity-access/server/src/adapters/operations-staff-policy-facts.ts', "'pc_staff_active_person'"],
+      ['modules/identity-access/server/src/adapters/operations-staff-policy-facts.ts', "'pc_staff_company_authority'"],
+      ['modules/operations/server/src/adapters/staff-policy.ts', "'operations_rd_staff_people'"],
+      ['modules/organization/server/src/adapters/operations-staff-settings-facts.ts', "'staff_settings_list_levels'"],
+      ['modules/people-payroll/server/src/adapters/operations-staff-settings-facts.ts', "'people_payroll_rd_staff_settings_levels'"],
+      ['modules/projects/server/src/adapters/staff-projects.ts', 'nativeProjectVisibleProjects'],
+      ['modules/projects/server/src/adapters/optional-project-options.ts', "'projects_rd_optional_project_reference'"],
+    ];
+    for (const [path, needle] of anchors) {
+      expect(await readFile(at(path), 'utf8'), `${path} :: ${needle}`).toContain(needle);
+    }
+  });
+
+  it('pins the four workplace consumers that block staff-page removal', async () => {
+    const consumers = [
+      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/new/screen.tsx',
+      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/[id]/screen.tsx',
+      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/screen.tsx',
+      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/[id]/screen.tsx',
+    ];
+    for (const path of consumers) {
+      const text = await readFile(at(path), 'utf8');
+      expect(text, path).toContain(
+        '@erpx/work-projection-server/public/presentation-context-queries',
+      );
+      expect(text, path).toContain('staffPresentationQueries(');
+    }
+    const manifest = JSON.parse(
+      await readFile(at('modules/work-projection/server/package.json'), 'utf8'),
+    ) as { exports: Record<string, string> };
+    for (const key of [
+      './adapters/staff-page',
+      './application/staff-page',
+      './public/presentation-context-queries',
+    ]) {
+      expect(manifest.exports).toHaveProperty(key);
+    }
+  });
+});
