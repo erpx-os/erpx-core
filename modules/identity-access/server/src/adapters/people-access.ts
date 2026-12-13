@@ -11,7 +11,6 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import { runtimeEnv } from "../../../../../platform/runtime/server/src/public/runtime";
 import { internalAccessPeople } from "@erpx/people-payroll-server/public/iam-subject-facts";
 import { accessUnitFacts } from "@erpx/organization-server/public/iam-unit-facts";
-import { stageInvitationPersonLinks } from "@erpx/people-payroll-server/public/identity-person-link-effects";
 import type { IamActor } from "@erpx/identity-access-server/domain/iam-actor";
 import { assertCompanyScope } from "@erpx/identity-access-server/public/iam-context";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
@@ -22,12 +21,12 @@ import { requirePermission } from "@erpx/identity-access-server/public/iam-permi
  * Preview/apply writes for relationships, accounts, roles, grants, invitations
  * and withdrawal are owned by the native Rust Identity Access service
  * (`public/people_grants.ts` and `public/people_access.ts`); this module keeps
- * only the snapshot reader and the acceptance-side eligibility check that the
- * TypeScript Account acceptance flow still calls.
+ * only the snapshot readers still called by the SSR presenters
+ * (`presentation-context-queries.ts`). Delete it when those presenters read
+ * through the native snapshot route instead.
  */
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const json = <T,>(value: T | string): T => typeof value === "string" ? JSON.parse(value) : value;
-const unavailable = () => new ApiError(404, "ACCESS_OBJECT_UNAVAILABLE", "This object is unavailable in your selected Company.");
 function authorize(actor: IamActor, write = false, relationships = false) {
   if (actor.platform) throw new ApiError(403, "COMPANY_SCOPE_REQUIRED", "Select a Company workspace for People access.");
   assertCompanyScope(actor);
