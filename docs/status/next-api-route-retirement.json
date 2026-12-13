@@ -1,18 +1,18 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "bb15bcb63c81cc1b15e18572460376655a077532",
- "generatedAt": "2026-12-13T00:28:36Z",
+ "sourceSha": "9b406def729321308e8233136e26b74a307d659d",
+ "generatedAt": "2026-12-13T15:26:43Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 98,
-  "remaining": 150,
+  "retired": 100,
+  "remaining": 148,
   "deleteReady": 0,
   "catchAlls": 37,
-  "R3-ts-read": 133,
-  "R2-native-exec": 4,
-  "R5-provider": 14,
+  "R3-ts-read": 132,
+  "R2-native-exec": 3,
+  "R5-provider": 13,
   "R4-transport": 0,
   "R1-native": 0
  },
@@ -43,10 +43,10 @@
   },
   {
    "lane": "L04",
-   "handlers": 9,
+   "handlers": 8,
    "readyToDelete": 0,
    "classes": {
-    "R5-provider": 4,
+    "R5-provider": 3,
     "R3-ts-read": 5
    }
   },
@@ -93,11 +93,11 @@
   },
   {
    "lane": "L10",
-   "handlers": 13,
+   "handlers": 11,
    "readyToDelete": 0,
    "classes": {
-    "R2-native-exec": 2,
-    "R3-ts-read": 10,
+    "R2-native-exec": 1,
+    "R3-ts-read": 9,
     "R5-provider": 1
    }
   },
@@ -377,19 +377,39 @@
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/payments",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/statements",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/finance/trial-balance",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank/statements/generic-import",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank/statements/import",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/bank/transactions/{}/reconcile",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/charts",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/charts/import",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/charts/{}/accounts",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/charts/{}/accounts/{}/status",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/due-drafts",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/due-drafts/{}/cancel",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/due-drafts/{}/retry",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/invoices/{}",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/invoices/{}/confirm-no-charge",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/invoices/{}/post",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/invoices/{}/void",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/journals",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/journals/batch-post",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/journals/{}/edit",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/journals/{}/post",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/journals/{}/reverse",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/opening-balances/import",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/opening-balances/preview",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payables",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payables/{}",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payables/{}/post",
-    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payables/{}/void"
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payables/{}/void",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payments/{}/approve",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payments/{}/confirm",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/payments/{}/release",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/begin-close",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/cancel-close",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/close",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/finance/periods/{}/reopen"
    ],
    "deletionPlan": [
     "Port the remaining TS-only GET and POST subpaths to native owner routes with SQL execution and payload parity, including the inline project-cost SELECT and financeEntrypointQueries periods read.",
@@ -726,7 +746,9 @@
     "administerLeave/leaveAdministration still use TS SQL adapter",
     "Validation and idempotency are TS-side with no Rust equivalent mounted"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/leave/admin"
+   ],
    "deletionPlan": [
     "complete Rust route for every subpath/method",
     "remove TS SQL/business fallback",
@@ -2888,7 +2910,7 @@
     "add gateway entry and native-route parity test before removal"
    ],
    "estimatedEffort": "medium",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L04",
@@ -7305,14 +7327,15 @@
     "No gateway entry and no retirement test"
    ],
    "gatewayEntries": [
-    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pms/imports"
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pms/imports",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pms/imports"
    ],
    "deletionPlan": [
     "Add Rust GET import batches and route preview/approve/apply through nativePmsImportCommand",
     "Rewire browser clients, then delete handler and both app re-exports"
    ],
    "estimatedEffort": "medium",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L10",
@@ -7363,16 +7386,7 @@
    ],
    "consumers": [],
    "blockers": [],
-   "gatewayEntries": [
-    {
-     "method": "POST",
-     "path": "pms/quote"
-    },
-    {
-     "method": "POST",
-     "path": "pms/availability"
-    }
-   ],
+   "gatewayEntries": [],
    "deletionPlan": [
     "Retired: booking-flow staff search rewired to gateway-native Holding paths; TS [action] route + apps/pms re-export deleted (v6 lane N02 + lead follow-up)."
    ],
@@ -12892,16 +12906,16 @@
   }
  ],
  "routeFiles": {
-  "current": 639,
-  "app": 519,
-  "handlers": 120,
+  "current": 622,
+  "app": 505,
+  "handlers": 117,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 555,
-  "retiredApp": 525,
-  "retiredHandlers": 30
+  "retired": 572,
+  "retiredApp": 539,
+  "retiredHandlers": 33
  }
 }
