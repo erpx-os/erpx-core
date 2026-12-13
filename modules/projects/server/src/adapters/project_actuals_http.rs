@@ -218,6 +218,10 @@ pub fn project_actuals_router(
             post(decide_work_log),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/projects/{project_id}/work-logs/{log_id}/review",
+            post(decide_work_log),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/projects/{project_id}/cost-allocations",
             get(list_cost_allocations).post(create_cost),
         )
@@ -1335,5 +1339,40 @@ mod tests {
                 format!("decide-cost:allocation-1:{KEY}"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn work_log_review_alias_routes_to_decide_work_log() {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fake = Arc::new(Fake::default());
+        let seen = fake.seen.clone();
+        let router = project_actuals_router(vec![target(fake)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { serve(listener, router).await });
+        let path = "/api/v1/holdings/acme/projects/project-1/work-logs/work-log-1/review";
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\nIdempotency-Key: {KEY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            DECISION_BODY.len(),
+            DECISION_BODY,
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let (_, body) = reply.split_once("\r\n\r\n").unwrap();
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            response["data"],
+            serde_json::json!({"id": "work-log-1", "version": 2, "state": "approved"})
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [format!("decide-work-log:project-1:work-log-1:{KEY}")]
+        );
+        server.abort();
     }
 }
