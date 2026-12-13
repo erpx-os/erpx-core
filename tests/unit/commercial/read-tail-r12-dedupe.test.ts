@@ -12,8 +12,10 @@ describe('Commercial read-tail r12 purchase-scope shell retirement', () => {
     expect(() => src('commercial-read-tail-r12-sources.ts')).toThrow();
     const boundary = src('purchase-command-boundary.ts');
     expect(boundary).not.toContain('purchaseScopeRead');
-    expect(boundary).toContain('plans.fragments.purchaseAssertion');
-    expect(boundary).toContain('plans.fragments.purchaseObservation');
+    expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.assertion-eval'");
+    expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.observation-eval'");
+    expect(boundary).not.toContain('plans.fragments.purchaseAssertion');
+    expect(boundary).not.toContain('plans.fragments.purchaseObservation');
   });
 
   test('the native fragments carry the CTE and capability binds', () => {

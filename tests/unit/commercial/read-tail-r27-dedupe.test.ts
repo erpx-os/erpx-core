@@ -19,7 +19,8 @@ describe('Commercial read-tail r27 retained package-source head', () => {
     const boundary = src('purchase-command-boundary.ts');
     expect(boundary).not.toContain('purchaseScopeRead');
     expect(boundary).not.toContain('purchaseObservationAgg');
-    expect(boundary).toContain('plans.fragments.purchaseAssertion');
+    expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.assertion-eval'");
+    expect(boundary).not.toContain('plans.fragments.purchaseAssertion');
     expect(boundary).toContain("nativeOwnerStatement('purchase.assertion'");
     expect(boundary).not.toMatch(/SELECT pg_advisory_xact_lock|SELECT package_id FROM company_package_grants|SELECT company_id,package_id FROM company_package_grants/);
   });

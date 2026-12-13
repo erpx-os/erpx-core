@@ -14,7 +14,8 @@ describe('Commercial read-tail r6 observation shell retirement', () => {
     const boundary = src('purchase-command-boundary.ts');
     expect(boundary).not.toContain('purchaseObservationAgg');
     expect(boundary).not.toContain('purchaseScopeRead');
-    expect(boundary).toContain('plans.fragments.purchaseObservation');
+    expect(boundary).toContain("nativeCommercialOwnerDynamic('purchase.observation-eval'");
+    expect(boundary).not.toContain('plans.fragments.purchaseObservation');
   });
 
   test('the owner JSON contract owns the exact observation shell', () => {
