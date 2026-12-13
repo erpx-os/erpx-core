@@ -16,6 +16,7 @@ import { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/p
 import { requirePosImageSource } from "@erpx/pos-server/adapters/pos-image-source";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { applyPosRoomCharge, reversePosRoomCharge } from "../../../../pms/server/src/public/pms";
@@ -570,7 +571,7 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
             service: number;
             tax: number;
             total: number;
-        }, arg2: number) => applyPosRoomCharge(db, arg0, arg1, arg2), batch: effects => db.batch(effects)
+        }, arg2: number) => applyPosRoomCharge(db, arg0, arg1, arg2), batch: (effects, context) => executeWithNativeEffects(db, effects, {db, ...context})
     };
 }
 function repository(db: PostgresDatabase): PosRepository<SqlStatement> { return { ...unit(db), transaction: work => db.transaction(tx => work(unit(tx))) }; }

@@ -795,7 +795,7 @@ export type PosUnit<Effect extends PosEffect> = {
         entryId: string;
         propertyVersion: number;
     }>;
-    batch(effects: Effect[]): Promise<unknown>;
+    batch(effects: Effect[], context: {companyId: string; key?: string; now?: number}): Promise<unknown>;
 };
 export type PosRepository<Effect extends PosEffect> = PosUnit<Effect> & {
     transaction<Result>(work: (unit: PosUnit<Effect>) => Promise<Result>): Promise<Result>;
@@ -1027,7 +1027,7 @@ export function createPosApplication<Effect extends PosEffect>(ports: {
                 const grant = await tx.readAssignments1({ assignmentId: actor.assignmentId, userId: actor.userId, companyId: actor.companyId, role: actor.role, fact4: ports.clock.now(), fact5: ports.clock.now(), branchId: actor.branchId });
                 if (!grant)
                     fail('POS_ACCESS_CHANGED', 'Permissions changed. Select the role again', 403);
-                await tx.batch([...tx.workContextGuards(actor, key), ...tx.iamMutationGuards(actor, key)]);
+                await tx.batch([...tx.workContextGuards(actor, key), ...tx.iamMutationGuards(actor, key)], {companyId: actor.companyId, key, now: ports.clock.now()});
                 // All user commands in one Company serialize with preparation/confirmation.
                 // Stock reservations retain their own locks against other modules and jobs.
                 await tx.writeContext1({ companyId: actor.companyId });
