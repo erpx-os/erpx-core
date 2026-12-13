@@ -67,11 +67,7 @@ describe('Files read-tail r32 parameterized family', () => {
     expect(sr).toContain("nativeFilesRead<Record<string,unknown>>('RD_FILES_USED_STORAGE',[facts.companyId],db,facts.companyId)");
     const mig = src('attachments/migration.ts');
     for (const kind of ['MIG_001', 'MIG_012', 'MIG_023']) expect(mig).toContain(`nativeWrite('${kind}'`);
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      'PACKAGE_OBLIGATION_SCOPE_SQL',
-    ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r26-source-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r29-source-sql.ts'))).toBe(false);
   });

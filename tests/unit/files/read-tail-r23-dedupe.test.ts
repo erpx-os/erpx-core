@@ -81,7 +81,7 @@ describe('Files read-tail r23 parameterized-family dedupe', () => {
       expect(count(sr, needle)).toBe(0);
       expect(count(base, needle)).toBe(1);
     }
-    expect(sqlLiterals(sr)).toHaveLength(1);
+    expect(sqlLiterals(sr)).toHaveLength(0);
     expect(sqlLiterals(base)).toHaveLength(62);
 
     expect(count(sr, "'RD_FILES_ADVISORY'")).toBe(1);
@@ -106,11 +106,7 @@ describe('Files read-tail r23 parameterized-family dedupe', () => {
     expect(rust()).toContain('const SQL_RD_FILES_SET_BY_ID_FOR_UPDATE: &str = "SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2 FOR UPDATE";');
     expect(count(rust(), 'SELECT count(DISTINCT candidate.id)')).toBe(1);
 
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      'PACKAGE_OBLIGATION_SCOPE_SQL',
-    ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(adapterDir, 'read-tail-dedupe-sql.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements stays strictly below the r23 BEFORE=304 baseline', () => {

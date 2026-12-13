@@ -178,8 +178,8 @@ describe('Files read-tail r43 byte-oracle dedupe', () => {
     // wave 2 also retires the two finance-tax-signature reads. The native Files
     // cutover retired the remaining inline TS statements; pins equal the current
     // worktree count: 57 (spaced) and 57 (bare).
-    expect(literal).toBe(1);
-    expect(total).toBe(1);
+    expect(literal).toBe(0);
+    expect(total).toBe(0);
     expect(literal).toBeLessThan(248);
     expect(total).toBeLessThan(249);
   });

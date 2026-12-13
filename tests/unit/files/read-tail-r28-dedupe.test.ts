@@ -133,11 +133,7 @@ describe('Files read-tail r28 byte-identical private-image projection family', (
     expect(rust()).toContain('const SQL_RD_FILES_SET_BY_ID_FOR_UPDATE: &str = "SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2 FOR UPDATE";');
     expect(count(rust(), 'SELECT count(DISTINCT candidate.id)')).toBe(1);
 
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      'PACKAGE_OBLIGATION_SCOPE_SQL',
-    ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(adapterDir, 'read-tail-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/commerce-delivery-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/social-draft-image-guard-sql.ts'))).toBe(false);
     expect(existsSync(resolve(adapterDir, 'read-tail-r26-source-sql.ts'))).toBe(false);

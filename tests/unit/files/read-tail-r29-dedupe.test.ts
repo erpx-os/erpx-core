@@ -247,11 +247,7 @@ describe('Files read-tail r29 byte-identical fragment families', () => {
 
     const mig = src('attachments/migration.ts');
     for (const kind of ['MIG_001', 'MIG_012', 'MIG_023']) expect(count(mig, `nativeWrite('${kind}'`)).toBe(1);
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      'PACKAGE_OBLIGATION_SCOPE_SQL',
-    ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/read-tail-r29-source-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/commerce-delivery-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/social-draft-image-guard-sql.ts'))).toBe(false);

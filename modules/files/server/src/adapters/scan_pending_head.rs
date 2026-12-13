@@ -45,8 +45,6 @@ pub fn render_scan_pending(attachment_ref: &str) -> String {
 mod tests {
     use super::*;
 
-    const TS_HELPER: &str = include_str!("scan-pending-dedupe-sql.ts");
-
     const RETIRED: &str = "EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error'))";
 
     #[test]
@@ -61,15 +59,12 @@ mod tests {
     }
 
     #[test]
-    fn typescript_helper_carries_no_statement_token() {
-        assert!(!TS_HELPER.contains("SELECT"));
-        assert!(!TS_HELPER.contains("INSERT"));
-        assert!(!TS_HELPER.contains("DELETE"));
-        assert!(!TS_HELPER.contains("UPDATE "));
-        assert!(TS_HELPER.contains("import contract from"));
-        assert!(TS_HELPER.contains("export const scanPendingSql"));
-        assert!(!TS_HELPER.contains("prepare("));
-        assert!(!TS_HELPER.contains(".bind("));
+    fn typescript_helper_is_retired() {
+        let helper = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/adapters/scan-pending-dedupe-sql.ts"
+        );
+        assert!(!std::path::Path::new(helper).exists());
     }
 
     #[test]

@@ -57,10 +57,7 @@ describe('Files read-tail r26 source/snapshot families', () => {
     expect(rust()).toContain('SELECT count(DISTINCT candidate.id)');
     const mig = src('attachments/migration.ts');
     for (const kind of ['MIG_001', 'MIG_012', 'MIG_023']) expect(mig).toContain(`nativeWrite('${kind}'`);
-    tail('read-tail-dedupe-sql.ts', [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      'PACKAGE_OBLIGATION_SCOPE_SQL',
-    ]);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-dedupe-sql.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements stays strictly below the r26 BEFORE=290 baseline', () => {
@@ -77,7 +74,3 @@ describe('Files read-tail r26 source/snapshot families', () => {
   });
 });
 
-function tail(file: string, exports: string[]) {
-  const text = src(file);
-  for (const name of exports) expect(text).not.toContain(`export const ${name} =`);
-}

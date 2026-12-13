@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 const PACKAGE_OBLIGATION_SCOPE_SQL = 'WITH scope AS(SELECT ?::text company_id),sets AS MATERIALIZED(SELECT ';
 const LINK_SET_WHERE_EXISTS_SQL = "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.";
@@ -31,10 +31,8 @@ describe('Files read-tail r22 parameterized-family dedupe', () => {
     expect(`${PACKAGE_OBLIGATION_SCOPE_SQL}s.* FROM attachment_sets s,scope`).toBe(`${SCOPE_PREFIX}s.* FROM attachment_sets s,scope`);
   });
 
-  test('helpers are defined exactly once in the canonical owner', () => {
-    const shared = src('read-tail-dedupe-sql.ts');
-    expect(shared).not.toContain('LINK_SET_WHERE_EXISTS_SQL =');
-    expect(shared.split('PACKAGE_OBLIGATION_SCOPE_SQL =')).toHaveLength(1);
+  test('retired shared helper file is gone', () => {
+    expect(existsSync(resolve(adapterDir, 'read-tail-dedupe-sql.ts'))).toBe(false);
   });
 
   test('retired field and service consumers no longer inline the WHERE-exists guard', () => {
@@ -68,10 +66,7 @@ describe('Files read-tail r22 parameterized-family dedupe', () => {
   });
 
   test('r10-r21 retired shared helpers are absent', () => {
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(adapterDir, 'read-tail-dedupe-sql.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements stays strictly below the r22 BEFORE=314 baseline', () => {

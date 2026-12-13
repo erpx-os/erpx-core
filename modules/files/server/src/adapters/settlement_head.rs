@@ -92,14 +92,12 @@ mod tests {
     }
 
     #[test]
-    fn typescript_helper_carries_no_statement_token() {
-        let helper = include_str!("read-tail-r48-source-sql.ts");
-        for token in ["SELECT", "INSERT", "DELETE", "UPDATE "] {
-            assert!(!helper.contains(token));
-        }
-        assert!(helper.contains("settlement-head-sources.json"));
-        assert!(!helper.contains("prepare("));
-        assert!(!helper.contains(".bind("));
+    fn typescript_helper_is_retired() {
+        let helper = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/adapters/read-tail-r48-source-sql.ts"
+        );
+        assert!(!std::path::Path::new(helper).exists());
     }
 
     #[test]

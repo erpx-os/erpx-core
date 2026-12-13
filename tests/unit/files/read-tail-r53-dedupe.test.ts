@@ -159,8 +159,8 @@ describe('Files read-tail r53 KPI pins', () => {
       total += (text.match(/SELECT\s/g) ?? []).length;
     }
     // Two inline heads -> one alias-free owner-local renderer (-1).
-    expect(literal).toBe(1);
-    expect(total).toBe(1);
+    expect(literal).toBe(0);
+    expect(total).toBe(0);
     expect(literal).toBeLessThan(223);
     expect(total).toBeLessThan(224);
   });

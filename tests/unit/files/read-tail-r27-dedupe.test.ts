@@ -28,11 +28,7 @@ describe('Files read-tail r27 attachment-id retirement', () => {
   });
 
   test('locks, advisory statements and shared r10-r26 helpers remain', () => {
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'scansAggSql', 'LINK_SET_ATTACHMENT_EXISTS_SQL',
-      'PACKAGE_OBLIGATION_SCOPE_SQL',
-    ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(adapterDir, 'read-tail-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/commerce-delivery-dedupe-sql.ts'))).toBe(false);
     expect(existsSync(resolve(__dirname, '../../../modules/files/server/src/adapters/social-draft-image-guard-sql.ts'))).toBe(false);
     expect(existsSync(resolve(adapterDir, 'read-tail-r26-source-sql.ts'))).toBe(false);

@@ -223,6 +223,8 @@ describe('Files read-tail r38 parameterized family', () => {
       'modules/files/server/src/public/last-audit-owner-projection-sources.ts',
       'modules/files/server/src/public/quality-evidence-descriptors.ts',
       'modules/files/server/src/public/runtime-preservation-sources.ts',
+      'modules/files/server/src/adapters/record-version-receipts.ts',
+      'modules/files/server/src/public/record_version_receipts.rs',
     ].includes(p) || /native_lane_\d+|native-lane-\d+/.test(p))).toBe(true);
   });
 
@@ -244,8 +246,8 @@ describe('Files read-tail r38 parameterized family', () => {
     // r42 left 248; r43 lowers 248->246 (two SELECT-bearing shared heads folded).
     // r44 lowers 246->242 (three more shared heads folded).
     // r46 folds two closed-union heads (orphan-preservation event, draft/bound count): 239->237.
-    expect(literal).toBe(1);
-    expect(total).toBe(1);
+    expect(literal).toBe(0);
+    expect(total).toBe(0);
     expect(literal).toBeLessThan(255);
     expect(total).toBeLessThan(256);
   });

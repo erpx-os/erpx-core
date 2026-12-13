@@ -129,8 +129,8 @@ describe('Files read-tail r46 byte-oracle dedupe', () => {
     }
     // Two closed-union families fold two sites into one helper each (-2):
     // the orphan-preservation event head and the draft/bound link count head.
-    expect(literal).toBe(1);
-    expect(total).toBe(1);
+    expect(literal).toBe(0);
+    expect(total).toBe(0);
     expect(literal).toBeLessThan(239);
     expect(total).toBeLessThan(240);
   });

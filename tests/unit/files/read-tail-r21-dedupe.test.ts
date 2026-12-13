@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 const LINK_ATTACHMENT_SELECT_SQL = "SELECT l.id link_id,l.attachment_id";
 
@@ -25,8 +25,8 @@ describe('Files read-tail r21 byte-identical prefix dedupe', () => {
     expect(LINK_ATTACHMENT_SELECT_SQL).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|\bcount\s*\(/i);
   });
 
-  test('constant is defined exactly once in the canonical owner', () => {
-    expect(src('read-tail-dedupe-sql.ts')).not.toContain('LINK_ATTACHMENT_SELECT_SQL =');
+  test('retired shared constant file is gone', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-dedupe-sql.ts'))).toBe(false);
   });
 
   test('retired finance-review and service-repository reads no longer inline the prefix', () => {
@@ -47,10 +47,7 @@ describe('Files read-tail r21 byte-identical prefix dedupe', () => {
   });
 
   test('r10-r20 retired shared helpers are absent', () => {
-    const tail = src('read-tail-dedupe-sql.ts');
-    for (const name of [
-      'LINK_SET_ATTACHMENT_EXISTS_SQL',
-    ]) expect(tail).not.toContain(`export const ${name} =`);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-dedupe-sql.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements stays strictly below the r21 BEFORE=316 baseline', () => {
