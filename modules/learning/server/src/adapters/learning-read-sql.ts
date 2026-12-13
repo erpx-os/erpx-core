@@ -18,6 +18,17 @@ const fill = (template: string, values: Record<string, string>) => {
 };
 
 
+/** r15 — assignment-child image frame. The three nested child reads of the
+ * attachment image share the same subquery framing; only the aggregate, source
+ * and separator vary. Binds stay at the caller so each rendered frame keeps its
+ * exact pre-dedupe bytes.
+ * r25 — the clock probe and the actor-scope EXISTS head are the same frame
+ * with empty source and separator (the frame paren serves as the MATERIALIZED
+ * / EXISTS paren), so this renderer now owns the file's only query head. */
+const imageChildFrame = (aggregate: string, source: string, separator = ' ') =>
+  `(SELECT ${aggregate}${separator}${source})`;
+
+
 /** r16 — scope row. The actor-scope, source-record and settlement-scope rows
  * share the same parenthesized column list; only the columns vary. Binds stay
  * with the callers, so every rendered row keeps its exact pre-dedupe bytes.
@@ -26,7 +37,7 @@ const fill = (template: string, values: Record<string, string>) => {
 const scopeRow = (columns: string) => imageChildFrame(columns, '', '');
 
 
-const clockProbe = `MATERIALIZED (SELECT ${packageClockSql} now_ms)`;
+const clockProbe = `MATERIALIZED ${imageChildFrame(`${packageClockSql} now_ms`, '', '')}`;
 
 /** The Learning source-union rows are emitted byte-identically by every ownership
  * probe; the exact union and its probe head now live in the native owner
@@ -41,7 +52,7 @@ export const nativeSourceProbe = (alias: string) =>
 
 /** r7 — actor-scope existence probe. The spacing parameter preserves the two
  * byte-identical renderings already emitted by the read tail. */
-export const actorScopeExistsProbe = (columns: string, spacing = '') => `EXISTS(SELECT 1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope WHERE ${assignmentReadSql('learning_actor_scope','records.read')})`;
+export const actorScopeExistsProbe = (columns: string, spacing = '') => `EXISTS${imageChildFrame(`1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope WHERE ${assignmentReadSql('learning_actor_scope','records.read')}`, '', '')}`;
 
 
 
@@ -51,13 +62,5 @@ export const actorScopeExistsProbe = (columns: string, spacing = '') => `EXISTS(
  * remains the single byte source for the clock body. */
 export const clockedSourceCte = (alias: string, separator = ' ') =>
   `WITH ${alias} AS ${clockProbe.replace('MATERIALIZED (', `MATERIALIZED${separator}(`)}`;
-
-
-/** r15 — assignment-child image frame. The three nested child reads of the
- * attachment image share the same subquery framing; only the aggregate, source
- * and separator vary. Binds stay at the caller so each rendered frame keeps its
- * exact pre-dedupe bytes. */
-const imageChildFrame = (aggregate: string, source: string, separator = ' ') =>
-  `(SELECT ${aggregate}${separator}${source})`;
 
 
