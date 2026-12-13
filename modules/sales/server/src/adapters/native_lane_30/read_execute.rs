@@ -1,5 +1,6 @@
-//! Bounded Rust execution for the Sales notification read family and the
-//! purchase-authority read family.
+//! Bounded Rust execution for the Sales notification read family, the
+//! purchase-authority read family and the bounded customer-followup
+//! presenter family (evidence `LIMIT 1`, profile followups `LIMIT 30`).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
@@ -8,8 +9,8 @@
 //! or a non-scalar bind fails closed. Callers of these families open their own
 //! autocommit handle today and run no write on that unit before the read, so
 //! pool execution observes the same committed state; caller-unit reads
-//! (composed fragments, guards, settlement facts, price resolution) stay on
-//! `command-plan` elsewhere.
+//! (composed fragments, guards, settlement facts, price resolution, and the
+//! unbounded presenter lists) stay on `command-plan` elsewhere.
 
 use crate::adapters::native_sales_read_sql::{NativeSalesReadStatement, read_statement};
 use erpx_platform_runtime_server::public::postgres::{
@@ -32,10 +33,12 @@ pub trait SalesReadExecute: Send + Sync {
     ) -> SalesReadExecuteFuture<'a>;
 }
 
-/// The bounded notification family and purchase-authority family migrated
-/// from caller-unit plan transport to Rust row transport. Every other
-/// registered kind stays plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 12] = [
+/// The bounded notification family, purchase-authority family and
+/// customer-followup presenter family (evidence and profile followups,
+/// both hard-bounded by their statements) migrated from caller-unit plan
+/// transport to Rust row transport. Every other registered kind stays
+/// plan-only here.
+pub const READ_EXECUTE_KINDS: [&str; 18] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -48,6 +51,12 @@ pub const READ_EXECUTE_KINDS: [&str; 12] = [
     "sales_rd_pricing_scope_read",
     "sales_rd_pricing_scope_sales",
     "sales_rd_metric_authority",
+    "sales_rd_followup_evidence_true",
+    "sales_rd_followup_evidence_purchase_read",
+    "sales_rd_followup_evidence_purchase_deny",
+    "sales_rd_customer_followups_true",
+    "sales_rd_customer_followups_purchase_read",
+    "sales_rd_customer_followups_purchase_deny",
 ];
 
 pub fn is_read_execute_kind(kind: &str) -> bool {
@@ -254,6 +263,42 @@ mod tests {
             );
             assert!(statement_for(kind, statement.bind_count).is_ok(), "{kind}");
             assert!(statement_for(kind, statement.bind_count + 1).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn presenter_family_kinds_are_hard_bounded() {
+        // Evidence reads return at most one row and profile followups at
+        // most thirty, so both families sit safely under the 500-row
+        // read-execute transport cap with no caller-side pagination change.
+        for kind in [
+            "sales_rd_followup_evidence_true",
+            "sales_rd_followup_evidence_purchase_read",
+            "sales_rd_followup_evidence_purchase_deny",
+        ] {
+            let statement = read_statement(kind).expect("presenter kind is registered");
+            assert!(statement.sql.ends_with("LIMIT 1"), "{kind}");
+            assert!(is_read_execute_kind(kind), "{kind}");
+        }
+        for kind in [
+            "sales_rd_customer_followups_true",
+            "sales_rd_customer_followups_purchase_read",
+            "sales_rd_customer_followups_purchase_deny",
+        ] {
+            let statement = read_statement(kind).expect("presenter kind is registered");
+            assert!(statement.sql.ends_with("LIMIT 30"), "{kind}");
+            assert!(is_read_execute_kind(kind), "{kind}");
+        }
+        // The unbounded sibling presenter reads stay plan-only.
+        for kind in [
+            "sales_rd_followup_list_true",
+            "sales_rd_customer_followup_heads_true",
+            "sales_rd_followup_recipients",
+            "sales_rd_followup_events",
+            "sales_rd_calendar_followups_true",
+            "sales_rd_executive_search_projection",
+        ] {
+            assert!(!is_read_execute_kind(kind), "{kind}");
         }
     }
 

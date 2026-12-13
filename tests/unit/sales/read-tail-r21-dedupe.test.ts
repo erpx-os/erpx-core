@@ -59,7 +59,7 @@ describe('Sales read-tail r21 parameterized followup/customer order join family'
     expect(customers).toContain("ids.join(',')");
     expect(customers).not.toContain('followupCustomerOrderRead(');
     // followups site is native-owned now (3 fixed variants); generator call retired there.
-    expect(customers).toContain('nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)');
+    expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id])');
     expect(customers).not.toContain("followupCustomerOrderRead(commerceProjectionSources.commerce_orders,'c.id,c.next_action,c.due_date,c.status,c.order_id,o.number order_number'");
     expect(customers).not.toContain("`SELECT DISTINCT ON (o.party_id)");
     expect(customers).not.toContain("`SELECT c.id,c.next_action,c.due_date,c.status,c.order_id,o.number order_number");

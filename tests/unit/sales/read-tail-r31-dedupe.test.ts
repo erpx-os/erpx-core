@@ -205,7 +205,7 @@ describe('Sales read-tail r31 followup work-projection head', () => {
     expect(customers).not.toContain('followupCustomerOrderRead(');
     expect(customers).toContain("'sales_rd_customer_followup_heads_purchase_read':'sales_rd_customer_followup_heads_purchase_deny'");
     expect(customers).toContain("'sales_rd_customer_followups_purchase_read':'sales_rd_customer_followups_purchase_deny'");
-    expect(customers).toContain('nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)');
+    expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id])');
     // followupIds repointed to the native list read; workspace caller retired here.
     expect(customers).not.toContain('customerFollowupWorkspace');
     expect(customers).toContain("'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'");
@@ -335,7 +335,7 @@ describe('native Sales customer followups read (composed owner statement)', () =
 
   test('TS caller selects the variant from the scope helper result with unchanged binds', () => {
     expect(customers).toContain("const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followups_purchase_read':'sales_rd_customer_followups_purchase_deny'):'sales_rd_customer_followups_true'");
-    expect(customers).toContain('nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)');
+    expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id])');
     expect(customers).not.toContain("followupCustomerOrderRead(commerceProjectionSources.commerce_orders,'c.id,c.next_action");
     // heads site is native-owned now (ANY variants); its dispatch binds are
     // pinned with the registry byte-identity checks in this run's census.

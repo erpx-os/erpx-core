@@ -17,7 +17,7 @@ import { requirePermission } from "@erpx/identity-access-server/public/iam-permi
 import {resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 import { crmWork } from "@erpx/crm-server/public/crm";
 import { customerFollowupWork } from "@erpx/sales-server/adapters/followups";
-import {nativeSalesReadAll} from './native-sales-read';
+import {nativeSalesReadAll,nativeSalesReadRows} from './native-sales-read';
 
 import { nativeCustomerNotes } from "@erpx/customer-360-server/public/customer-notes";
 import { customerNotesForCustomer } from "@erpx/sales-server/adapters/notes";
@@ -32,8 +32,11 @@ import {salesSupportCounts,salesOpenSupportCases} from '@erpx/support-server/pub
 import {nativeSalesCustomerReviewCounts} from '@erpx/customer-authority-ui/lib/sales-review-counts';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 /** Order-scope binds for the native customer follow-up reads. The scope
- * predicate itself is owned by the axum `command-plan` registry kinds; only
- * these bounded identities cross the wire. */
+ * predicate itself is owned by the axum registry kinds (`command-plan` for
+ * the heads/ids reads, `read-execute` for the LIMIT 30 profile followups);
+ * only these bounded identities cross the wire. Every exported entry point
+ * here opens its own autocommit handle and writes nothing on it, so the
+ * pool-executed profile read observes the same committed state. */
 function orderScope(actor: WorkContext) {
   return { args: [actor.companyId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId] };
 }
@@ -58,7 +61,7 @@ function repository(write:SqlDatabase,actor:WorkContext):SalesCustomerRepository
  followupHeads:async ids=>{if(!ids.length)return [];const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followup_heads_purchase_read':'sales_rd_customer_followup_heads_purchase_deny'):'sales_rd_customer_followup_heads_true';return (await nativeSalesReadAll<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')],write)).results;},
  opportunityCounts:ids=>nativeCrmSalesOpportunityCounts(actor,{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,customerIds:ids}),supportCounts:ids=>salesSupportCounts(write,actor,ids),
  async directory(search,status,cursor){const page=await salesCustomerDirectory(write,actor,search,status,cursor);return {items:page.items.map(row=>({...row,id:row.id as string,page_key:row.page_key as string})),nextCursor:page.nextCursor,previousCursor:page.previousCursor,hasMore:page.hasMore};},
- customer:async id=>salesCustomerProfile(write,actor,id),orders:async id=>salesCustomerOpenOrders(write,actor,id),followups:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followups_purchase_read':'sales_rd_customer_followups_purchase_deny'):'sales_rd_customer_followups_true';return (await nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)).results;},opportunities:id=>nativeCrmSalesOpenOpportunities(actor,{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,customerId:id}),cases:id=>salesOpenSupportCases(write,actor,id),supportSource:id=>salesSupportOrderSource(write,actor,id),
+ customer:async id=>salesCustomerProfile(write,actor,id),orders:async id=>salesCustomerOpenOrders(write,actor,id),followups:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followups_purchase_read':'sales_rd_customer_followups_purchase_deny'):'sales_rd_customer_followups_true';return nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id]);},opportunities:id=>nativeCrmSalesOpenOpportunities(actor,{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,customerId:id}),cases:id=>salesOpenSupportCases(write,actor,id),supportSource:id=>salesSupportOrderSource(write,actor,id),
 notes:async id=>{let incoming;try{incoming=await headers();}catch{return customerNotesForCustomer(actor,id);}if(!incoming.get('host')||!incoming.get('cookie'))return customerNotesForCustomer(actor,id);return nativeCustomerNotes(incoming,actor,{customerId:id});},
  reviews:async()=>[...await nativeSalesCustomerReviewCounts(actor,await headers())],
  crmWork:()=>crmWork(reader),followupWork:()=>customerFollowupWork(reader),orderWork:()=>salesOrderWork(reader),followupIds:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'):'sales_rd_followup_list_true';return (await nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)).results.map(row=>String(row.id));},

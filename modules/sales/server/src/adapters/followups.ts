@@ -1,5 +1,5 @@
 import {followupProjectionScope,followupPurchasedAccess,requireFollowupPurchasedRead,filterFollowupPurchasedWork} from '@erpx/sales-server/adapters/followup-purchases';
-import {nativeSalesReadAll,nativeSalesReadFirst} from './native-sales-read';
+import {nativeSalesReadAll,nativeSalesReadRows} from './native-sales-read';
 import 'server-only';
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -33,10 +33,13 @@ async function recipients(db:SqlDatabase,a:WorkContext,orderId:string){return (a
 function application(a:WorkContext,provided?:SqlDatabase){let resource:Promise<SqlDatabase>|null=provided?Promise.resolve(provided):null;const database=()=>resource??=holdingResources(a.holdingId).then(x=>x.write);return createFollowupApplication({actorId:a.userId,canRead:hasPermission(a,'commerce.read'),canSell:hasPermission(a,'commerce.sales'),canManage:hasPermission(a,'commerce.approve'),authorize:permission=>{requirePermission(a,permission);},clock:{now:()=>Date.now()},repository:async()=>repository(await database(),a)});}
 function repository(write:SqlDatabase,a:WorkContext):FollowupRepository{return {
  rows:(id,orderId)=>list(write,a,id,orderId),
- /** Owner-local evidence read: the axum `command-plan` registry owns the exact composed
-  * statement for each purchase-scope variant (same selection and binds as `list`).
-  * No TypeScript SQL composition remains. */
- async evidence(id,from,to,beforeDate){const purchase=await followupProjectionScope(write,a,'c'),kind=purchase.args.length?(hasPermission(a,'commerce.read')?'sales_rd_followup_evidence_purchase_read':'sales_rd_followup_evidence_purchase_deny'):'sales_rd_followup_evidence_true';return nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write);},
+ /** Owner-local evidence read: the native owner executes the registered
+  * statement (read-execute, LIMIT 1) for each purchase-scope variant (same
+  * selection and binds as `list`). Callers open their own autocommit handle
+  * and write nothing on it before this read (the executive evidence caller
+  * records its audit access via native HTTP only after this row returns),
+  * so pool execution observes the same committed state. */
+ async evidence(id,from,to,beforeDate){const purchase=await followupProjectionScope(write,a,'c'),kind=purchase.args.length?(hasPermission(a,'commerce.read')?'sales_rd_followup_evidence_purchase_read':'sales_rd_followup_evidence_purchase_deny'):'sales_rd_followup_evidence_true';return (await nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate]))[0]??null;},
  recipients:orderId=>recipients(write,a,orderId),history:async id=>(await nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)).results,order:async id=>(await getOrder(a,id,write)).order,
  };}
 async function translated<Result>(action:()=>Promise<Result>){try{return await action();}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}

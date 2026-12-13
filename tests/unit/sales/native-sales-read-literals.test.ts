@@ -17,6 +17,7 @@ const pricingPurchases = read('pricing-purchases.ts');
 const commerceOwner = read('commerce-owner-sources.ts');
 const workflowNotification = read('workflow-notification-source.ts');
 const followupPurchases = read('followup-purchases.ts');
+const customers = read('customers.ts');
 
 const deleted = [
   'SALES_RD_CALENDAR_FOLLOWUPS_TRUE',
@@ -79,6 +80,17 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(pricingPurchases).not.toContain('nativeSalesReadFirst');
     expect(metric).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");
     expect(metric).not.toContain('nativeSalesReadFirst');
+  });
+
+  test('bounded presenter family executes in Rust; list/heads stay caller-unit', () => {
+    expect(followups).toContain("nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate])");
+    expect(followups).not.toContain("nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write)");
+    expect(followups).not.toContain('nativeSalesReadFirst');
+    expect(customers).toContain("nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id])");
+    expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)");
+    // Unbounded presenter reads stay on caller-unit plan transport.
+    expect(followups).toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(customers).toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 
   test('evidence prefix and notification-by-fulfillment kinds are literals, transport consts gone', () => {

@@ -51,7 +51,7 @@ describe('native Sales SQL fragments', () => {
     expect(followups).not.toContain('${evidencePrefix}');
     expect(followups).toContain("'sales_rd_followup_evidence_purchase_read':'sales_rd_followup_evidence_purchase_deny'");
     expect(followups).toContain("'sales_rd_followup_evidence_true'");
-    expect(followups).toContain('nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write)');
+    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate])');
     expect(evidence).not.toContain('${evidencePrefix}');
     expect(purchases).not.toContain('${(await nativeSalesPlan(SALES_RD_FOLLOWUP_METRIC_PREFIX,[])).sql}');
   });
