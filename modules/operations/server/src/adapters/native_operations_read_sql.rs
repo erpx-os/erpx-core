@@ -272010,7 +272010,7 @@ mod tests {
             (RD_PROJECT_SOCIAL_HANDOVER_SOURCES_READABLE, 0x13b3facf69df9fe6, 2319, 0),
             (RD_WORK_RECORD_PROJECT_EXISTS_RECORDS, 0xab66b8191545a32, 214, 0),
             (RD_WORK_PROJECTION_TASK_RECORD_POLICY, 0xf23a8209e54f3378, 9949, 0),
-            (RD_WORK_PROJECTION_VIEWER_CLOCK_HEAD, 0x1b6feb520a70def3, 176, 0),
+            (RD_WORK_PROJECTION_VIEWER_CLOCK_HEAD, 0x1b6feb520a70def3, 176, 2),
         ];
         for (kind, hash, len, marks) in expected {
             let read = read_statement(kind).expect("sync splicer fragment kind");
