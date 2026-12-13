@@ -743,6 +743,46 @@ it('retires the grouped metric projection family for the Projects executive read
  expect(count('SELECT min(${label}) label,(sum(l.minutes::numeric)*60000)::text value,count(*)::text count_value')).toBe(0);
  expect(count('SELECT min(${label}) label,sum(a.amount_minor::numeric)::text value,count(*)::text count_value')).toBe(0);
 });
+it('pins the exec-metric census dispatch against the Rust registry, posted-cost binds and fail-closed shapes (OCW1001)',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const read=async(name:string)=>readFile(new URL(`../../../modules/projects/server/src/adapters/${name}`,import.meta.url),'utf8');
+ const exec=await read('executive-metric-projections.ts');
+ const bridge=await read('native-projects-read.ts');
+ const readsRs=await read('native_read_sql.rs');
+ const planRs=await read('native_read_plan.rs');
+ // No TS-composed SQL remains in either allowed TS file: every statement
+ // crosses as a typed kind to the Rust planner and runs on the caller's unit.
+ expect(exec.split('SELECT ').length-1).toBe(0);
+ expect(bridge.split('SELECT ').length-1).toBe(0);
+ expect(exec.split('.prepare(').length-1).toBe(0);
+ expect(bridge.split('.prepare(').length-1).toBe(0);
+ // The 56 dispatched kinds are an exact bijection with the Rust registry:
+ // 42 fixed kinds in native_read_sql.rs plus the 14 engineering templates.
+ const tsKinds=new Set([...exec.matchAll(/projects_rd_exec_metric_[a-z0-9_]+/g)].map(m=>m[0]));
+ const rsKinds=(src:string)=>new Set([...src.matchAll(/pub const RD_[A-Z0-9_]+: &str = "(projects_rd_exec_metric_[a-z0-9_]+)";/g)].map(m=>m[1]));
+ const fixed=rsKinds(readsRs), eng=rsKinds(planRs);
+ expect(fixed.size).toBe(42);
+ expect(eng.size).toBe(14);
+ expect([...eng].every(k=>k.endsWith('_eng'))).toBe(true);
+ expect(tsKinds).toEqual(new Set([...fixed,...eng]));
+ // Posted-cost binds keep the retired order: 10 open (scope+currency+range),
+ // 16 enforced/prod (the 6-arg purchase-source prefix adds the finance arm).
+ const kindOfConst=new Map([...readsRs.matchAll(/pub const (RD_[A-Z0-9_]+): &str = "(projects_rd_[a-z0-9_]+)";/g)].map(m=>[m[1],m[2]]));
+ const binds=new Map([...readsRs.matchAll(/NativeReadStatement \{ kind: (RD_[A-Z0-9_]+), sql: [A-Z0-9_]+, bind_count: (\d+) \}/g)].map(m=>[kindOfConst.get(m[1])!,Number(m[2])]));
+ for(const shape of ['default','month','project']){
+  expect(binds.get(`projects_rd_exec_metric_posted_cost_open_${shape}`)).toBe(10);
+  expect(binds.get(`projects_rd_exec_metric_posted_cost_enforced_${shape}`)).toBe(16);
+  expect(binds.get(`projects_rd_exec_metric_posted_cost_enforced_${shape}_prod`)).toBe(16);
+ }
+ // Fallback shapes are census-collapsed kinds, never a TS render: unknown
+ // breakdowns fall to DEFAULT (posted-cost/actual-hours/dependency) or OTHER
+ // (overdue), and an unknown metric fails closed before any execution.
+ expect(exec).toContain("breakdown === 'default' ? 'DEFAULT' : 'OTHER'");
+ expect(exec).toContain("sel('projects_rd_exec_metric_posted_cost_open_default'");
+ expect(exec.split('return null;').length-1).toBe(1);
+ expect(exec).toContain("if(!planned)throw new ApiError(503,'PROJECTS_NATIVE_READ_UNAVAILABLE'");
+ expect(exec).not.toContain('groupedMetricSelect');
+});
 it('retirement:ts-statements stays strictly below the r23 BEFORE=125 baseline',async()=>{
  const {readFileSync,readdirSync}=await import('node:fs');
  const {resolve}=await import('node:path');
