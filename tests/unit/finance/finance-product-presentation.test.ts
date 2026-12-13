@@ -3,7 +3,7 @@ import {createElement as h,Fragment,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-const mocks=vi.hoisted(()=>({host:'finance-dev-erpx.jesadakorn.com',source:vi.fn(),access:vi.fn(),quality:vi.fn(),legal:vi.fn(),fullFinance:vi.fn(),nativeInvoice:vi.fn(),nativePayment:vi.fn(),preview:vi.fn()}));
+const mocks=vi.hoisted(()=>({host:'acme.jesadakorn.com',source:vi.fn(),access:vi.fn(),quality:vi.fn(),legal:vi.fn(),fullFinance:vi.fn(),nativeInvoice:vi.fn(),nativePayment:vi.fn(),preview:vi.fn()}));
 vi.mock('../../../modules/finance/ui/src/adapters/server/native-service-invoice',()=>({nativeServiceInvoiceWorkspace:mocks.nativeInvoice}));
 vi.mock('../../../modules/finance/ui/src/adapters/server/native-service-payment',()=>({nativeServicePaymentWorkspace:mocks.nativePayment}));
 vi.mock('@erpx/finance-server/public/document-posting-preview',()=>({documentPostingPreview:mocks.preview}));
@@ -33,7 +33,7 @@ import {FinanceSourceDocumentBackdrop} from '@erpx/finance-ui/components/source-
 import {RecordDetailBoundary} from '@erpx/records-ui/components/record-detail-boundary';
 import {qualityProductPresentationOptions} from '@erpx/quality-server/public/product-presentation-request';
 import LegalSetupPage from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/finance/thai-tax/screen';
-beforeEach(()=>{mocks.host='finance-dev-erpx.jesadakorn.com';mocks.source.mockReset();mocks.access.mockReset();mocks.quality.mockReset();mocks.legal.mockReset();mocks.fullFinance.mockReset();mocks.nativeInvoice.mockReset();mocks.nativePayment.mockReset();mocks.preview.mockReset();vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_ENVIRONMENT','local');});
+beforeEach(()=>{mocks.host='acme.jesadakorn.com';mocks.source.mockReset();mocks.access.mockReset();mocks.quality.mockReset();mocks.legal.mockReset();mocks.fullFinance.mockReset();mocks.nativeInvoice.mockReset();mocks.nativePayment.mockReset();mocks.preview.mockReset();vi.stubEnv('ERPX_PRODUCT_ROUTING','enabled');vi.stubEnv('ERPX_PRODUCT_SSO','enabled');vi.stubEnv('ERPX_PRODUCT_ENVIRONMENT','development');vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_HOLDING_ROUTING','enabled');vi.stubEnv('ERPX_APP_ID','finance');});
 afterEach(()=>vi.unstubAllEnvs());
 it('routes the invoice alias through the shared Sales presenter and forces the invoice tab',async()=>{
  const Screen=vi.fn(async({params,searchParams}:InvoicePageProps)=>{const {holdingSlug}=await params,query=await searchParams;return h('main',{'data-holding':holdingSlug,'data-tab':query.tab,'data-search':query.q});}),page=await actualFinanceInvoiceAliasPage(Screen),props:InvoicePageProps={params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({tab:'receipts',q:'customer'})};
@@ -68,7 +68,7 @@ it('rejects external and unrelated drawer return targets while retaining only lo
  expect(await Screen.mock.calls[1]?.[0].searchParams).toEqual({kind:'receivable',q:'local'});
 });
 it('selects strict presentation from the actual configured Finance Server host and preserves Console and other hosts',async()=>{
- expect(await financeProductPresentationOptions()).toEqual({strictProduct:true});for(const host of ['console-dev-erpx.jesadakorn.com','service-dev-erpx.jesadakorn.com','manufacturing-dev-erpx.jesadakorn.com','evil.test']){mocks.host=host;expect(await financeProductPresentationOptions()).toEqual({});}mocks.host='finance-dev-erpx.jesadakorn.com';vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(await financeProductPresentationOptions()).toEqual({});
+ expect(await financeProductPresentationOptions()).toEqual({strictProduct:true});for(const host of ['console-dev-erpx.jesadakorn.com','service-dev-erpx.jesadakorn.com','manufacturing-dev-erpx.jesadakorn.com','evil.test']){mocks.host=host;expect(await financeProductPresentationOptions()).toEqual({});}mocks.host='acme.jesadakorn.com';vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(await financeProductPresentationOptions()).toEqual({});
 });
 it('routes direct Finance invoice setup failures through the access boundary before rendering the form',async()=>{
  const setupError=Object.assign(new Error('Use a Company Finance assignment for sales configuration.'),{status:403,code:'COMPANY_SCOPE_REQUIRED'}),forbiddenBoundary=Error('Next forbidden boundary'),requireWorkContext=vi.fn(async()=>actor),requirePermission=vi.fn((_current:WorkContext,permission:string)=>{if(permission!=='finance.write')throw Error('Unexpected direct invoice permission');return actor;}),salesDefaultsWorkspace=vi.fn(async()=>{throw setupError;}),pageError=vi.fn((error:unknown,holdingSlug:string)=>{expect(holdingSlug).toBe('acme');throw forbiddenBoundary;}),presenter=await actualNewSalePresenter({
@@ -106,7 +106,7 @@ it('keeps the original Console backdrop request unmodified while still rendering
  mocks.host='console-dev-erpx.jesadakorn.com';mocks.source.mockResolvedValue(null);expect(await FinanceSourceDocumentBackdrop({holdingSlug:'acme',kind:'journal',id:'original-journal'})).toBeNull();expect(mocks.source).toHaveBeenCalledExactlyOnceWith(actor,'journal','original-journal',{});
 });
 it('uses the actual source-only owner decision for the canonical drawer Apps close on Finance and repeats its current actor',async()=>{
- mocks.access.mockResolvedValue({sourceOnly:true,historyOnly:true});const html=renderToStaticMarkup(await RecordDetailBoundary({holdingSlug:'acme',target:{kind:'invoice',id:'actual-invoice'},children:h('p',null,'Actual record detail')}));expect(mocks.access).toHaveBeenCalledExactlyOnceWith(actor,'invoice','actual-invoice',{strictProduct:true});expect(html).toContain('data-close-href="https://apps-dev-erpx.jesadakorn.com/sso/start?next=%2F"');expect(html).toContain('Actual record detail');
+ mocks.access.mockResolvedValue({sourceOnly:true,historyOnly:true});const html=renderToStaticMarkup(await RecordDetailBoundary({holdingSlug:'acme',target:{kind:'invoice',id:'actual-invoice'},children:h('p',null,'Actual record detail')}));expect(mocks.access).toHaveBeenCalledExactlyOnceWith(actor,'invoice','actual-invoice',{strictProduct:true});expect(html).toContain('data-close-href="/?organizations=open"');expect(html).toContain('Actual record detail');
 });
 it('keeps denied financial records closed while presenting a recoverable drawer and propagates unexpected failures',async()=>{
  for(const status of [403,404]){
@@ -120,13 +120,13 @@ it('keeps denied financial records closed while presenting a recoverable drawer 
  await expect(RecordDetailBoundary({holdingSlug:'acme',target:{kind:'invoice',id:'unavailable'},children:null})).rejects.toBe(unexpected);
 });
 it('retains the normal drawer close for full Finance and original Console without inventing a source exception',async()=>{
- for(const host of ['finance-dev-erpx.jesadakorn.com','console-dev-erpx.jesadakorn.com']){mocks.host=host;mocks.access.mockResolvedValue({sourceOnly:false,historyOnly:false});const html=renderToStaticMarkup(await RecordDetailBoundary({holdingSlug:'acme',target:{kind:'journal',id:'full-finance-journal'},children:h('p',null,'Current Finance detail')}));expect(mocks.access).toHaveBeenLastCalledWith(actor,'journal','full-finance-journal',host.startsWith('finance-')?{strictProduct:true}:{});expect(html).not.toContain('data-close-href');}
+ for(const host of ['acme.jesadakorn.com','console-dev-erpx.jesadakorn.com']){mocks.host=host;mocks.access.mockResolvedValue({sourceOnly:false,historyOnly:false});const html=renderToStaticMarkup(await RecordDetailBoundary({holdingSlug:'acme',target:{kind:'journal',id:'full-finance-journal'},children:h('p',null,'Current Finance detail')}));expect(mocks.access).toHaveBeenLastCalledWith(actor,'journal','full-finance-journal',host==='acme.jesadakorn.com'?{strictProduct:true}:{});expect(html).not.toContain('data-close-href');}
 });
 it('selects strict Quality presentation only on the actual configured Supply host',async()=>{
- mocks.host='supply-dev-erpx.jesadakorn.com';expect(await qualityProductPresentationOptions()).toEqual({strictProduct:true});for(const host of ['console-dev-erpx.jesadakorn.com','sales-dev-erpx.jesadakorn.com','evil.test']){mocks.host=host;expect(await qualityProductPresentationOptions()).toEqual({});}mocks.host='supply-dev-erpx.jesadakorn.com';vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(await qualityProductPresentationOptions()).toEqual({});
+ mocks.host='acme.jesadakorn.com';vi.stubEnv('ERPX_APP_ID','supply');expect(await qualityProductPresentationOptions()).toEqual({strictProduct:true});for(const host of ['console-dev-erpx.jesadakorn.com','sales-dev-erpx.jesadakorn.com','evil.test']){mocks.host=host;expect(await qualityProductPresentationOptions()).toEqual({});}mocks.host='acme.jesadakorn.com';vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(await qualityProductPresentationOptions()).toEqual({});
 });
 it('passes strict Supply source policy through the actual shared render observation for both Quality and disposal Count',async()=>{
- const {sourceRecordPresentation}=await vi.importActual<typeof import("@erpx/records-ui/components/source-record-presentation")>("@erpx/records-ui/components/source-record-presentation");mocks.host='supply-dev-erpx.jesadakorn.com';mocks.quality.mockResolvedValue({kind:'hold',title:'Exact source',status:'held',description:'Authorized warehouse'});
+ const {sourceRecordPresentation}=await vi.importActual<typeof import("@erpx/records-ui/components/source-record-presentation")>("@erpx/records-ui/components/source-record-presentation");mocks.host='acme.jesadakorn.com';vi.stubEnv('ERPX_APP_ID','supply');mocks.quality.mockResolvedValue({kind:'hold',title:'Exact source',status:'held',description:'Authorized warehouse'});
  for(const [kind,id,ownerKind] of [['quality_hold','actual-hold','hold'],['stock_count','actual-count','count']] as const){expect(await sourceRecordPresentation('acme',kind,id)).toMatchObject({title:'Exact source'});expect(mocks.quality).toHaveBeenLastCalledWith(actor,{kind:ownerKind,id},{strictProduct:true});}mocks.host='console-dev-erpx.jesadakorn.com';await sourceRecordPresentation('acme','quality_hold','legacy-hold');expect(mocks.quality).toHaveBeenLastCalledWith(actor,{kind:'hold',id:'legacy-hold'},{});
 });
 it('uses strict actual Finance-host Legal setup at its Server presenter and omits unrelated Finance/tax surfaces',async()=>{
@@ -228,7 +228,7 @@ it('renders native Field invoice and payment backdrops without querying legacy F
 it('uses the native captured source-only decision for Field drawer close without a legacy authorization query',async()=>{
  for(const kind of ['invoice','payment'] as const){
   if(kind==='invoice')mocks.nativeInvoice.mockResolvedValue({sourceOnly:true});else mocks.nativePayment.mockResolvedValue({nativeSourceOnly:true});
-  const html=renderToStaticMarkup(await RecordDetailBoundary({holdingSlug:'acme',target:{kind,id:'native-document'},children:h('p',null,'Native detail')}));expect(html).toContain('data-close-href="https://apps-dev-erpx.jesadakorn.com/sso/start?next=%2F"');expect(html).toContain('Native detail');
+  const html=renderToStaticMarkup(await RecordDetailBoundary({holdingSlug:'acme',target:{kind,id:'native-document'},children:h('p',null,'Native detail')}));expect(html).toContain('data-close-href="/?organizations=open"');expect(html).toContain('Native detail');
  }
  expect(mocks.access).not.toHaveBeenCalled();
 });
