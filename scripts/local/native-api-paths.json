@@ -1133,6 +1133,10 @@
     },
     {
       "method": "POST",
+      "path": "pms/night-audit"
+    },
+    {
+      "method": "POST",
       "path": "pms/stripe-refunds"
     },
     {

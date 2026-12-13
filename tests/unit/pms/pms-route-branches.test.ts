@@ -314,7 +314,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     );
   });
 
-  it('row 7 pin: reservation.create is flipped on the bare Rust dispatch; night mount and GET workspace stay blocked', () => {
+  it('row 7 pin: reservation.create is flipped on the bare Rust dispatch; night mounted in composition; GET workspace stays blocked', () => {
     const source = route();
     // reservation.create: the TS route branch is still absent (browser
     // traffic stays on the TS fallthrough until the W1 gateway entry),
@@ -352,13 +352,14 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(pms).toContain('workspace_reservation_create');
     expect(pms).toContain('"PMS_WORKSPACE_COMMAND_UNAVAILABLE"');
     // night.start/resume/step: domain parses the ops, the HTTP adapter
-    // and the composition backend exist, but the router is not mounted
-    // in composition yet (W5), so no bare dispatch reaches it.
+    // and the composition backend exist, and the router is mounted in
+    // composition (native_lane_mounts.rs, W5) behind the gateway path.
     const nightDomain = read('modules/pms/server/src/domain/night_audit.rs');
     expect(nightDomain).toContain('"night.start" => Some(Self::Start)');
     expect(nightDomain).toContain('"night.resume" => Some(Self::Resume)');
     expect(existsSync(resolve(root, 'modules/pms/server/src/adapters/night_audit_http.rs'))).toBe(true);
     expect(pms).toContain('PmsNightAuditHttpBackend');
+    expect(read('platform/composition/src/native_lane_mounts.rs')).toContain('pms_night_audit_router');
     expect(composition()).not.toContain('night_audit');
     // GET workspace: transport exists in pms_http.rs but composition
     // provides no workspace override, so the trait default still fails
@@ -434,11 +435,12 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(read('modules/pms/server/src/application/reservation.rs')).toContain('create_pre_plan_guards');
     expect(read('platform/composition/src/pms.rs')).toContain('workspace_reservation_create');
     // night.*: domain/app/postgres ports, HTTP adapter and composition
-    // backend exist, but the router is not mounted in composition
-    // (W5); the bare workspace_command dispatch owns only
-    // reservation.create, so night ops still fail closed there.
+    // backend exist, and the router is mounted in composition
+    // (native_lane_mounts.rs, W5); the bare workspace_command dispatch
+    // owns only reservation.create, so night ops fail closed there.
     expect(existsSync(resolve(root, 'modules/pms/server/src/adapters/night_audit_http.rs'))).toBe(true);
     expect(read('platform/composition/src/pms.rs')).toContain('PmsNightAuditHttpBackend');
+    expect(read('platform/composition/src/native_lane_mounts.rs')).toContain('pms_night_audit_router');
     expect(composition()).not.toContain('night_audit');
     const http = read('modules/pms/server/src/adapters/pms_http.rs');
     expect(http).toContain('"PMS_WORKSPACE_UNAVAILABLE"');
@@ -469,7 +471,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const source = route();
     // No new dispatch exists in the retained TS workspace route. The
     // bare Rust dispatch now owns reservation.create (below); night.*
-    // stays unmounted, and every other remaining TS fallback op has no
+    // is mounted in composition, and every other remaining TS fallback op has no
     // Rust operation equivalent.
     for (const op of ['"reservation.create"', '"night.start"', '"night.resume"', '"night.step"'])
       expect(source, op).not.toContain(op);
@@ -609,6 +611,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(nightDomain).toContain('"night.step" => Some(Self::Step)');
     expect(existsSync(resolve(root, 'modules/pms/server/src/adapters/night_audit_http.rs'))).toBe(true);
     expect(read('platform/composition/src/pms.rs')).toContain('PmsNightAuditHttpBackend');
+    expect(read('platform/composition/src/native_lane_mounts.rs')).toContain('pms_night_audit_router');
     expect(composition()).not.toContain('night_audit');
     // GET workspace: transport exists in pms_http.rs but composition
     // provides no workspace override, so the trait default still fails

@@ -448,6 +448,12 @@ pub fn pms_night_audit_router(
             ));
         }
     }
+    if configured.is_empty() {
+        return Err(BusinessError::invalid(
+            "PMS_NIGHT_AUDIT_CONFIGURATION_INVALID",
+            "Use exact distinct registered Holding targets.",
+        ));
+    }
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/pms/night-audit",
@@ -641,6 +647,12 @@ mod tests {
     #[test]
     fn rejects_invalid_target_configuration() {
         let backend: Arc<dyn PmsNightAuditHttpBackend> = Arc::new(Fake::default());
+        // No targets: fail closed at construction instead of mounting a
+        // router that answers every request with `NOT_FOUND`.
+        assert_eq!(
+            pms_night_audit_router(vec![]).unwrap_err().code,
+            "PMS_NIGHT_AUDIT_CONFIGURATION_INVALID"
+        );
         // Duplicate (host, slug).
         assert_eq!(
             pms_night_audit_router(vec![target(backend.clone()), target(backend.clone()),])
@@ -922,5 +934,101 @@ mod tests {
                 "uri: {uri}"
             );
         }
+    }
+
+    async fn raw_request(port: u16, raw: &str) -> (u16, String, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut buffer = Vec::new();
+        stream.read_to_end(&mut buffer).await.unwrap();
+        let text = String::from_utf8(buffer).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").expect("http response head");
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .expect("status code")
+            .parse()
+            .unwrap();
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    fn raw_post(path: &str, body: &str) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\n\
+             Host: acme.jesadakorn.com\r\n\
+             Origin: https://acme.jesadakorn.com\r\n\
+             Idempotency-Key: night-audit-0001\r\n\
+             Content-Type: application/json\r\n\
+             x-erpx-context-company: company\r\n\
+             x-erpx-context-revision: 1\r\n\
+             x-erpx-context-assignment: assignment-1\r\n\
+             x-erpx-context-assignment-version: 1\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// The mounted router itself (not only the handler) serves the exact
+    /// POST route and keeps the method, path and Holding guards.
+    #[tokio::test]
+    async fn router_dispatch_serves_night_audit_with_guards() {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        let fake = Fake::default();
+        let captured = fake.captured.clone();
+        let router = pms_night_audit_router(vec![target(Arc::new(fake))]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        // Happy start reaches the backend through routing, with headers.
+        let (status, head, body) =
+            raw_request(port, &raw_post(&format!("{URI}?branch=main"), START)).await;
+        assert_eq!(status, 200);
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("cache-control: private, no-store"),
+            "head: {head}"
+        );
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["id"], "night-1");
+        assert_eq!(value["data"]["propertyId"], "prop-1");
+        assert_eq!(value["context"]["companyId"], "company");
+        let seen = captured.lock().unwrap().clone().expect("backend called");
+        assert_eq!(seen.command.operation, PmsNightAuditOperation::Start);
+        assert_eq!(seen.context.branch_slug.as_deref(), Some("main"));
+        // `night.step` decodes through the router, then the application
+        // guard rejects it worker-only.
+        let step = r#"{"operation":"night.step","propertyId":"prop-1","expectedVersion":7,"id":"night-9"}"#;
+        let (status, _, body) = raw_request(port, &raw_post(URI, step)).await;
+        assert_eq!(status, 403);
+        assert!(body.contains("PMS_WORKER_ONLY"), "body: {body}");
+        // POST-only route: GET is a routing 405 with an empty body.
+        let (status, _, body) = raw_request(
+            port,
+            &format!(
+                "GET {URI} HTTP/1.1\r\nHost: acme.jesadakorn.com\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(status, 405);
+        assert_eq!(body, "");
+        // Unknown subpath is a routing 404 with an empty body.
+        let (status, _, body) = raw_request(port, &raw_post(&format!("{URI}/extra"), START)).await;
+        assert_eq!(status, 404);
+        assert_eq!(body, "");
+        // Foreign Holding slug reaches the handler guard: JSON `NOT_FOUND`.
+        let (status, _, body) = raw_request(
+            port,
+            &raw_post("/api/v1/holdings/other/pms/night-audit", START),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 404);
+        assert!(body.contains("NOT_FOUND"), "body: {body}");
     }
 }
