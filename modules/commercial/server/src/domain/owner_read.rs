@@ -169,12 +169,23 @@ pub fn is_owner_read(kind: &str) -> bool {
 /// placeholder into positional binds, never caller SQL.
 pub const PROJECTION_PRINCIPAL_EVENTS_EVAL: &str = "projection.principal-events-eval";
 
+/// Dynamic kind planning the generic purchased-capability predicate fragment:
+/// values are `[companyExpr, capability, purpose, nowExpr]`, where the two
+/// expressions are code-owned identifiers validated below (never request SQL).
+/// The planner owns catalogue rendering and returns the byte-exact fragment
+/// with no binds, exactly as the retained TypeScript builder renders it;
+/// a capability outside the catalogue plans `FALSE`, as the builder does.
+pub const PURCHASE_CAPABILITY_PREDICATE_EVAL: &str = "purchase.capability-predicate-eval";
+
 /// Plan one dynamic owner read. Declines every kind it does not own so the
 /// mounted backend can fall through to the static registry unchanged.
 pub fn plan_dynamic(
     kind: &str,
     values: &[serde_json::Value],
 ) -> Option<(String, Vec<serde_json::Value>)> {
+    if kind == PURCHASE_CAPABILITY_PREDICATE_EVAL {
+        return plan_capability_predicate(values);
+    }
     if kind != PROJECTION_PRINCIPAL_EVENTS_EVAL {
         return None;
     }
@@ -202,6 +213,206 @@ pub fn plan_dynamic(
         return None;
     }
     Some((sql, binds))
+}
+
+fn predicate_catalogue() -> &'static crate::domain::packages::CommercialCatalogue {
+    static CATALOGUE: std::sync::OnceLock<crate::domain::packages::CommercialCatalogue> =
+        std::sync::OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        crate::domain::packages::CommercialCatalogue::parse_json(include_str!(
+            "../../resources/packages.v1.json"
+        ))
+        .expect("checked-in commercial catalogue contract must parse")
+    })
+}
+
+/// The retained builder's identifier grammar:
+/// `^[a-z_][a-z_0-9]*(\.[a-z_][a-z_0-9]*)?$`, bounded so a planned fragment
+/// can never carry request SQL.
+fn valid_sql_identifier(expr: &str) -> bool {
+    fn segment(value: &str) -> bool {
+        let mut chars = value.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    }
+    !expr.is_empty()
+        && expr.len() <= 200
+        && match expr.split_once('.') {
+            Some((head, tail)) => !tail.contains('.') && segment(head) && segment(tail),
+            None => segment(expr),
+        }
+}
+
+fn sql_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn source_probe(
+    source: &str,
+    alias: &str,
+    clause: &str,
+    version_predicate: &str,
+    tail: &str,
+) -> String {
+    format!("EXISTS(SELECT 1 FROM {source} {alias} WHERE {clause}{version_predicate}{tail})")
+}
+
+fn source_projection(source: &str, company: &str, predicate: &str) -> String {
+    format!(
+        "SELECT package_id,package_version FROM {source} WHERE company_id={company} AND {predicate}"
+    )
+}
+
+/// Byte-exact port of the retained TypeScript `purchasedCapabilityPredicate`
+/// over caller-supplied code-owned identifier expressions. Package ids and
+/// versions render as literals exactly as the builder renders them, so the
+/// fragment carries no binds.
+fn render_capability_predicate(
+    company: &str,
+    capability: &str,
+    purpose: &str,
+    now: &str,
+) -> String {
+    use crate::domain::packages::PackageDefinition;
+    let catalogue = predicate_catalogue();
+    let definitions: &[PackageDefinition] = catalogue.definitions();
+    let candidates: Vec<&PackageDefinition> = definitions
+        .iter()
+        .filter(|definition| {
+            definition
+                .visible_capabilities
+                .iter()
+                .chain(&definition.included_capabilities)
+                .any(|value| value == capability)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return "FALSE".to_owned();
+    }
+    let versions_of = |id: &str| -> String {
+        definitions
+            .iter()
+            .filter(|definition| definition.id == id)
+            .map(|definition| definition.version.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let render_candidate = |definition: &PackageDefinition| -> String {
+        let mut out = String::from("(");
+        if purpose == "history" {
+            let sources = format!(
+                "{}\n      UNION {}",
+                source_projection(
+                    "company_package_grants",
+                    company,
+                    &format!("starts_at<={now} AND state<>'inactive'"),
+                ),
+                source_projection(
+                    "company_package_history_rights",
+                    company,
+                    &format!(
+                        "retained_at<={now}\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>''"
+                    ),
+                ),
+            );
+            out.push_str(&source_probe(
+                &format!("({sources})"),
+                "purchase",
+                &format!(
+                    "purchase.package_id={} AND purchase.package_version",
+                    sql_literal(&definition.id)
+                ),
+                &format!("={}", definition.version),
+                "",
+            ));
+            for dependency in &definition.dependencies {
+                out.push_str(" AND ");
+                out.push_str(&source_probe(
+                    &format!("({sources})"),
+                    "parent",
+                    &format!(
+                        "parent.package_id={} AND parent.package_version",
+                        sql_literal(dependency)
+                    ),
+                    &format!(" IN ({})", versions_of(dependency)),
+                    "",
+                ));
+            }
+        } else {
+            let available = |alias: &str| -> String {
+                let mut text = format!("{alias}.starts_at<={now}");
+                if purpose == "new-work" {
+                    text.push_str(&format!(
+                        " AND {alias}.state='active' AND ({alias}.ends_at IS NULL OR {alias}.ends_at>{now})"
+                    ));
+                } else {
+                    text.push_str(&format!(" AND {alias}.state<>'inactive'"));
+                }
+                text
+            };
+            out.push_str(&source_probe(
+                "company_package_grants",
+                "purchase",
+                &format!(
+                    "purchase.company_id={company} AND purchase.package_id={} AND purchase.package_version",
+                    sql_literal(&definition.id)
+                ),
+                &format!("={}", definition.version),
+                &format!(" AND {}", available("purchase")),
+            ));
+            for dependency in &definition.dependencies {
+                out.push_str(" AND ");
+                out.push_str(&source_probe(
+                    "company_package_grants",
+                    "parent",
+                    &format!(
+                        "parent.company_id={company} AND parent.package_id={} AND parent.package_version",
+                        sql_literal(dependency)
+                    ),
+                    &format!(" IN ({})", versions_of(dependency)),
+                    &format!(" AND {}", available("parent")),
+                ));
+            }
+        }
+        out.push(')');
+        out
+    };
+    format!(
+        "({})",
+        candidates
+            .iter()
+            .map(|definition| render_candidate(definition))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    )
+}
+
+/// Plan `purchase.capability-predicate-eval`. Values are
+/// `[companyExpr, capability, purpose, nowExpr]`; malformed identifiers,
+/// unknown purposes and non-string values fail closed (`None`).
+fn plan_capability_predicate(
+    values: &[serde_json::Value],
+) -> Option<(String, Vec<serde_json::Value>)> {
+    if values.len() != 4 {
+        return None;
+    }
+    let company = values[0].as_str()?;
+    let capability = values[1].as_str()?;
+    let purpose = values[2].as_str()?;
+    let now = values[3].as_str()?;
+    if !valid_sql_identifier(company) || !valid_sql_identifier(now) {
+        return None;
+    }
+    if capability.is_empty() || capability.len() > 200 {
+        return None;
+    }
+    if !matches!(purpose, "history" | "new-work" | "settle-existing") {
+        return None;
+    }
+    Some((
+        render_capability_predicate(company, capability, purpose, now),
+        Vec::new(),
+    ))
 }
 
 pub fn invalid() -> BusinessError {
@@ -443,6 +654,117 @@ mod tests {
         assert_eq!(anchor.matches("FOR UPDATE").count(), 1);
         assert!(!anchor.contains("FOR SHARE"));
         assert!(!anchor.contains('$'));
+    }
+
+    #[test]
+    fn capability_predicate_eval_matches_typescript_renders() {
+        use sha2::{Digest, Sha256};
+        // sha256 of the retained TypeScript purchasedCapabilityPredicate
+        // output for each census combo (companyExpr, capability, purpose, nowExpr).
+        let cases: [(&str, &str, &str, &str, &str); 7] = [
+            ("scope.company_id", "support.tickets", "history", "scope.now", "a6369107d723466a94f4736e0865a0f9f2e21aa939d64db8688a723ed2cec2a6"),
+            ("scope.company_id", "support.tickets", "new-work", "scope.now", "169da8e75ceb2f8ce531d7808d8804ac0cb4c874a5381ecf2bb1cebf0892fe1a"),
+            ("purchase_scope.company_id", "support.tickets", "settle-existing", "purchase_scope.now", "eefeb017a4a67636b3498720072e74543edb0d6c92b20ea6bd99ae1bf148f2a4"),
+            ("t.company_id", "inventory.stock-core", "history", "inv_clock.now_ms", "4946cde4eaa0cb21152deb0aaca190117db95bc045083c171d6768df4199f44a"),
+            ("actual_disposal.company_id", "sales.orders", "new-work", "count_clock.now_ms", "43a6d03571b6f41201bd954e5eba829626b26b904e3dc2a013a015ceb8bcbc8c"),
+            ("s.company_id", "bogus.capability", "history", "s.now", "4e523a5ae5b4636c75901b79fafbd3912e41dc7987414e688b09d4b436ff22b3"),
+            ("company_id", "finance.accounting", "history", "finance_notice_clock.now_ms", "830272e8b3d611f703ab519017eb901c8683efce7aed2a3856328c25c269a13f"),
+        ];
+        for (company, capability, purpose, now, sha) in cases {
+            let values = vec![
+                serde_json::json!(company),
+                serde_json::json!(capability),
+                serde_json::json!(purpose),
+                serde_json::json!(now),
+            ];
+            let (sql, binds) = plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values)
+                .unwrap_or_else(|| panic!("{capability} {purpose} plan"));
+            assert!(binds.is_empty(), "{capability} {purpose}: fragment carries no binds");
+            assert!(!sql.contains(';'), "{capability} {purpose}");
+            assert_eq!(
+                hex::encode(Sha256::digest(sql.as_bytes())),
+                sha,
+                "{capability} {purpose}"
+            );
+        }
+        // Unknown capability renders FALSE exactly as the TS builder does.
+        let unknown = plan_dynamic(
+            PURCHASE_CAPABILITY_PREDICATE_EVAL,
+            &[
+                serde_json::json!("s.company_id"),
+                serde_json::json!("bogus.capability"),
+                serde_json::json!("history"),
+                serde_json::json!("s.now"),
+            ],
+        )
+        .expect("unknown capability plan");
+        assert_eq!(unknown, ("FALSE".to_owned(), Vec::new()));
+    }
+
+    #[test]
+    fn capability_predicate_eval_declines_malformed_values() {
+        let plan = |values: &[serde_json::Value]| plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, values);
+        for bad_company in [
+            "company_id;DROP TABLE support_tickets",
+            "scope.company_id OR true",
+            "Scope.company_id",
+            "1scope.company_id",
+            "a.b.c",
+            "scope..company_id",
+            "",
+        ] {
+            assert_eq!(
+                plan(&[
+                    serde_json::json!(bad_company),
+                    serde_json::json!("support.tickets"),
+                    serde_json::json!("history"),
+                    serde_json::json!("scope.now"),
+                ]),
+                None,
+                "company {bad_company:?}"
+            );
+        }
+        for bad_now in ["now OR true", "scope.now; SELECT 1", "scope.*", ""] {
+            assert_eq!(
+                plan(&[
+                    serde_json::json!("scope.company_id"),
+                    serde_json::json!("support.tickets"),
+                    serde_json::json!("history"),
+                    serde_json::json!(bad_now),
+                ]),
+                None,
+                "now {bad_now:?}"
+            );
+        }
+        assert_eq!(
+            plan(&[
+                serde_json::json!("scope.company_id"),
+                serde_json::json!("support.tickets"),
+                serde_json::json!("bogus"),
+                serde_json::json!("scope.now"),
+            ]),
+            None
+        );
+        assert_eq!(
+            plan(&[
+                serde_json::json!("scope.company_id"),
+                serde_json::json!(""),
+                serde_json::json!("history"),
+                serde_json::json!("scope.now"),
+            ]),
+            None
+        );
+        assert_eq!(plan(&[serde_json::json!(1)]), None);
+        assert_eq!(
+            plan(&[
+                serde_json::json!("scope.company_id"),
+                serde_json::json!("support.tickets"),
+                serde_json::json!("history"),
+                serde_json::json!(7),
+            ]),
+            None
+        );
+        assert_eq!(plan_dynamic("purchase.capability-predicate", &[]), None);
     }
 
     #[test]

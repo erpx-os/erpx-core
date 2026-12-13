@@ -129,6 +129,10 @@ type CommercialOwnerDynamicKind =
   | typeof COMMERCIAL_RD_PURCHASE_ASSERTION_EVAL
   | typeof COMMERCIAL_RD_PURCHASE_OBSERVATION_EVAL
   | typeof COMMERCIAL_RD_PROJECTION_PRINCIPAL_EVENTS_EVAL;
+/** Dynamic kind planning the generic purchased-capability predicate fragment
+ * from `[companyExpr, capability, purpose, nowExpr]` compact values. */
+const COMMERCIAL_RD_PURCHASE_CAPABILITY_PREDICATE_EVAL = 'purchase.capability-predicate-eval';
+export type CommercialCapabilityPurpose = 'new-work' | 'settle-existing' | 'history';
 
 const KINDS = new Set<string>([
   COMMERCIAL_RD_USAGE_SNAPSHOT,
@@ -238,4 +242,57 @@ export async function nativeCommercialOwnerDynamic(
       !plannedValues.every(v => v === null || ['string', 'number', 'boolean'].includes(typeof v)))
     throw new NativeCommercialOwnerReadError('COMMERCIAL_OWNER_READ_RESPONSE_INVALID', 503, 'The native Commercial read plan was invalid.');
   return { sql, values: plannedValues };
+}
+
+/** Plan the generic purchased-capability predicate fragment natively.
+ * `company`/`now` are code-owned identifier expressions (never request SQL);
+ * the planner validates them and owns catalogue rendering, returning the
+ * byte-exact fragment with no binds for the caller to interpolate. Unknown
+ * capabilities plan `FALSE`, exactly as the retired builder rendered them.
+ * Fail-closed: any other reply shape is rejected, with no local fallback. */
+export async function nativeCommercialCapabilityPredicate(
+  company: string,
+  capability: string,
+  purpose: CommercialCapabilityPurpose,
+  now: string,
+): Promise<string> {
+  const cfg = config();
+  const target = cfg.targets[0]!;
+  let response: Response;
+  try {
+    response = await fetch(
+      `${cfg.base}/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/commercial/owner-read`,
+      {
+        method: 'POST',
+        headers: new Headers({
+          host: target.host,
+          origin: target.origin,
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'cache-control': 'no-cache',
+        }),
+        body: JSON.stringify({ kind: COMMERCIAL_RD_PURCHASE_CAPABILITY_PREDICATE_EVAL, values: [company, capability, purpose, now] }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(cfg.timeoutMs),
+      },
+    );
+  } catch { return unavailable(); }
+  const value: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = isRecord(value) && isRecord(value.error) ? value.error : {};
+    throw new NativeCommercialOwnerReadError(
+      typeof error.code === 'string' ? error.code : 'COMMERCIAL_OWNER_READ_FAILED',
+      response.status,
+      typeof error.message === 'string' ? error.message : 'The Commercial owner read could not be completed.',
+    );
+  }
+  const data = isRecord(value) && isRecord(value.data) ? value.data : undefined;
+  const sql = data?.sql;
+  const plannedValues = data?.values;
+  if (typeof sql !== 'string' || !(sql === 'FALSE' || (sql.startsWith('(') && sql.endsWith(')'))) ||
+      sql.includes(';') || sql.includes('?') ||
+      !Array.isArray(plannedValues) || plannedValues.length !== 0)
+    throw new NativeCommercialOwnerReadError('COMMERCIAL_OWNER_READ_RESPONSE_INVALID', 503, 'The native Commercial read plan was invalid.');
+  return sql;
 }

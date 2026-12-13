@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { nativeCommercialOwnerRead } from '../../../modules/commercial/server/src/adapters/native-owner-read';
+import { nativeCommercialCapabilityPredicate, nativeCommercialOwnerRead } from '../../../modules/commercial/server/src/adapters/native-owner-read';
 
 describe('native Commercial owner-read client', () => {
   const envKeys = [
@@ -125,6 +125,53 @@ describe('native Commercial owner-read client', () => {
       'projection.snapshot-header-lock',
       'projection.history-months',
     ]);
+  });
+
+  it('plans the generic capability predicate fragment over the owner route', async () => {
+    const bodies: Array<{ kind: string; values: unknown[] }> = [];
+    const fragment = '(EXISTS(SELECT 1 FROM company_package_grants purchase WHERE purchase.company_id=scope.company_id))';
+    vi.stubGlobal('fetch', vi.fn(async (_url: URL, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)) as { kind: string; values: unknown[] });
+      return new Response(JSON.stringify({ data: { sql: fragment, values: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }));
+    expect(await nativeCommercialCapabilityPredicate('scope.company_id', 'support.tickets', 'history', 'scope.now')).toBe(fragment);
+    expect(bodies).toEqual([{
+      kind: 'purchase.capability-predicate-eval',
+      values: ['scope.company_id', 'support.tickets', 'history', 'scope.now'],
+    }]);
+    // Owner-side kind is registered beside the other dynamic kinds.
+    const ownerRs = readFileSync(resolve(__dirname, '../../../modules/commercial/server/src/domain/owner_read.rs'), 'utf8');
+    expect(ownerRs).toContain('pub const PURCHASE_CAPABILITY_PREDICATE_EVAL: &str = "purchase.capability-predicate-eval";');
+    expect(ownerRs).toContain('plan_capability_predicate');
+  });
+
+  it('rejects non-fragment predicate replies and fails closed without fallback', async () => {
+    for (const reply of [
+      { data: { sql: 'SELECT 1', values: [] } },
+      { data: { sql: '(EXISTS(SELECT 1)); DROP TABLE x', values: [] } },
+      { data: { sql: '(EXISTS(SELECT 1 WHERE purchase.package_id=?))', values: ['pkg'] } },
+      { data: { sql: 'DELETE FROM company_package_grants', values: [] } },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(reply), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })));
+      await expect(nativeCommercialCapabilityPredicate('scope.company_id', 'support.tickets', 'history', 'scope.now'))
+        .rejects.toMatchObject({ code: 'COMMERCIAL_OWNER_READ_RESPONSE_INVALID' });
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: { sql: 'FALSE', values: [] } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })));
+    expect(await nativeCommercialCapabilityPredicate('s.company_id', 'bogus.capability', 'history', 's.now')).toBe('FALSE');
+    delete process.env[envKey];
+    for (const key of ['ERPX_NATIVE_COMMERCIAL_CONFIG', 'ERPX_NATIVE_BILLING_CONFIG', 'ERPX_NATIVE_COMMERCIAL_OWNER_WRITE_CONFIG']) delete process.env[key];
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('must not fetch'); }));
+    await expect(nativeCommercialCapabilityPredicate('scope.company_id', 'support.tickets', 'history', 'scope.now'))
+      .rejects.toMatchObject({ code: 'COMMERCIAL_OWNER_READ_UNAVAILABLE', status: 503 });
   });
 
   it('fails closed when configuration is missing', async () => {

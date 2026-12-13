@@ -2,9 +2,9 @@ use erpx_commercial_server::public::owner_read::{
     CHANGE_SET_EXISTS, CHANGE_SET_RECEIPT, COMPANY_FENCE, COMPANY_GRANT_IDS, COMPANY_GRANTS,
     COMPANY_GRANTS_SHARE, GRANT_CURRENT, GRANT_HISTORY, GRANT_RECEIPT, HISTORY_MONTHS,
     HOLDING_GRANT_PAIRS, HOLDING_SWEEP, OWNER_READ_OPERATION, PRINCIPAL_COVERAGE, PRINCIPAL_EVENTS,
-    SETTLEMENT_SOURCES, SNAPSHOT_HEADER_LOCK,
+    PURCHASE_CAPABILITY_PREDICATE_EVAL, SETTLEMENT_SOURCES, SNAPSHOT_HEADER_LOCK,
     SQL_PRINCIPAL_EVENTS, SQL_USAGE_METER, SQL_USAGE_SEAT, SQL_USAGE_SNAPSHOT, USAGE_METER,
-    USAGE_SEAT, USAGE_SNAPSHOT, WRITER_FENCE, fragment, is_owner_read, statement,
+    USAGE_SEAT, USAGE_SNAPSHOT, WRITER_FENCE, fragment, is_owner_read, plan_dynamic, statement,
 };
 
 #[test]
@@ -132,6 +132,59 @@ fn retired_read_tail_and_lock_kinds_are_owner_planned() {
         assert_eq!(statement(kind), Some(sql), "{kind}");
         assert!(is_owner_read(kind), "{kind}");
     }
+}
+
+#[test]
+fn capability_predicate_eval_plans_generic_fragments_without_binds() {
+    assert_eq!(
+        PURCHASE_CAPABILITY_PREDICATE_EVAL,
+        "purchase.capability-predicate-eval"
+    );
+    for purpose in ["history", "new-work", "settle-existing"] {
+        let values = vec![
+            serde_json::json!("scope.company_id"),
+            serde_json::json!("support.tickets"),
+            serde_json::json!(purpose),
+            serde_json::json!("scope.now"),
+        ];
+        let (sql, binds) = plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values)
+            .unwrap_or_else(|| panic!("{purpose} plan"));
+        assert!(binds.is_empty(), "{purpose}");
+        assert!(sql.starts_with('(') && sql.ends_with(')'), "{purpose}: {sql}");
+        assert!(sql.contains("scope.company_id"), "{purpose}: {sql}");
+        assert!(sql.contains("scope.now"), "{purpose}: {sql}");
+        assert!(!sql.contains('?') && !sql.contains(';'), "{purpose}: {sql}");
+        assert!(!is_owner_read(PURCHASE_CAPABILITY_PREDICATE_EVAL));
+    }
+    let unknown = plan_dynamic(
+        PURCHASE_CAPABILITY_PREDICATE_EVAL,
+        &[
+            serde_json::json!("s.company_id"),
+            serde_json::json!("bogus.capability"),
+            serde_json::json!("history"),
+            serde_json::json!("s.now"),
+        ],
+    )
+    .expect("unknown capability plan");
+    assert_eq!(unknown, ("FALSE".to_owned(), Vec::new()));
+    for values in [
+        vec![
+            serde_json::json!("scope.company_id;DROP TABLE x"),
+            serde_json::json!("support.tickets"),
+            serde_json::json!("history"),
+            serde_json::json!("scope.now"),
+        ],
+        vec![
+            serde_json::json!("scope.company_id"),
+            serde_json::json!("support.tickets"),
+            serde_json::json!("bogus"),
+            serde_json::json!("scope.now"),
+        ],
+        vec![serde_json::json!("scope.company_id")],
+    ] {
+        assert_eq!(plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values), None);
+    }
+    assert_eq!(plan_dynamic("purchase.capability-predicate", &[]), None);
 }
 
 #[test]
