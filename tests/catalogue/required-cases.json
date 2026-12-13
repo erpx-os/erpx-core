@@ -622,14 +622,6 @@
     {
       "runner": "vitest",
       "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
-    },
-    {
-      "runner": "vitest",
-      "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
-    },
-    {
-      "runner": "vitest",
-      "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
       "title": "Owner presentation query composition projects public registration and onboarding scalars without exposing the runtime environment"
     },
     {
@@ -800,14 +792,6 @@
       "file": "tests/e2e/pms/pms-booking.spec.ts",
       "title": "cancels one of two booked rooms and preserves the other room and accepted price",
       "project": "mobile"
-    },
-    {
-      "runner": "vitest",
-      "file": "tests/integration/pms/pms-booking.test.ts",
-    },
-    {
-      "runner": "vitest",
-      "file": "tests/integration/pms/pms-booking.test.ts",
     },
     {
       "runner": "vitest",
@@ -1911,8 +1895,16 @@
       "runner": "vitest",
       "file": "tests/integration/people_payroll/expense-v2.test.ts",
       "title": "rechecks the actual Expense purchase when file completion races entitlement withdrawal"
+    },
+    {
+      "runner": "vitest",
+      "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
+      "title": "Owner presentation query composition delegates the booking payment poll to the native owner behind the page shape"
+    },
+    {
+      "runner": "vitest",
+      "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
+      "title": "Owner presentation query composition propagates the native payment poll failure and refuses a malformed native payload"
     }
   ]
 }
-{"runner":"vitest","file":"tests/unit/shared.work/presentation-owner-queries.test.ts","title":"Owner presentation query composition delegates the booking payment poll to the native owner behind the page shape"}
-{"runner":"vitest","file":"tests/unit/shared.work/presentation-owner-queries.test.ts","title":"Owner presentation query composition propagates the native payment poll failure and refuses a malformed native payload"}
