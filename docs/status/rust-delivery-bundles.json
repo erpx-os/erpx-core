@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40552,
+    "revision": 40556,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:41:43.485Z",
-      "expiresAt": "2026-12-13T23:11:43.485Z",
+      "heartbeatAt": "2026-12-13T22:42:31.295Z",
+      "expiresAt": "2026-12-13T23:12:31.295Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -37432,8 +37432,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:33:13.790Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44704,8 +44704,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:41:20.730Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
@@ -52014,8 +52014,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -243870,8 +243870,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:10.898Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258121,8 +258121,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288378,8 +288378,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290741,8 +290741,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:15.449Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -332079,18 +332079,11 @@
         "resources": [
           "lane:operations-guided-intake"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:30:01.617Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": "5afda2bcb27f768095b81604eca66edf2e857b3d",
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+        "lastPushedSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
         "checks": [
           {
             "sourceSha": "5afda2bcb27f768095b81604eca66edf2e857b3d",
@@ -332113,6 +332106,504 @@
             "command": "bun scripts/testing/ts-execution-kpi.ts",
             "result": "passed",
             "detail": "operations 1 / TOTAL 196 unchanged; TS route intentionally retained until native options/prepare land"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 52,
+            "after": 52,
+            "sourceSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/executive-metric-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/handover.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/identity-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/people-evaluation-work-facts.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/project-task-record-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r53-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r56-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r57-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r61-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/record-purchases.ts",
+                "writes": 4,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-task-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-cache-deadlines.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-routine-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+                "writes": 4,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 9,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W387 packet: slice landed 5afda2bcb2..4ab8994e1d, verified tests pass."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+            "note": "R8W387 packet: guided_intake 13/13, PG idempotency 1/1."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 52,
+            "after": 52,
+            "sourceSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/executive-metric-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/handover.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/identity-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/people-evaluation-work-facts.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/project-task-record-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r53-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r56-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r57-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r61-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/record-purchases.ts",
+                "writes": 4,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-task-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-cache-deadlines.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-routine-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+                "writes": 4,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 9,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W387 packet: slice landed 5afda2bcb2..4ab8994e1d, verified tests pass."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+            "note": "R8W387 packet: guided_intake 13/13, PG idempotency 1/1."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 52,
+            "after": 52,
+            "sourceSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/executive-metric-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/handover.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/identity-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/people-evaluation-work-facts.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/project-task-record-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r53-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r56-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r57-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r61-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/record-purchases.ts",
+                "writes": 4,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-task-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-cache-deadlines.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-routine-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+                "writes": 4,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 9,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W387 packet: slice landed 5afda2bcb2..4ab8994e1d, verified tests pass."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "4ab8994e1df2754cf40ab4aa2488595a78645823",
+            "note": "R8W387 packet: guided_intake 13/13, PG idempotency 1/1."
           }
         ],
         "retainedLegacy": [],
@@ -332125,7 +332616,7 @@
           "reason": "released with work preserved",
           "nextAction": "Expose the minimal Agent governance/provider/quota ports, implement native options/prepare with the reqwest transport, add PG/authority tests, switch the route, delete the TS files and the last operations executeCommand site."
         },
-        "nextAction": "Expose the minimal Agent governance/provider/quota ports, implement native options/prepare with the reqwest transport, add PG/authority tests, switch the route, delete the TS files and the last operations executeCommand site."
+        "nextAction": "Checkpointed Train R8-146."
       },
       {
         "id": "migrate.legal.finance-prepare-native",
@@ -416182,8 +416673,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:41:43.485Z",
-          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "heartbeatAt": "2026-12-13T22:42:31.295Z",
+          "expiresAt": "2026-12-13T23:12:31.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -416311,20 +416802,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3216,
+      "migratedPackets": 3217,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 9,
+        "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3216,
+        "migrated": 3217,
         "blocked": 161,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:42:02.618Z",
+    "updatedAt": "2026-12-13T22:42:34.277Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
