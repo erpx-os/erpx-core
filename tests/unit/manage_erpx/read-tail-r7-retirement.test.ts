@@ -114,17 +114,18 @@ describe('manage_erpx read-tail r7 fixed SELECT/guard retirement', () => {
     expect(finance).not.toContain('EXISTS(SELECT 1 FROM company_provisioning');
   });
 
-  it('prepares the inert no-op through the shared native statement helper', async () => {
+  it('plans the inert no-op through the native owner registry transport', async () => {
     const transport = await readFile(adapter('native-owner-write.ts'), 'utf8');
-    expect(transport).toContain('const NATIVE_OWNER_WRITE_NOOP_SQL = "SELECT 1"');
-    expect(transport).not.toContain('export const NATIVE_OWNER_WRITE_NOOP_SQL');
-    expect(transport).toContain(
-      'nativeStatement(db, { sql: NATIVE_OWNER_WRITE_NOOP_SQL, values: [] })',
-    );
+    expect(transport).not.toContain('SELECT 1');
+    expect(transport).not.toContain('NATIVE_OWNER_WRITE_NOOP_SQL');
+    expect(transport).toContain('noop = await nativeManageOwnerNoopStatement(db)');
     expect(transport).not.toMatch(/\.prepare\(/);
+    const rust = await readFile(adapter('native_owner_read_sql.rs'), 'utf8');
+    expect(rust).toContain('pub const ME_RD_NOOP: &str = "manage_rd_noop"');
+    expect(rust).toContain('const SQL_NOOP: &str = "SELECT 1"');
   });
 
-  it('deletes the replaced fixed SQL helpers and lowers the TS SELECT count 10 -> 3', async () => {
+  it('deletes the replaced fixed SQL helpers and lowers the TS SELECT count 10 -> 0', async () => {
     for (const file of [
       'company-provisioning-point-sql.ts',
       'beta-member-count-sql.ts',
@@ -135,7 +136,7 @@ describe('manage_erpx read-tail r7 fixed SELECT/guard retirement', () => {
     expect(point).not.toContain('SELECT ');
     expect(point).toContain('betaPolicyPointKind');
     const total = (await tsSources(srcDir)).join('\n').match(/SELECT /g)?.length ?? 0;
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(10);
   });
 });

@@ -13,7 +13,9 @@
 //! provisioning kinds are the byte-identical successors of the retired private
 //! attachment-owner source image and owner row reads. The capacity and AI-usage
 //! kinds own the retired cross-owner member/invitation aggregate and the
-//! Collaboration/People Payroll/Records/Finance usage UNION. No other kind or
+//! Collaboration/People Payroll/Records/Finance usage UNION. The
+//! `manage_rd_noop` kind owns the inert one-row placeholder statement
+//! returned after a native owner write; it binds no values. No other kind or
 //! SQL text can cross the wire. Reads carry no receipt/audit/outbox ledger.
 
 /// A planned owner read. `kind` is the allow-listed discriminator, `sql` the
@@ -227,6 +229,17 @@ const READ_ATTACHMENT_CURRENT_AUTHORITY_HR: NativeManageReadStatement = NativeMa
     bind_count: 29,
 };
 
+/// Native successor of the TypeScript owner-write inert placeholder. The
+/// caller binds no positional values; the returned statement is prepared on
+/// the caller's unit so existing caller batches keep their shape.
+pub const ME_RD_NOOP: &str = "manage_rd_noop";
+const SQL_NOOP: &str = "SELECT 1";
+const READ_NOOP: NativeManageReadStatement = NativeManageReadStatement {
+    kind: ME_RD_NOOP,
+    sql: SQL_NOOP,
+    bind_count: 0,
+};
+
 const STATEMENTS: &[NativeManageReadStatement] = &[
     READ_BETA_POLICY_POINT_ALL,
     READ_BETA_POLICY_POINT_MEMBER,
@@ -245,6 +258,7 @@ const STATEMENTS: &[NativeManageReadStatement] = &[
     READ_ATTACHMENT_CURRENT_HR,
     READ_ATTACHMENT_CURRENT_AUTHORITY,
     READ_ATTACHMENT_CURRENT_AUTHORITY_HR,
+    READ_NOOP,
 ];
 
 /// Resolve an allow-listed owner read kind. Any unregistered kind fails closed.
@@ -271,7 +285,7 @@ mod tests {
             assert!(sql.starts_with("SELECT "));
             assert!(sql.ends_with(" FROM beta_policy WHERE company_id=?"));
         }
-        assert_eq!(STATEMENTS.len(), 17);
+        assert_eq!(STATEMENTS.len(), 18);
         assert_eq!(
             SQL_BETA_POLICY_POINT_ALL,
             "SELECT * FROM beta_policy WHERE company_id=?"
@@ -368,6 +382,7 @@ mod tests {
                 "SELECT company_id,NULL::text branch_id,NULL::text department_id,version FROM company_provisioning WHERE company_id=? AND company_id=?",
                 2,
             ),
+            (ME_RD_NOOP, "SELECT 1", 0),
         ] {
             let statement = read_statement(kind).expect("registered owner read");
             assert_eq!(statement.kind, kind);

@@ -291,6 +291,7 @@ const ME_RD_INVITATION_BY_TOKEN = 'manage_rd_invitation_by_token';
 const ME_RD_INVITATION_ACCEPTED_USER = 'manage_rd_invitation_accepted_user';
 const ME_RD_COMPANY_PROVISIONING_ATTACHMENT_IMAGE =
   'manage_rd_company_provisioning_attachment_image';
+const ME_RD_NOOP = 'manage_rd_noop';
 
 /** Closed kind-to-bind-count map. No unregistered kind reaches the owner. */
 const BIND_COUNTS = new Map<string, number>([
@@ -316,6 +317,7 @@ const BIND_COUNTS = new Map<string, number>([
   ['manage_rd_attachment_current_hr', 23],
   ['manage_rd_attachment_current_authority', 25],
   ['manage_rd_attachment_current_authority_hr', 29],
+  [ME_RD_NOOP, 0],
 ]);
 
 const identifier = (value: unknown): value is string =>
@@ -383,6 +385,14 @@ export async function nativeBetaInvitationAcceptedUser(
   if (row === null) return null;
   if (!identifier(row.accepted_user_id)) return fail();
   return row;
+}
+
+/** Plan the inert one-row placeholder returned after a native owner write.
+ * The owner registry owns the fixed statement text; this client only
+ * transports the closed kind with no binds and prepares the returned
+ * statement on the caller's unit, preserving existing batch shapes. */
+export async function nativeManageOwnerNoopStatement(db: SqlDatabase): Promise<SqlStatement> {
+  return nativeStatement(db, await plan('command-plan', ME_RD_NOOP, []));
 }
 
 /** Native Company provisioning attachment-source image. The owner plans the

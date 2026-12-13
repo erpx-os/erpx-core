@@ -198,7 +198,7 @@ describe("native manage_erpx lane 34 beta feedback read", () => {
     expect(client).not.toContain("SELECT ");
   });
 
-  it("pins the owner TypeScript SELECT KPI at 1", () => {
+  it("pins the owner TypeScript SELECT KPI at 0", () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -208,7 +208,7 @@ describe("native manage_erpx lane 34 beta feedback read", () => {
       }
     };
     walk(resolve(root, "modules/manage-erpx/server/src"));
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });
 

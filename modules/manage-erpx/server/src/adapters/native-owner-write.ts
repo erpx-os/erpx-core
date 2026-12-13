@@ -1,13 +1,8 @@
 import 'server-only';
 import { Agent, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
-import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
-
-/** The single inert placeholder statement SQL returned to existing caller
- * batches after a native write. Kept here once so owner writers never repeat
- * the same fixed statement in every command step. */
-const NATIVE_OWNER_WRITE_NOOP_SQL = "SELECT 1";
+import { nativeManageOwnerNoopStatement } from './native-owner-read';
 
 /**
  * The single write transport for all remaining Manage ERPX owner writes.
@@ -128,8 +123,10 @@ function directHttp(
 }
 
 /** Execute one owner write in Rust. `key` is the Idempotency-Key; `now` is the
- * caller's committed timestamp. Returns the one inert placeholder statement so
- * existing caller batches keep their shape without carrying any write SQL. */
+ * caller's committed timestamp. Before any write crosses the wire, the inert
+ * placeholder statement is planned by the native owner registry; it is
+ * returned after a successful write so existing caller batches keep their
+ * shape without carrying any write SQL in TypeScript. */
 export async function nativeOwnerWrite(
   kind: string,
   values: readonly unknown[],
@@ -145,7 +142,12 @@ export async function nativeOwnerWrite(
     (options.now !== undefined && !Number.isSafeInteger(options.now))
   )
     return fail();
-  const noop = nativeStatement(db, { sql: NATIVE_OWNER_WRITE_NOOP_SQL, values: [] });
+  let noop: SqlStatement;
+  try {
+    noop = await nativeManageOwnerNoopStatement(db);
+  } catch {
+    return fail();
+  }
   const suffix = options.control ? 'owner-write-control' : 'owner-write';
   const url = new URL(
     `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/manage/${suffix}`,

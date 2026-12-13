@@ -18,19 +18,28 @@ const tsSources = (dir: URL): string[] =>
   );
 
 describe('manage_erpx native owner-write no-op dedupe', () => {
-  it('keeps exactly one canonical inert no-op SELECT', () => {
+  it('keeps the inert no-op statement text only in the Rust registry', () => {
     const transport = source('adapters/native-owner-write.ts');
-    expect(transport).toContain('const NATIVE_OWNER_WRITE_NOOP_SQL = "SELECT 1"');
-    expect(transport).not.toContain('export const NATIVE_OWNER_WRITE_NOOP_SQL');
-    expect(transport.match(/SELECT 1/g)).toHaveLength(1);
+    expect(transport).not.toContain('SELECT 1');
+    expect(transport).not.toContain('NATIVE_OWNER_WRITE_NOOP_SQL');
+    const rust = source('adapters/native_owner_read_sql.rs');
+    expect(rust).toContain('pub const ME_RD_NOOP: &str = "manage_rd_noop"');
+    expect(rust).toContain('const SQL_NOOP: &str = "SELECT 1"');
+    expect(rust).toContain('READ_NOOP');
   });
 
-  it('centralizes the canonical no-op inside the native owner-write transport', () => {
+  it('plans the placeholder through the native owner read transport before the write', () => {
     const transport = source('adapters/native-owner-write.ts');
     expect(transport).toContain(
-      'nativeStatement(db, { sql: NATIVE_OWNER_WRITE_NOOP_SQL, values: [] })',
+      "import { nativeManageOwnerNoopStatement } from './native-owner-read';",
     );
+    expect(transport).toContain('noop = await nativeManageOwnerNoopStatement(db)');
     expect(transport).not.toMatch(/\.prepare\(/);
+    const client = source('adapters/native-owner-read.ts');
+    expect(client).toContain("const ME_RD_NOOP = 'manage_rd_noop'");
+    expect(client).toContain('[ME_RD_NOOP, 0]');
+    expect(client).toContain("plan('command-plan', ME_RD_NOOP, [])");
+    expect(client).not.toContain('SELECT ');
     for (const file of callers) {
       const text = source(file);
       expect(text).toContain('nativeOwnerWrite(');
@@ -39,9 +48,9 @@ describe('manage_erpx native owner-write no-op dedupe', () => {
     }
   });
 
-  it('lowers the owner TS SELECT count from the recorded BEFORE=23 baseline', () => {
+  it('lowers the owner TS SELECT count from the recorded BEFORE=23 baseline to 0', () => {
     const total = tsSources(src).join('\n').match(/SELECT /g)?.length ?? 0;
-    expect(total).toBe(1);
-    expect(total).toBeLessThan(20);
+    expect(total).toBe(0);
+    expect(total).toBeLessThan(1);
   });
 });

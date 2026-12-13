@@ -64,9 +64,9 @@ describe('manage_erpx beta_policy Company-limit head family (r16)', () => {
     expect(allowance).not.toContain('ME_RD_BETA_POLICY_POINT_STORAGE');
   });
 
-  it('lowers the owner TS SELECT count from BEFORE=21 to 1', async () => {
+  it('lowers the owner TS SELECT count from BEFORE=21 to 0', async () => {
     const total = (await tsSources(srcDir)).join('\n').match(/SELECT /g)?.length ?? 0;
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(20);
   });
 });
