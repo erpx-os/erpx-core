@@ -14,8 +14,9 @@ The two blocked TypeScript read sources contain 23 SELECT tokens:
 
 Each executive projection folds its lateral shortage SELECT into the single
 statement the caller executes; the recommendation's runtime eligibility branch
-is registered as two variants. Those two sources therefore register the 22
-caller-unit plans of the 48-kind registry (22 + 25 tail + 1 write).
+is registered as two variants. After W304 those sources register the 16
+caller-unit plans of the 47-kind registry (16 + 30 tail + 1 write); the tail
+includes the 18 executive-metric variants and 5 bindless source fragments.
 
 ## Deliverables
 
@@ -30,18 +31,19 @@ caller-unit plans of the 48-kind registry (22 + 25 tail + 1 write).
   bind their dedicated department/assignment/role/full/now facts, falling
   back to the acting-user/minutes/version oracles for callers that carry
   only those. No connection, commit, lock or status marker. Its bind test
-  iterates all 48 registered kinds (22 caller-unit + 25 tail + 1 write),
+  iterates all 47 registered kinds (16 caller-unit + 30 tail + 1 write),
   pinning order uniqueness, the enforced-metric
   department/assignment/user/role prefix with distinct facts, and the
   fallback binds.
 - `tests/integration/planning/rust-planning-read-source-parity-postgres.test.rs`
-  — same-transaction PG parity for all 22 plans, including the unscoped-branch
-  form and an uncommitted write, plus all 25 tail plans (attachment
-  descriptor/operational/version-guard, capacity operations/calendar/
-  allocated-minutes, package obligations and the 18 open/enforced
-  executive-metric variants) on the purchase-source fixture (assignments,
+  — same-transaction PG parity for all 16 caller-unit plans, including the
+  unscoped-branch form and an uncommitted write, plus all 30 tail plans
+  (attachment descriptor/operational/version-guard, capacity
+  operations/calendar/allocated-minutes, package obligations, the 18
+  open/enforced executive-metric variants and the 5 bindless attachment/
+  purchase source fragments) on the purchase-source fixture (assignments,
   package grants/history, specification lines/orders and IAM stub functions),
-  plus execution of the 48th kind, the attachment version-step write, on the
+  plus execution of the final kind, the attachment version-step write, on the
   same transaction. Enforced metrics bind a distinct department fact against
   the fixture's planner assignment/user/role. Guard cases bind the fixture's
   actual resource/calendar versions and every guard is locked to its true

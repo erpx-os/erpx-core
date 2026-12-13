@@ -13,11 +13,13 @@
 //!   - command-sources reads (16 SELECT tokens);
 //!   - resources guards (7 SELECT tokens).
 //!
-//! The 23 tokens map to 22 registered plans: each executive projection folds
-//! its lateral shortage SELECT into the one statement the caller executes,
-//! and the recommendation's runtime eligibility branch is registered as two
-//! variants. The scenarios list was the first plan cut over to the native
-//! owner route; its TypeScript SQL helper is deleted.
+//! The 23 tokens map to the 16 caller-unit plans: each executive projection
+//! folds its lateral shortage SELECT into the one statement the caller
+//! executes (registered in the tail), and the recommendation's runtime
+//! eligibility branch is registered as two variants. The full closed registry
+//! is 47 kinds (16 caller-unit + 30 tail + 1 write). The scenarios list was
+//! the first plan cut over to the native owner route; its TypeScript SQL
+//! helper is deleted.
 //!
 //! The two executive projections are assembled from owner fragments at call
 //! time in TypeScript. They are registered as full statements for execution

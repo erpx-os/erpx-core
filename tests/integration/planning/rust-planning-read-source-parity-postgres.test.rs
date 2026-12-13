@@ -456,6 +456,21 @@ fn tail_cases<'a>() -> Vec<Case<'a>> {
             ],
         });
     }
+    // Bindless snapshot source fragments embedded by callers as subqueries:
+    // they bind nothing and run against the full fixture relation.
+    for kind in [
+        plans::RD_ATTACHMENT_SCENARIO_SOURCE,
+        plans::RD_ATTACHMENT_RECOMMENDATION_SOURCE,
+        plans::RD_PURCHASE_SCENARIO_SOURCE,
+        plans::RD_PURCHASE_RECOMMENDATION_SOURCE,
+        plans::RD_PURCHASE_RESOURCE_SOURCE,
+    ] {
+        cases.push(Case {
+            kind,
+            scope: scope(None),
+            live: Vec::new(),
+        });
+    }
     cases
 }
 
@@ -559,8 +574,8 @@ async fn retained_typescript_reads_match_native_plans_on_one_transaction() {
         assert_eq!(executed, plans::PLANS.len() + plans::TAIL_PLANS.len(), "every registered read plan executed");
         assert_eq!(
             plans::PLANS.len() + plans::TAIL_PLANS.len() + plans::WRITE_PLANS.len(),
-            48,
-            "22 caller-unit + 25 tail + 1 write kinds"
+            47,
+            "16 caller-unit + 30 tail + 1 write kinds"
         );
 
         // The unscoped-branch form binds SQL NULL in both positions and keeps
@@ -582,7 +597,7 @@ async fn retained_typescript_reads_match_native_plans_on_one_transaction() {
         let rows = execute(&mut tx, plan.sql, &values).await;
         assert_eq!(rows.len(), 2, "unscoped company sees both branch scenarios");
 
-        // The 48th registered kind is the attachment version step: a write,
+        // The final registered kind is the attachment version step: a write,
         // so it runs after the read loop, still on this transaction. Bound
         // with its caller clock it steps the fixture scenario 3 -> 4.
         let step_plan = plans::plan(plans::WR_ATTACHMENT_SCENARIO_VERSION_STEP).unwrap();
