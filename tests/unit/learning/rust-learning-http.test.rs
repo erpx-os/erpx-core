@@ -746,9 +746,10 @@ fn header_values(headers: &HeaderMap, name: &'static str) -> String {
 }
 
 /// Records the transport facts composition uses to derive the current
-/// signed context (Host/Holding plus the `x-erpx-context-*` headers and
-/// session cookie) and renders them back as the response context, mirroring
-/// the split between `LearningBackend` (signed proof/context headers) and
+/// signed context (Host/Holding plus the `x-erpx-context-*` headers, the
+/// `x-erpx-workspace-*` branch/department selectors and session cookie) and
+/// renders them back as the response context, mirroring the split between
+/// `LearningBackend` (signed proof/context headers) and
 /// `LearningService::executive_metric` (current context plus the
 /// purchased-history access gate) in the composed PostgreSQL fixture. The
 /// owner router must forward those headers untouched and keep the
@@ -767,6 +768,8 @@ impl LearningHttpBackend for ContextProbe {
             let assignment = header_values(request.headers, "x-erpx-context-assignment");
             let version = header_values(request.headers, "x-erpx-context-assignment-version");
             let revision = header_values(request.headers, "x-erpx-context-revision");
+            let branch = header_values(request.headers, "x-erpx-workspace-branch");
+            let department = header_values(request.headers, "x-erpx-workspace-department");
             let metric = match &request.command {
                 LearningHttpCommand::ExecutiveMetric {
                     projection,
@@ -789,7 +792,9 @@ impl LearningHttpBackend for ContextProbe {
                             format!(
                                 "source|{base}|{}|{}|{}|{}",
                                 selection.label,
-                                selection.unit.unwrap_or_default(),
+                                // Distinguish an explicitly empty unit from an
+                                // absent one so forwarding cannot drop it.
+                                selection.unit.map_or("<none>", |unit| unit),
                                 selection.page,
                                 selection.record_id.unwrap_or_default(),
                             )
@@ -801,7 +806,7 @@ impl LearningHttpBackend for ContextProbe {
                 _ => "other".to_owned(),
             };
             self.seen.lock().unwrap().push(format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 request.host,
                 request.holding_slug,
                 header_values(request.headers, "cookie"),
@@ -809,6 +814,8 @@ impl LearningHttpBackend for ContextProbe {
                 assignment,
                 version,
                 revision,
+                branch,
+                department,
                 metric,
             ));
             let revision_value = revision.parse::<i64>().map_or_else(
@@ -831,6 +838,8 @@ impl LearningHttpBackend for ContextProbe {
                     "assignmentId": assignment,
                     "assignmentVersion": version,
                     "revision": revision_value,
+                    "branchSlug": branch,
+                    "departmentSlug": department,
                 }),
             })
         })
@@ -852,7 +861,7 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
 
     const HOST: &str = "acme.example.test";
     const PATH: &str = "/api/v1/holdings/acme/learning/executive-metric";
-    const CONTEXT: &str = "Cookie: __Host-erpx-product=signed-proof-token\r\nX-Erpx-Context-Company: company\r\nX-Erpx-Context-Assignment: learning-assignment\r\nX-Erpx-Context-Assignment-Version: 3\r\nX-Erpx-Context-Revision: 7\r\n";
+    const CONTEXT: &str = "Cookie: __Host-erpx-product=signed-proof-token\r\nX-Erpx-Context-Company: company\r\nX-Erpx-Context-Assignment: learning-assignment\r\nX-Erpx-Context-Assignment-Version: 3\r\nX-Erpx-Context-Revision: 7\r\nX-Erpx-Workspace-Branch: ops-branch\r\nX-Erpx-Workspace-Department: ops-department\r\n";
     let seen = Arc::new(Mutex::new(Vec::new()));
     let router = learning_http_router(vec![LearningHttpTarget {
         host: HOST.into(),
@@ -867,11 +876,12 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
         let _ = serve(listener, router).await;
     });
 
-    // Aggregate read: signed-context headers reach the backend untouched
-    // and its rendered current context is returned verbatim.
+    // Aggregate read: signed-context and workspace-selector headers reach
+    // the backend untouched and its rendered current context is returned
+    // verbatim; the success envelope is bounded/private like every read.
     let aggregate =
         r#"{"metric":"learning-completions","breakdown":"default","from":-100,"toExclusive":0}"#;
-    let (status, body, _) = http(addr, post_headers(PATH, HOST, CONTEXT, aggregate)).await;
+    let (status, body, response) = http(addr, post_headers(PATH, HOST, CONTEXT, aggregate)).await;
     assert_eq!(status, 200);
     assert_eq!(
         body["data"],
@@ -884,8 +894,13 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
             "assignmentId": "learning-assignment",
             "assignmentVersion": "3",
             "revision": 7,
+            "branchSlug": "ops-branch",
+            "departmentSlug": "ops-department",
         })
     );
+    assert!(response.contains("cache-control: private, no-store"));
+    assert!(response.contains("referrer-policy: no-referrer"));
+    assert!(response.contains("x-content-type-options: nosniff"));
 
     // Purchased-history access gate: accessOnly (for completions too, not
     // only overdue) is forwarded as its own command shape, never as data.
@@ -919,10 +934,10 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
     assert_eq!(
         *seen.lock().unwrap(),
         [
-            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7|aggregate|completions|-100|0|Month",
-            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7|access|completions|100|200|Month",
-            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7|source|overdue|Status|assigned|assignments|2|assignment-1",
-            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7,7|aggregate|completions|-100|0|Month",
+            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7|ops-branch|ops-department|aggregate|completions|-100|0|Month",
+            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7|ops-branch|ops-department|access|completions|100|200|Month",
+            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7|ops-branch|ops-department|source|overdue|Status|assigned|assignments|2|assignment-1",
+            "acme.example.test|acme|__Host-erpx-product=signed-proof-token|company|learning-assignment|3|7,7|ops-branch|ops-department|aggregate|completions|-100|0|Month",
         ]
     );
 
@@ -943,6 +958,30 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
     assert!(last.contains(&"x".repeat(1024)));
     assert!(last.contains(&"u".repeat(128)));
 
+    // An explicitly empty source unit is accepted and forwarded as
+    // `Some("")`, distinct from an absent unit (`None`); neither is
+    // dropped or rewritten by the router.
+    let empty_unit = r#"{"metric":"learning-completions","breakdown":"month","from":100,"toExclusive":200,"source":{"label":"assigned","unit":"","page":1}}"#;
+    let before = seen_len(&seen);
+    let (status, _, _) = http(addr, post_headers(PATH, HOST, CONTEXT, empty_unit)).await;
+    assert_eq!(status, 200);
+    let absent_unit = r#"{"metric":"learning-completions","breakdown":"month","from":100,"toExclusive":200,"source":{"label":"assigned","page":1}}"#;
+    let (status, _, _) = http(addr, post_headers(PATH, HOST, CONTEXT, absent_unit)).await;
+    assert_eq!(status, 200);
+    assert_eq!(seen_len(&seen), before + 2);
+    let entries = seen.lock().unwrap();
+    assert!(
+        entries[before].ends_with("|assigned||1|"),
+        "{}",
+        entries[before]
+    );
+    assert!(
+        entries[before + 1].ends_with("|assigned|<none>|1|"),
+        "{}",
+        entries[before + 1]
+    );
+    drop(entries);
+
     // Every invalid variant is rejected at the router: the backend (and
     // therefore current-context/purchase authorization) is never invoked.
     let before = seen_len(&seen);
@@ -955,6 +994,20 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
         serde_json::json!({"metric":"learning-completions","breakdown":"month","from":100,"toExclusive":200,"source":{"label":"2025-01","page":1,"recordId":"bad id"}}).to_string(),
         serde_json::json!({"metric":"learning-completions","breakdown":"month","from":100,"toExclusive":200,"source":{"label":"2025-01"}}).to_string(),
         serde_json::json!({"metric":"learning-completions","breakdown":"month","from":100,"toExclusive":200,"source":{"label":"2025-01","page":1,"companyId":"elsewhere"}}).to_string(),
+        // Unknown breakdown enum, completions without a closed range (or a
+        // reversed/non-integer one), and an empty record id all fall
+        // through the bounded command mapping to 422.
+        serde_json::json!({"metric":"learning-completions","breakdown":"year","from":100,"toExclusive":200}).to_string(),
+        serde_json::json!({"metric":"learning-completions","breakdown":"month","toExclusive":200}).to_string(),
+        serde_json::json!({"metric":"learning-completions","breakdown":"month","from":100}).to_string(),
+        serde_json::json!({"metric":"learning-completions","breakdown":"month"}).to_string(),
+        serde_json::json!({"metric":"learning-completions","breakdown":"month","from":200,"toExclusive":100}).to_string(),
+        serde_json::json!({"metric":"learning-completions","breakdown":"month","from":100.5,"toExclusive":200}).to_string(),
+        serde_json::json!({"metric":"learning-completions","breakdown":"month","from":100,"toExclusive":200,"source":{"label":"2025-01","page":1,"recordId":""}}).to_string(),
+        // The access-only gate does not bypass projection validation: a
+        // breakdown the metric cannot produce is still 422.
+        serde_json::json!({"metric":"learning-completions","breakdown":"status","from":100,"toExclusive":200,"accessOnly":true}).to_string(),
+        serde_json::json!({"metric":"overdue-required-learning","breakdown":"month","accessOnly":true}).to_string(),
     ] {
         let (status, _, _) = http(addr, post_headers(PATH, HOST, CONTEXT, &invalid)).await;
         assert_eq!(status, 422, "{invalid}");
@@ -968,5 +1021,51 @@ async fn executive_metric_forwards_current_context_and_keeps_access_gate_distinc
         "PUT {PATH} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     assert_eq!(http(addr, put).await.0, 405);
+
+    // Raw-body and target rejections on this route likewise never reach
+    // the backend: empty/malformed/non-object bodies, a non-JSON content
+    // type, a body past the 32 KiB bound (whitespace padding over an
+    // otherwise valid aggregate isolates the body limit), a duplicated
+    // Origin, and an unregistered Holding slug.
+    for raw_body in ["", "{", "[1,2]"] {
+        assert_eq!(
+            http(addr, post_headers(PATH, HOST, CONTEXT, raw_body))
+                .await
+                .0,
+            422,
+            "{raw_body:?}"
+        );
+    }
+    let text_plain = format!(
+        "POST {PATH} HTTP/1.1\r\nHost: {HOST}\r\n{CONTEXT}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{aggregate}",
+        aggregate.len()
+    );
+    assert_eq!(http(addr, text_plain).await.0, 422);
+    let padded = format!("{aggregate}{}", " ".repeat(33_000));
+    assert_eq!(
+        http(addr, post_headers(PATH, HOST, CONTEXT, &padded))
+            .await
+            .0,
+        422
+    );
+    let duplicate_origin = format!(
+        "{CONTEXT}Origin: https://acme.example.test\r\nOrigin: https://acme.example.test\r\n"
+    );
+    let (status, _, _) = http(addr, post_headers(PATH, HOST, &duplicate_origin, aggregate)).await;
+    assert_eq!(status, 422);
+    assert_eq!(
+        http(
+            addr,
+            post_headers(
+                "/api/v1/holdings/other/learning/executive-metric",
+                HOST,
+                CONTEXT,
+                aggregate,
+            ),
+        )
+        .await
+        .0,
+        404
+    );
     assert_eq!(seen_len(&seen), before);
 }
