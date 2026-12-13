@@ -123,8 +123,10 @@ pub fn handle(rows: Vec<LinkRow>) -> Result<LinkSetResponse, BusinessError> {
 // ---------------------------------------------------------------------------
 
 /// One Files-owned statement. `$1` = set id, `$2` = company id, `$3` = response
-/// byte limit, `$4` = row limit. Only Files relations are read; no owner table
-/// is touched and no transaction is opened by this adapter.
+/// byte limit, `$4` = row limit (`MAX_LINKS + 1`, so overflow is detected and
+/// rejected instead of silently truncated — same bound as the retained
+/// `project_attachment_links` read). Only Files relations are read; no owner
+/// table is touched and no transaction is opened by this adapter.
 pub const LINKS_BY_SET_SQL: &str = r#"
 SELECT CASE WHEN octet_length(image::text) <= $3 THEN image END
 FROM (
@@ -197,12 +199,15 @@ impl PgLinkSetRead {
                         .bind(set_id.as_str())
                         .bind(company.as_str())
                         .bind(MAX_RESPONSE_BYTES as i64)
-                        .bind(MAX_LINKS as i64)
+                        .bind((MAX_LINKS + 1) as i64)
                         .fetch_one(&mut *connection)
                         .await
                         .map_err(|_| unavailable())?;
                     let value = value.ok_or_else(unavailable)?;
                     let rows = serde_json::from_value::<Vec<LinkRow>>(value).map_err(|_| unavailable())?;
+                    if rows.len() > MAX_LINKS {
+                        return Err(unavailable().into());
+                    }
                     Ok(rows)
                 })
             })
@@ -472,6 +477,21 @@ mod tests {
         assert_eq!(body["error"]["code"], "ATTACHMENT_REQUEST_INVALID");
         server.abort();
         assert!(reader.calls.lock().expect("mutex").is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_closed_when_reader_returns_over_limit_rows() {
+        let reader = Arc::new(Probe {
+            calls: Mutex::new(Vec::new()),
+            rows: (0..MAX_LINKS + 1).map(|i| row(&i.to_string())).collect(),
+        });
+        let (port, server) = serve(reader.clone()).await;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let (status, body, _) = http(addr, request("acme.example.test", "acme", "set-1", "")).await;
+        server.abort();
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "ATTACHMENT_READ_INVALID");
+        assert_eq!(*reader.calls.lock().expect("mutex"), vec!["set-1".to_owned()]);
     }
 
     #[test]
