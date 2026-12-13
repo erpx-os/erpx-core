@@ -106,7 +106,7 @@ async function owned<Result>(owner:SqlDatabase,actor:WorkContext,mode:PackageEnf
   const composition:Composition={companyId:actor.companyId,mode,checks:[]};compositions.set(database,composition);
   try{
    const locks=companyPurchaseReadLocks(database,actor.companyId);
-   await database.batch([locks[0],...commerceCompleteOwnerSourceReadLocks(database),...(ecommerce?ecommerceCommerceSourceReadLocks(database):[])]);
+   await database.batch([locks[0],...(await commerceCompleteOwnerSourceReadLocks(database)),...(ecommerce?ecommerceCommerceSourceReadLocks(database):[])]);
    if(ecommerce)await lockQueuedCommandAuthority(database);
    await database.batch(locks.slice(1));
    const result=await run(database);

@@ -39,7 +39,7 @@ export async function withCommerceFlowAssignment<Result>(owner:SqlDatabase,actor
  if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"COMMERCE_TRANSACTION_REQUIRED","Commerce Flow requires its owned Holding transaction.");
  try{return await owner.transaction(async database=>{
   const locks=companyPurchaseReadLocks(database,actor.companyId);
-  await database.batch([locks[0],...commerceCompleteOwnerSourceReadLocks(database),...locks.slice(1)]);
+  await database.batch([locks[0],...(await commerceCompleteOwnerSourceReadLocks(database)),...locks.slice(1)]);
   const order=await nativeCommerceLock(COMMERCE_LOCK_ORDER_STATE_SHARE,database,[actor.companyId,id]).first<{state:string;version:number}>();
   const before=await commercePurchaseSource(database,actor,{type:"order",id});
   if(!before)throw new ApiError(404,"FLOW_NOT_FOUND","Workflow document not found in this workspace.");

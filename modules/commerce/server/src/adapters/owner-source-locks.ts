@@ -20,11 +20,11 @@ function commerceOwnerSourceReadLocks(database:SqlDatabase){return [
  * after the global package writer fence, before Company advisory SELECTs,
  * receipts, IAM checks or business reads. Owner ports declare their own tables;
  * this grants neither another package nor another owner's command authority. */
-export function commerceCompleteOwnerSourceReadLocks(database:SqlDatabase){return [
+export async function commerceCompleteOwnerSourceReadLocks(database:SqlDatabase){return [
  ...commerceOwnerSourceReadLocks(database),
  ...procurementCommerceSourceReadLocks(database),
  ...commerceOwnerInventorySourceReadLocks(database),
- ...commerceOwnerQualitySourceReadLocks(database),
+ ...await commerceOwnerQualitySourceReadLocks(database),
  ...commerceOwnerRequestSourceReadLocks(database),
  ...commerceOwnerFinanceSourceReadLocks(database),
  ...commerceOwnerPricingSourceReadLocks(database)
