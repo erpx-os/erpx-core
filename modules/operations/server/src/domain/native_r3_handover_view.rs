@@ -203,12 +203,14 @@ pub fn people_in_scope<'a>(
         if person.user_id == actor_user {
             continue;
         }
-        if let Some(department) = actor_department
+        if let Some(department) = actor_department.filter(|v| !v.is_empty())
             && person.department_id.as_deref() != Some(department)
         {
             continue;
         }
-        if let Some(branch) = actor_branch && person.branch_id.as_deref() != Some(branch) {
+        if let Some(branch) = actor_branch.filter(|v| !v.is_empty())
+            && person.branch_id.as_deref() != Some(branch)
+        {
             continue;
         }
         if seen.contains(&person.user_id.as_str()) {
@@ -506,5 +508,37 @@ mod tests {
             view.reason.as_deref(),
             Some("No readable task work is available for a handover yet.")
         );
+    }
+
+    #[test]
+    fn empty_scope_is_unset_like_the_retained_people_in_scope() {
+        // Retained TS (domain/handover.ts:30-31): `!actor.departmentId`
+        // makes "" unset exactly like undefined; a blank " " is truthy
+        // and still narrows. Oracle (Node): ""/"" -> all, ""/b-1 -> a,d,
+        // " "/"" -> d only.
+        let person = |id: &str, dept: Option<&str>, branch: Option<&str>| StaffPersonFacts {
+            user_id: id.into(),
+            legal_name: format!("name-{id}"),
+            branch_id: branch.map(Into::into),
+            department_id: dept.map(Into::into),
+        };
+        let people = vec![
+            person("actor", Some(""), Some("")),
+            person("a", Some("d-1"), Some("b-1")),
+            person("b", None, None),
+            person("c", Some(""), Some("")),
+            person("d", Some(" "), Some("b-1")),
+        ];
+        let ids = |dept: Option<&str>, branch: Option<&str>| -> Vec<&str> {
+            people_in_scope("actor", dept, branch, &people)
+                .iter()
+                .map(|p| p.user_id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(Some(""), Some("")), ["a", "b", "c", "d"]);
+        assert_eq!(ids(None, None), ["a", "b", "c", "d"]);
+        assert_eq!(ids(Some(""), Some("b-1")), ["a", "d"]);
+        assert_eq!(ids(Some(" "), Some("")), ["d"]);
+        assert_eq!(ids(Some("d-1"), Some("b-1")), ["a"]);
     }
 }
