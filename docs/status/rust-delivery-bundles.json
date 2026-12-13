@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37432,
+    "revision": 37434,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -288818,14 +288818,21 @@
         "resources": [
           "my-day-workflow"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T05:39:13.124Z",
+          "heartbeatAt": "2026-12-13T05:39:13.124Z",
+          "expiresAt": "2026-12-13T06:09:13.124Z",
+          "generation": 354
+        },
         "checks": [],
         "retainedLegacy": [],
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-my-day-recovery",
           "agentId": "codex-lead",
@@ -362993,14 +363000,21 @@
         "resources": [
           "owner:workflow-pins"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T05:39:12.519Z",
+          "heartbeatAt": "2026-12-13T05:39:12.519Z",
+          "expiresAt": "2026-12-13T06:09:12.519Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Added task_route native kind census (5 tests: contract v1, 5 re-exports, both pub mod registrations; error kinds + dedupe + route-shape pins). 14/14 + 173/173 vitest passed. Lead: review/integrate, record check in ledger, release claim fix.workflow.task-route-pins.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
@@ -364170,17 +364184,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 9,
-        "in_progress": 49,
+        "in_progress": 50,
         "ready_for_integration": 7,
         "integrating": 1,
         "migrated": 2869,
-        "blocked": 421,
+        "blocked": 420,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T05:38:48.415Z",
+    "updatedAt": "2026-12-13T05:39:13.138Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
