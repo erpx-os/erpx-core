@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37994,
+    "revision": 37999,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T08:27:53.401Z",
-      "expiresAt": "2026-12-13T08:57:53.401Z",
+      "heartbeatAt": "2026-12-13T08:32:06.609Z",
+      "expiresAt": "2026-12-13T09:02:06.609Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T08:27:53.401Z",
-          "expiresAt": "2026-12-13T08:57:53.401Z",
+          "heartbeatAt": "2026-12-13T08:32:06.609Z",
+          "expiresAt": "2026-12-13T09:02:06.609Z",
           "generation": 354
         },
         "baseSha": null,
@@ -360695,8 +360695,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T08:27:48.319Z",
-          "heartbeatAt": "2026-12-13T08:27:53.401Z",
-          "expiresAt": "2026-12-13T08:57:53.401Z",
+          "heartbeatAt": "2026-12-13T08:32:06.609Z",
+          "expiresAt": "2026-12-13T09:02:06.609Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364229,6 +364229,87 @@
           "reason": "released with work preserved",
           "nextAction": "drill 21/21; workspace-gateway dev-smoke readiness is follow-up slice"
         }
+      },
+      {
+        "id": "repair.workplace.stale-content-export",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "workplace stale attachment-content export removal (arch-check prerequisite)",
+        "scope": "platform/workplace/package.json:533 still exports ./routes/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route though route.ts was deleted in 3793ac5ea3, breaking createWorkspaceGraph (architecture:check dies before cycle detection). Remove the stale export; fix test importers tests/integration/support/package-surfaces.test.ts:31 and tests/integration/support/support-evidence.test.ts; adjust tests/unit/files/ordinary-attachment-content-route-gone.test.ts only if it reads the export. Verify architecture:check now reaches owner-cycle detection.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "platform/workplace/package.json",
+          "tests/integration/support/package-surfaces.test.ts",
+          "tests/integration/support/support-evidence.test.ts",
+          "tests/unit/files/ordinary-attachment-content-route-gone.test.ts"
+        ],
+        "resources": [
+          "owner:workplace-stale-export"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T08:32:07.886Z",
+          "heartbeatAt": "2026-12-13T08:32:07.886Z",
+          "expiresAt": "2026-12-13T09:02:07.886Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, implement bounded slice, run targeted suites + architecture:check delta, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "repair.records.native-read-barrel-cycle",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "records native-read barrel split (break legal->records cycle)",
+        "scope": "Option A from cycle investigation: new modules/records/server/src/public/native-records-operation.ts re-exporting getRecord/searchReferences from adapters/native-records-operation; add ./public/native-records-operation export to records package.json; remove that re-export line from public/native-records-read.ts (keep leaf exports); repoint dispatcher consumers collaboration social-text (adapters + application type-only) and workflow flow-access dynamic import. No legal/files changes.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/records/server/src/public/native-records-read.ts",
+          "modules/records/server/src/public/native-records-operation.ts",
+          "modules/records/server/package.json",
+          "modules/collaboration/server/src/adapters/social-text.ts",
+          "modules/collaboration/server/src/application/social-text.ts",
+          "modules/workflow/server/src/adapters/flow-access.ts",
+          "tests/unit/records/**"
+        ],
+        "resources": [
+          "owner:records-barrel-cycle"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T08:32:09.068Z",
+          "heartbeatAt": "2026-12-13T08:32:09.068Z",
+          "expiresAt": "2026-12-13T09:02:09.069Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, implement bounded slice, run targeted suites + architecture:check delta, freeze uncommitted for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -364237,11 +364318,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3366,
+      "totalPackets": 3368,
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 2,
+        "in_progress": 4,
         "ready_for_integration": 125,
         "integrating": 0,
         "migrated": 2869,
@@ -364251,7 +364332,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T08:28:16.200Z",
+    "updatedAt": "2026-12-13T08:32:09.078Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
