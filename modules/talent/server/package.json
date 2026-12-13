@@ -15,7 +15,6 @@
     "./adapters/purchases": "./src/adapters/purchases.ts",
     "./adapters/people-hire-handoff-facts": "./src/adapters/people-hire-handoff-facts.ts",
     "./adapters/package-obligations": "./src/adapters/package-obligations.ts",
-    "./adapters/attachments-sensitive-facts": "./src/adapters/attachments-sensitive-facts.ts",
     "./public/product-entry": "./src/public/product-entry.ts",
     "./public/executive-evidence-sources": "./src/public/executive-evidence-sources.ts",
     "./public/executive-metric-projections": "./src/public/executive-metric-projections.ts",
@@ -28,7 +27,6 @@
     "./public/metric-purchases": "./src/public/metric-purchases.ts",
     "./public/people-hire-handoff-facts": "./src/public/people-hire-handoff-facts.ts",
     "./public/package-obligations": "./src/public/package-obligations.ts",
-    "./public/attachments-sensitive-facts": "./src/public/attachments-sensitive-facts.ts",
     "./domain/product-entry": "./src/domain/product-entry.ts",
     "./public/native-talent-detail-page": "./src/public/native-talent-detail-page.ts",
     "./public/native-talent-read": "./src/public/native-talent-read.ts"

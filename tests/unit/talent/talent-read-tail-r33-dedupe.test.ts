@@ -47,7 +47,7 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
   });
 
   test('every TS-spelled kind and every dynamic source-image kind is Rust-owned', () => {
-    expect(tsKinds.size).toBe(40);
+    expect(tsKinds.size).toBe(34);
     for (const k of tsKinds) expect(rustKinds.has(k), k).toBe(true);
     // purchases.ts composes `talent_rd_${target.kind}_source_image(_file)`
     // and the matching `talent_gd_*` witness for six target families.
@@ -63,7 +63,6 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
     const importers: Record<string, string> = {
       'attachment-purchases': 'modules/files/server/src/adapters/attachments/service.ts',
       'attachment-read': 'modules/files/server/src/adapters/attachments/service.ts',
-      'attachments-sensitive-facts': 'modules/files/server/src/adapters/attachments/sensitive-policy.ts',
       'candidate-privacy-workspace': 'modules/talent/ui/src/components/candidate-privacy-page.tsx',
       'executive-evidence-sources': 'platform/runtime/server/src/adapters/executive/talent-evidence.ts',
       'executive-metric-projections': 'platform/runtime/server/src/adapters/executive/metrics.ts',

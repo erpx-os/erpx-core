@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const util = new URL('../../../modules/talent/server/src/adapters/talent-read-tail-r27-sources.ts', import.meta.url);
 const obligations = new URL('../../../modules/talent/server/src/adapters/package-obligations.ts', import.meta.url);
-const sensitive = new URL('../../../modules/talent/server/src/adapters/attachments-sensitive-facts.ts', import.meta.url);
+const sensitive = new URL('../../../modules/files/server/src/adapters/attachments/sensitive-policy.ts', import.meta.url);
 const registry = new URL('../../../modules/talent/server/src/adapters/native_talent_read_sql.rs', import.meta.url);
 const srcDir = new URL('../../../modules/talent/server/src/', import.meta.url);
 

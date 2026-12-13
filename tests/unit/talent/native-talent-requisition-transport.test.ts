@@ -21,7 +21,6 @@ import {
 import {nativeTalentDetailPage} from '../../../modules/talent/server/src/public/native-talent-detail-page';
 import {nativeTalentPlan,nativeTalentReadAll,nativeTalentReadFirst} from '../../../modules/talent/server/src/adapters/native-talent-read';
 import {talentOwnerSourceImage,talentOwnerSourceWitnessAssertion} from '../../../modules/talent/server/src/adapters/purchases';
-import {SensitiveAttachmentTalentFacts} from '../../../modules/talent/server/src/adapters/attachments-sensitive-facts';
 import {peopleHireHandoffFacts} from '../../../modules/talent/server/src/adapters/people-hire-handoff-facts';
 import {talentPurchaseControls} from '../../../modules/talent/server/src/public/purchases';
 
@@ -625,7 +624,7 @@ describe('native Talent detail read tail', () => {
       },
     } as never;
     try {
-      await expect(SensitiveAttachmentTalentFacts(db).readTalentOffers1({ targetId: 'offer-1', companyId: 'company' }))
+      await expect(nativeTalentReadFirst('talent_rd_sensitive_offer', ['offer-1', 'company'], db))
         .resolves.toMatchObject({ company_id: 'company', pending_hire_delivery: 0 });
       expect(seen).toEqual([plannedSql]);
       expect(String(nativeRequest.mock.calls[0]![0])).toContain('/api/v1/holdings/acme/talent/command-plan');
@@ -661,9 +660,7 @@ describe('native Talent detail read tail', () => {
       },
     } as never;
     try {
-      await expect(SensitiveAttachmentTalentFacts(db).readTalentApplications1({
-        userId: 'user', userId2: 'user', userId3: 'user', targetId: 'cand-1', companyId: 'company',
-      })).resolves.toMatchObject({ company_id: 'company', owner_branch_id: 'branch', is_owner: 1 });
+      await expect(nativeTalentReadFirst('talent_rd_sensitive_applications', ['user', 'user', 'user', 'cand-1', 'company'], db)).resolves.toMatchObject({ company_id: 'company', owner_branch_id: 'branch', is_owner: 1 });
       expect(seen).toEqual([plannedSql]);
       expect(String(nativeRequest.mock.calls[0]![0])).toContain('/api/v1/holdings/acme/talent/command-plan');
       expect(nativeRequest).toHaveBeenCalledTimes(1);
@@ -869,11 +866,11 @@ describe('talent offer/candidate native read port cutover', () => {
 
   it('keeps the offer and candidate detail reads on the native client only', async () => {
     const [sensitive, bridge] = await Promise.all([
-      src('attachments-sensitive-facts.ts'), src('native-talent-read.ts'),
+      readFile(new URL('../../../modules/files/server/src/adapters/attachments/sensitive-policy.ts', import.meta.url), 'utf8'), src('native-talent-read.ts'),
     ]);
     await expect(src('talent.ts')).rejects.toThrow();
-    expect(sensitive).toContain("'talent_rd_sensitive_offer'");
-    expect(sensitive).toContain('[facts.targetId,facts.companyId],db)');
+    expect(sensitive).toContain('"talent_rd_sensitive_offer"');
+    expect(sensitive).toContain('[facts.targetId, facts.companyId], db)');
     expect(bridge).not.toMatch(/SELECT\s/);
     expect(bridge).not.toMatch(/INSERT\s|UPDATE\s|DELETE\s/);
     expect(bridge).toContain('NATIVE_TALENT_READ_UNAVAILABLE');
