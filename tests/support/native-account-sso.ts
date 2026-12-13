@@ -21,6 +21,7 @@ const HOLDING_HOSTS: Record<string, string> = {
   h002: 'northstar.jesadakorn.com',
   h003: 'erpx-internal.jesadakorn.com',
 };
+const HOLDING_COMPANY: Record<string, string> = { h001: 'acme-co', h002: 'northstar-co', h003: 'erpx-co' };
 const PRODUCT_HOSTS = [
   ['admin', 'admin-dev-erpx.jesadakorn.com'],
   ['apps', 'apps-dev-erpx.jesadakorn.com'],
@@ -167,8 +168,8 @@ async function start(): Promise<Started> {
     // The assembly gates its owner-router block on at least one configured
     // finance journal read, so register the disposable Holding's fixture
     // company here; the command body/headers still carry the real company.
-    financeJournalReads: holdings.map(slot => ({ holdingId: slot.id, companyId: 'acme-co' })),
-    operationsCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: 'acme-co' })),
+    financeJournalReads: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
+    operationsCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
   };
   writeFileSync(path, JSON.stringify(configuration, null, 2) + '\n', { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -466,7 +467,7 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       host: HOLDING_HOSTS[slot.id],
       holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
       origin: `https://${HOLDING_HOSTS[slot.id]}`,
-      companyId: 'acme-co',
+      companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
       holdingId: slot.id,
     })),
   });
