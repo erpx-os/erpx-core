@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
-import { executeNativeBatch, executeNativePlan } from '@erpx/platform-runtime-server/public/native-plan';
+import { executeNativeBatch, executeNativePlan, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 
 /**
  * Strict owner transport for the ONE native Files axum command router.
@@ -118,8 +118,8 @@ function post(
   });
 }
 
-/** Plan owner SQL in Rust and execute it on the caller's open unit. */
-async function dispatchPlan(
+/** Fetch owner SQL from the Files plan route without executing it. */
+async function fetchPlan(
   config: { privateBaseUrl: string; timeoutMs: number },
   holding: { origin: string; holdingSlug: string },
   companyId: string,
@@ -127,9 +127,8 @@ async function dispatchPlan(
   now: number,
   kind: string,
   values: unknown[],
-  db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   operation?: string,
-): Promise<NativeResult> {
+): Promise<{ sql: string; values: unknown[] }[]> {
   let response: { status: number; value: unknown };
   try {
     response = await post(
@@ -149,11 +148,26 @@ async function dispatchPlan(
     | null;
   if (response.status !== 200 || !Array.isArray(payload?.data?.statements))
     throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_FILES_FAILED', payload?.error?.message ?? 'The native Files request failed.');
-  const statements = payload.data.statements.map(statement => {
+  return payload.data.statements.map(statement => {
     if (typeof statement.sql !== 'string' || !Array.isArray(statement.values))
       throw new ApiError(503, 'NATIVE_FILES_RESPONSE_INVALID', 'The native Files plan was invalid.');
     return { sql: statement.sql, values: statement.values };
   });
+}
+
+/** Plan owner SQL in Rust and execute it on the caller's open unit. */
+async function dispatchPlan(
+  config: { privateBaseUrl: string; timeoutMs: number },
+  holding: { origin: string; holdingSlug: string },
+  companyId: string,
+  key: string,
+  now: number,
+  kind: string,
+  values: unknown[],
+  db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
+  operation?: string,
+): Promise<NativeResult> {
+  const statements = await fetchPlan(config, holding, companyId, key, now, kind, values, operation);
   const results = await executeNativeBatch(db, statements);
   return {
     rows: Number(results[0]?.meta?.changes ?? 0),
@@ -458,6 +472,7 @@ type NativeWrite = SqlStatement & {
   key?: string;
   context?: NativeContext;
   withContext(context: NativeContext): NativeWrite;
+  planStatement(): Promise<SqlStatement>;
 };
 
 export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
@@ -467,6 +482,16 @@ export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
     values,
     context: undefined,
     withContext(context) { descriptor.context = { ...descriptor.context, ...context }; return descriptor; },
+    async planStatement() {
+      const db = descriptor.context?.db;
+      if (!db) throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files plan requires the caller unit.');
+      const base = effective(kind, descriptor.values, descriptor.context);
+      const key = descriptor.key ?? base.key;
+      if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
+      const statements = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation);
+      if (statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
+      return nativeStatement(db, statements[0]!);
+    },
     bind(...extra) {
       (descriptor as unknown as { values: unknown[] }).values = [...descriptor.values, ...extra];
       return descriptor;

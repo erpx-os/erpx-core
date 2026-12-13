@@ -148,8 +148,9 @@ export type NativeOwnerWrite = SqlStatement & {
    *  native-command commit can forward it on follow-up statements (the Rust
    *  target-clause kinds fail closed without it). */
   readonly target?: 'room' | 'team' | 'social_draft';
-  context?: { key?: string; now?: number };
-  withContext(context: { key?: string; now?: number }): NativeOwnerWrite;
+  context?: { key?: string; now?: number; db?: SqlDatabase; companyId?: string };
+  withContext(context: { key?: string; now?: number; db?: SqlDatabase; companyId?: string }): NativeOwnerWrite;
+  planStatement(): Promise<SqlStatement>;
 };
 
 export function nativeOwnerWriteDescriptor(
@@ -172,6 +173,9 @@ export function nativeOwnerWriteDescriptor(
       descriptor.context = { ...descriptor.context, ...context };
       return descriptor;
     },
+    async planStatement() {
+      return nativeStatement(descriptor.context?.db ?? db, await fetchPlan());
+    },
     bind(...extra: unknown[]) {
       args = [...args, ...extra];
       return descriptor;
@@ -193,7 +197,7 @@ export function nativeOwnerWriteDescriptor(
       return sql.raw<T>();
     },
   };
-  const resolve = async (): Promise<SqlStatement> => {
+  const fetchPlan = async (): Promise<Statement> => {
     const config = configuration();
     const key = descriptor.context?.key ?? `sh-owner-${kind}-${Date.now()}`;
     const now = descriptor.context?.now ?? Date.now();
@@ -217,8 +221,14 @@ export function nativeOwnerWriteDescriptor(
     } catch {
       throw new ApiError(503, 'NATIVE_COLLABORATION_UNAVAILABLE', 'The native Collaboration service is unavailable.');
     }
-    return statement(db, response, await response.json().catch(() => null));
+    const payload = (await response.json().catch(() => null)) as { data?: Statement; error?: { code?: string; message?: string } } | null;
+    if (!response.ok || !payload?.data)
+      throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_COLLABORATION_FAILED', payload?.error?.message ?? 'The Collaboration request failed.');
+    if (typeof payload.data.sql !== 'string' || !Array.isArray(payload.data.values))
+      throw new ApiError(503, 'NATIVE_COLLABORATION_RESPONSE_INVALID', 'The native owner write was invalid.');
+    return payload.data;
   };
+  const resolve = async (): Promise<SqlStatement> => nativeStatement(db, await fetchPlan());
   return descriptor;
 }
 
