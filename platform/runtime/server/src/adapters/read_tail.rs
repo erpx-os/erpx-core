@@ -1,13 +1,13 @@
 //! Native-owned SQL contract for the runtime read-tail builders and report
 //! guards.
 //!
-//! The seven closed projection shapes and the two report guards previously
-//! lived as inline TypeScript literals. Their exact bytes now live in
-//! `read-tail-sources.json`, bound here with `include_str!` and read by the
-//! TypeScript adapters through the same contract. A caller substitutes only
-//! its closed column list and verbatim suffix; no relation or predicate is
-//! accepted from an untrusted caller. Lock and write statements stay out of
-//! this contract.
+//! The seven closed projection shapes, the two report guards and the three
+//! Projects milestone-cohort fragments previously lived as inline TypeScript
+//! literals. Their exact bytes now live in `read-tail-sources.json`, bound
+//! here with `include_str!` and read by the TypeScript adapters through the
+//! same contract. A caller substitutes only its closed column list, verbatim
+//! suffix or closed aliases; no relation or predicate is accepted from an
+//! untrusted caller. Lock and write statements stay out of this contract.
 
 /// Native-owned contract for the seven read-tail builders and two guards.
 pub const READ_TAIL_SOURCES_JSON: &str = include_str!("read-tail-sources.json");
@@ -32,6 +32,12 @@ struct Sources {
     report_lock: String,
     #[serde(rename = "reportVersionGuard")]
     report_version_guard: String,
+    #[serde(rename = "projectDependencyRowsHead")]
+    project_dependency_rows_head: String,
+    #[serde(rename = "projectOwnerOrMember")]
+    project_owner_or_member: String,
+    #[serde(rename = "projectOwnerOrMemberColumn")]
+    project_owner_or_member_column: String,
 }
 
 static SOURCES: std::sync::OnceLock<Sources> = std::sync::OnceLock::new();
@@ -86,6 +92,22 @@ pub fn report_lock() -> &'static str {
 /// Report ownership/version guard.
 pub fn report_version_guard() -> &'static str {
     &sources().report_version_guard
+}
+
+/// Closed Projects milestone-dependency rows head.
+pub fn project_dependency_rows_head() -> &'static str {
+    &sources().project_dependency_rows_head
+}
+
+/// Closed owner-or-member predicate template, keyed by `{alias}`.
+pub fn project_owner_or_member() -> &'static str {
+    &sources().project_owner_or_member
+}
+
+/// Closed owner-or-member column predicate template, keyed by `{project}`,
+/// `{user}`, `{member}` and `{id}`.
+pub fn project_owner_or_member_column() -> &'static str {
+    &sources().project_owner_or_member_column
 }
 
 #[cfg(test)]
@@ -178,6 +200,56 @@ mod tests {
     }
 
     #[test]
+    fn project_cohort_fragments_are_byte_exact_and_read_only() {
+        let head = project_dependency_rows_head();
+        assert_eq!(head, "SELECT 1 FROM staff_project_milestone_dependencies ");
+        assert_eq!(sha(head), "c3348fbe2111f6961de3efcceb6e4df9d03d537496a6ebc13a5edca0e40a6b54");
+        assert_eq!(head.len(), 51);
+        assert_eq!(head.matches('?').count(), 0);
+
+        let owner = project_owner_or_member();
+        assert_eq!(
+            sha(owner),
+            "e47a405d4f07af5c0d57176f38ce1dd51479dcd3f67efaf1766c4a89f2cddde4"
+        );
+        assert_eq!(owner.len(), 207);
+        assert_eq!(owner.matches("{alias}").count(), 4);
+        assert_eq!(owner.matches('?').count(), 2);
+        assert_eq!(
+            owner.replace("{alias}", "p"),
+            "(iam_same_person(p.owner_user_id,?,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id=p.id AND iam_same_person(member.user_id,?,p.company_id)))"
+        );
+
+        let column = project_owner_or_member_column();
+        assert_eq!(
+            sha(column),
+            "17ef54d7037649e764b2297f55beb2170c0e4f878a9b1504ecaa1a92c7c340fc"
+        );
+        assert_eq!(column.len(), 157);
+        assert_eq!(column.matches("{project}").count(), 2);
+        assert_eq!(column.matches("{user}").count(), 2);
+        assert_eq!(column.matches("{member}").count(), 3);
+        assert_eq!(column.matches("{id}").count(), 1);
+        let rendered = column
+            .replace("{project}", "p")
+            .replace("{user}", "?")
+            .replace("{member}", "member")
+            .replace("{id}", "id");
+        assert_eq!(
+            rendered,
+            "(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id=p.id AND member.user_id=?))"
+        );
+
+        for fragment in [head, owner, column] {
+            let upper = fragment.to_ascii_uppercase();
+            assert!(!upper.contains("INSERT INTO"), "{fragment}");
+            assert!(!upper.contains("DELETE FROM"), "{fragment}");
+            assert!(!upper.contains("UPDATE "), "{fragment}");
+            assert!(!upper.contains("FOR UPDATE"), "{fragment}");
+        }
+    }
+
+    #[test]
     fn typescript_helper_carries_no_statement_token() {
         let helper = include_str!("read-tail-sql.ts");
         for token in ["SELECT", "INSERT", "DELETE", "UPDATE"] {
@@ -204,6 +276,9 @@ mod tests {
             "executive_reports",
             "report_lock",
             "report_version_guard",
+            "project_dependency_rows_head",
+            "project_owner_or_member",
+            "project_owner_or_member_column",
             "READ_TAIL_SOURCES_JSON",
         ] {
             assert!(port.contains(symbol), "port misses {symbol}");

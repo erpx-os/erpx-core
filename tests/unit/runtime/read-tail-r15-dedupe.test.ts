@@ -31,6 +31,7 @@ const rendered = [
 ];
 const jobsPre = 'SELECT holding_id id,slug,display_name "displayName" FROM holding_bindings WHERE status=\'active\' ORDER BY holding_id';
 const jobsRendered = holdingBindingsSql('holding_id id,slug,display_name "displayName"', " WHERE status='active' ORDER BY holding_id");
+const jobsByIdRendered = holdingBindingsSql('holding_id, slug, display_name', " WHERE holding_id=? AND status='active'");
 const billingCols = 'h.holding_id,h.slug,h.display_name,a.version,a.payment_mode';
 const billingProjection = 'PROJECTION';
 const billingSuffix = ` h LEFT JOIN (${billingProjection}) a ON a.holding_id=h.holding_id WHERE h.holding_id <> 'h003' ORDER BY h.display_name`;
@@ -45,9 +46,10 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
     for (let i = 0; i < pre.length; i++) expect(rendered[i]).toBe(pre[i]);
     for (const sql of rendered) readOnly(sql);
     expect(jobsRendered).toBe(jobsPre);
+    expect(jobsByIdRendered).toBe("SELECT holding_id, slug, display_name FROM holding_bindings WHERE holding_id=? AND status='active'");
     expect(billingRendered).toBe(billingPre);
     expect(nestedShareRendered).toBe(nestedShare);
-    for (const sql of [jobsRendered, billingRendered, nestedShareRendered]) readOnly(sql);
+    for (const sql of [jobsRendered, jobsByIdRendered, billingRendered, nestedShareRendered]) readOnly(sql);
   });
 
   test('report guards are composed by reports.ts, never inlined', () => {
@@ -67,10 +69,16 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
   test('holding bindings reads are composed by the named adapters, never inlined', () => {
     const jobs = src('runtime/jobs.ts');
     expect(jobs).not.toContain('SELECT holding_id id,slug,display_name "displayName"');
-    expect(jobs.match(/holdingBindingsSql\(/g) ?? []).toHaveLength(2);
+    expect(jobs).not.toContain('SELECT holding_id, slug, display_name FROM holding_bindings');
+    expect(jobs).toContain("holdingBindingsSql('holding_id, slug, display_name'");
+    expect(jobs.match(/holdingBindingsSql\(/g) ?? []).toHaveLength(3);
     const billing = src('billing-holding-facts.ts');
     expect(billing).not.toContain('FROM holding_bindings h LEFT JOIN');
-    expect(billing.match(/holdingBindingsSql\(/g) ?? []).toHaveLength(3);
+    // Cut over after the r15 pin: billing reads now plan native kinds and
+    // compose no holding_bindings builder at all.
+    expect(billing.match(/holdingBindingsSql\(/g) ?? []).toHaveLength(0);
+    expect(billing).toContain("planRuntimeControlPlane('runtime_rd_holding_exists',[id])");
+    expect(billing).toContain("planRuntimeControlPlane('runtime_rd_holding_slug_by_id',[id])");
   });
 
   test('control-plane lock / guard and migration SQL is untouched', () => {
@@ -99,6 +107,9 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
       'executiveReportShares',
       'executiveReports',
       'holdingBindings',
+      'projectDependencyRowsHead',
+      'projectOwnerOrMember',
+      'projectOwnerOrMemberColumn',
       'reportLock',
       'reportVersionGuard',
       'runtimeHealth',

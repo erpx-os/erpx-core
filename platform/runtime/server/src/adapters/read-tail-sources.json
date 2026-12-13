@@ -7,5 +7,8 @@
   "executiveReportRevisions": "SELECT {columns} FROM executive_report_revisions WHERE report_id=?{suffix}",
   "executiveReports": "SELECT {columns} FROM executive_reports{suffix}",
   "reportLock": "SELECT id FROM executive_reports WHERE id=? FOR UPDATE",
-  "reportVersionGuard": "EXISTS(SELECT 1 FROM executive_reports WHERE id=? AND owner_id=? AND version=?)"
+  "reportVersionGuard": "EXISTS(SELECT 1 FROM executive_reports WHERE id=? AND owner_id=? AND version=?)",
+  "projectDependencyRowsHead": "SELECT 1 FROM staff_project_milestone_dependencies ",
+  "projectOwnerOrMember": "(iam_same_person({alias}.owner_user_id,?,{alias}.company_id) OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id={alias}.id AND iam_same_person(member.user_id,?,{alias}.company_id)))",
+  "projectOwnerOrMemberColumn": "({project}.owner_user_id={user} OR EXISTS(SELECT 1 FROM staff_project_members {member} WHERE {member}.project_id={project}.{id} AND {member}.user_id={user}))"
 }

@@ -16,6 +16,11 @@ import {
   reportLockSql,
   reportVersionGuardSql,
 } from '../../../platform/runtime/server/src/adapters/read-tail-sql';
+import {
+  projectDependencyRowsHead,
+  projectOwnerOrMemberColumnSql,
+  projectOwnerOrMemberSql,
+} from '../../../platform/runtime/server/src/adapters/executive/read-tail-r43';
 
 const srcRoot = resolve(__dirname, '../../../platform/runtime/server/src');
 const adapterDir = resolve(srcRoot, 'adapters');
@@ -540,5 +545,88 @@ describe('runtime read-tail builders and report guards own a native include_str!
   test('retirement:ts-statements records BEFORE=13 strictly lower to 0', () => {
     expect(kpi()).toBe(0);
     expect(kpi()).toBeLessThan(13);
+  });
+});
+
+// Byte oracles captured from the retired inline TypeScript literals in
+// adapters/executive/read-tail-r43.ts (BEFORE=3). The Projects cohort
+// fragments now live in the native-bound read-tail-sources.json contract;
+// the TypeScript module only substitutes closed aliases.
+describe('runtime r43 Projects cohort fragments retired into the native contract', () => {
+  const headOracle = 'SELECT 1 FROM staff_project_milestone_dependencies ';
+  const ownerRendered = (alias: string) =>
+    `(iam_same_person(${alias}.owner_user_id,?,${alias}.company_id) OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id=${alias}.id AND iam_same_person(member.user_id,?,${alias}.company_id)))`;
+  const columnRendered = (project: string, user: string, member: string, id = 'id') =>
+    `(${project}.owner_user_id=${user} OR EXISTS(SELECT 1 FROM staff_project_members ${member} WHERE ${member}.project_id=${project}.${id} AND ${member}.user_id=${user}))`;
+
+  test('every fragment renders byte-identically and stays read-only', () => {
+    expect(projectDependencyRowsHead).toBe(headOracle);
+    expect(sha(projectDependencyRowsHead)).toBe('c3348fbe2111f6961de3efcceb6e4df9d03d537496a6ebc13a5edca0e40a6b54');
+    expect(projectDependencyRowsHead.length).toBe(51);
+    expect(projectDependencyRowsHead.match(/\?/g)).toBeNull();
+
+    expect(projectOwnerOrMemberSql('p')).toBe(ownerRendered('p'));
+    expect(sha(projectOwnerOrMemberSql('p'))).toBe('8321a7cee13a18db3be7ef767377c611df3a7d3c1e2e0a70f2ead39eff4b40af');
+    expect(projectOwnerOrMemberSql('p').length).toBe(183);
+    expect(projectOwnerOrMemberSql('p').match(/\?/g)).toHaveLength(2);
+    expect(projectOwnerOrMemberSql('prj')).toBe(ownerRendered('prj'));
+
+    expect(projectOwnerOrMemberColumnSql('p', '?', 'member')).toBe(columnRendered('p', '?', 'member'));
+    expect(sha(projectOwnerOrMemberColumnSql('p', '?', 'member'))).toBe('917fad50d63f011e9da950463d91e579cb61bbc62a685f29c3f223444e07abc7');
+    expect(projectOwnerOrMemberColumnSql('p', '?', 'member').length).toBe(123);
+    expect(projectOwnerOrMemberColumnSql('p', '?', 'member').match(/\?/g)).toHaveLength(2);
+    expect(projectOwnerOrMemberColumnSql('pr', 'a.user_id', 'pm', 'project_id'))
+      .toBe(columnRendered('pr', 'a.user_id', 'pm', 'project_id'));
+
+    for (const sql of [
+      projectDependencyRowsHead,
+      projectOwnerOrMemberSql('p'),
+      projectOwnerOrMemberColumnSql('p', '?', 'member'),
+    ]) readOnly(sql);
+  });
+
+  test('the native JSON contract owns the templates verbatim', () => {
+    expect(tails().projectDependencyRowsHead).toBe(headOracle);
+    expect(tails().projectOwnerOrMember)
+      .toBe('(iam_same_person({alias}.owner_user_id,?,{alias}.company_id) OR EXISTS(SELECT 1 FROM staff_project_members member WHERE member.project_id={alias}.id AND iam_same_person(member.user_id,?,{alias}.company_id)))');
+    expect(tails().projectOwnerOrMemberColumn)
+      .toBe('({project}.owner_user_id={user} OR EXISTS(SELECT 1 FROM staff_project_members {member} WHERE {member}.project_id={project}.{id} AND {member}.user_id={user}))');
+    expect(sha(tails().projectOwnerOrMember)).toBe('e47a405d4f07af5c0d57176f38ce1dd51479dcd3f67efaf1766c4a89f2cddde4');
+    expect(sha(tails().projectOwnerOrMemberColumn)).toBe('17ef54d7037649e764b2297f55beb2170c0e4f878a9b1504ecaa1a92c7c340fc');
+  });
+
+  test('the TypeScript module authors no statement text and the cohort composes it', () => {
+    const fragmentModule = src('executive/read-tail-r43.ts');
+    expect(fragmentModule).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
+    expect(fragmentModule).toContain('read-tail-sources.json');
+    const cohort = src('executive/executive-milestone-cohort.ts');
+    expect(cohort).toContain('projectDependencyRowsHead');
+    expect(cohort).toContain('projectOwnerOrMemberColumnSql');
+    expect(cohort).toContain('projectOwnerOrMemberSql');
+    expect(cohort).not.toMatch(/SELECT /);
+  });
+
+  test('the Rust port and public facade expose every frozen fragment', () => {
+    const native = rust('adapters/read_tail.rs');
+    expect(native).toContain('include_str!("read-tail-sources.json")');
+    for (const [key, symbol] of [
+      ['projectDependencyRowsHead', 'project_dependency_rows_head'],
+      ['projectOwnerOrMember', 'project_owner_or_member'],
+      ['projectOwnerOrMemberColumn', 'project_owner_or_member_column'],
+    ] as const) {
+      expect(native).toContain(`[serde(rename = "${key}")]`);
+      expect(native).toContain(`pub fn ${symbol}()`);
+    }
+    const port = rust('public/read_tail.rs');
+    for (const symbol of [
+      'project_dependency_rows_head',
+      'project_owner_or_member',
+      'project_owner_or_member_column',
+    ]) expect(port).toContain(symbol);
+  });
+
+  test('retirement:ts-statements records BEFORE=3 strictly lower to 0', () => {
+    expect(kpi()).toBe(0);
+    expect(kpi()).toBeLessThan(3);
   });
 });

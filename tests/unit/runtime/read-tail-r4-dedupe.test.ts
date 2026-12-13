@@ -130,6 +130,9 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
       'executiveReportShares',
       'executiveReports',
       'holdingBindings',
+      'projectDependencyRowsHead',
+      'projectOwnerOrMember',
+      'projectOwnerOrMemberColumn',
       'reportLock',
       'reportVersionGuard',
       'runtimeHealth',
@@ -153,8 +156,8 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
   // public metric-sources facade; the adapter facade is deleted and its
   // in-scope consumer repointed in metrics.ts. W261 (0e9305c016) deleted
   // the public facade and repointed the 27 module consumers to the native
-  // client. Remaining blocker outside W274 scope: the package.json
-  // metric-sources exports (lead) dangle until removed.
+  // client. The lead has since removed the dangling public package export;
+  // the domain types export stays (asserted below).
   test('retention audit: Rust successor exists; ezze and adapter metric-source facade cut over', () => {
     const root = resolve(srcRoot, '../../../..');
     const walkFiles = (dir: string, exts: string[]) => {
@@ -189,13 +192,12 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
     const pkg = JSON.parse(readFileSync(
       resolve(root, 'platform/runtime/server/package.json'), 'utf8')) as { exports: Record<string, string> };
     // './domain/executive/metric-sources' types stay (live TS contract).
-    // W261 deleted the public facade file; both './public/...' and
-    // './adapters/executive/metric-sources' package exports dangle until
-    // the lead removes them (package.json outside W274 scope).
-    for (const key of ['./domain/executive/metric-sources',
-      './public/executive/metric-sources']) {
-      expect(pkg.exports[key], key).toBeDefined();
-    }
+    // W261 deleted the public facade file and the lead removed the dangling
+    // './public/executive/metric-sources' package export; no module consumer
+    // imports it (asserted above), so the export stays removed.
+    expect(pkg.exports['./domain/executive/metric-sources']).toBeDefined();
+    expect(pkg.exports['./public/executive/metric-sources']).toBeUndefined();
+    expect(existsSync(resolve(srcRoot, 'public/executive/metric-sources.ts'))).toBe(false);
     expect(existsSync(resolve(adapterDir, 'executive/metric-sources.ts'))).toBe(false);
     expect(pkg.exports['./public/executive/ezze-demo']).toBeUndefined();
   }, 30_000);
