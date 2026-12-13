@@ -1,10 +1,9 @@
 import {canonicalDestinationLinks} from "@erpx/work-projection-ui/lib/destination-links";
 import { z } from "zod";
 import {
-  bookingDatabase,
   bookingError,
-  bookingRateLimit,
   nativeBookingPaymentStatusCommand,
+  nativeBookingRateLimitCommand,
   nativeCancelReservationCommand,
   nativeCreateReservationCommand,
   nativeGuestBookingDocumentCommand,
@@ -87,11 +86,10 @@ export async function GET(request: Request, { params }: Context) {
     if (process.env.PMS_STRIPE_BOOKING_ENABLED === 'false')
       throw new ApiError(404, "BOOKING_COMING_SOON", "Online booking is not available in the pilot");
     const { holdingSlug, action } = await params;
-    if(action==='reservations'){const attempts=new URL(request.url).searchParams.getAll('attempt');const attempt=attempts.length===1?attempts[0]:"";if(!attempt||attempt.length>200||/[\s\u0000-\u001f\u007f]/.test(attempt))throw new ApiError(422,"BOOKING_ATTEMPT_INVALID","Invalid booking payment link");const db=await bookingDatabase(holdingSlug);await bookingRateLimit(db,`public:reservations-poll:${clientIp(request)}`,60);return Response.json(canonicalDestinationLinks({data:await nativeBookingPaymentStatusCommand(request.headers,holdingSlug,attempt)}),{headers:HEADERS});}
+    if(action==='reservations'){const attempts=new URL(request.url).searchParams.getAll('attempt');const attempt=attempts.length===1?attempts[0]:"";if(!attempt||attempt.length>200||/[\s\u0000-\u001f\u007f]/.test(attempt))throw new ApiError(422,"BOOKING_ATTEMPT_INVALID","Invalid booking payment link");await nativeBookingRateLimitCommand(request.headers,holdingSlug,`public:reservations-poll:${clientIp(request)}`,60);return Response.json(canonicalDestinationLinks({data:await nativeBookingPaymentStatusCommand(request.headers,holdingSlug,attempt)}),{headers:HEADERS});}
     if (action !== "catalog")
       throw new ApiError(404, "NOT_FOUND", "Page not found");
-    const catalogDb = await bookingDatabase(holdingSlug);
-    await bookingRateLimit(catalogDb, `public:catalog:${clientIp(request)}`, 60);
+    await nativeBookingRateLimitCommand(request.headers, holdingSlug, `public:catalog:${clientIp(request)}`, 60);
     return Response.json(
       canonicalDestinationLinks({ data: await nativePublicCatalogCommand(request.headers, holdingSlug) }),
       { headers: HEADERS },
@@ -118,15 +116,16 @@ export async function POST(request: Request, { params }: Context) {
     } catch {
       throw new ApiError(422, "INVALID_JSON", "Invalid request");
     }
-    const db = await bookingDatabase(holdingSlug);
     const ip = clientIp(request);
-    await bookingRateLimit(
-      db,
+    await nativeBookingRateLimitCommand(
+      request.headers,
+      holdingSlug,
       `public:${action}:${ip}`,
       STRICT_ACTIONS.has(action) ? 5 : 60,
     );
-    await bookingRateLimit(
-      db,
+    await nativeBookingRateLimitCommand(
+      request.headers,
+      holdingSlug,
       `global:${action}`,
       action === "recover" ? 100 : 1000,
     );

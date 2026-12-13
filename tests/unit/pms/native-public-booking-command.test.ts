@@ -579,9 +579,10 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
     expect(barrel).toContain('manageBooking');
     expect(barrel).toContain('bookingSnapshot');
     expect(barrel).toContain('persist');
-    // Scope guard: the TS rate-limit orchestration is deliberately retained
-    // (OC257 flip #4); this pin must not be read as covering it.
-    expect(route).toContain('bookingRateLimit');
+    // Rate-limit orchestration is native-owned (R8W160 endpoint + R8W193
+    // route cutover); the route must call the native command, not TS.
+    expect(route).toContain('nativeBookingRateLimitCommand');
+    expect(route).not.toContain('bookingRateLimit(');
   });
 
   it('Rust ingress, composition mount, and PDA merge exist; no gateway template shortcut', () => {
