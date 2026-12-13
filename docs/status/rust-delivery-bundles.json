@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38306,
+    "revision": 38309,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -50426,8 +50426,15 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:45:59.139Z",
+          "heartbeatAt": "2026-12-13T10:45:59.139Z",
+          "expiresAt": "2026-12-13T11:15:59.139Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
         "lastPushedSha": "048428a11ac8798aa2803d7e3024f78b4cfd2d83",
@@ -50474,7 +50481,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "Slice landed 048428a11ac8798aa2803d7e3024f78b4cfd2d83 (spot pass). Remaining: fix platform/composition/src/pms_import_http.rs 5x E0308 (OCW903 lane actively owns/rechecking), then rerun composition + oracles at integration HEAD.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -222545,7 +222552,7 @@
         "owner": "quality",
         "title": "quality read slice",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -222556,7 +222563,14 @@
         "resources": [
           "owner:quality"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:46:21.552Z",
+          "heartbeatAt": "2026-12-13T10:46:21.552Z",
+          "expiresAt": "2026-12-13T11:16:21.552Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "5d0908845a463a2fc7f24c445090c3b338cdfccb",
@@ -222572,7 +222586,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "Superseded by retire.quality.native-read-r30 (migrated acc1b0ead680) per OCW980 reconciliation. Close as superseded at drained gate; do not re-dispatch.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -242009,17 +242023,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:46:26.292Z",
+          "heartbeatAt": "2026-12-13T10:46:26.292Z",
+          "expiresAt": "2026-12-13T11:16:26.292Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-subagent",
@@ -364709,17 +364730,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 27,
+        "in_progress": 30,
         "ready_for_integration": 178,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 295,
+        "blocked": 292,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T10:45:47.245Z",
+    "updatedAt": "2026-12-13T10:46:26.310Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
