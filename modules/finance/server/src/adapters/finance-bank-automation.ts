@@ -1,10 +1,8 @@
 import {nativeFinanceLockEffect} from './native-finance-lock';
-import { bankCashLinesSql } from './finance-read-tail-r39-sql';
 import {withFinancePurchasedCommand,withFinancePurchasedRead} from "@erpx/finance-server/adapters/purchase-boundary";
 import { nativeFinanceBankAutomation } from '@erpx/collaboration-server/public/native/native-finance-bank-automation';
-import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceGuard} from './native-finance-read';
+import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadStatement,nativeFinanceGuard} from './native-finance-read';
 import {financeCommandReceipts} from "@erpx/workflow-server/public/finance-command-receipts";
-import {financeBankPosCashAvailableSql} from '@erpx/pos-server/public/finance-bank-cash-source';
 import { financeTransaction } from "@erpx/finance-server/public/finance-transactions";
 import type { z } from "zod";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
@@ -26,13 +24,7 @@ import {createBankAutomation} from '@erpx/finance-server/application/bank-automa
 import type {BankRow,LedgerRow,BankAutomationQuery,bankCsvMappingSchema,bankCsvImportSchema,bankMatchGroupSchema} from '@erpx/finance-server/domain/bank-automation';
 export {bankCsvMappingSchema,bankCsvImportSchema,bankMatchGroupSchema} from '@erpx/finance-server/domain/bank-automation';
 export type {BankAutomationQuery} from '@erpx/finance-server/domain/bank-automation';
-// These owners already retain the bank confirmation with their cash journal.
-// POS can also adopt a manual journal before its own bank confirmation.
-const availableCashSource = `j.source_type NOT IN ('book_projection','book_opening','withholding_remittance','withholding_remittance_reversal','payroll_remittance','payroll_payment')
-  AND ${financeBankPosCashAvailableSql}
-  AND NOT EXISTS(SELECT 1 FROM finance_bank_match_targets WHERE journal_line_id=l.id)
-  AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t JOIN finance_payments p ON p.id=t.matched_id WHERE t.company_id=j.company_id AND t.match_status='matched' AND t.matched_type='payment' AND p.journal_id=j.id)
-  AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t WHERE t.company_id=j.company_id AND t.match_status='matched' AND t.matched_type='journal' AND t.matched_id=j.id)`;
+// Cash-availability predicate lives in the native cash-lines picker kind.
 async function replay<Result=Record<string,unknown>>(
   db: SqlDatabase,
   actor: WorkContext,
@@ -118,34 +110,33 @@ decisionCommit:async(facts)=>{const {actor,id,input,key,op,group,prepared,curren
       { id, status, version: group.version + 1 },
       steps,
     );},
-picker:async(actor,query,chart,search,cashSearch)=>{  const bankSql = `SELECT t.*,s.bank_account,t.transaction_date page_key FROM finance_bank_transactions t
-    JOIN finance_bank_statements s ON s.id=t.statement_id AND s.company_id=t.company_id
-    JOIN finance_accounts a ON a.id=s.bank_account AND a.company_id=t.company_id
-    WHERE t.company_id=? AND t.match_status='unmatched' AND (?='' OR a.chart_id=?)
-    AND (?='' OR strpos(lower(t.external_id||' '||COALESCE(t.description,'')),lower(?))>0)`;
-  const cashSql = bankCashLinesSql(availableCashSource);
-  const cashArgs = [actor.companyId, chart, chart];
+picker:async(actor,query,chart,search,cashSearch)=>{
+  const [bankPlan, groupsPlan, cashPlan] = await Promise.all([
+    nativeFinanceReadStatement('finance_rd_bank_automation_unmatched_paged',[actor.companyId,chart,chart,search,search]),
+    nativeFinanceReadStatement('finance_rd_bank_automation_match_groups_paged',[actor.companyId]),
+    nativeFinanceReadStatement('finance_rd_bank_automation_cash_lines_paged',[actor.companyId,chart,chart,cashSearch,cashSearch]),
+  ]);
   const [mappings, groups, rows, targets] = await Promise.all([
     nativeFinanceReadAll<Record<string, unknown>>('finance_rd_bank_csv_mapping_list',[actor.companyId],write),
     readListPage<Record<string, unknown> & { id: string; page_key: string }>(
       write,
       {
-        sql: "SELECT *,lpad(created_at::text,20,'0') page_key FROM finance_bank_match_groups WHERE company_id=?",
-        args: [actor.companyId],
+        sql: groupsPlan.sql,
+        args: [...groupsPlan.values],
         descending: true,
         cursor: query.groupCursor,
         scope: [actor.companyId, "finance-bank-match-groups"],
       },
     ),
     readListPage<BankRow & { page_key: string }>(write, {
-      sql: bankSql,
-      args: [actor.companyId, chart, chart, search, search],
+      sql: bankPlan.sql,
+      args: [...bankPlan.values],
       cursor: query.bankCursor,
       scope: [actor.companyId, "finance-bank-unmatched", chart, search],
     }),
     readListPage<LedgerRow & { page_key: string }>(write, {
-      sql: `SELECT * FROM (${cashSql}) cash WHERE (?='' OR strpos(lower(journal_number||' '||COALESCE(description,'')),lower(?))>0)`,
-      args: [...cashArgs, cashSearch, cashSearch],
+      sql: cashPlan.sql,
+      args: [...cashPlan.values],
       descending: true,
       cursor: query.cashCursor,
       scope: [actor.companyId, "finance-bank-cash-lines", chart, cashSearch],

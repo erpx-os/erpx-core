@@ -5554,6 +5554,33 @@ const READ_BANK_SUGGESTION_TARGETS: NativeReadStatement = NativeReadStatement {
     scope: "holding",
 };
 
+/// Native successor of the bank-automation unmatched picker read.
+pub const FINANCE_RD_BANK_AUTOMATION_UNMATCHED_PAGED: &str = "finance_rd_bank_automation_unmatched_paged";
+const SQL_FINANCE_RD_BANK_AUTOMATION_UNMATCHED_PAGED: &str = r#"SELECT t.*,s.bank_account,t.transaction_date page_key FROM finance_bank_transactions t
+    JOIN finance_bank_statements s ON s.id=t.statement_id AND s.company_id=t.company_id
+    JOIN finance_accounts a ON a.id=s.bank_account AND a.company_id=t.company_id
+    WHERE t.company_id=? AND t.match_status='unmatched' AND (?='' OR a.chart_id=?)
+    AND (?='' OR strpos(lower(t.external_id||' '||COALESCE(t.description,'')),lower(?))>0)"#;
+const READ_BANK_AUTOMATION_UNMATCHED_PAGED: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_BANK_AUTOMATION_UNMATCHED_PAGED, sql: SQL_FINANCE_RD_BANK_AUTOMATION_UNMATCHED_PAGED, bind_count: 5, scope: "holding" };
+
+/// Native successor of the bank-automation match-group list read.
+pub const FINANCE_RD_BANK_AUTOMATION_MATCH_GROUPS_PAGED: &str = "finance_rd_bank_automation_match_groups_paged";
+const SQL_FINANCE_RD_BANK_AUTOMATION_MATCH_GROUPS_PAGED: &str = "SELECT *,lpad(created_at::text,20,'0') page_key FROM finance_bank_match_groups WHERE company_id=?";
+const READ_BANK_AUTOMATION_MATCH_GROUPS_PAGED: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_BANK_AUTOMATION_MATCH_GROUPS_PAGED, sql: SQL_FINANCE_RD_BANK_AUTOMATION_MATCH_GROUPS_PAGED, bind_count: 1, scope: "holding" };
+
+/// Native successor of the bank-automation cash-line picker read.
+pub const FINANCE_RD_BANK_AUTOMATION_CASH_LINES_PAGED: &str = "finance_rd_bank_automation_cash_lines_paged";
+const SQL_FINANCE_RD_BANK_AUTOMATION_CASH_LINES_PAGED: &str = r#"SELECT * FROM (SELECT l.id,l.account_id,l.description,l.debit_minor,l.credit_minor,j.id journal_id,j.journal_number,j.currency,j.entry_date,j.entry_date page_key
+    FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id
+    JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id
+    WHERE j.company_id=? AND j.status='posted' AND a.control_kind='bank' AND j.is_opening=0
+    AND (?='' OR j.chart_id=?) AND j.source_type NOT IN ('book_projection','book_opening','withholding_remittance','withholding_remittance_reversal','payroll_remittance','payroll_payment')
+  AND NOT EXISTS(SELECT 1 FROM pos_settlements s WHERE s.company_id=j.company_id AND s.journal_id=j.id)
+  AND NOT EXISTS(SELECT 1 FROM finance_bank_match_targets WHERE journal_line_id=l.id)
+  AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t JOIN finance_payments p ON p.id=t.matched_id WHERE t.company_id=j.company_id AND t.match_status='matched' AND t.matched_type='payment' AND p.journal_id=j.id)
+  AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t WHERE t.company_id=j.company_id AND t.match_status='matched' AND t.matched_type='journal' AND t.matched_id=j.id)) cash WHERE (?='' OR strpos(lower(journal_number||' '||COALESCE(description,'')),lower(?))>0)"#;
+const READ_BANK_AUTOMATION_CASH_LINES_PAGED: NativeReadStatement = NativeReadStatement { kind: FINANCE_RD_BANK_AUTOMATION_CASH_LINES_PAGED, sql: SQL_FINANCE_RD_BANK_AUTOMATION_CASH_LINES_PAGED, bind_count: 5, scope: "holding" };
+
 /// Native successor of the finance expansion read `finance_rd_expansion_work_rows`.
 pub const RD_EXPANSION_WORK_ROWS: &str = "finance_rd_expansion_work_rows";
 const SQL_READ_EXPANSION_WORK_ROWS: &str = r#"WITH finance_group_purchase_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT id,name title,kind,chart_id,'draft' status,prepared_by,created_at updated_at FROM finance_plan_editions WHERE company_id=? AND status='draft'
@@ -15044,6 +15071,9 @@ const READS: &[NativeReadStatement] = &[
     READ_ASSET_FINANCIAL_RETAINED_IMAGE,
     READ_BANK_MATCH_CANDIDATES,
     READ_BANK_SUGGESTION_TARGETS,
+    READ_BANK_AUTOMATION_UNMATCHED_PAGED,
+    READ_BANK_AUTOMATION_MATCH_GROUPS_PAGED,
+    READ_BANK_AUTOMATION_CASH_LINES_PAGED,
     READ_EXPANSION_WORK_ROWS,
     READ_EXPANSION_WORK_ROWS_OPEN,
     READ_EXPANSION_WORK_DUE,
@@ -17249,7 +17279,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1079);
+        assert_eq!(READS.len(), 1082);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
