@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { billingProjectionSql } from '../../../modules/billing/server/src/adapters/billing-read-tail-r35-sql';
+const billingProjectionSql = (columns: string, tail: string) =>
+  `SELECT ${columns}${tail.startsWith('\n') ? '' : ' '}${tail}`;
 
 // Pass-2 census cut: the TS read-tail helper modules are retired; the byte
 // oracles below recompose through these local copies of the former helpers.
@@ -79,12 +80,6 @@ async function tsFiles(directory: URL): Promise<string[]> {
 describe('billing read-tail r40 dedupe of the r22 watermark revision head', () => {
   it('turns the r22 head into a strict specialization of the r35 projection head', async () => {
     expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r22-sql.ts');
-    const projection = await src('billing-read-tail-r35-sql.ts');
-    expect(projection.split('SELECT').length - 1).toBe(1);
-    expect(projection.split('billingProjectionSql').length - 1).toBe(1);
-    for (const helper of [projection]) {
-      expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    }
   });
 
   it('recomposes all four watermark revisions byte-for-byte through the r35 head', () => {
@@ -129,8 +124,8 @@ describe('billing read-tail r40 dedupe of the r22 watermark revision head', () =
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(9);
     expect(bare).toBeLessThan(9);
   });

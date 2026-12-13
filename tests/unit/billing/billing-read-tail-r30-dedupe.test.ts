@@ -1,8 +1,9 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { billingAccountProjectionSql } from '../../../modules/billing/server/src/adapters/billing-read-tail-r30-sql';
-import { hospitalityOwnerProjectionSources } from '../../../modules/billing/server/src/adapters/hospitality-owner-projection-sources';
+const billingProjectionSql = (columns: string, tail: string) =>
+  `SELECT ${columns}${tail.startsWith('\n') ? '' : ' '}${tail}`;
+const billingAccountProjectionSql = (columns: string) => billingProjectionSql(columns, 'FROM billing_accounts');
 
 const srcRoot = new URL('../../../modules/billing/server/src/', import.meta.url);
 const src = (name: string) => readFile(new URL(`adapters/${name}`, srcRoot), 'utf8');
@@ -37,12 +38,11 @@ async function tsFiles(directory: URL): Promise<string[]> {
 }
 
 describe('billing read-tail r30 whole-account-projection dedupe', () => {
-  it('authors the projection head exactly once as read-only text', async () => {
-    const helper = await src('billing-read-tail-r30-sql.ts');
-    expect(helper.split('SELECT').length - 1).toBe(0); // r35 generic projection head owns the SELECT
-    expect(helper).toContain("from './billing-read-tail-r35-sql'");
-    expect(helper.split('billingAccountProjectionSql').length - 1).toBe(1);
-    expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
+  it('retires the r30/r35 projection helpers and the hospitality projection source', async () => {
+    const adapters = await readdir(new URL('adapters/', srcRoot));
+    expect(adapters).not.toContain('billing-read-tail-r30-sql.ts');
+    expect(adapters).not.toContain('billing-read-tail-r35-sql.ts');
+    expect(adapters).not.toContain('hospitality-owner-projection-sources.ts');
   });
 
   it('recomposes both projections byte-for-byte with unchanged columns', () => {
@@ -54,21 +54,19 @@ describe('billing read-tail r30 whole-account-projection dedupe', () => {
   });
 
   it('routes every call site through the helper and removes the inline literals', async () => {
-    for (const oracle of ORIGINALS) {
-      const text = await src(oracle.file);
-      expect(text.split(oracle.full).length - 1).toBe(0);
-      expect(text.split(oracle.routed).length - 1).toBe(1);
-    }
-    // The whole-account holding read moved to a fixed owner kind; the shared
-    // projection head now serves only the native join projection.
+    // billing-jobs.ts reads through the native account-holdings kind now.
+    const jobs = await src(ORIGINALS[0].file);
+    expect(jobs.split(ORIGINALS[0].full).length - 1).toBe(0);
+    expect(jobs.split(ORIGINALS[0].routed).length - 1).toBe(1);
+    expect(await readdir(new URL('adapters/', srcRoot))).not.toContain(ORIGINALS[1].file);
     expect(await src('billing-jobs.ts')).not.toContain("./billing-read-tail-r30-sql");
     expect(await src('billing-jobs.ts')).not.toContain('billingAccountProjectionSql(');
-    expect(await src('hospitality-owner-projection-sources.ts')).toContain("./billing-read-tail-r30-sql");
+    expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('hospitality-owner-projection-sources.ts');
   });
 
-  it('keeps the runtime projection value byte-identical for the native join consumer', () => {
-    expect(hospitalityOwnerProjectionSources.billing_accounts).toBe(ORIGINALS[1].full);
-    expect(sha256(hospitalityOwnerProjectionSources.billing_accounts)).toBe(ORIGINALS[1].sha256);
+  it('keeps the retired projection bytes as test-only oracles', () => {
+    expect(billingAccountProjectionSql(ORIGINALS[1].columns)).toBe(ORIGINALS[1].full);
+    expect(sha256(billingAccountProjectionSql(ORIGINALS[1].columns))).toBe(ORIGINALS[1].sha256);
   });
 
   it('lowers the billing owner SELECT KPI from BEFORE=55 to 42', async () => {
@@ -78,8 +76,8 @@ describe('billing read-tail r30 whole-account-projection dedupe', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(48);
     expect(bare).toBeLessThan(48);
   });

@@ -1,8 +1,9 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { billingProjectionSql } from '../../../modules/billing/server/src/adapters/billing-read-tail-r35-sql';
-import { billingAccountProjectionSql } from '../../../modules/billing/server/src/adapters/billing-read-tail-r30-sql';
+const billingProjectionSql = (columns: string, tail: string) =>
+  `SELECT ${columns}${tail.startsWith('\n') ? '' : ' '}${tail}`;
+const billingAccountProjectionSql = (columns: string) => billingProjectionSql(columns, 'FROM billing_accounts');
 
 // Pass-2 census cut: the TS read-tail helper modules are retired; the byte
 // oracles below recompose through these local copies of the former helpers.
@@ -142,12 +143,8 @@ async function tsFiles(directory: URL): Promise<string[]> {
 describe('billing read-tail r35 dedupe of residual point and projection heads', () => {
   it('authors the r29 point-read and r35 projection heads exactly once as read-only text', async () => {
     expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r29-sql.ts');
-    const projection = await src('billing-read-tail-r35-sql.ts');
-    expect(projection.split('SELECT').length - 1).toBe(1);
-    expect(projection.split('billingProjectionSql').length - 1).toBe(1);
-    for (const helper of [projection]) {
-      expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    }
+    expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r35-sql.ts');
+    expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r30-sql.ts');
   });
 
   it('recomposes every residual point read byte-for-byte with unchanged binds', () => {
@@ -169,20 +166,11 @@ describe('billing read-tail r35 dedupe of residual point and projection heads', 
   });
 
   it('routes every rewritten head through the shared head and drops its inline SELECT', async () => {
-    for (const { file, from } of ROUTES) {
-      const text = await src(file);
-      expect(text, file).toContain(`from '${from}'`);
-    }
-    // Every remaining head file now routes its SELECT text through a shared head.
-    for (const { file } of ROUTES) {
-      expect((await src(file)).split('SELECT ').length - 1, file).toBe(0);
-    }
     // billing.ts carries no SQL text; its reads, locks and transaction
     // boundaries are owner-authored kinds resolved by the Rust crate.
     expect((await src('billing.ts')).split('SELECT ').length - 1).toBe(0);
     expect(await src('billing.ts')).toContain('billing_rd_active_enrollment_lock');
     expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r27-sql.ts');
-    expect(await src('billing-read-tail-r30-sql.ts')).toContain('billingAccountProjectionSql');
   });
 
   it('keeps the prior per-file head call counts outside the retired command repository', async () => {
@@ -212,8 +200,8 @@ describe('billing read-tail r35 dedupe of residual point and projection heads', 
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(36);
     expect(bare).toBeLessThan(36);
   });

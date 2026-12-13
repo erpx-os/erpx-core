@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { billingProjectionSql } from '../../../modules/billing/server/src/adapters/billing-read-tail-r35-sql';
+const billingProjectionSql = (columns: string, tail: string) =>
+  `SELECT ${columns}${tail.startsWith('\n') ? '' : ' '}${tail}`;
 
 // Pass-2 census cut: the TS read-tail helper modules are retired; the byte
 // oracles below recompose through these local copies of the former helpers.
@@ -99,12 +100,7 @@ async function tsFiles(directory: URL): Promise<string[]> {
 describe('billing read-tail r39 dedupe of the r29 point-read head', () => {
   it('turns the r29 head into a strict specialization of the r35 projection head', async () => {
     expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r29-sql.ts');
-    const projection = await src('adapters/billing-read-tail-r35-sql.ts');
-    expect(projection.split('SELECT').length - 1).toBe(1);
-    expect(projection.split('billingProjectionSql').length - 1).toBe(1);
-    for (const helper of [projection]) {
-      expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    }
+    expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r35-sql.ts');
   });
 
   it('recomposes every representative r29 caller byte-for-byte with unchanged binds', () => {
@@ -146,7 +142,7 @@ describe('billing read-tail r39 dedupe of the r29 point-read head', () => {
     expect(billing).toContain('billing_rd_locked_account');
     expect(billing).toContain("nativeBillingOwnerQuery(c,'billing_rd_target_snapshot_lock',[value0,value1])");
     expect(billing).toContain("nativeBillingOwnerQuery(c,'billing_rd_advisory_xact_lock',[value0])");
-    expect(billing).toContain('billing_rd_plan_revision_lock');
+    expect(await src('adapters/billing_owner_write.rs')).toContain('billing_rd_plan_revision_lock');
     expect(jobs).toContain("nativeBillingOwnerQuery(c,'billing_rd_advisory_unlock',[v0])");
     expect(jobs).toContain("nativeBillingOwnerQuery(c,'billing_rd_advisory_try_lock',[v0])");
     expect(jobs).toContain('nativeBillingOwnerQuery');
@@ -159,8 +155,8 @@ describe('billing read-tail r39 dedupe of the r29 point-read head', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(10);
     expect(bare).toBeLessThan(10);
   });

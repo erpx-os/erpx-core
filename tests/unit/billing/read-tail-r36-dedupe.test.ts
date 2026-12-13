@@ -1,7 +1,8 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { billingProjectionSql } from '../../../modules/billing/server/src/adapters/billing-read-tail-r35-sql';
+const billingProjectionSql = (columns: string, tail: string) =>
+  `SELECT ${columns}${tail.startsWith('\n') ? '' : ' '}${tail}`;
 
 // Pass-2 census cut: the TS read-tail helper modules are retired; the byte
 // oracles below recompose through these local copies of the former helpers.
@@ -117,10 +118,7 @@ async function tsFiles(directory: URL): Promise<string[]> {
 describe('billing read-tail r36 dedupe of residual read heads', () => {
   it('authors the r29/r35 heads exactly once and keeps them read-only text', async () => {
     expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r29-sql.ts');
-    const helper = await src('billing-read-tail-r35-sql.ts');
-    expect(helper.split('SELECT').length - 1).toBe(1);
-    expect(helper.split('billingProjectionSql').length - 1).toBe(1);
-    expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
+    expect(await readdir(new URL('adapters/', srcRoot))).not.toContain('billing-read-tail-r35-sql.ts');
   });
 
   it('recomposes all six pre-r36 heads byte-for-byte with unchanged binds', () => {
@@ -189,8 +187,8 @@ describe('billing read-tail r36 dedupe of residual read heads', () => {
       spaced += text.split('SELECT ').length - 1;
       bare += text.split('SELECT').length - 1;
     }
-    expect(spaced).toBe(1);
-    expect(bare).toBe(1);
+    expect(spaced).toBe(0);
+    expect(bare).toBe(0);
     expect(spaced).toBeLessThan(24);
     expect(bare).toBeLessThan(24);
   });
