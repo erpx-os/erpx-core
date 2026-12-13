@@ -637,7 +637,7 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
   const planRust = await readFile(new URL("../../../modules/legal/server/src/adapters/native_read_plan.rs", import.meta.url), "utf8");
   expect(planRust).toContain("plan_runtime_capability");
   expect(planRust).toContain("RUNTIME_PROD_SCHEDULED");
-  expect(planRust).toContain("3ce351777b170dd6139632a7d58e493ba580abeb0bbae05ed028e8b45b0e2f8d");
+  expect(planRust).toContain("dd7385ef5d9bd771efc4d1a0e0f83370a29965ef5c9e04c440d7b0106ac7777e");
   // retire.legal.next-read-family-12: invitation share kinds embed the same
   // runtime-settings predicate and splice the same scheduled slot.
   for (const kind of ["legal_rd_invitation_share", "legal_rd_invitation_share_enforced"]) {

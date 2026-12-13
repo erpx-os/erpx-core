@@ -373,6 +373,17 @@ const READ_SCOPE_ENFORCED_SCHED_KINDS = new Set([
   'legal_rd_ops_hold_preview_n_enf',
   'legal_rd_ops_hold_preview_r_enf',
 ]);
+/** Released-item kinds (retire.legal.next-read-family-17) embed
+ * `legalReleasePredicate(actor,'i')`: the scheduled segment scoped to
+ * `i.company_id`, or `(scheduled OR i.kind IN ('rule','template'))` for a
+ * branch/department-free manager. The fixed templates hardcoded that
+ * segment as TRUE, dropping the rollout segment in production. They
+ * splice one trailing validated scheduled bind; the manager kind keeps
+ * its fixed OR tail around the slot. */
+const RELEASED_ITEM_SCHED_KINDS = new Set([
+  'legal_rd_purchase_released_item',
+  'legal_rd_purchase_released_item_holding_manager',
+]);
 const RUNTIME_PROD_SCHEDULED_RUNTIME = METRIC_PROD_SCHEDULED_I.split('i.company_id').join('runtime_legal_settings.company_id');
 const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
 const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
@@ -546,6 +557,24 @@ function plannedStatement(
     }
     const segment = dim === 'mgr' ? `(${scheduled} OR i.kind IN ('rule','template'))` : scheduled;
     const sql = template.split('__SCHED__').join(segment);
+    if (sql.length > MAX_SQL) invalid();
+    return { sql, values: binds };
+  }
+  if (RELEASED_ITEM_SCHED_KINDS.has(kind)) {
+    const template = statement(KINDS, kind);
+    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
+    const placeholders = (template.match(/\?/g) ?? []).length;
+    if (values.length !== placeholders + 1) invalid();
+    const scheduled = values[placeholders];
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    const binds = values.slice(0, placeholders);
+    for (const value of binds) {
+      if (value === null) continue;
+      if (typeof value === 'string') {
+        if (!value.length || value.length > MAX_VALUE) invalid();
+      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
+    }
+    const sql = template.split('__SCHED__').join(scheduled);
     if (sql.length > MAX_SQL) invalid();
     return { sql, values: binds };
   }
