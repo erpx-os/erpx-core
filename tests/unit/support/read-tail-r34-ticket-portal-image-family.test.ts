@@ -71,9 +71,9 @@ describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
     });
 
     test('retirement:ts-statements is strictly below the r34 BEFORE=45 baseline', () => {
-        // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-        // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(2);
+        // R8W471 retired the last bridge tokens; the r43/r45 renderers
+        // named here were already retired under their own tasks.
+        expect(selectCount()).toBe(0);
         expect(selectCount()).toBeLessThan(44);
     });
 });

@@ -62,9 +62,8 @@ describe('Support read-tail r20 portal image family', () => {
         expect(existsSync(resolve(srcRoot, 'adapters/ticket-portal-image-sql.ts'))).toBe(false);
     });
 
-    test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
-        // Sole remaining token: the bridge doc comment in
-        // native-support-read.ts (family-5 cutover retired the rest).
-        expect(totalSelects()).toBe(1);
+    test('retirement:ts-statements is 0 after the R8W471 bridge token retirement', () => {
+        // R8W471 retired the bridge doc-comment token; none remain.
+        expect(totalSelects()).toBe(0);
     });
 });

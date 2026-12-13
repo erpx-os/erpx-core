@@ -84,9 +84,9 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
     });
 
     test('retirement:ts-statements drops from 43 to 42', () => {
-        // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-        // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(2);
+        // R8W471 retired the last bridge tokens; the r43/r45 renderers
+        // named here were already retired under their own tasks.
+        expect(selectCount()).toBe(0);
         expect(selectCount()).toBeLessThan(43);
     });
 });

@@ -56,7 +56,7 @@ describe('Support read-tail r18 replay-proof family', () => {
         expect(rustPortal).toContain('"SUPPORT_PORTAL_SOURCE_CHANGED"');
     });
 
-    test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
+    test('retirement:ts-statements is 0 after the R8W471 bridge token retirement', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -66,9 +66,8 @@ describe('Support read-tail r18 replay-proof family', () => {
             }
         };
         walk(srcRoot);
-        // Sole remaining token: the bridge doc comment in
-        // native-support-read.ts (family-5 cutover retired the rest).
-        expect(total).toBe(1);
+        // R8W471 retired the bridge doc-comment token; none remain.
+        expect(total).toBe(0);
         expect(total).toBeLessThan(27);
     });
 });

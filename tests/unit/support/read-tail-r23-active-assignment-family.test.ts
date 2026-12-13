@@ -99,7 +99,7 @@ describe('Support read-tail r23 active-assignment family', () => {
         expect(src('adapters/native_support_read_sql.rs')).toContain('LOCK TABLE support_tickets,support_ticket_events IN SHARE ROW EXCLUSIVE MODE NOWAIT');
     });
 
-    test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
+    test('retirement:ts-statements is 0 after the R8W471 bridge token retirement', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -109,9 +109,8 @@ describe('Support read-tail r23 active-assignment family', () => {
             }
         };
         walk(srcRoot);
-        // Sole remaining token: the bridge doc comment in
-        // native-support-read.ts (family-5 cutover retired the rest).
-        expect(total).toBe(1);
+        // R8W471 retired the bridge doc-comment token; none remain.
+        expect(total).toBe(0);
         expect(total).toBeLessThan(30);
     });
 });

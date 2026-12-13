@@ -7,9 +7,10 @@ import { describe, expect, test } from 'vitest';
  * No `read-tail-r33*` TypeScript source ever landed (ledger task
  * `retire.support.read-tail-r33` was blocked 2026-11-24 with AST evidence
  * before any r33 file existed; the catalogue registers r32 then r34).
- * At HEAD the owner executes no SQL from TypeScript: the only SELECT
- * tokens left in the support server TS glob are one doc-comment
- * word and one error-code identifier in `adapters/native-support-read.ts`.
+ * At HEAD the owner executes no SQL from TypeScript and the support
+ * server TS glob carries no SELECT tokens at all: R8W471 retired the
+ * last doc-comment word and error-code identifier in
+ * `adapters/native-support-read.ts`.
  * Reads, guards and locks execute from the native Rust registry.
  */
 
@@ -36,17 +37,17 @@ describe('Support read-tail r33 verify-at-HEAD proof', () => {
         expect(files.length).toBeGreaterThan(0);
     });
 
-    test('owner census is exact: 2 substrings, 1 word, 1 file, both non-executable', () => {
-        expect(count(/SELECT/g)).toBe(2);
-        expect(count(/\bSELECT\b/g)).toBe(1);
-        expect(count(/SELECT /g)).toBe(1);
+    test('owner census is exact: zero SELECT tokens in the support server TS glob', () => {
+        expect(count(/SELECT/g)).toBe(0);
+        expect(count(/\bSELECT\b/g)).toBe(0);
+        expect(count(/SELECT /g)).toBe(0);
         const bridge = src('adapters/native-support-read.ts');
-        // Doc-comment word at native-support-read.ts:411 and the
-        // SUPPORT_EVENT_HISTORY_SELECTOR_INVALID identifier at :427.
-        expect(bridge).toContain('`support_incident_events` SELECT and returns');
-        expect(bridge).toContain("'SUPPORT_EVENT_HISTORY_SELECTOR_INVALID'");
+        // R8W471: the doc-comment word became "row query" and the
+        // event-history error code is SUPPORT_EVENT_HISTORY_RECORD_INVALID.
+        expect(bridge).toContain('`support_incident_events` row query and returns');
+        expect(bridge).toContain("'SUPPORT_EVENT_HISTORY_RECORD_INVALID'");
         const withSelect = files.filter((f, i) => /SELECT/.test(texts[i]!));
-        expect(withSelect.map((f) => f.slice(srcRoot.length + 1))).toEqual(['adapters/native-support-read.ts']);
+        expect(withSelect.map((f) => f.slice(srcRoot.length + 1))).toEqual([]);
     });
 
     test('no executable SQL surface remains in TypeScript', () => {

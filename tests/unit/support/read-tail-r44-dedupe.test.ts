@@ -59,10 +59,9 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
   });
 
-  test('retirement:ts-statements drops from the r11 AFTER=24 to 18 with only the bridge doc token left', () => {
-    // Sole remaining token: the bridge doc comment in
-    // native-support-read.ts (family-5 cutover retired the rest).
-    expect(totalSelects()).toBe(1);
+  test('retirement:ts-statements is 0 after the R8W471 bridge token retirement (r11 AFTER=24)', () => {
+    // R8W471 retired the bridge doc-comment token; none remain.
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(24);
   });
 });

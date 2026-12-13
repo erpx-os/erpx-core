@@ -68,11 +68,11 @@ describe('support read-tail r47 valid-binding head retirement', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
   });
 
-  test('retirement:ts-statements drops to 1 (bridge doc comment only)', () => {
-    // Remaining SELECT token: one doc comment in native-support-read.ts.
-    // The cross-module tickets projection and the r43 renderer token are
-    // retired (family-5 cutover).
-    expect(totalSelects()).toBe(1);
+  test('retirement:ts-statements drops to 0 (R8W471 bridge token retirement)', () => {
+    // R8W471 retired the bridge doc-comment token; none remain. The
+    // cross-module tickets projection and the r43 renderer token were
+    // already retired (family-5 cutover).
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(24);
   });
 });
@@ -83,8 +83,8 @@ describe('support read-tail r47 valid-binding head retirement', () => {
  * consume POS/asset/PMS source-id sets as JSON-array binds
  * (`jsonb_array_elements_text(?::jsonb)`) in the native registry, the POS/PMS
  * source-id reads are fixed-arity native kinds, and no Support TypeScript
- * source prepares or queries SQL. The one remaining SELECT token is the
- * bridge doc comment (see above). */
+ * source prepares or queries SQL. R8W471 retired the last bridge
+ * doc-comment token (see above). */
 describe('support next-read-family-3 source-id-set contract', () => {
   test('the bind-shape/source-id-set contract is native and fixed-arity', () => {
     const registry = src('native_support_read_sql.rs');
@@ -105,7 +105,7 @@ describe('support next-read-family-3 source-id-set contract', () => {
     expect(policy).not.toContain("map(() => '?')");
   });
 
-  test('executed TypeScript SQL in Support is zero; only the bridge doc-comment SELECT token remains', () => {
+  test('executed TypeScript SQL in Support is zero and no SELECT token remains', () => {
     const filesWithSelect: string[] = [];
     for (const rel of readdirSync(srcRoot, { recursive: true })) {
       if (!String(rel).endsWith('.ts')) continue;
@@ -115,10 +115,8 @@ describe('support next-read-family-3 source-id-set contract', () => {
       expect(text, name).not.toContain('.query(');
       if (text.includes('SELECT ')) filesWithSelect.push(name);
     }
-    expect(filesWithSelect.sort()).toEqual([
-      'adapters/native-support-read.ts',
-    ]);
-    expect(totalSelects()).toBe(1);
+    expect(filesWithSelect.sort()).toEqual([]);
+    expect(totalSelects()).toBe(0);
   });
 });
 
@@ -133,7 +131,7 @@ describe('support next-read-family-3 source-id-set contract', () => {
  * probes plus the Workflow assertion guards are native kinds whose TS
  * bridge mirrors now cover all five registered guards (the service-team
  * authority guard bind entry landed with this family). Support TS SELECT
- * tokens stay at the two named residuals pinned above. */
+ * tokens are at zero after R8W471 (see above). */
 describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', () => {
   test('the portal customer purchase scope is the zero-bind native fragment inside the customer-binding kinds', () => {
     const registry = src('native_support_read_sql.rs');
@@ -206,22 +204,22 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
   });
 
   test('Support TypeScript still executes no SQL below the recorded 18-token scope', () => {
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(18);
   });
 });
 
 /** retire.support.next-read-family-5. Completed by the lead cutover: Files'
  * dead import is removed, the three projection sources and their package
- * exports are deleted, and the only remaining SELECT token in Support
- * TypeScript is the bridge doc comment. These pins prove the absence. */
+ * exports are deleted. R8W471 since retired the bridge doc-comment
+ * token, so no SELECT token remains. These pins prove the absence. */
 describe('support next-read-family-5 projection retirement', () => {
-  test('the tickets projection is deleted; only the bridge doc-comment token remains', () => {
+  test('the tickets projection is deleted; no SELECT token remains', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/final-root-owner-projection-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/hospitality-owner-projection-sources.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'public/hospitality-owner-projection-sources.ts'))).toBe(false);
-    // Exactly one token: every .ts file (the bridge doc comment aside)
-    // carries no SELECT at all.
+    // Zero tokens: no .ts file carries a SELECT token
+    // (totalSelects() below also covers the bridge).
     for (const rel of readdirSync(srcRoot, { recursive: true })) {
       if (!String(rel).endsWith('.ts')) continue;
       const name = String(rel).replaceAll('\\', '/');
@@ -230,7 +228,7 @@ describe('support next-read-family-5 projection retirement', () => {
       expect(text, name).not.toContain('SELECT ');
       expect(text, name).not.toContain('FROM support_tickets');
     }
-    expect(totalSelects()).toBe(1);
+    expect(totalSelects()).toBe(0);
   });
 
   test('the former external consumer no longer imports the projection', () => {

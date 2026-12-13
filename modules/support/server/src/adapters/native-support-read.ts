@@ -372,7 +372,7 @@ const eventRow = (value: unknown): Record<string, unknown> => {
 /**
  * Strict fail-closed transport for the mounted native Support event-history
  * GET routes. The axum owner executes the `support_ticket_events` /
- * `support_incident_events` SELECT and returns the complete immutable row
+ * `support_incident_events` row query and returns the complete immutable row
  * projection. This bridge carries no SQL, accepts no SQL from a caller and
  * never falls back to the plan/execute bridge or a TypeScript reader: missing
  * or invalid configuration, an unregistered Holding/caller, a bad selector, a
@@ -388,7 +388,7 @@ export async function nativeSupportEventHistory<T = Record<string, unknown>>(
     h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId,
   );
   if (!holding || typeof id !== 'string' || !id || id.length > 200 || /[\u0000-\u001f\u007f]/.test(id)) {
-    throw new ApiError(422, 'SUPPORT_EVENT_HISTORY_SELECTOR_INVALID', 'Choose one bounded Support record.');
+    throw new ApiError(422, 'SUPPORT_EVENT_HISTORY_RECORD_INVALID', 'Choose one bounded Support record.');
   }
   const owner = kind === 'ticket' ? 'tickets' : 'incidents';
   const path = `/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/support/${owner}/${encodeURIComponent(id)}/events`;

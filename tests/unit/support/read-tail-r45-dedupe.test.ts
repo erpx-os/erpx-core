@@ -44,10 +44,9 @@ describe('support read-tail r45 retired: assignment-access SQL owned by the nati
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r44-sql.ts'))).toBe(false);
   });
 
-  test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
-    // Remaining SELECT token: one doc comment in native-support-read.ts.
-    // The r43 renderer and cross-module projection tokens are retired.
-    expect(totalSelects()).toBe(1);
+  test('retirement:ts-statements is 0 after the R8W471 bridge token retirement', () => {
+    // R8W471 retired the bridge doc-comment token; none remain.
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(32);
   });
 });

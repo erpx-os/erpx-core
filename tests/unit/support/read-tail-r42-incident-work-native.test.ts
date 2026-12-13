@@ -106,10 +106,10 @@ describe('Support read-tail r42 incident work native kind', () => {
     });
 
     test('retains the Support SQL budget and counts the remaining wire plans', () => {
-        // r43/r45 renderers retired: only the bridge doc-comment SELECT remains
-        // (1 with trailing space; 2 bare SELECT incl. SUPPORT_EVENT_HISTORY_SELECTOR).
-        expect(countSelect(true)).toBe(1);
-        expect(countSelect(false)).toBe(2);
+        // R8W471 retired the bridge doc-comment word and the
+        // SUPPORT_EVENT_HISTORY_RECORD_INVALID identifier tokens.
+        expect(countSelect(true)).toBe(0);
+        expect(countSelect(false)).toBe(0);
         expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     });
 });

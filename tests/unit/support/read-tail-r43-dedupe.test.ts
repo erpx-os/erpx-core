@@ -60,8 +60,8 @@ describe('support read-tail r43 column-projection head retired', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
   });
 
-  test('retirement:ts-statements is 2 with only the cross-module projection and doc comment', () => {
-    expect(totalSelects()).toBe(1);
+  test('retirement:ts-statements is 0 after the R8W471 bridge token retirement', () => {
+    expect(totalSelects()).toBe(0);
     expect(totalSelects()).toBeLessThan(32);
   });
 });

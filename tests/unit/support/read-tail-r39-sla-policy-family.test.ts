@@ -123,9 +123,9 @@ describe('Support SLA policy workspace/work native read family (r39)', () => {
     });
 
     test('retains the Support SQL budget and counts the remaining wire plans', () => {
-        // The two shared SQL renderers are residual under
-        // retire.support.read-tail-r43-r45-renderers.
-        expect(selectCount()).toBe(2);
+        // R8W471 retired the last bridge tokens; the shared SQL
+        // renderers named here were already retired under their own tasks.
+        expect(selectCount()).toBe(0);
         expect(selectCount()).toBeLessThanOrEqual(20);
         expect(selectCount()).toBeLessThan(38);
         expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');

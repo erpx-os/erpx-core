@@ -92,7 +92,7 @@ describe('Support SLA policy native read port (r28)', () => {
         }
     });
 
-    test('retirement:ts-statements is 2 with only the bridge doc tokens remaining, below the r28 BEFORE=52 baseline', () => {
+    test('retirement:ts-statements is 0 after the R8W471 bridge token retirement, below the r28 BEFORE=52 baseline', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -102,10 +102,9 @@ describe('Support SLA policy native read port (r28)', () => {
             }
         };
         walk(srcRoot);
-        // Bare SELECT tokens: the bridge doc word plus the
-        // SUPPORT_EVENT_HISTORY_SELECTOR_INVALID identifier in
-        // native-support-read.ts (family-5 cutover retired the rest).
-        expect(total).toBe(2);
+        // R8W471 retired both bridge tokens (doc word and the
+        // SUPPORT_EVENT_HISTORY_RECORD_INVALID identifier); none remain.
+        expect(total).toBe(0);
         expect(total).toBeLessThanOrEqual(20);
         expect(total).toBeLessThan(50);
     });

@@ -67,7 +67,7 @@ describe('Support read-tail r22 ticket guard family', () => {
         expect(evidence).not.toMatch(/LOCK TABLE/);
     });
 
-    test('retirement:ts-statements is 2 with only the bridge doc tokens remaining, below the r22 BEFORE=57 baseline', () => {
+    test('retirement:ts-statements is 0 after the R8W471 bridge token retirement, below the r22 BEFORE=57 baseline', () => {
         let total = 0;
         const walk = (dir: string) => {
             for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -77,10 +77,9 @@ describe('Support read-tail r22 ticket guard family', () => {
             }
         };
         walk(srcRoot);
-        // Bare SELECT tokens: the bridge doc word plus the
-        // SUPPORT_EVENT_HISTORY_SELECTOR_INVALID identifier in
-        // native-support-read.ts (family-5 cutover retired the rest).
-        expect(total).toBe(2);
+        // R8W471 retired both bridge tokens (doc word and the
+        // SUPPORT_EVENT_HISTORY_RECORD_INVALID identifier); none remain.
+        expect(total).toBe(0);
         expect(total).toBeLessThan(57);
     });
 });

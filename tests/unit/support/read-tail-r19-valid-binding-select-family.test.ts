@@ -41,9 +41,8 @@ describe('Support read-tail r19 valid-binding outer read family', () => {
             }
         };
         walk(srcRoot);
-        // Sole remaining token: the bridge doc comment in
-        // native-support-read.ts (family-5 cutover retired the rest).
-        expect(total).toBe(1);
+        // R8W471 retired the bridge doc-comment token; none remain.
+        expect(total).toBe(0);
         expect(total).toBeLessThan(24);
     });
 });
