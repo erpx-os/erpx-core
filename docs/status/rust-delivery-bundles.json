@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38923,
+    "revision": 38924,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -367530,6 +367530,32 @@
         "nextAction": "Bind 2 kinds (sales_rd_followup_source_scope_records_read, sales_rd_followup_source_scope_records_deny) to their live Rust consumer, re-verified at HEAD 1505c8e4a0: platform/composition/src/records_search.rs:440-442 selects RD_FOLLOWUP_SOURCE_SCOPE_RECORDS_READ/DENY by commerce.read with seven projection binds (branch x2, department x2, assignment, user, role) — this resolves the R7T10W29 unverified records interpolation. No TS caller passes surface 'records' to followupSourceReadScope (fresh grep: only inbox/staff TS callers). Work in this packet: pin kind selection plus the 7 binds in the records search cutover test. Precondition sequenced outside this packet: sales retires the dead TS 'records' producer branch at followup-purchases.ts:45 (sales-owned file OUT of scope). Platform ruling still required before add (R7T10W60 REPORT): whether Rust-consumed registry kinds count under ruler (ii), and composition assignment comes from lead. Parent residual draft: retire.sales.next-read-family.",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.files.record-version-receipts-residual",
+        "goalId": "G4",
+        "owner": "files",
+        "kind": "migration",
+        "title": "Migrate record-version-receipts.ts:7 SELECT onto native Files owner read port and delete TS literal",
+        "status": "pending",
+        "workflowIds": [],
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/files/server/src/adapters/record-version-receipts.ts"
+        ],
+        "resources": [
+          "retire.files.record-version-receipts-residual"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "nextAction": "Residual holder created by lead Train 11 (R7T11W09): sole SELECT in record-version-receipts.ts:7 (live, >=8 callers). Migrate onto native Files owner read port, delete TS literal, re-pin files census 1->0."
       }
     ],
     "migrationProgress": {
@@ -367538,10 +367564,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3391,
+      "totalPackets": 3392,
       "migratedPackets": 2965,
       "statusCounts": {
-        "pending": 19,
+        "pending": 20,
         "in_progress": 5,
         "ready_for_integration": 60,
         "integrating": 16,
@@ -367552,7 +367578,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:48:38.291Z",
+    "updatedAt": "2026-12-13T19:49:07.398Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
