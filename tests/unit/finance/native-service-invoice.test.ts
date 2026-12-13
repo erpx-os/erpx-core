@@ -24,7 +24,7 @@ const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,header
 describe('native Service invoice workspace',()=>{
  it('observes actual source ownership before the current Finance workspace read',async()=>{
   const calls:URL[]=[];const read=createNativeServiceInvoiceReader(JSON.stringify(config),async(url,headers)=>{calls.push(url);expect(headers.get('cookie')).toBe('opaque');expect(headers.get('x-erpx-context-assignment-version')).toBe('3');return json(url.pathname.endsWith('/post-runtime')?{data:{id:url.pathname.split('/').at(-2),runtime:url.pathname.includes('/other/')?'legacy':'rust'}}:{data,context,sourceOnly:true,...invoicePresentation});});
-  expect(await read(actor,incoming,'acme','other')).toBeUndefined();expect(calls).toHaveLength(1);expect(calls[0]?.pathname).toBe('/api/v1/holdings/acme/finance/invoices/other/post-runtime');
+  await expect(read(actor,incoming,'acme','other')).rejects.toMatchObject({code:'NATIVE_FINANCE_UNAVAILABLE',status:503});expect(calls).toHaveLength(1);expect(calls[0]?.pathname).toBe('/api/v1/holdings/acme/finance/invoices/other/post-runtime');
   const result=await read(actor,incoming,'acme','field-invoice-key');expect(calls[1]?.pathname).toBe('/api/v1/holdings/acme/finance/invoices/field-invoice-key/post-runtime');expect(calls[2]?.pathname).toBe('/api/v1/holdings/acme/finance/invoices/field-invoice-key/workspace');expect(result?.source.releaseId).toBe('field-billing-key');expect(result?.options.parties[0]?.address_json).toBe('{"city":"Bangkok","latitude":13.75}');
  });
  it('fails closed on native denial, mismatched identity, original context or Money evidence',async()=>{
@@ -63,9 +63,9 @@ describe('native Service payment workspace',()=>{
   const read=createNativeServicePaymentReader(JSON.stringify(paymentConfig),async(url,h)=>{calls.push(url);expect(h.get('cookie')).toBe('opaque');expect(h.get('x-erpx-context-revision')).toBe('7');return json(url.pathname.endsWith('/runtime')?{data:{id:'payment-key',runtime:'rust'}}:{data:paymentData,context,filesMode:'enabled',sourceOnly:true,purchaseControls});});
   expect((await read(actor,incoming,'acme','payment-key'))?.nativeFilesMode).toBe('enabled');expect(calls.map(u=>u.pathname)).toEqual(['/api/v1/holdings/acme/finance/payments/payment-key/runtime','/api/v1/holdings/acme/finance/payments/payment-key/workspace']);
  });
- it('returns legacy only for a successful matching persisted-source verdict',async()=>{
+ it('fails closed on a legacy verdict without requesting the workspace',async()=>{
   const transport=vi.fn(async()=>json({data:{id:'payment-key',runtime:'legacy'}}));
-  expect(await createNativeServicePaymentReader(JSON.stringify(paymentConfig),transport)(actor,incoming,'acme','payment-key')).toBeUndefined();expect(transport).toHaveBeenCalledTimes(1);
+  await expect(createNativeServicePaymentReader(JSON.stringify(paymentConfig),transport)(actor,incoming,'acme','payment-key')).rejects.toMatchObject({code:'NATIVE_FINANCE_UNAVAILABLE',status:503});expect(transport).toHaveBeenCalledTimes(1);
   for(const reply of [{data:{id:'other',runtime:'legacy'}},{data:{id:'payment-key',runtime:'unknown'}}]){
    await expect(createNativeServicePaymentReader(JSON.stringify(paymentConfig),async()=>json(reply))(actor,incoming,'acme','payment-key')).rejects.toMatchObject({code:'NATIVE_FINANCE_RESPONSE_INVALID'});
   }
@@ -93,8 +93,8 @@ describe('native Service payment command transport',()=>{
   const proxy=createNativeServicePaymentCommands(rawConfig,async(url,h,b,_s,method)=>{calls.push({url,body:b,method});expect(h.get('cookie')).toBe('opaque');if(method==='GET')return json({data:{id:'payment-key',runtime:'rust'}});expect(h.get('idempotency-key')).toBe('original-key');expect(new TextDecoder().decode(b)).toBe(raw);return json({data:{id:'payment-key',status:'approved',version:2}});});
   expect((await proxy(command(raw),actor,'acme',['payments','payment-key','approve'],JSON.parse(raw)))?.status).toBe(200);expect(calls.map(c=>[c.method,c.url.pathname])).toEqual([['GET','/api/v1/holdings/acme/finance/payments/payment-key/runtime'],['POST','/api/v1/holdings/acme/finance/payments/payment-key/approve']]);
  });
- it('retains legacy bodies only for the explicit non-Field verdict and refuses native failures',async()=>{
-  const request=command('{}'),legacy=vi.fn(async()=>json({data:{id:'payment-key',runtime:'legacy'}}));expect(await createNativeServicePaymentCommands(rawConfig,legacy)(request,actor,'acme',['payments','payment-key','confirm'],{})).toBeUndefined();expect(request.bodyUsed).toBe(false);expect(legacy).toHaveBeenCalledTimes(1);
+ it('refuses legacy verdicts and native failures without executing TS',async()=>{
+  const request=command('{}'),legacy=vi.fn(async()=>json({data:{id:'payment-key',runtime:'legacy'}}));const closedLegacy=await createNativeServicePaymentCommands(rawConfig,legacy)(request,actor,'acme',['payments','payment-key','confirm'],{});expect(closedLegacy?.status).toBe(503);expect((await closedLegacy?.json()).error.code).toBe('NATIVE_FINANCE_UNAVAILABLE');expect(request.bodyUsed).toBe(false);expect(legacy).toHaveBeenCalledTimes(1);
   const denied=await createNativeServicePaymentCommands(rawConfig,async()=>json({error:{code:'PAYMENT_OWNER_UNKNOWN',message:'Source unavailable'}},503))(command('{}'),actor,'acme',['payments','payment-key','confirm'],{});expect(denied?.status).toBe(503);expect((await denied?.json()).error.code).toBe('PAYMENT_OWNER_UNKNOWN');
   const wrong=await createNativeServicePaymentCommands(rawConfig,async()=>json({data:{id:'other',runtime:'legacy'}}))(command('{}'),actor,'acme',['payments','payment-key','confirm'],{});expect(wrong?.status).toBe(502);
  });
@@ -139,9 +139,9 @@ describe('native Field immutable receipt readback',()=>{
   expect(result?.data.snapshot).toEqual(snapshot);expect(result?.export.content).toBe(html);expect(result?.data.sha256).toBe(sha);
   expect(paths).toEqual(['/api/v1/holdings/acme/finance/sales/receipts/'+id+'/runtime','/api/v1/holdings/acme/finance/sales/receipts/'+id+'/workspace']);
  });
- it('uses legacy only after a successful matching persisted-source observation',async()=>{
+ it('fails closed on a legacy persisted-source observation',async()=>{
   const transport=vi.fn(async()=>json({data:{id,runtime:'legacy'}}));
-  expect(await createNativeServiceCustomerReceiptReader(JSON.stringify(config),transport)(actor,new Headers({host:'acme.example.test'}),'acme',id)).toBeUndefined();
+  await expect(createNativeServiceCustomerReceiptReader(JSON.stringify(config),transport)(actor,new Headers({host:'acme.example.test'}),'acme',id)).rejects.toMatchObject({code:'NATIVE_FINANCE_UNAVAILABLE',status:503});
   expect(transport).toHaveBeenCalledTimes(1);
  });
  it.each(['hash','company','snapshot','unsafeMoney','identity','expired','htmlLeak'])('rejects corrupt/stale %s without a legacy fallback',async(change)=>{
@@ -190,12 +190,12 @@ describe('native Field-parts journal responsibility transport',()=>{
  const reply=()=>({runtime:'rust',data:journalFlow,workspace,access:{sourceOnly:true,canPost:true,purchaseControls:{...purchaseControls,'finance.accounting':{newWork:false,settleExisting:false,history:false,revision:'source-only'}}},context});
  const legacy=()=>({runtime:'legacy',data:null,workspace:null,access:null,context});
  const commandRequest=(raw:string)=>new Request('https://acme.example.test/api/v1/holdings/acme/flows/journal/cost',{method:'POST',headers:{host:'acme.example.test',origin:'https://acme.example.test',cookie:'opaque','idempotency-key':'retain-field-cost-flow','x-erpx-context-company':'company','x-erpx-context-assignment':'grant','x-erpx-context-assignment-version':'3','x-erpx-context-revision':'7'},body:raw});
- it('uses a source-qualified native workspace/decisions and only an explicit empty legacy partition may select remaining consumers',async()=>{
+ it('uses a source-qualified native workspace/decisions and refuses an empty legacy partition',async()=>{
   const {createNativeFieldJournalFlowReader}=await import('../../../modules/finance/ui/src/adapters/server/native-field-journal-flow');
   const transport=vi.fn(async(url:URL,headers:Headers)=>{expect(url.pathname).toBe('/api/v1/holdings/acme/finance/journals/cost/flow');expect(headers.get('x-erpx-context-company')).toBe('company');expect(headers.get('x-erpx-context-assignment-version')).toBe('3');expect(headers.get('cookie')).toBe('opaque');return json(reply());});
   const result=await createNativeFieldJournalFlowReader(JSON.stringify(config),transport)(actor,incoming,'acme','cost');
   expect(result?.workspace.lines.map(l=>l.debit_minor)).toEqual([600,0]);expect(result?.access.sourceOnly).toBe(true);expect(result?.flow.kind).toBe('journal');expect(transport).toHaveBeenCalledTimes(1);
-  expect(await createNativeFieldJournalFlowReader(JSON.stringify(config),async()=>json(legacy()))(actor,incoming,'acme','cost')).toBeUndefined();
+  await expect(createNativeFieldJournalFlowReader(JSON.stringify(config),async()=>json(legacy()))(actor,incoming,'acme','cost')).rejects.toMatchObject({code:'NATIVE_FINANCE_RESPONSE_INVALID'});
   await expect(createNativeFieldJournalFlowReader(JSON.stringify(config),async()=>json({...legacy(),workspace}))(actor,incoming,'acme','cost')).rejects.toMatchObject({code:'NATIVE_FINANCE_RESPONSE_INVALID'});
  });
  it('rejects stale identity, another Company and a relabelled native source instead of returning a legacy verdict',async()=>{
