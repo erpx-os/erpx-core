@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40740,
+    "revision": 40743,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:16:37.980Z",
-      "expiresAt": "2026-12-13T23:46:37.980Z",
+      "heartbeatAt": "2026-12-13T23:17:23.855Z",
+      "expiresAt": "2026-12-13T23:47:23.855Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:16:37.980Z",
-          "expiresAt": "2026-12-13T23:46:37.980Z",
+          "heartbeatAt": "2026-12-13T23:17:23.855Z",
+          "expiresAt": "2026-12-13T23:47:23.855Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:16:37.980Z",
-          "expiresAt": "2026-12-13T23:46:37.980Z",
+          "heartbeatAt": "2026-12-13T23:17:23.855Z",
+          "expiresAt": "2026-12-13T23:47:23.855Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:16:37.980Z",
-          "expiresAt": "2026-12-13T23:46:37.980Z",
+          "heartbeatAt": "2026-12-13T23:17:23.855Z",
+          "expiresAt": "2026-12-13T23:47:23.855Z",
           "generation": 356
         },
         "baseSha": null,
@@ -420933,8 +420933,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:16:37.980Z",
-          "expiresAt": "2026-12-13T23:46:37.980Z",
+          "heartbeatAt": "2026-12-13T23:17:23.855Z",
+          "expiresAt": "2026-12-13T23:47:23.855Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421241,6 +421241,46 @@
         "workstream": "S16",
         "scope": "Bind the launcher executive report/MCP and product-selection enumeration reads to native owner ports; keep single-product direct entry and dirty-product switch as transport-only. Surface files only: apps/launcher/src/** and packages/feature-apps/src/**. No local TS fallback once the native port is selected; explicit 503 when the owner port is unavailable.",
         "procedureRef": "executionPlan.sliceProcedure"
+      },
+      {
+        "id": "retire.support.next-read-family-7",
+        "goalId": "G4",
+        "owner": "support",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "support ticket-source denied-sentinel retirement (POS/PMS denied flags)",
+        "scope": "Support TS statement tokens are already 0/79 files (fam6 close, census re-verified at 7f78b128). The remaining cross-owner sniff is in modules/support/server/src/adapters/ticket-source-read-policy.ts:131,138, which gates native ticket-source reads on the POS/PMS ports' denied SQL text (pos.sql === 'NULL' || pos.sql.includes('WHERE FALSE'), same for pms). Add a structured denied boolean to both producer ports (POS readableRecordSourceIds in modules/pos/server/src/adapters/records-source-facts.ts; PMS readablePmsSourceIds in modules/pms/server/src/adapters/pms/source.ts), true only on their denied branches, retaining sql/bindings/enforced. Switch both Support gates to the flag, delete both sniff lines, and repin the pinning tests (support r47 sentinel literals; POS/PMS denied-shape assertions). Support is the sole production consumer of both ports. Worker edits stay inside allowedPaths; no composition, gateway, or register edits.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/support/server/src/**",
+          "modules/pos/server/src/adapters/records-source-facts.ts",
+          "modules/pms/server/src/adapters/pms/source.ts",
+          "tests/unit/support/**",
+          "tests/unit/pos/**",
+          "tests/unit/pms/**",
+          "tests/integration/support/**",
+          "tests/integration/pos/**"
+        ],
+        "resources": [
+          "owner:support",
+          "owner:pos",
+          "owner:pms"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Census prep R8W536 at 7f78b128ea46ef3e556af4663ac2ad21126f7999: support retirement union SELECT|INSERT|UPDATE|DELETE = 0 in 79 files (fam6 migrated 2->0 at 49e7464504); strict audit TS_SQL_EXECUTION_AUDIT:0; KPI support 79/0; support vitest 43 files/304 tests green. Last deferred cluster (W471 section 2, W525 section 5.3): ticket-source-read-policy.ts:131,138 denied-sentinel sniffing. Note pos.sql === 'NULL' arm is already dead against the current POS fragment 'SELECT NULL::text id WHERE FALSE'. Lead: confirm multi-owner resources (support+pos+pms) or split producer flag tasks first, then add + claim + implement per REPORT.md section 3; record draft checks.json (union 0->0 guard, sniff sites 2->0) with sourceSha=implementedCommit.",
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "workstream": "S16",
+        "procedureRef": "executionPlan.sliceProcedure"
       }
     ],
     "migrationProgress": {
@@ -421249,10 +421289,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3395,
+      "totalPackets": 3396,
       "migratedPackets": 3239,
       "statusCounts": {
-        "pending": 5,
+        "pending": 6,
         "in_progress": 4,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -421263,7 +421303,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:16:37.989Z",
+    "updatedAt": "2026-12-13T23:17:24.608Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
