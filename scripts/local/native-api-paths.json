@@ -256,6 +256,10 @@
       "path": "pms/imports"
     },
     {
+      "method": "POST",
+      "path": "pms/imports"
+    },
+    {
       "method": "GET",
       "path": "people/project-worker-startup/people"
     },
