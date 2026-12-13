@@ -23,6 +23,7 @@ pub mod invoice_http;
 pub mod retry_job;
 pub mod retry_job_http;
 pub mod target;
+pub mod target_approve_http;
 pub mod target_assignment;
 pub mod target_command;
 pub mod target_evidence_command;

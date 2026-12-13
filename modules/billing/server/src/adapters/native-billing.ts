@@ -44,7 +44,7 @@ type NativeBillingTransport = (
 type NativeBillingCommandInput = Readonly<{
   holdingId: string;
   holdingSlug: string;
-  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target";
+  action: "cost" | "delete-cost" | "complete-costs" | "approve-target-rollout" | "verify-provider-cost" | "verify-statement" | "retry" | "record-operating-cost" | "review-target-capacity" | "approve-target-extra" | "rate-target" | "approve-target";
   key: string;
   body: Readonly<Record<string, unknown>>;
 }>;
@@ -59,8 +59,13 @@ type NativeBillingCommandInput = Readonly<{
  * (holding_owner): the Holding-host navigation
  * default sends a Platform reviewer to the target Holding host before dispatch,
  * preserving the retained authority.
- * Every remaining action returns `undefined`: those native target commands also
- * authorize the holding owner but their Holding-host cutovers have not landed.
+ * `approve-target` is the platform-admin exception: its native gate is
+ * `require_cost_command`, exactly the retained `adminActions` actor. Its
+ * request mapping and route land with the native HTTP ingress, but route
+ * dispatch stays on the retained TypeScript command until composition
+ * mounts that router with a real Stripe customer port; no fallback is
+ * added for the mounted route.
+ * Every other remaining action returns `undefined`.
  *
  * The owner request structs deny unknown fields, so this carries each accepted
  * field exactly once and never projects a subset.
@@ -197,6 +202,14 @@ export function nativeBillingCommandRequest(
           note: input.note,
           evidenceId: input.evidenceId,
         },
+      };
+    // ApproveBody is exactly {version, reason, targetMonth}. An absent
+    // targetMonth is dropped by JSON serialization and the native domain
+    // answers TARGET_MONTH_REQUIRED, as the retained command did.
+    case "approve-target":
+      return {
+        action: "approve-target",
+        body: { ...common, targetMonth: input.targetMonth },
       };
     // RateBody is exactly {version, reason, targetMonth}.
     case "rate-target":
@@ -1009,7 +1022,9 @@ export function createNativeBillingClient(
                         ? "/target/evidence/capacity"
                         : input.action === "approve-target-extra"
                           ? "/target/extra"
-                          : "/target/rate";
+                          : input.action === "approve-target"
+                            ? "/target/approve"
+                            : "/target/rate";
     const response = await ownerCall(
       transport,
       config,

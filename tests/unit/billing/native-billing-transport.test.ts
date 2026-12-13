@@ -116,3 +116,87 @@ describe('native billing client surface', () => {
     );
   });
 });
+
+// OCW914 / retire.billing.actions-round-5: `approve-target` is the next
+// target family after `approve-target-extra` and `rate-target` (both already
+// native-authoritative). Its Rust domain/application/adapter existed with no
+// HTTP ingress and no TS transport mapping. This slice adds both, owner-local
+// only: dispatch is NOT flipped yet, because composition must still mount the
+// router behind the platform-admin gate with a real Stripe customer port
+// (platform/composition/** is outside this task's allowlist), and the retained
+// TS case still has live callers (the API fallback command port and the
+// billing-target integration oracle outside this task's allowlist).
+describe('billing approve-target native ingress (actions-round-5)', () => {
+  it('registers the exact POST route in the Rust owner router', async () => {
+    const http = await ts('adapters/target_approve_http.rs');
+    expect(http).toContain(
+      '"/api/v1/holdings/{holding_slug}/billing/target/approve",\n            post(approve_handler)',
+    );
+    expect(http).toContain('pub fn billing_approve_target_router(');
+    expect(http).toContain('BillingApproveTargetHttpBackend');
+    expect(http).toContain('struct ApproveBody');
+    expect(http).toContain('#[serde(rename_all = "camelCase", deny_unknown_fields)]');
+    expect(http).toContain('target_month: Option<String>');
+    expect(http).toContain('Composition owns the session, authority and serializable Control unit.');
+  });
+
+  it('wires the router through the adapters and public modules', async () => {
+    expect(await ts('adapters/mod.rs')).toContain('pub mod target_approve_http;');
+    expect(await ts('public/mod.rs')).toContain('pub mod target_approve_http;');
+    const pubHttp = await ts('public/target_approve_http.rs');
+    expect(pubHttp).toContain('billing_approve_target_router');
+    expect(pubHttp).toContain('BillingApproveTargetHttpBackend');
+    expect(pubHttp).toContain('crate::adapters::target_approve_http');
+  });
+
+  it('keeps the retained domain validation codes at the HTTP boundary', async () => {
+    const http = await ts('adapters/target_approve_http.rs');
+    expect(http).toContain('"TARGET_MONTH_REQUIRED"');
+    expect(http).toContain('StatusCode::CONFLICT');
+    expect(http).toContain('"INVALID_BILLING_MONTH"');
+    expect(http).toContain('The target billing source is invalid.');
+    expect(http).toContain('command.validate()?');
+    const domain = await ts('domain/approve_target.rs');
+    expect(domain).toContain('pub const APPROVE_TARGET_ACTION: &str = "approve-target";');
+    const app = await ts('application/approve_target.rs');
+    // Platform-admin gate, unlike the Holding-owner target commands.
+    expect(app).toContain('actor.require_cost_command(target, now)?;');
+  });
+
+  it('fails closed on configuration, source and backend errors with exact codes', async () => {
+    const http = await ts('adapters/target_approve_http.rs');
+    expect(http).toContain('BILLING_TARGET_APPROVE_HTTP_CONFIGURATION_INVALID');
+    expect(http).toContain('BILLING_TARGET_APPROVE_SOURCE_INVALID');
+    expect(http).toContain('"Use a valid target approval request."');
+    expect(http).toContain('"COMMAND_KEY_REQUIRED"');
+    expect(http).toContain('"ORIGIN_FORBIDDEN"');
+    expect(http).toContain('response.data != json!({"ok": true})');
+  });
+
+  it('maps the TS command request byte-exactly to the native body and route', async () => {
+    const client = await ts('adapters/native-billing.ts');
+    expect(client).toContain(
+      'case "approve-target":\n      return {\n        action: "approve-target",\n        body: { ...common, targetMonth: input.targetMonth },\n      };',
+    );
+    expect(client).toContain('input.action === "approve-target"\n                            ? "/target/approve"');
+    expect(client).toContain('`approve-target` is the platform-admin exception');
+    expect(client).toContain('`require_cost_command`');
+  });
+
+  it('does not flip live dispatch or delete the TS case in this slice', async () => {
+    const pubApprove = await ts('public/approve_target.rs');
+    expect(pubApprove).toContain('UnavailableStripeCustomer');
+    expect(pubApprove).toContain('fails closed when a mint is required');
+    const api = await ts('application/api.ts');
+    const apiSet = api.match(/const nativeBillingCommandActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
+    expect(apiSet).not.toContain('"approve-target",');
+    expect(api).toContain('const data = await ports.command(');
+    const billing = await ts('application/billing.ts');
+    const nativeActions = billing.match(/const nativeActions = new Set[\s\S]*?\]\);/)?.[0] ?? '';
+    expect(nativeActions).not.toContain('"approve-target",');
+    expect(billing).toContain('case "approve-target": {');
+    expect(billing).toContain('adminActions');
+    expect(api).toContain('"approve-target-extra",');
+    expect(api).toContain('"rate-target",');
+  });
+});

@@ -75,8 +75,12 @@ export async function nativeBillingWorkspace(
  * `record-operating-cost`, `review-target-capacity`, `approve-target-extra` and
  * `rate-target` are also native-authoritative: the Holding-host navigation
  * default sends a Platform reviewer to the target Holding host, where the
- * owner's `require_target_command` gate sees the Holding owner. The remaining
- * target actions stay on the TypeScript command until their own cutovers.
+ * owner's `require_target_command` gate sees the Holding owner.
+ * `approve-target` has its native request mapping and HTTP ingress, but its
+ * route dispatch stays on the retained TypeScript command until composition
+ * mounts the router behind the platform-admin `require_cost_command` gate
+ * with a real Stripe customer port. The remaining actions stay on the
+ * TypeScript command until their own cutovers.
  */
 export async function nativeBillingCostCommand(
   actor: Omit<NativeBillingPageContext, 'holdingSlug'>,
