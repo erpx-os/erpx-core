@@ -3,10 +3,12 @@
 //! (`G4 / migrate.commercial.read-ports`).
 //!
 //! The TypeScript read tail this suite used to compare against is gone. All
-//! twenty-three registered plans, all seven dynamic fragments and all three
+//! twenty-one registered plans, all seven dynamic fragments and all three
 //! caller-unit advisory locks have no TypeScript literal left: the four retired
-//! adapters hold no SQL at all and reach every statement through the native
-//! owner-read bridge, and the read-tail source module this suite used to
+//! adapters hold no SQL at all; package-grants and projection reach their
+//! statements through the native owner-read bridge, seats reaches lane 37's
+//! native-execution client, and the purchase-boundary pair is retired with no
+//! TypeScript caller left. The read-tail source module this suite used to
 //! include no longer exists while the three that remain hold no retired table.
 //! The retired statements are therefore frozen here byte-for-byte, the owner
 //! read registry must still render exactly one frozen literal per entry, the
@@ -337,17 +339,32 @@ fn retired_typescript_read_tail_holds_no_sql_and_delegates_to_the_owner() {
         !TS_PB.contains("nativeCommercialOwnerRead("),
         "purchase-command-boundary.ts still calls the owner-read bridge"
     );
-    for adapter in [TS_PG, TS_PROJ, TS_SEATS] {
+    for adapter in [TS_PG, TS_PROJ] {
         assert!(
             adapter.contains("nativeCommercialOwnerRead("),
             "a retired adapter no longer delegates to the owner-read bridge"
         );
     }
+    // Seats moved past the caller-unit bridge: lane 37 executes its history
+    // and summary reads natively, so this adapter delegates there instead.
+    assert!(
+        !TS_SEATS.contains("nativeCommercialOwnerRead("),
+        "seats.ts regressed to the caller-unit owner-read bridge"
+    );
+    assert!(
+        TS_SEATS.contains("readNativeSeatHistory("),
+        "seats.ts no longer delegates seat history to the lane-37 native client"
+    );
+    assert!(
+        TS_SEATS.contains("readNativeSeatSummary("),
+        "seats.ts no longer delegates the seat summary to the lane-37 native client"
+    );
 
     let kinds = bridge_kinds();
-    assert!(
-        kinds.len() >= 19,
-        "the owner-read bridge kind table shrank: {}",
+    assert_eq!(
+        kinds.len(),
+        17,
+        "the owner-read bridge kind table changed: {}",
         kinds.len()
     );
     for kind in &kinds {
