@@ -1,12 +1,12 @@
 //! Native-owned universal projection-FROM head for the Assets read tail.
 //!
 //! The last TypeScript `SELECT` literal in the owner rendered every delegated
-//! read: the projection head and its FROM fragment. The exact templates now
-//! live in this owner's JSON contract, bound into Rust with `include_str!` and
-//! read by the TypeScript adapter through its native contract port. No
+//! read: the projection head and its FROM fragment. The exact templates live
+//! in this owner's JSON contract, bound into Rust with `include_str!`. No
 //! statement token remains in TypeScript and no caller supplies SQL: the
 //! renderer only substitutes owner-controlled projection/FROM/tail fragments
-//! into the frozen templates.
+//! into the frozen templates. The TypeScript renderer is retired (r36); this
+//! module remains the Rust oracle for the frozen head.
 
 /// Native-owned SQL head contract for delegated Assets projections.
 pub const ASSET_PROJECTION_HEAD_SOURCES_JSON: &str =
@@ -56,7 +56,9 @@ pub fn render_projection_from(projection: &str, from: &str, tail: &str) -> Strin
 mod tests {
     use super::*;
 
-    const TS_HEAD: &str = include_str!("asset-scope-tuple.ts");
+    fn tuple_path() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/asset-scope-tuple.ts")
+    }
 
     #[test]
     fn head_contract_is_byte_exact_to_the_retired_typescript_literal() {
@@ -75,16 +77,13 @@ mod tests {
     }
 
     #[test]
-    fn typescript_head_carries_no_statement_token() {
-        assert!(!TS_HEAD.contains("SELECT"));
-        assert!(!TS_HEAD.contains("DELETE"));
-        assert!(!TS_HEAD.contains("INSERT"));
-        assert!(!TS_HEAD.contains("UPDATE "));
-        assert!(TS_HEAD.contains("heads.selectHead"));
-        assert!(TS_HEAD.contains("heads.fromHead"));
-        assert!(TS_HEAD.contains("const assetSelectProjectionSql"));
-        assert!(!TS_HEAD.contains("export const assetSelectProjectionSql"));
-        assert!(TS_HEAD.contains("export const assetProjectionFromSql"));
+    fn typescript_head_renderer_is_retired() {
+        // r36: the last TypeScript consumer (record-purchases) plans its
+        // fragments natively; the TS renderer is deleted and only this
+        // Rust-owned JSON contract remains as the oracle.
+        assert!(!tuple_path().exists());
+        assert!(ASSET_PROJECTION_HEAD_SOURCES_JSON.contains("\"selectHead\""));
+        assert!(ASSET_PROJECTION_HEAD_SOURCES_JSON.contains("\"fromHead\""));
     }
 
     #[test]

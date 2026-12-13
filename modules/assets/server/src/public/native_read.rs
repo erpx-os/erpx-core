@@ -98,6 +98,44 @@ pub const LK_PACKAGE_OBLIGATION: &str = "asset-lock-package-obligation";
 pub const LK_PURCHASE: &str = "asset-lock-purchase";
 pub const LK_FINANCE_ASSET: &str = "asset-lock-finance-asset";
 
+/// Embedded predicate fragments retired from the TypeScript
+/// `assetSourcePredicate`/`assetSourceReadScope` composition (r36). The caller
+/// embeds the exact fragment in its own query; the closed alias set is the
+/// calendar `s`, the native-scope aliases and the record-source alias.
+pub const PD_S_MAINTENANCE_WORK: &str = "asset-source-predicate-s-maintenance-work";
+pub const PD_S_MAINTENANCE_PLAN: &str = "asset-source-predicate-s-maintenance-plan";
+pub const PD_NATIVE_ASSET: &str = "asset-source-predicate-native-asset";
+pub const PD_NATIVE_MAINTENANCE_WORK: &str = "asset-source-predicate-native-maintenance-work";
+pub const PD_NATIVE_MAINTENANCE_PLAN: &str = "asset-source-predicate-native-maintenance-plan";
+pub const PD_RECORD_OPEN: &str = "asset-source-predicate-record-open";
+pub const PD_S_OPEN: &str = "asset-source-predicate-s-open";
+pub const PD_NATIVE_ASSET_OPEN: &str = "asset-source-predicate-native-asset-open";
+pub const PD_NATIVE_MAINTENANCE_WORK_OPEN: &str =
+    "asset-source-predicate-native-maintenance-work-open";
+pub const PD_NATIVE_MAINTENANCE_PLAN_OPEN: &str =
+    "asset-source-predicate-native-maintenance-plan-open";
+pub const PD_VISIBLE_RECORDS_ASSET: &str = "asset-source-visible-records-asset";
+pub const PD_VISIBLE_RECORDS_MAINTENANCE_WORK: &str = "asset-source-visible-records-maintenance-work";
+pub const PD_VISIBLE_RECORDS_MAINTENANCE_PLAN: &str = "asset-source-visible-records-maintenance-plan";
+pub const PD_VISIBLE_STAFF_ASSET: &str = "asset-source-visible-staff-asset";
+pub const PD_VISIBLE_STAFF_MAINTENANCE_WORK: &str = "asset-source-visible-staff-maintenance-work";
+pub const PD_VISIBLE_STAFF_MAINTENANCE_PLAN: &str = "asset-source-visible-staff-maintenance-plan";
+pub const PD_VISIBLE_INBOX_ASSET: &str = "asset-source-visible-inbox-asset";
+pub const PD_VISIBLE_INBOX_MAINTENANCE_WORK: &str = "asset-source-visible-inbox-maintenance-work";
+pub const PD_VISIBLE_INBOX_MAINTENANCE_PLAN: &str = "asset-source-visible-inbox-maintenance-plan";
+pub const PD_DENIED_RECORDS_ASSET: &str = "asset-source-denied-records-asset";
+pub const PD_DENIED_RECORDS_MAINTENANCE_WORK: &str = "asset-source-denied-records-maintenance-work";
+pub const PD_DENIED_RECORDS_MAINTENANCE_PLAN: &str = "asset-source-denied-records-maintenance-plan";
+pub const PD_DENIED_STAFF_ASSET: &str = "asset-source-denied-staff-asset";
+pub const PD_DENIED_STAFF_MAINTENANCE_WORK: &str = "asset-source-denied-staff-maintenance-work";
+pub const PD_DENIED_STAFF_MAINTENANCE_PLAN: &str = "asset-source-denied-staff-maintenance-plan";
+pub const PD_DENIED_INBOX_ASSET: &str = "asset-source-denied-inbox-asset";
+pub const PD_DENIED_INBOX_MAINTENANCE_WORK: &str = "asset-source-denied-inbox-maintenance-work";
+pub const PD_DENIED_INBOX_MAINTENANCE_PLAN: &str = "asset-source-denied-inbox-maintenance-plan";
+pub const PD_ACTUAL_ASSET: &str = "asset-source-actual-asset";
+pub const PD_ACTUAL_MAINTENANCE_WORK: &str = "asset-source-actual-maintenance-work";
+pub const PD_ACTUAL_MAINTENANCE_PLAN: &str = "asset-source-actual-maintenance-plan";
+
 /// A bind position in a planned statement, in wire order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BindField {
@@ -1204,6 +1242,627 @@ pub const PLAN_FINANCE_ASSET_LOCK: ReadPlan = ReadPlan {
     authority: FINANCE_LOCKS,
 };
 
+/// Verbatim Commercial history sources (`packageSourceProjection` over the
+/// grants and retained-history tables) for the retired purchase predicate.
+macro_rules! history_sources {
+    ($company:literal, $now:literal) => {
+        concat!(
+            "SELECT package_id,package_version FROM company_package_grants WHERE company_id=",
+            $company,
+            " AND starts_at<=",
+            $now,
+            " AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=",
+            $company,
+            " AND retained_at<=",
+            $now,
+            "\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>''"
+        )
+    };
+}
+/// Verbatim `packageSourceProbe` over the history sources.
+macro_rules! history_probe {
+    ($company:literal, $now:literal, $alias:literal, $package:literal, $version:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM (",
+            history_sources!($company, $now),
+            ") ",
+            $alias,
+            " WHERE ",
+            $alias,
+            ".package_id='",
+            $package,
+            "' AND ",
+            $alias,
+            ".package_version",
+            $version,
+            ")"
+        )
+    };
+}
+/// History purchase predicate for the `assets` base package (register and
+/// maintenance capabilities share the one candidate).
+macro_rules! purchase_base {
+    ($company:literal, $now:literal) => {
+        concat!(
+            "((",
+            history_probe!($company, $now, "purchase", "assets", "=1"),
+            "))"
+        )
+    };
+}
+/// History purchase predicate for the `assets-preventive` addon plus its
+/// `assets` dependency probe.
+macro_rules! purchase_preventive {
+    ($company:literal, $now:literal) => {
+        concat!(
+            "((",
+            history_probe!($company, $now, "purchase", "assets-preventive", "=1"),
+            " AND ",
+            history_probe!($company, $now, "parent", "assets", " IN (1)"),
+            "))"
+        )
+    };
+}
+/// Retired `assetSourcePredicate` purchase EXISTS over the clock CTE.
+macro_rules! source_purchase_base {
+    ($company:literal) => {
+        concat!(
+            "EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT ",
+            package_clock!(),
+            " now_ms) SELECT 1 FROM asset_source_clock WHERE ",
+            purchase_base!($company, "asset_source_clock.now_ms"),
+            ")"
+        )
+    };
+}
+macro_rules! source_purchase_preventive {
+    ($company:literal) => {
+        concat!(
+            "EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT ",
+            package_clock!(),
+            " now_ms) SELECT 1 FROM asset_source_clock WHERE ",
+            purchase_preventive!($company, "asset_source_clock.now_ms"),
+            ")"
+        )
+    };
+}
+/// Retired `assetSourcePredicate` scope fragment for one closed alias.
+macro_rules! source_predicate {
+    ($alias:literal, $purchase:expr) => {
+        concat!(
+            $alias,
+            ".company_id=? AND (?::text IS NULL OR ",
+            $alias,
+            ".branch_id=?) AND (?::text IS NULL OR ",
+            $alias,
+            ".department_id=?) AND ",
+            assignment_read!($alias, "records.read"),
+            " AND ",
+            $purchase
+        )
+    };
+}
+/// Retired `assetSourceReadScope` per-source visibility probe.
+macro_rules! source_visible {
+    ($table:literal, $alias:literal, $id:literal, $company:literal, $tail:expr) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM ",
+            $table,
+            " ",
+            $alias,
+            " WHERE ",
+            $alias,
+            ".id=",
+            $id,
+            " AND ",
+            $alias,
+            ".company_id=",
+            $company,
+            " AND ",
+            $tail,
+            ")"
+        )
+    };
+}
+const SOURCE_PREDICATE_BINDS: &[BindField] = &[
+    BindField::CompanyId,
+    BindField::BranchId,
+    BindField::BranchId,
+    BindField::DepartmentId,
+    BindField::DepartmentId,
+    BindField::AssignmentId,
+    BindField::UserId,
+    BindField::Role,
+];
+const PLAN_PRED_S_MAINTENANCE_WORK: &str = source_predicate!(
+    "s",
+    source_purchase_base!("s.company_id")
+);
+const PLAN_PRED_S_MAINTENANCE_PLAN: &str = source_predicate!(
+    "s",
+    source_purchase_preventive!("s.company_id")
+);
+const PLAN_PRED_NATIVE_ASSET: &str = source_predicate!(
+    "asset_native_asset",
+    source_purchase_base!("asset_native_asset.company_id")
+);
+const PLAN_PRED_NATIVE_MAINTENANCE_WORK: &str = source_predicate!(
+    "asset_native_maintenance_work",
+    source_purchase_base!("asset_native_maintenance_work.company_id")
+);
+const PLAN_PRED_NATIVE_MAINTENANCE_PLAN: &str = source_predicate!(
+    "asset_native_maintenance_plan",
+    source_purchase_preventive!("asset_native_maintenance_plan.company_id")
+);
+const PLAN_PRED_RECORD_OPEN: &str = source_predicate!("asset_record_source", "TRUE");
+const PLAN_PRED_S_OPEN: &str = source_predicate!("s", "TRUE");
+const PLAN_PRED_NATIVE_ASSET_OPEN: &str = source_predicate!("asset_native_asset", "TRUE");
+const PLAN_PRED_NATIVE_MAINTENANCE_WORK_OPEN: &str =
+    source_predicate!("asset_native_maintenance_work", "TRUE");
+const PLAN_PRED_NATIVE_MAINTENANCE_PLAN_OPEN: &str =
+    source_predicate!("asset_native_maintenance_plan", "TRUE");
+const PLAN_VISIBLE_RECORDS_ASSET: &str = source_visible!(
+    "operational_assets",
+    "asset_native_asset",
+    "workspace_records.id",
+    "workspace_records.company_id",
+    source_predicate!(
+        "asset_native_asset",
+        source_purchase_base!("asset_native_asset.company_id")
+    )
+);
+const PLAN_VISIBLE_RECORDS_MAINTENANCE_WORK: &str = source_visible!(
+    "maintenance_work_orders",
+    "asset_native_maintenance_work",
+    "workspace_records.id",
+    "workspace_records.company_id",
+    source_predicate!(
+        "asset_native_maintenance_work",
+        source_purchase_base!("asset_native_maintenance_work.company_id")
+    )
+);
+const PLAN_VISIBLE_RECORDS_MAINTENANCE_PLAN: &str = source_visible!(
+    "maintenance_preventive_plans",
+    "asset_native_maintenance_plan",
+    "workspace_records.id",
+    "workspace_records.company_id",
+    source_predicate!(
+        "asset_native_maintenance_plan",
+        source_purchase_preventive!("asset_native_maintenance_plan.company_id")
+    )
+);
+const PLAN_VISIBLE_STAFF_ASSET: &str = source_visible!(
+    "operational_assets",
+    "asset_native_asset",
+    "staff_notifications.record_id",
+    "staff_notifications.company_id",
+    source_predicate!(
+        "asset_native_asset",
+        source_purchase_base!("asset_native_asset.company_id")
+    )
+);
+const PLAN_VISIBLE_STAFF_MAINTENANCE_WORK: &str = source_visible!(
+    "maintenance_work_orders",
+    "asset_native_maintenance_work",
+    "staff_notifications.record_id",
+    "staff_notifications.company_id",
+    source_predicate!(
+        "asset_native_maintenance_work",
+        source_purchase_base!("asset_native_maintenance_work.company_id")
+    )
+);
+const PLAN_VISIBLE_STAFF_MAINTENANCE_PLAN: &str = source_visible!(
+    "maintenance_preventive_plans",
+    "asset_native_maintenance_plan",
+    "staff_notifications.record_id",
+    "staff_notifications.company_id",
+    source_predicate!(
+        "asset_native_maintenance_plan",
+        source_purchase_preventive!("asset_native_maintenance_plan.company_id")
+    )
+);
+const PLAN_VISIBLE_INBOX_ASSET: &str = source_visible!(
+    "operational_assets",
+    "asset_native_asset",
+    "e.source_id",
+    "e.company_id",
+    source_predicate!(
+        "asset_native_asset",
+        source_purchase_base!("asset_native_asset.company_id")
+    )
+);
+const PLAN_VISIBLE_INBOX_MAINTENANCE_WORK: &str = source_visible!(
+    "maintenance_work_orders",
+    "asset_native_maintenance_work",
+    "e.source_id",
+    "e.company_id",
+    source_predicate!(
+        "asset_native_maintenance_work",
+        source_purchase_base!("asset_native_maintenance_work.company_id")
+    )
+);
+const PLAN_VISIBLE_INBOX_MAINTENANCE_PLAN: &str = source_visible!(
+    "maintenance_preventive_plans",
+    "asset_native_maintenance_plan",
+    "e.source_id",
+    "e.company_id",
+    source_predicate!(
+        "asset_native_maintenance_plan",
+        source_purchase_preventive!("asset_native_maintenance_plan.company_id")
+    )
+);
+const PLAN_DENIED_RECORDS_ASSET: &str = source_visible!(
+    "operational_assets",
+    "asset_native_asset",
+    "workspace_records.id",
+    "workspace_records.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_RECORDS_MAINTENANCE_WORK: &str = source_visible!(
+    "maintenance_work_orders",
+    "asset_native_maintenance_work",
+    "workspace_records.id",
+    "workspace_records.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_RECORDS_MAINTENANCE_PLAN: &str = source_visible!(
+    "maintenance_preventive_plans",
+    "asset_native_maintenance_plan",
+    "workspace_records.id",
+    "workspace_records.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_STAFF_ASSET: &str = source_visible!(
+    "operational_assets",
+    "asset_native_asset",
+    "staff_notifications.record_id",
+    "staff_notifications.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_STAFF_MAINTENANCE_WORK: &str = source_visible!(
+    "maintenance_work_orders",
+    "asset_native_maintenance_work",
+    "staff_notifications.record_id",
+    "staff_notifications.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_STAFF_MAINTENANCE_PLAN: &str = source_visible!(
+    "maintenance_preventive_plans",
+    "asset_native_maintenance_plan",
+    "staff_notifications.record_id",
+    "staff_notifications.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_INBOX_ASSET: &str = source_visible!(
+    "operational_assets",
+    "asset_native_asset",
+    "e.source_id",
+    "e.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_INBOX_MAINTENANCE_WORK: &str = source_visible!(
+    "maintenance_work_orders",
+    "asset_native_maintenance_work",
+    "e.source_id",
+    "e.company_id",
+    "FALSE"
+);
+const PLAN_DENIED_INBOX_MAINTENANCE_PLAN: &str = source_visible!(
+    "maintenance_preventive_plans",
+    "asset_native_maintenance_plan",
+    "e.source_id",
+    "e.company_id",
+    "FALSE"
+);
+const PLAN_ACTUAL_ASSET: &str =
+    "EXISTS(SELECT 1 FROM operational_assets actual_asset_source WHERE actual_asset_source.id=workspace_records.id)";
+const PLAN_ACTUAL_MAINTENANCE_WORK: &str =
+    "EXISTS(SELECT 1 FROM maintenance_work_orders actual_asset_source WHERE actual_asset_source.id=workspace_records.id)";
+const PLAN_ACTUAL_MAINTENANCE_PLAN: &str =
+    "EXISTS(SELECT 1 FROM maintenance_preventive_plans actual_asset_source WHERE actual_asset_source.id=workspace_records.id)";
+
+macro_rules! predicate_plan {
+    ($kind:expr, $caller:literal, $sql:expr, $binds:expr, $cross:expr) => {
+        ReadPlan {
+            kind: $kind,
+            caller: $caller,
+            sql: $sql,
+            binds: $binds,
+            scope: NO_SCOPE,
+            cross_owner: $cross,
+            authority: EMPTY_AUTHORITY,
+        }
+    };
+}
+pub const PLAN_PRED_S_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_S_MAINTENANCE_WORK,
+    "records.asset-source-predicate",
+    PLAN_PRED_S_MAINTENANCE_WORK,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("s", "records.read"), package_clock!()]
+);
+pub const PLAN_PRED_S_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_S_MAINTENANCE_PLAN,
+    "records.asset-source-predicate",
+    PLAN_PRED_S_MAINTENANCE_PLAN,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("s", "records.read"), package_clock!()]
+);
+pub const PLAN_PRED_NATIVE_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_NATIVE_ASSET,
+    "records.asset-source-predicate",
+    PLAN_PRED_NATIVE_ASSET,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_asset", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_PRED_NATIVE_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_NATIVE_MAINTENANCE_WORK,
+    "records.asset-source-predicate",
+    PLAN_PRED_NATIVE_MAINTENANCE_WORK,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_work", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_PRED_NATIVE_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_NATIVE_MAINTENANCE_PLAN,
+    "records.asset-source-predicate",
+    PLAN_PRED_NATIVE_MAINTENANCE_PLAN,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_plan", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_PRED_RECORD_OPEN_READ: ReadPlan = predicate_plan!(
+    PD_RECORD_OPEN,
+    "records.asset-source-predicate",
+    PLAN_PRED_RECORD_OPEN,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("asset_record_source", "records.read")]
+);
+pub const PLAN_PRED_S_OPEN_READ: ReadPlan = predicate_plan!(
+    PD_S_OPEN,
+    "records.asset-source-predicate",
+    PLAN_PRED_S_OPEN,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("s", "records.read")]
+);
+pub const PLAN_PRED_NATIVE_ASSET_OPEN_READ: ReadPlan = predicate_plan!(
+    PD_NATIVE_ASSET_OPEN,
+    "records.asset-source-predicate",
+    PLAN_PRED_NATIVE_ASSET_OPEN,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("asset_native_asset", "records.read")]
+);
+pub const PLAN_PRED_NATIVE_MAINTENANCE_WORK_OPEN_READ: ReadPlan = predicate_plan!(
+    PD_NATIVE_MAINTENANCE_WORK_OPEN,
+    "records.asset-source-predicate",
+    PLAN_PRED_NATIVE_MAINTENANCE_WORK_OPEN,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("asset_native_maintenance_work", "records.read")]
+);
+pub const PLAN_PRED_NATIVE_MAINTENANCE_PLAN_OPEN_READ: ReadPlan = predicate_plan!(
+    PD_NATIVE_MAINTENANCE_PLAN_OPEN,
+    "records.asset-source-predicate",
+    PLAN_PRED_NATIVE_MAINTENANCE_PLAN_OPEN,
+    SOURCE_PREDICATE_BINDS,
+    &[assignment_read!("asset_native_maintenance_plan", "records.read")]
+);
+pub const PLAN_VISIBLE_RECORDS_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_RECORDS_ASSET,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_RECORDS_ASSET,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_asset", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_RECORDS_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_RECORDS_MAINTENANCE_WORK,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_RECORDS_MAINTENANCE_WORK,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_work", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_RECORDS_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_RECORDS_MAINTENANCE_PLAN,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_RECORDS_MAINTENANCE_PLAN,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_plan", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_STAFF_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_STAFF_ASSET,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_STAFF_ASSET,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_asset", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_STAFF_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_STAFF_MAINTENANCE_WORK,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_STAFF_MAINTENANCE_WORK,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_work", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_STAFF_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_STAFF_MAINTENANCE_PLAN,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_STAFF_MAINTENANCE_PLAN,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_plan", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_INBOX_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_INBOX_ASSET,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_INBOX_ASSET,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_asset", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_INBOX_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_INBOX_MAINTENANCE_WORK,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_INBOX_MAINTENANCE_WORK,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_work", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_VISIBLE_INBOX_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_VISIBLE_INBOX_MAINTENANCE_PLAN,
+    "records.asset-source-visible",
+    PLAN_VISIBLE_INBOX_MAINTENANCE_PLAN,
+    SOURCE_PREDICATE_BINDS,
+    &[
+        assignment_read!("asset_native_maintenance_plan", "records.read"),
+        package_clock!()
+    ]
+);
+pub const PLAN_DENIED_RECORDS_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_RECORDS_ASSET,
+    "records.asset-source-denied",
+    PLAN_DENIED_RECORDS_ASSET,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_RECORDS_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_RECORDS_MAINTENANCE_WORK,
+    "records.asset-source-denied",
+    PLAN_DENIED_RECORDS_MAINTENANCE_WORK,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_RECORDS_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_RECORDS_MAINTENANCE_PLAN,
+    "records.asset-source-denied",
+    PLAN_DENIED_RECORDS_MAINTENANCE_PLAN,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_STAFF_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_STAFF_ASSET,
+    "records.asset-source-denied",
+    PLAN_DENIED_STAFF_ASSET,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_STAFF_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_STAFF_MAINTENANCE_WORK,
+    "records.asset-source-denied",
+    PLAN_DENIED_STAFF_MAINTENANCE_WORK,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_STAFF_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_STAFF_MAINTENANCE_PLAN,
+    "records.asset-source-denied",
+    PLAN_DENIED_STAFF_MAINTENANCE_PLAN,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_INBOX_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_INBOX_ASSET,
+    "records.asset-source-denied",
+    PLAN_DENIED_INBOX_ASSET,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_INBOX_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_INBOX_MAINTENANCE_WORK,
+    "records.asset-source-denied",
+    PLAN_DENIED_INBOX_MAINTENANCE_WORK,
+    &[],
+    &[]
+);
+pub const PLAN_DENIED_INBOX_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_DENIED_INBOX_MAINTENANCE_PLAN,
+    "records.asset-source-denied",
+    PLAN_DENIED_INBOX_MAINTENANCE_PLAN,
+    &[],
+    &[]
+);
+pub const PLAN_ACTUAL_ASSET_READ: ReadPlan = predicate_plan!(
+    PD_ACTUAL_ASSET,
+    "records.asset-source-actual",
+    PLAN_ACTUAL_ASSET,
+    &[],
+    &[]
+);
+pub const PLAN_ACTUAL_MAINTENANCE_WORK_READ: ReadPlan = predicate_plan!(
+    PD_ACTUAL_MAINTENANCE_WORK,
+    "records.asset-source-actual",
+    PLAN_ACTUAL_MAINTENANCE_WORK,
+    &[],
+    &[]
+);
+pub const PLAN_ACTUAL_MAINTENANCE_PLAN_READ: ReadPlan = predicate_plan!(
+    PD_ACTUAL_MAINTENANCE_PLAN,
+    "records.asset-source-actual",
+    PLAN_ACTUAL_MAINTENANCE_PLAN,
+    &[],
+    &[]
+);
+
+/// Embedded predicate fragments in stable wire order.
+pub const PREDICATES: &[ReadPlan] = &[
+    PLAN_PRED_S_MAINTENANCE_WORK_READ,
+    PLAN_PRED_S_MAINTENANCE_PLAN_READ,
+    PLAN_PRED_NATIVE_ASSET_READ,
+    PLAN_PRED_NATIVE_MAINTENANCE_WORK_READ,
+    PLAN_PRED_NATIVE_MAINTENANCE_PLAN_READ,
+    PLAN_PRED_RECORD_OPEN_READ,
+    PLAN_PRED_S_OPEN_READ,
+    PLAN_PRED_NATIVE_ASSET_OPEN_READ,
+    PLAN_PRED_NATIVE_MAINTENANCE_WORK_OPEN_READ,
+    PLAN_PRED_NATIVE_MAINTENANCE_PLAN_OPEN_READ,
+    PLAN_VISIBLE_RECORDS_ASSET_READ,
+    PLAN_VISIBLE_RECORDS_MAINTENANCE_WORK_READ,
+    PLAN_VISIBLE_RECORDS_MAINTENANCE_PLAN_READ,
+    PLAN_VISIBLE_STAFF_ASSET_READ,
+    PLAN_VISIBLE_STAFF_MAINTENANCE_WORK_READ,
+    PLAN_VISIBLE_STAFF_MAINTENANCE_PLAN_READ,
+    PLAN_VISIBLE_INBOX_ASSET_READ,
+    PLAN_VISIBLE_INBOX_MAINTENANCE_WORK_READ,
+    PLAN_VISIBLE_INBOX_MAINTENANCE_PLAN_READ,
+    PLAN_DENIED_RECORDS_ASSET_READ,
+    PLAN_DENIED_RECORDS_MAINTENANCE_WORK_READ,
+    PLAN_DENIED_RECORDS_MAINTENANCE_PLAN_READ,
+    PLAN_DENIED_STAFF_ASSET_READ,
+    PLAN_DENIED_STAFF_MAINTENANCE_WORK_READ,
+    PLAN_DENIED_STAFF_MAINTENANCE_PLAN_READ,
+    PLAN_DENIED_INBOX_ASSET_READ,
+    PLAN_DENIED_INBOX_MAINTENANCE_WORK_READ,
+    PLAN_DENIED_INBOX_MAINTENANCE_PLAN_READ,
+    PLAN_ACTUAL_ASSET_READ,
+    PLAN_ACTUAL_MAINTENANCE_WORK_READ,
+    PLAN_ACTUAL_MAINTENANCE_PLAN_READ,
+];
+
 /// The closed read registry, in stable wire order.
 pub const PLANS: &[ReadPlan] = &[
     PLAN_PACKAGE_CLOCK_READ,
@@ -1275,6 +1934,7 @@ pub fn plan(kind: &str) -> Option<&'static ReadPlan> {
         .iter()
         .chain(GUARDS)
         .chain(LOCKS)
+        .chain(PREDICATES)
         .find(|entry| entry.kind == kind)
 }
 
@@ -1290,6 +1950,10 @@ pub fn is_owner_lock(kind: &str) -> bool {
     LOCKS.iter().any(|entry| entry.kind == kind)
 }
 
+pub fn is_owner_predicate(kind: &str) -> bool {
+    PREDICATES.iter().any(|entry| entry.kind == kind)
+}
+
 pub fn kinds() -> impl Iterator<Item = &'static str> {
     PLANS.iter().map(|entry| entry.kind)
 }
@@ -1300,6 +1964,10 @@ pub fn guard_kinds() -> impl Iterator<Item = &'static str> {
 
 pub fn lock_kinds() -> impl Iterator<Item = &'static str> {
     LOCKS.iter().map(|entry| entry.kind)
+}
+
+pub fn predicate_kinds() -> impl Iterator<Item = &'static str> {
+    PREDICATES.iter().map(|entry| entry.kind)
 }
 
 pub fn invalid() -> BusinessError {
@@ -1319,11 +1987,14 @@ mod tests {
         assert_eq!(kinds().count(), 46);
         assert_eq!(GUARDS.len(), 7);
         assert_eq!(LOCKS.len(), 5);
+        assert_eq!(PREDICATES.len(), 31);
+        assert_eq!(predicate_kinds().count(), 31);
         let all = kinds()
             .chain(guard_kinds())
             .chain(lock_kinds())
+            .chain(predicate_kinds())
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(all.len(), 58, "kinds must be unique");
+        assert_eq!(all.len(), 89, "kinds must be unique");
         for kind in kinds() {
             assert!(plan(kind).is_some(), "{kind}");
             assert!(is_owner_read(kind), "{kind}");
@@ -1337,6 +2008,12 @@ mod tests {
         for kind in lock_kinds() {
             assert!(is_owner_lock(kind), "{kind}");
             assert!(!is_owner_read(kind), "{kind}");
+        }
+        for kind in predicate_kinds() {
+            assert!(is_owner_predicate(kind), "{kind}");
+            assert!(!is_owner_read(kind), "{kind}");
+            assert!(!is_owner_guard(kind), "{kind}");
+            assert!(!is_owner_lock(kind), "{kind}");
         }
         assert_eq!(plan("bogus.read"), None);
         assert!(!is_owner_read("asset-write"));
@@ -1601,4 +2278,39 @@ mod tests {
         }
         assert!(TS_METRIC.contains("nativeAssetsPlan"));
     }
+    #[test]
+    fn record_source_predicate_plans_are_byte_exact() {
+        assert_eq!(PLAN_ACTUAL_ASSET, "EXISTS(SELECT 1 FROM operational_assets actual_asset_source WHERE actual_asset_source.id=workspace_records.id)", "actual-asset");
+        assert_eq!(PLAN_ACTUAL_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans actual_asset_source WHERE actual_asset_source.id=workspace_records.id)", "actual-maintenance_plan");
+        assert_eq!(PLAN_ACTUAL_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders actual_asset_source WHERE actual_asset_source.id=workspace_records.id)", "actual-maintenance_work");
+        assert_eq!(PLAN_DENIED_INBOX_ASSET, "EXISTS(SELECT 1 FROM operational_assets asset_native_asset WHERE asset_native_asset.id=e.source_id AND asset_native_asset.company_id=e.company_id AND FALSE)", "denied-inbox-asset");
+        assert_eq!(PLAN_DENIED_INBOX_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans asset_native_maintenance_plan WHERE asset_native_maintenance_plan.id=e.source_id AND asset_native_maintenance_plan.company_id=e.company_id AND FALSE)", "denied-inbox-maintenance_plan");
+        assert_eq!(PLAN_DENIED_INBOX_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders asset_native_maintenance_work WHERE asset_native_maintenance_work.id=e.source_id AND asset_native_maintenance_work.company_id=e.company_id AND FALSE)", "denied-inbox-maintenance_work");
+        assert_eq!(PLAN_DENIED_RECORDS_ASSET, "EXISTS(SELECT 1 FROM operational_assets asset_native_asset WHERE asset_native_asset.id=workspace_records.id AND asset_native_asset.company_id=workspace_records.company_id AND FALSE)", "denied-records-asset");
+        assert_eq!(PLAN_DENIED_RECORDS_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans asset_native_maintenance_plan WHERE asset_native_maintenance_plan.id=workspace_records.id AND asset_native_maintenance_plan.company_id=workspace_records.company_id AND FALSE)", "denied-records-maintenance_plan");
+        assert_eq!(PLAN_DENIED_RECORDS_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders asset_native_maintenance_work WHERE asset_native_maintenance_work.id=workspace_records.id AND asset_native_maintenance_work.company_id=workspace_records.company_id AND FALSE)", "denied-records-maintenance_work");
+        assert_eq!(PLAN_DENIED_STAFF_ASSET, "EXISTS(SELECT 1 FROM operational_assets asset_native_asset WHERE asset_native_asset.id=staff_notifications.record_id AND asset_native_asset.company_id=staff_notifications.company_id AND FALSE)", "denied-staff-asset");
+        assert_eq!(PLAN_DENIED_STAFF_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans asset_native_maintenance_plan WHERE asset_native_maintenance_plan.id=staff_notifications.record_id AND asset_native_maintenance_plan.company_id=staff_notifications.company_id AND FALSE)", "denied-staff-maintenance_plan");
+        assert_eq!(PLAN_DENIED_STAFF_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders asset_native_maintenance_work WHERE asset_native_maintenance_work.id=staff_notifications.record_id AND asset_native_maintenance_work.company_id=staff_notifications.company_id AND FALSE)", "denied-staff-maintenance_work");
+        assert_eq!(PLAN_PRED_NATIVE_ASSET, "asset_native_asset.company_id=? AND (?::text IS NULL OR asset_native_asset.branch_id=?) AND (?::text IS NULL OR asset_native_asset.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_asset.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_asset.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_asset.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_asset.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_asset.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1))))", "pred-native-asset");
+        assert_eq!(PLAN_PRED_NATIVE_MAINTENANCE_PLAN, "asset_native_maintenance_plan.company_id=? AND (?::text IS NULL OR asset_native_maintenance_plan.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_plan.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_plan.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_plan.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_plan.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets-preventive' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='assets' AND parent.package_version IN (1)))))", "pred-native-maintenance_plan");
+        assert_eq!(PLAN_PRED_NATIVE_MAINTENANCE_WORK, "asset_native_maintenance_work.company_id=? AND (?::text IS NULL OR asset_native_maintenance_work.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_work.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_work.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_work.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_work.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_work.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_work.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1))))", "pred-native-maintenance_work");
+        assert_eq!(PLAN_PRED_RECORD_OPEN, "asset_record_source.company_id=? AND (?::text IS NULL OR asset_record_source.branch_id=?) AND (?::text IS NULL OR asset_record_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_record_source.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_record_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_record_source.department_id)) AND TRUE", "pred-record-open");
+        assert_eq!(PLAN_PRED_S_OPEN, "s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR s.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=s.department_id)) AND TRUE", "pred-open-s");
+        assert_eq!(PLAN_PRED_NATIVE_ASSET_OPEN, "asset_native_asset.company_id=? AND (?::text IS NULL OR asset_native_asset.branch_id=?) AND (?::text IS NULL OR asset_native_asset.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_asset.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_asset.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_asset.department_id)) AND TRUE", "pred-open-native-asset");
+        assert_eq!(PLAN_PRED_NATIVE_MAINTENANCE_WORK_OPEN, "asset_native_maintenance_work.company_id=? AND (?::text IS NULL OR asset_native_maintenance_work.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_work.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_work.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_work.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_work.department_id)) AND TRUE", "pred-open-native-maintenance-work");
+        assert_eq!(PLAN_PRED_NATIVE_MAINTENANCE_PLAN_OPEN, "asset_native_maintenance_plan.company_id=? AND (?::text IS NULL OR asset_native_maintenance_plan.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_plan.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_plan.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_plan.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_plan.department_id)) AND TRUE", "pred-open-native-maintenance-plan");
+        assert_eq!(PLAN_PRED_S_MAINTENANCE_PLAN, "s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR s.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=s.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=s.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets-preventive' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=s.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='assets' AND parent.package_version IN (1)))))", "pred-s-maintenance-plan");
+        assert_eq!(PLAN_PRED_S_MAINTENANCE_WORK, "s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR s.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=s.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=s.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1))))", "pred-s-maintenance-work");
+        assert_eq!(PLAN_VISIBLE_INBOX_ASSET, "EXISTS(SELECT 1 FROM operational_assets asset_native_asset WHERE asset_native_asset.id=e.source_id AND asset_native_asset.company_id=e.company_id AND asset_native_asset.company_id=? AND (?::text IS NULL OR asset_native_asset.branch_id=?) AND (?::text IS NULL OR asset_native_asset.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_asset.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_asset.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_asset.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_asset.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_asset.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1)))))", "visible-inbox-asset");
+        assert_eq!(PLAN_VISIBLE_INBOX_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans asset_native_maintenance_plan WHERE asset_native_maintenance_plan.id=e.source_id AND asset_native_maintenance_plan.company_id=e.company_id AND asset_native_maintenance_plan.company_id=? AND (?::text IS NULL OR asset_native_maintenance_plan.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_plan.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_plan.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_plan.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_plan.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets-preventive' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='assets' AND parent.package_version IN (1))))))", "visible-inbox-maintenance_plan");
+        assert_eq!(PLAN_VISIBLE_INBOX_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders asset_native_maintenance_work WHERE asset_native_maintenance_work.id=e.source_id AND asset_native_maintenance_work.company_id=e.company_id AND asset_native_maintenance_work.company_id=? AND (?::text IS NULL OR asset_native_maintenance_work.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_work.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_work.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_work.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_work.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_work.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_work.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1)))))", "visible-inbox-maintenance_work");
+        assert_eq!(PLAN_VISIBLE_RECORDS_ASSET, "EXISTS(SELECT 1 FROM operational_assets asset_native_asset WHERE asset_native_asset.id=workspace_records.id AND asset_native_asset.company_id=workspace_records.company_id AND asset_native_asset.company_id=? AND (?::text IS NULL OR asset_native_asset.branch_id=?) AND (?::text IS NULL OR asset_native_asset.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_asset.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_asset.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_asset.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_asset.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_asset.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1)))))", "visible-records-asset");
+        assert_eq!(PLAN_VISIBLE_RECORDS_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans asset_native_maintenance_plan WHERE asset_native_maintenance_plan.id=workspace_records.id AND asset_native_maintenance_plan.company_id=workspace_records.company_id AND asset_native_maintenance_plan.company_id=? AND (?::text IS NULL OR asset_native_maintenance_plan.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_plan.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_plan.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_plan.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_plan.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets-preventive' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='assets' AND parent.package_version IN (1))))))", "visible-records-maintenance_plan");
+        assert_eq!(PLAN_VISIBLE_RECORDS_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders asset_native_maintenance_work WHERE asset_native_maintenance_work.id=workspace_records.id AND asset_native_maintenance_work.company_id=workspace_records.company_id AND asset_native_maintenance_work.company_id=? AND (?::text IS NULL OR asset_native_maintenance_work.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_work.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_work.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_work.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_work.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_work.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_work.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1)))))", "visible-records-maintenance_work");
+        assert_eq!(PLAN_VISIBLE_STAFF_ASSET, "EXISTS(SELECT 1 FROM operational_assets asset_native_asset WHERE asset_native_asset.id=staff_notifications.record_id AND asset_native_asset.company_id=staff_notifications.company_id AND asset_native_asset.company_id=? AND (?::text IS NULL OR asset_native_asset.branch_id=?) AND (?::text IS NULL OR asset_native_asset.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_asset.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_asset.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_asset.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_asset.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_asset.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1)))))", "visible-staff-asset");
+        assert_eq!(PLAN_VISIBLE_STAFF_MAINTENANCE_PLAN, "EXISTS(SELECT 1 FROM maintenance_preventive_plans asset_native_maintenance_plan WHERE asset_native_maintenance_plan.id=staff_notifications.record_id AND asset_native_maintenance_plan.company_id=staff_notifications.company_id AND asset_native_maintenance_plan.company_id=? AND (?::text IS NULL OR asset_native_maintenance_plan.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_plan.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_plan.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_plan.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_plan.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets-preventive' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_plan.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_plan.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='assets' AND parent.package_version IN (1))))))", "visible-staff-maintenance_plan");
+        assert_eq!(PLAN_VISIBLE_STAFF_MAINTENANCE_WORK, "EXISTS(SELECT 1 FROM maintenance_work_orders asset_native_maintenance_work WHERE asset_native_maintenance_work.id=staff_notifications.record_id AND asset_native_maintenance_work.company_id=staff_notifications.company_id AND asset_native_maintenance_work.company_id=? AND (?::text IS NULL OR asset_native_maintenance_work.branch_id=?) AND (?::text IS NULL OR asset_native_maintenance_work.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=asset_native_maintenance_work.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'records.read')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=asset_native_maintenance_work.branch_id OR g.scope_kind='department' AND g.scope_node_id=asset_native_maintenance_work.department_id)) AND EXISTS(WITH asset_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM asset_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=asset_native_maintenance_work.company_id AND starts_at<=asset_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=asset_native_maintenance_work.company_id AND retained_at<=asset_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='assets' AND purchase.package_version=1)))))", "visible-staff-maintenance_work");
+    }
 }
+

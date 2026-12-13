@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {readFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 
 vi.mock('server-only',()=>({}));
@@ -21,9 +21,9 @@ const ownerSelectCount=()=>{
 
 describe('Assets read-tail r34 universal select head family',()=>{
  it('renders the one universal head byte-identically for both delegates',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   expect(src('adapters/financial-workflow-sources.ts')).not.toContain('assetSourceImageSql');
-  expect(src('adapters/asset-scope-tuple.ts')).not.toContain('export const assetSelectProjectionSql');
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
   // Pre-r34 literals, rebuilt verbatim; no projection, FROM or tail fragment changes.
   const projectionFrom=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   for(const [projection,from,tail] of [
@@ -36,7 +36,7 @@ describe('Assets read-tail r34 universal select head family',()=>{
  });
 
  it('keeps both real image-witness call sites byte-identical with unchanged binds',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const imageSql=src('adapters/financial-workflow-sources.ts');
   expect(imageSql).not.toContain('assetSourceImageSql');
   expect(imageSql).not.toContain('assetFinanceLinkReadSql');
@@ -64,13 +64,10 @@ describe('Assets read-tail r34 universal select head family',()=>{
  });
 
  it('owns the universal head in the Rust JSON contract with no local statement token',()=>{
-  const scope=src('adapters/asset-scope-tuple.ts');
-  expect((scope.match(/SELECT/g)??[])).toHaveLength(0);
-  expect(scope).toContain('import contract from "./asset-projection-head-sources.json" with { type: "json" }');
-  expect(scope).toContain('heads.selectHead.replace("{projection}",projection).replace("{tail}",tail)');
-  expect(scope).toContain('heads.fromHead.replace("{from}",from).replace("{tail}",tail)');
-  expect(scope).not.toContain('export const assetSelectProjectionSql');
-  expect(scope.split('SELECT ${projection} FROM${from}${tail}').length-1).toBe(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
+  const heads=src('adapters/asset-projection-head-sources.json');
+  expect(heads).toContain('"selectHead": "SELECT {projection}{tail}"');
+  expect(heads).toContain('"fromHead": " FROM{from}{tail}"');
   const financial=src('adapters/financial-workflow-sources.ts');
   expect(financial).not.toContain('import {assetProjectionFromSql,assetSelectProjectionSql} from "./asset-scope-tuple"');
   expect(financial).not.toContain('assetSourceImageSql');

@@ -180,6 +180,7 @@ mod tests {
         for kind in kinds::kinds()
             .chain(kinds::guard_kinds())
             .chain(kinds::lock_kinds())
+            .chain(kinds::predicate_kinds())
         {
             let bound = bind(kind, &full_scope()).expect("bindable plan");
             let plan = kinds::plan(kind).unwrap();

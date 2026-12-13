@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {readFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 
 vi.mock('server-only',()=>({}));
@@ -23,9 +23,7 @@ describe('Assets read-tail r35 scope-tuple universal head family',()=>{
  it('renders the work-scope tuple byte-identically from the one universal head',async()=>{
   // The tuple helper and the head export are retired; the pre-r35 tuple
   // literals remain the documented shape the Rust owner renders.
-  const scope=src('adapters/asset-scope-tuple.ts');
-  expect(scope).not.toContain('assetScopeTupleSql');
-  expect(scope).not.toContain('export const assetSelectProjectionSql');
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
   const tuple=(alias:string)=>`(SELECT ?::text company_id,?::text branch_id,?::text department_id) ${alias}`;
   for(const alias of ['asset_file_scope','workforce_actor_scope','asset_record_source']){
    expect(tuple(alias)).toBe(`(SELECT ?::text company_id,?::text branch_id,?::text department_id) ${alias}`);
@@ -33,7 +31,7 @@ describe('Assets read-tail r35 scope-tuple universal head family',()=>{
  });
 
  it('keeps every real scope-tuple call site byte-identical with unchanged binds',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const {assignmentReadSql}=await import('@erpx/identity-access-server/adapters/record-source-authority');
   const tuple=(alias:string)=>`(SELECT ?::text company_id,?::text branch_id,?::text department_id) ${alias}`;
   const tupleSql=(alias:string)=>tuple(alias);
@@ -49,29 +47,24 @@ describe('Assets read-tail r35 scope-tuple universal head family',()=>{
    .toBe(`SELECT ${assignmentReadSql('scope','records.read')} allowed FROM ${tuple('scope')}`);
   // Three tuple binds remain in the same company/branch/department order.
   expect((tupleSql('scope').match(/\?::text/g)??[])).toHaveLength(3);
-  const scope=src('adapters/asset-scope-tuple.ts');
-  expect(scope).not.toContain('assetScopeTupleSql');
-  expect(scope).not.toContain('assetCurrentScopeProbeSql');
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
  });
 
  it('owns the universal head in the Rust JSON contract with no local statement token',()=>{
-  const scope=src('adapters/asset-scope-tuple.ts');
-  expect((scope.match(/SELECT/g)??[])).toHaveLength(0);
-  expect(scope).toContain('import contract from "./asset-projection-head-sources.json" with { type: "json" }');
-  expect(scope).toContain('heads.selectHead.replace("{projection}",projection).replace("{tail}",tail)');
-  expect(scope).toContain('heads.fromHead.replace("{from}",from).replace("{tail}",tail)');
-  expect(scope).not.toContain('export const assetSelectProjectionSql');
-  expect(scope).not.toContain('assetScopeTupleSql');
-  expect(scope).not.toContain('assetCurrentScopeProbeSql');
-  expect(scope.split('(SELECT ?::text company_id,?::text branch_id,?::text department_id)').length-1).toBe(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
+  const heads=src('adapters/asset-projection-head-sources.json');
+  expect(heads).toContain('"selectHead": "SELECT {projection}{tail}"');
+  expect(heads).toContain('"fromHead": " FROM{from}{tail}"');
+  expect(src('adapters/projection_head.rs')).toContain('include_str!("asset-projection-head-sources.json")');
  });
 
  it('lowers the exact owner TS SELECT tail from BEFORE=3 to KPI 0 and leaves excluded families untouched',()=>{
   expect(ownerSelectCount()).toBe(0);
   // The universal head and the cross-owner clock scalar are both owner-planned.
-  expect((src('adapters/asset-scope-tuple.ts').match(/SELECT/g)??[])).toHaveLength(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
   expect((src('adapters/record-purchases.ts').match(/SELECT/g)??[])).toHaveLength(0);
-  expect(src('adapters/record-purchases.ts')).toContain('await nativeAssetsClockScalar()');
+  expect(src('adapters/record-purchases.ts')).not.toContain('nativeAssetsClockScalar');
+  expect(src('adapters/record-purchases.ts')).toContain('nativeAssetsPredicate');
   // Locks, native plans and earlier families are not re-opened.
   expect(src('adapters/financial-workflow-sources.ts')).toContain('ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK');
   expect(src('adapters/purchases.ts')).toContain('asset-lock-purchase');

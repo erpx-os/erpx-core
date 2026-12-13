@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {readFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 
 vi.mock('server-only',()=>({}));
@@ -21,7 +21,7 @@ const ownerSelectCount=()=>{
 
 describe('Assets read-tail r33 projection-from head family',()=>{
  it('renders the physical lineage aggregate byte-identically from the one projection-from head',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   // The pre-r33 literal, rebuilt verbatim; the a/e/l/w aliases and the purchase
   // owner's link alias must all render byte-identically after delegation.
   const before=(alias:string,from:string)=>`(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${from})`;
@@ -47,7 +47,7 @@ describe('Assets read-tail r33 projection-from head family',()=>{
  });
 
  it('retires the package settlement TS sources to the native obligation plans',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const assetSourceProbeSql=(from:string,where:string)=>assetProjectionFromSql("1",` ${from}`,` WHERE ${where}`);
   // W296 retired the organization TS placements export; the native Assets
   // placements!() macro inlines the identical bytes.
@@ -81,7 +81,7 @@ describe('Assets read-tail r33 projection-from head family',()=>{
  });
 
  it('renders the metric source segment byte-identically with unchanged binds',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const {nativeAssetsClockScalar}=await import('../../../modules/assets/server/src/adapters/native-assets-read');
   const {assignmentReadSql}=await import('@erpx/identity-access-server/adapters/record-source-authority');
   const {purchasedCapabilityPredicate}=await import('@erpx/commercial-server/public/purchased-capability-sql');
@@ -125,13 +125,14 @@ describe('Assets read-tail r33 projection-from head family',()=>{
  it('lowers the owner TS SELECT tail from BEFORE=7 to 0',()=>{
   expect(ownerSelectCount()).toBe(0);
   // The universal head now lives in the Rust-owned JSON contract.
-  const scope=src('adapters/asset-scope-tuple.ts');
-  expect((scope.match(/SELECT/g)??[])).toHaveLength(0);
-  expect(scope).toContain('heads.selectHead.replace("{projection}",projection).replace("{tail}",tail)');
-  expect(scope.split('(SELECT ?::text company_id,?::text branch_id,?::text department_id)').length-1).toBe(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
+  const heads=src('adapters/asset-projection-head-sources.json');
+  expect(heads).toContain('"selectHead": "SELECT {projection}{tail}"');
+  expect(heads).toContain('"fromHead": " FROM{from}{tail}"');
   // The clock scalar family is now owner-planned in Rust; no TS token remains.
   expect((src('adapters/record-purchases.ts').match(/SELECT/g)??[])).toHaveLength(0);
-  expect(src('adapters/record-purchases.ts')).toContain('await nativeAssetsClockScalar()');
+  expect(src('adapters/record-purchases.ts')).not.toContain('nativeAssetsClockScalar');
+  expect(src('adapters/record-purchases.ts')).toContain('nativeAssetsPredicate');
   // The r34 image witness delegates to the universal head; no local statement token.
   expect((src('adapters/financial-workflow-sources.ts').match(/SELECT/g)??[])).toHaveLength(0);
   // The four delegated files carry no local statement token.

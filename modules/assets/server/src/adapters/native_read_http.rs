@@ -8,7 +8,8 @@
 //! the caller's single SQL snapshot stay inside the caller's transaction.
 use crate::adapters::native_read::{ReadScope, bind};
 use crate::public::native_read::{
-    invalid, is_owner_guard, is_owner_lock, is_owner_read, plan as registry_plan,
+    invalid, is_owner_guard, is_owner_lock, is_owner_predicate, is_owner_read,
+    plan as registry_plan,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -283,6 +284,10 @@ pub fn native_assets_read_router(
             "/api/v1/holdings/{holding_slug}/assets/lock-plan",
             post(lock_plan),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/assets/predicate-plan",
+            post(predicate_plan),
+        )
         .with_state(Arc::new(AppState {
             targets: configured,
         })))
@@ -310,6 +315,14 @@ async fn lock_plan(
     request: Request,
 ) -> Response {
     plan_route(state, slug, request, is_owner_lock).await
+}
+
+async fn predicate_plan(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    plan_route(state, slug, request, is_owner_predicate).await
 }
 
 async fn plan_route(

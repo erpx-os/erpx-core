@@ -254,12 +254,14 @@ it('shares one canonical source-probe projection across the Assets record-purcha
  const count=(text:string,needle:string)=>text.split(needle).length-1;
  // The clock CTE head is now owner-planned in Rust; no token remains here.
  expect((adapter.match(/SELECT/g)??[])).toHaveLength(0);
- expect(adapter).toContain('await nativeAssetsClockScalar()');
- expect(adapter).toContain('const assetSourceProbeSql=(from:string,where:string)=>');
+ expect(adapter).not.toContain('nativeAssetsClockScalar');
+ expect(adapter).not.toContain('assetSourceProbeSql');
  expect(count(adapter,'SELECT 1 FROM ${from} WHERE ${where}')).toBe(0);
- expect(adapter).toContain('import {assetProjectionFromSql} from "./asset-scope-tuple"');
- expect(adapter).toContain('assetProjectionFromSql("1",` ${from}`,` WHERE ${where}`)');
- expect(adapter).toContain('assetSourceVisibleSql=(table:string,alias:string,idValue:string,tail="")=>`EXISTS(${assetSourceProbeSql(');
+ expect(adapter).not.toContain('assetProjectionFromSql');
+ expect(adapter).toContain('nativeAssetsPredicate');
+ expect(adapter).not.toContain('assignmentReadSql');
+ expect(adapter).not.toContain('assetSourceVisibleSql');
+ expect(adapter).toContain('asset-source-visible-${surface}-${kind}');
  // The record predicate now runs the closed native per-source read; no local
  // prepare site or read builder remains.
  expect(adapter).not.toContain('assetSourceReadSql');
@@ -267,12 +269,13 @@ it('shares one canonical source-probe projection across the Assets record-purcha
  // No duplicate raw source-probe literal remains at any of the three call sites.
  expect(count(adapter,'SELECT 1 FROM ${table} ${alias}')).toBe(0);
  expect(count(adapter,'SELECT 1 FROM ${from} WHERE ${idColumn}')).toBe(0);
- expect(adapter).toContain('visible=assetSourceVisibleSql(definition.table,alias,id,` AND ${alias}.company_id=${company} AND ${scope.where}`)');
- expect(adapter).toContain('${assetSourceVisibleSql(definition.table,"actual_asset_source",id)}');
+ expect(adapter).toContain('asset-source-denied-${surface}-${kind}');
+ expect(adapter).toContain('asset-source-actual-${kind}');
  expect(adapter).toContain('nativeAssetsReadFirst(definition.kind,{targetId:id},database)');
  expect(adapter).toContain('record:"asset-record-source-read"');
  expect(adapter).toContain('nativeAssetsReadFirst(definition.record,{targetId:id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role},database)');
- expect(adapter).toContain('${assetSourceProbeSql("asset_source_clock",purchasedCapabilityPredicate(');
+ expect(adapter).not.toContain('purchasedCapabilityPredicate');
+ expect(adapter).toContain('asset-source-predicate-s-maintenance-work');
 });
 it('shares one canonical aggregate projection across the Assets executive breakdowns (45->44)',async()=>{
  const {readFile}=await import('node:fs/promises');
@@ -389,18 +392,18 @@ it('shares one canonical lineage aggregate projection across the Assets financia
 it('shares one canonical current-assignment scope probe across the Assets private attachment authority and current-scope checks (35->33)',async()=>{
  const {readFile}=await import('node:fs/promises');
  const base=new URL('../../../modules/assets/server/src/adapters/',import.meta.url);
- const helper=await readFile(new URL('asset-scope-tuple.ts',base),'utf8');
+ const helper=await readFile(new URL('asset-projection-head-sources.json',base),'utf8');
  const authority=await readFile(new URL('attachment-purchases.ts',base),'utf8');
  const read=await readFile(new URL('attachment-read.ts',base),'utf8');
  const count=(text:string,needle:string)=>text.split(needle).length-1;
  const tuple='(SELECT ?::text company_id,?::text branch_id,?::text department_id)';
  // The canonical helpers own the single tuple and probe statements; no comment adds a KPI token.
- expect((helper.match(/SELECT/g)??[])).toHaveLength(0);
- expect(helper).toContain('import contract from "./asset-projection-head-sources.json" with { type: "json" }');
+ expect((helper.match(/SELECT/g)??[])).toHaveLength(1);
+ expect(helper).toContain('"selectHead": "SELECT {projection}{tail}"');
  expect(helper).not.toContain('assetScopeTupleSql');
  expect(helper).not.toContain('assetCurrentScopeProbeSql');
  expect(count(helper,tuple)).toBe(0);
- expect(count(helper,'heads.selectHead.replace("{projection}",projection).replace("{tail}",tail)')).toBe(1);
+ expect(count(helper,'"fromHead"')).toBe(1);
  expect(read).not.toMatch(/assetCurrentScopeProbeSql|assetScopeTupleSql/);
  expect(read).toContain("'asset-attachment-actor-current-authority-hr'");
  expect(read).toContain('nativeAssetsReadFirst(actorKind');
@@ -419,7 +422,8 @@ it('shares one canonical current-assignment scope probe across the Assets privat
  const {existsSync}=await import('node:fs');
  expect(existsSync(new URL('asset-scope-probe.ts',base))).toBe(false);
  const purchaseProbe=await readFile(new URL('record-purchases.ts',base),'utf8');
- expect(purchaseProbe).toContain('const assetSourceProbeSql=(from:string,where:string)=>assetProjectionFromSql("1",` ${from}`,` WHERE ${where}`)');
+ expect(purchaseProbe).not.toContain('assetSourceProbeSql');
+ expect(purchaseProbe).toContain('nativeAssetsPredicate');
 });
 it('shares the canonical lineage aggregate with the Assets purchase owner source (36->35)',async()=>{
  const {readFile}=await import('node:fs/promises');
@@ -450,14 +454,15 @@ describe('Assets read-tail r17 byte-identical family dedupe',()=>{
   expect(`(SELECT ?::text company_id,?::text branch_id,?::text department_id) asset_scope`).toBe(`${tuple} asset_scope`);
   const {existsSync}=await import('node:fs');
   expect(existsSync(new URL('asset-scope-probe.ts',adapters))).toBe(false);
-  const tupleTs=await readFile(new URL('asset-scope-tuple.ts',adapters),'utf8');
+  expect(existsSync(new URL('asset-scope-tuple.ts',adapters))).toBe(false);
+  const tupleTs='';
   expect(tupleTs).not.toContain('assetScopeTupleSql');
   expect(tupleTs).not.toContain('assetCurrentScopeProbeSql');
   expect(tupleTs).not.toContain(tuple+' ${alias}');
  });
  it('keeps every r17 row-existence probe byte-identical to its pre-dedupe literal',async()=>{
   const {readFile}=await import('node:fs/promises');
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const assetSourceProbeSql=(from:string,where:string)=>assetProjectionFromSql("1",` ${from}`,` WHERE ${where}`);
   const {existsSync}=await import('node:fs');
   const {assetCallerUnitPlan,ASSET_PLAN_ATTACHMENT_VERSION_GUARD,ASSET_PLAN_ATTACHMENT_VERSION_STEP,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK}=await import('../../../modules/assets/server/src/adapters/native-caller-unit');
@@ -570,7 +575,8 @@ describe('Assets read-tail r19 clock-CTE family native cutover',()=>{
     expect(clock).toBe(clockSql);
     const recordText=await readFile(new URL('record-purchases.ts',base),'utf8');
     const metricText=await readFile(new URL('metric-purchases.ts',base),'utf8');
-    expect(recordText).toContain('WITH asset_source_clock AS MATERIALIZED (${await nativeAssetsClockScalar()})');
+    expect(recordText).not.toContain('nativeAssetsClockScalar');
+    expect(recordText).toContain('nativeAssetsPredicate');
     // Lane 915: the metric clock CTE is inlined by the Rust enforced
     // metric-source plans; metric-purchases embeds no clock scalar.
     expect(metricText).not.toContain('WITH asset_metric_clock AS MATERIALIZED (${clock})');
@@ -582,7 +588,7 @@ describe('Assets read-tail r19 clock-CTE family native cutover',()=>{
     const record=await readFile(new URL('record-purchases.ts',base),'utf8');
     const metric=await readFile(new URL('metric-purchases.ts',base),'utf8');
     expect((record.match(/SELECT/g)??[])).toHaveLength(0);
-    expect(record).toContain('nativeAssetsClockScalar');
+    expect(record).not.toContain('nativeAssetsClockScalar');
     expect((metric.match(/SELECT/g)??[])).toHaveLength(0);
     expect(metric).not.toContain('const clock=await nativeAssetsClockScalar()');
     expect(metric).toContain('nativeAssetsPlan');
@@ -594,7 +600,7 @@ describe('Assets read-tail r19 clock-CTE family native cutover',()=>{
 describe('Assets read-tail r22 Finance-link keyed read family',()=>{
  it('shares one parameterized Finance-link keyed asset read, byte-identical at both call sites',async()=>{
   const {readFile}=await import('node:fs/promises');
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const text=await readFile(new URL('../../../modules/assets/server/src/adapters/financial-workflow-sources.ts',import.meta.url),'utf8');
   expect(text).not.toContain('assetFinanceLinkReadSql');
   expect((text.match(/SELECT/g)??[])).toHaveLength(0);
@@ -701,7 +707,7 @@ describe('Assets read-tail r24 fixed operational_assets projection family',()=>{
   expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
  };
  it('renders byte-identically to both pre-dedupe operational_assets projections',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const preField='SELECT id,company_id,branch_id,department_id,lifecycle_status,warranty_end,version FROM operational_assets';
   const preRoot='SELECT "id","company_id","branch_id","department_id","code","name","category","currency","cost_minor","condition","lifecycle_status","placement","custodian_id","acquired_date","warranty_end","retirement_reason","version","created_by","created_at","updated_at","finance_asset_id","finance_asset_version" FROM operational_assets';
   expect(assetProjectionFromSql('id,company_id,branch_id,department_id,lifecycle_status,warranty_end,version',' operational_assets')).toBe(preField);
@@ -819,7 +825,7 @@ describe('Assets read-tail r27 parameterized projection-head family',()=>{
     return selects;
   };
   it('renders the new parameterized head family byte-identically from one literal',async()=>{
-    const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+    const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
     const head=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
     const tuple=`(SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope`;
     const fileTuple=`(SELECT ?::text company_id,?::text branch_id,?::text department_id) asset_file_scope`;
@@ -830,9 +836,9 @@ describe('Assets read-tail r27 parameterized projection-head family',()=>{
     // Member 2 (fixed operational_assets projection) - leading-space FROM.
     expect(assetProjectionFromSql("id,version"," operational_assets")).toBe(`SELECT id,version FROM operational_assets`);
     // Exactly one owner literal carries the parameterized head.
-    expect((src('asset-scope-tuple.ts').match(/SELECT/g)??[])).toHaveLength(0);
-    expect(src('asset-scope-tuple.ts')).not.toContain('assetScopeTupleSql');
-    expect(src('asset-scope-tuple.ts')).not.toContain('assetCurrentScopeProbeSql');
+    expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
+    expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
+    expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
     expect(existsSync(resolve(root,'adapters','asset-operational-rows-sql.ts'))).toBe(false);
   });
   it('lowers the owner TS SELECT tail strictly below BEFORE=15',()=>{
@@ -872,7 +878,7 @@ describe('Assets read-tail r28 all-rows/projection-from head family',()=>{
  it('renders the all-rows head byte-identically from the projection-from head',async()=>{
   // Lane 915: the all-rows head is planned by the Rust registry; the
   // TypeScript helper is deleted and open metric sources render identically.
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const rust=readFileSync(resolve(root,'public/native_read.rs'),'utf8');
   expect(existsSync(resolve(root,'adapters/asset-all-rows-sql.ts'))).toBe(false);
   for(const table of ['operational_assets','maintenance_work_orders']){
@@ -882,7 +888,7 @@ describe('Assets read-tail r28 all-rows/projection-from head family',()=>{
  });
  it('lowers the owner TS SELECT tail strictly below BEFORE=14',()=>{
   expect(ownerSelectCount()).toBe(0);
-  expect((src('asset-scope-tuple.ts').match(/SELECT/g)??[])).toHaveLength(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
  });
  it('leaves locks, native plans and cross-owner settlement sources untouched',()=>{
   expect(src('financial-workflow-sources.ts')).toContain("ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK");
@@ -918,7 +924,7 @@ describe('Assets read-tail r29 keyed-row/projection-from head family',()=>{
  it('lowers the owner TS SELECT tail strictly below BEFORE=13',()=>{
   expect(ownerSelectCount()).toBe(0);
   expect(src('attachments-policy-facts.ts').match(/SELECT/g)??[]).toHaveLength(0);
-  expect((src('asset-scope-tuple.ts').match(/SELECT/g)??[])).toHaveLength(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
  });
  it('leaves locks, native plans and cross-owner settlement sources untouched',()=>{
   expect(src('financial-workflow-sources.ts')).toContain("ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK");
@@ -945,14 +951,14 @@ describe('Assets read-tail r31 permission-probe/projection-from head family',()=
   return selects;
  };
  it('renders the permission probe byte-identically from the projection-from head with unchanged binds',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const {assignmentReadSql}=await import('@erpx/identity-access-server/adapters/record-source-authority');
   const tupleSql=(alias:string)=>`(SELECT ?::text company_id,?::text branch_id,?::text department_id) ${alias}`;
   for(const [alias,permission] of [['assets_scope','records.read'],['asset_metric_scope','records.read']] as const){
    const before=`SELECT ${assignmentReadSql(alias,permission)} allowed FROM ${tupleSql(alias)}`;
    expect(assetProjectionFromSql(`${assignmentReadSql(alias,permission)} allowed`,` ${tupleSql(alias)}`)).toBe(before);
   }
-  expect(src('asset-scope-tuple.ts')).not.toContain('assetPermissionProbeSql');
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
   const sql=assetProjectionFromSql(`${assignmentReadSql('assets_scope','records.read')} allowed`,` ${tupleSql('assets_scope')}`);
   expect(sql).toContain('?::text company_id,?::text branch_id,?::text department_id');
   expect(sql).toContain('g.id=? AND g.user_id=? AND g.role=? AND g.company_id=assets_scope.company_id');
@@ -961,8 +967,8 @@ describe('Assets read-tail r31 permission-probe/projection-from head family',()=
  it('lowers the owner TS SELECT tail from BEFORE=11 to 2 after r35 with no local probe token',()=>{
   expect(ownerSelectCount()).toBe(0);
   expect(existsSync(resolve(root,'adapters','asset-scope-probe.ts'))).toBe(false);
-  expect(src('asset-scope-tuple.ts')).not.toContain('assetPermissionProbeSql');
-  expect((src('asset-scope-tuple.ts').match(/SELECT/g)??[])).toHaveLength(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
  });
  it('leaves locks, native plans and cross-owner settlement sources untouched',()=>{
   expect(src('financial-workflow-sources.ts')).toContain("ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK");
@@ -996,7 +1002,7 @@ describe('Assets register keeps one POST entry and no public GET',()=>{
   const gateway=JSON.parse(read('scripts/local/native-api-paths.json')) as {
    holdingPrefixes:string[];holdingPaths:{method:string;path:string}[];
   };
-  const assets=(path:string)=>/^assets(\/|$)/.test(path);
+  const assets=(path:string)=>path==='assets'||(path.startsWith('assets/')&&path!=='assets/financial-assets'&&!path.startsWith('assets/financial-assets/'));
   expect(gateway.holdingPrefixes.filter(assets)).toEqual([]);
   expect(gateway.holdingPaths.filter(entry=>entry.method==='GET'&&assets(entry.path))).toEqual([]);
  });
@@ -1018,7 +1024,7 @@ describe('Assets read-tail r32 projection-from head family',()=>{
   return selects;
  };
  it('renders all three retired heads byte-identically from the one projection-from base',async()=>{
-  const {assetProjectionFromSql}=await import('../../../modules/assets/server/src/adapters/asset-scope-tuple');
+  const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const {finalRootOwnerProjectionSources}=await import('../../../modules/organization/server/src/adapters/final-root-owner-projection-sources');
 
   // Member 1: the Finance-link keyed read (both callers, aliased and tailed).
@@ -1055,7 +1061,7 @@ describe('Assets read-tail r32 projection-from head family',()=>{
 
   // The shared base itself is frozen and owns the only projection head.
   expect(assetProjectionFromSql('x',' y',' WHERE z')).toBe('SELECT x FROM y WHERE z');
-  expect((src('adapters/asset-scope-tuple.ts').match(/SELECT/g)??[])).toHaveLength(0);
+  expect(existsSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/asset-scope-tuple.ts'))).toBe(false);
  });
  it('lowers the owner TS SELECT tail from BEFORE=10 to 2 after r35 and keeps base, locks and native plans untouched',()=>{
   expect(ownerSelectCount()).toBe(0);

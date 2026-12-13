@@ -128,6 +128,42 @@ const LOCKS = new Set<string>([
   'asset-lock-purchase',
   'asset-lock-finance-asset',
 ]);
+/** Embedded predicate fragments for the record-source read scope. The caller
+ * embeds the returned fragment in its own query; the closed alias/surface set
+ * is fixed by the owner registry. */
+const PREDICATES = new Set<string>([
+  'asset-source-predicate-s-maintenance-work',
+  'asset-source-predicate-s-maintenance-plan',
+  'asset-source-predicate-native-asset',
+  'asset-source-predicate-native-maintenance-work',
+  'asset-source-predicate-native-maintenance-plan',
+  'asset-source-predicate-record-open',
+  'asset-source-predicate-s-open',
+  'asset-source-predicate-native-asset-open',
+  'asset-source-predicate-native-maintenance-work-open',
+  'asset-source-predicate-native-maintenance-plan-open',
+  'asset-source-visible-records-asset',
+  'asset-source-visible-records-maintenance-work',
+  'asset-source-visible-records-maintenance-plan',
+  'asset-source-visible-staff-asset',
+  'asset-source-visible-staff-maintenance-work',
+  'asset-source-visible-staff-maintenance-plan',
+  'asset-source-visible-inbox-asset',
+  'asset-source-visible-inbox-maintenance-work',
+  'asset-source-visible-inbox-maintenance-plan',
+  'asset-source-denied-records-asset',
+  'asset-source-denied-records-maintenance-work',
+  'asset-source-denied-records-maintenance-plan',
+  'asset-source-denied-staff-asset',
+  'asset-source-denied-staff-maintenance-work',
+  'asset-source-denied-staff-maintenance-plan',
+  'asset-source-denied-inbox-asset',
+  'asset-source-denied-inbox-maintenance-work',
+  'asset-source-denied-inbox-maintenance-plan',
+  'asset-source-actual-asset',
+  'asset-source-actual-maintenance-work',
+  'asset-source-actual-maintenance-plan',
+]);
 const SCOPE_FIELDS = [
   'assetId', 'companyId', 'targetId', 'assignmentId', 'userId', 'role',
   'branchId', 'departmentId', 'financeAssetId', 'witness', 'sessionId',
@@ -170,7 +206,7 @@ function configuration(): Settings {
   return { base: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
 
-type Route = 'read' | 'guard' | 'lock';
+type Route = 'read' | 'guard' | 'lock' | 'predicate';
 const ROUTES: Record<Route, Readonly<{
   path: string;
   kinds: ReadonlySet<string>;
@@ -179,6 +215,10 @@ const ROUTES: Record<Route, Readonly<{
   read: { path: 'read-plan', kinds: KINDS, sql: sql => /^\s*(?:SELECT|WITH)\s/.test(sql) },
   guard: { path: 'guard-plan', kinds: GUARDS, sql: sql => /^\s*(?:\(|EXISTS\s*\()/.test(sql) },
   lock: { path: 'lock-plan', kinds: LOCKS, sql: sql => /^\s*(?:SELECT|LOCK\s+TABLE)\s/.test(sql) },
+  predicate: {
+    path: 'predicate-plan', kinds: PREDICATES,
+    sql: sql => /^\s*(?:EXISTS\(SELECT 1 FROM |[A-Za-z_][A-Za-z0-9_]*\.company_id=\? AND)/.test(sql),
+  },
 };
 
 function planScopeValid(scope: NativeAssetsReadScope): boolean {
@@ -266,6 +306,12 @@ export async function nativeAssetsPlan(kind: string, scope: NativeAssetsReadScop
 /** Ask the owner to plan one fixed guard predicate for the caller's unit. */
 export async function nativeAssetsGuard(kind: string, scope: NativeAssetsReadScope = {}): Promise<NativeAssetsPlan> {
   return planRoute('guard', kind, scope);
+}
+
+/** Ask the owner to plan one embedded predicate fragment; the caller splices
+ * the returned statement text and binds into its own query. */
+export async function nativeAssetsPredicate(kind: string, scope: NativeAssetsReadScope = {}): Promise<NativeAssetsPlan> {
+  return planRoute('predicate', kind, scope);
 }
 
 /** Ask the owner to plan one fixed caller-unit lock for the caller's unit. */
