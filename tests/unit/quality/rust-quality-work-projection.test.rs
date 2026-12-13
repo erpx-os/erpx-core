@@ -161,6 +161,38 @@ fn source_gate_without_settle_existing_downgrades_only_availability() {
 }
 
 #[test]
+fn history_denied_hold_is_hidden_from_the_work_projection() {
+    // Retained `qualityVisibleHolds` / `qualityAlertWork` rule: a resolved
+    // `history == false` fact hides the item entirely, unlike the
+    // settle-existing downgrade above, which keeps a waiting item.
+    let historyless =
+        MappedSourceAccess::new().with("hold-1", Some(source_access(true, true, false)));
+    let hidden = quality_work_from_workspace(
+        &actor(&["quality.read", "quality.inspect"]),
+        &data(HoldStatus::Held, "maker", 1),
+        &historyless,
+        &|user| user == "inspector",
+    )
+    .unwrap();
+    assert!(hidden.items.is_empty());
+
+    // Axis separation: history admitted with settle denied still projects
+    // one downgraded (waiting, non-actionable) item, never a hidden one.
+    let settling =
+        MappedSourceAccess::new().with("hold-1", Some(source_access(true, false, true)));
+    let downgraded = quality_work_from_workspace(
+        &actor(&["quality.read", "quality.inspect"]),
+        &data(HoldStatus::Held, "maker", 1),
+        &settling,
+        &|user| user == "inspector",
+    )
+    .unwrap();
+    assert_eq!(downgraded.items.len(), 1);
+    assert!(!downgraded.items[0].can_act);
+    assert_eq!(downgraded.items[0].queue, "waiting");
+}
+
+#[test]
 fn terminal_hold_keeps_completed_queue_under_a_restricted_source() {
     let work = quality_work_from_workspace(
         &actor(&["quality.read"]),

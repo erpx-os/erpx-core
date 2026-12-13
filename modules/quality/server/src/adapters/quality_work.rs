@@ -75,10 +75,13 @@ pub fn quality_work_rows_denied(actor: &QualityActor) -> bool {
 /// Apply the per-hold source gate to already-read workspace holds. `None`
 /// (package enforcement disabled) admits every hold; a resolved fact whose
 /// `history` axis is false hides the hold, mirroring the retained
-/// `qualityVisibleHolds` filter. The `new_work` and `settle_existing` axes
-/// never filter rows here: `settle_existing == false` is a projection-level
-/// downgrade owned by `quality_work_from_workspace`, and `new_work` gates
-/// creation, not existing holds. A source-gate error propagates unchanged.
+/// `qualityVisibleHolds` filter. The `quality_work_from_workspace`
+/// projection applies the same history gate to its items, so callers that
+/// project directly (the WorkContext read) never leak history-denied
+/// holds. The `new_work` and `settle_existing` axes never filter rows
+/// here: `settle_existing == false` is a projection-level downgrade owned
+/// by `quality_work_from_workspace`, and `new_work` gates creation, not
+/// existing holds. A source-gate error propagates unchanged.
 pub fn visible_quality_holds(
     holds: Vec<QualityHold>,
     source_access: &dyn SourceAccess,

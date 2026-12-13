@@ -553,7 +553,8 @@ pub fn quality_workspace_with_same_person<'a, R: QualityReadRepository, P: Fn(&s
 
 /// Per-hold source facts injected by the caller's unit. This mirrors the
 /// retained `QualityPurchaseControls` decision: `None` means the package gate
-/// is disabled and `settle_existing == false` downgrades a work item.
+/// is disabled, `history == false` hides the work item, and
+/// `settle_existing == false` downgrades it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QualitySourceAccess {
     pub new_work: bool,
@@ -629,6 +630,14 @@ pub fn quality_work_from_workspace(
     }
     let mut items = Vec::with_capacity(data.holds.len());
     for hold in &data.holds {
+        // History gate (retained `qualityVisibleHolds`, as in the retained
+        // `qualityAlertWork` filter): a resolved fact whose `history` axis
+        // is false hides the hold entirely. `None` (enforcement disabled)
+        // admits it, and `settle_existing == false` only downgrades below.
+        let access = source_access.source_access(&hold.id)?;
+        if access.as_ref().is_some_and(|access| !access.history) {
+            continue;
+        }
         let status = hold.status;
         let completed = status.is_terminal();
         let quality_review = matches!(
@@ -727,7 +736,6 @@ pub fn quality_work_from_workspace(
                 vec!["team".to_owned()]
             },
         };
-        let access = source_access.source_access(&hold.id)?;
         if access.is_some_and(|access| !access.settle_existing) {
             item.can_act = false;
             item.action_kind = "work";

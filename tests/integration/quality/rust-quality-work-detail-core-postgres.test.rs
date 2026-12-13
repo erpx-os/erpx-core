@@ -100,6 +100,20 @@ async fn quality_work_and_detail_core_read_the_same_scoped_hold_unit() {
         assert_eq!(item.queue, "waiting");
         assert!(item.relationships.is_empty());
 
+        // History denied hides the item from the projection entirely,
+        // unlike the settle-existing downgrade above.
+        let historyless = MappedSourceAccess::new().with(
+            "work-hold",
+            Some(QualitySourceAccess {
+                new_work: true,
+                settle_existing: true,
+                history: false,
+                revision: "rev-1".into(),
+            }),
+        );
+        let hidden = quality_work(&actor, &mut read, &historyless).await.unwrap();
+        assert!(hidden.items.is_empty());
+
         let foreign = QualityActor {
             company_id: CompanyId::new("foreign").unwrap(),
             ..actor.clone()
