@@ -5,9 +5,12 @@
 //! `member_profiles` SELECT with SQLx and resolves the stored object through a
 //! composition-supplied holding FileStore, then writes the same byte response
 //! and headers the retained Next handler returned. The two write routes
-//! (`POST|DELETE .../profiles/me/media/{kind}`) are intentionally not served:
-//! they still compose workflow command assertions, an organization owner write
-//! and the object-store mutation in TypeScript.
+//! (`POST|DELETE .../profiles/me/media/{kind}`) live in
+//! `native_r3_profile_media_writes`; this module's store traits carry the
+//! widened write ports (default fail-closed) and `PgProfileMediaRowStore`
+//! implements them through the Organization owner-write catalogue
+//! (`owner_statement` guards + statements, `COMMAND_RECEIPT` ledger) so the
+//! read and write routers share one per-Holding pool/store construction.
 
 use std::{
     collections::BTreeMap,
@@ -23,8 +26,17 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
-use sqlx::Row;
+use erpx_organization_server::public::organization_owner_write::{
+    COMMAND_RECEIPT, PROFILE_MEDIA_IMAGE_AVATAR, PROFILE_MEDIA_IMAGE_COVER,
+    PROFILE_MEDIA_REMOVE_AVATAR, PROFILE_MEDIA_REMOVE_COVER, PROFILE_MEDIA_UPDATE_AVATAR,
+    PROFILE_MEDIA_UPDATE_COVER, PROFILE_MEDIA_UPLOAD_AVATAR, PROFILE_MEDIA_UPLOAD_COVER,
+    PROFILE_MEDIA_VERSION, PROFILE_MEDIA_VERSION_ABSENT, PROFILE_MEDIA_VERSION_AVATAR,
+    PROFILE_MEDIA_VERSION_COVER, OwnerWriteActor, execute_owner_write, owner_statement,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, RecordId};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use sqlx::{Arguments, PgConnection, Row};
 
 // domain: pure types and invariants -----------------------------------------
 
@@ -140,7 +152,59 @@ pub trait ProfileMediaAuthority: Send + Sync {
     ) -> MediaFuture<'a, ProfileMediaContext>;
 }
 
-/// The owner reads the retained media row from its own scoped pool.
+/// Self-service write actor for `profiles/me/media/{kind}`. The user is the
+/// gateway-proven session user (never a path parameter); `authority_json` is
+/// the bounded context object written to the command receipt. Composition
+/// builds it from the same `x-erpx-context-*` headers as the read context.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileMediaWriteActor {
+    pub company: String,
+    pub holding_id: String,
+    pub user_id: String,
+    pub assignment_id: String,
+    pub authority_json: String,
+}
+
+/// Own request fingerprint for workflow-style replay receipts
+/// (`member.profile.media`). This is deliberately not the TS workflow
+/// fingerprint (which also binds role/authority/iam the gateway does not
+/// inject): a receipt written by the TS handler will not replay here.
+pub fn upload_request_hash(
+    user_id: &str,
+    kind: MediaKind,
+    expected_version: i64,
+    digest: &str,
+) -> String {
+    hex::encode(Sha256::digest(
+        format!(
+            "member.profile.media|{user_id}|{}|{expected_version}|{digest}",
+            kind.as_str()
+        )
+        .as_bytes(),
+    ))
+}
+
+/// Own request fingerprint for removals (`member.profile.media.remove` input
+/// is `{kind, version}` only, mirroring the TS receipt input shape).
+pub fn removal_request_hash(user_id: &str, kind: MediaKind, version: i64) -> String {
+    hex::encode(Sha256::digest(
+        format!(
+            "member.profile.media.remove|{user_id}|{}|{version}",
+            kind.as_str()
+        )
+        .as_bytes(),
+    ))
+}
+
+fn write_unavailable() -> BusinessError {
+    unavailable()
+}
+
+/// The owner reads the retained media row from its own scoped pool. Write
+/// methods are widened ports with fail-closed defaults so the read-only
+/// construction in composition keeps compiling; `PgProfileMediaRowStore`
+/// implements them.
+#[allow(clippy::too_many_arguments)]
 pub trait ProfileMediaRowStore: Send + Sync {
     fn row<'a>(
         &'a self,
@@ -148,11 +212,101 @@ pub trait ProfileMediaRowStore: Send + Sync {
         user_id: &'a str,
         kind: MediaKind,
     ) -> MediaFuture<'a, Option<MediaRow>>;
+
+    /// TS `readyUpload`/`readyRemoval` half that is DB-side: the actor must
+    /// be an active Holding member (`activeHoldingMember`).
+    fn ready_write<'a>(&'a self, _actor: &'a ProfileMediaWriteActor) -> MediaFuture<'a, ()> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
+
+    /// TS `replayUpload`: exact prior receipt for this key+input, else None.
+    fn replay_upload<'a>(
+        &'a self,
+        _actor: &'a ProfileMediaWriteActor,
+        _key: &'a str,
+        _kind: MediaKind,
+        _expected_version: i64,
+        _digest: &'a str,
+    ) -> MediaFuture<'a, Option<i64>> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
+
+    /// TS `replayRemoval`: exact prior receipt for this key+input, else None.
+    fn replay_removal<'a>(
+        &'a self,
+        _actor: &'a ProfileMediaWriteActor,
+        _key: &'a str,
+        _kind: MediaKind,
+        _version: i64,
+    ) -> MediaFuture<'a, Option<i64>> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
+
+    /// TS `imageAtVersion`: the stored object key at exactly `version`.
+    fn image_key_at_version<'a>(
+        &'a self,
+        _actor: &'a ProfileMediaWriteActor,
+        _kind: MediaKind,
+        _version: i64,
+    ) -> MediaFuture<'a, Option<String>> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
+
+    /// TS `commitUpload`: guard + owner statement + workflow receipt in one
+    /// serializable unit. Returns the committed profile `version`.
+    fn commit_upload<'a>(
+        &'a self,
+        _actor: &'a ProfileMediaWriteActor,
+        _key: &'a str,
+        _kind: MediaKind,
+        _expected_version: i64,
+        _digest: &'a str,
+        _object_key: &'a str,
+        _media_type: &'a str,
+        _next_version: i64,
+        _now: i64,
+    ) -> MediaFuture<'a, i64> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
+
+    /// TS `commitRemoval`: guard + owner statement + workflow receipt.
+    fn commit_removal<'a>(
+        &'a self,
+        _actor: &'a ProfileMediaWriteActor,
+        _key: &'a str,
+        _kind: MediaKind,
+        _version: i64,
+        _object_key: &'a str,
+        _next_version: i64,
+        _now: i64,
+    ) -> MediaFuture<'a, i64> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
 }
 
-/// A holding-scoped object store; `get` returns the stored bytes only.
+/// A holding-scoped object store. `get` returns the stored bytes only.
+/// `put`/`remove` are the widened write ports (fail-closed defaults);
+/// `MinioProfileMediaFileStore` implements them.
 pub trait ProfileMediaFileStore: Send + Sync {
     fn get<'a>(&'a self, key: &'a str) -> MediaFuture<'a, Option<Vec<u8>>>;
+
+    /// TS `store`: put-if-absent (`onlyIf.etagDoesNotMatch:"*"`). `Ok(true)`
+    /// when stored, `Ok(false)` when the key already exists (retained 503
+    /// `PROFILE_IMAGE_STORAGE` at the handler).
+    fn put<'a>(
+        &'a self,
+        _key: &'a str,
+        _bytes: &'a [u8],
+        _media_type: &'a str,
+        _source_sha256: &'a str,
+    ) -> MediaFuture<'a, bool> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
+
+    /// TS `removeStored`: delete the object (idempotent at the handler).
+    fn remove<'a>(&'a self, _key: &'a str) -> MediaFuture<'a, ()> {
+        Box::pin(async { Err(write_unavailable()) })
+    }
 }
 
 /// Validate before any I/O, then execute the row read and object read. A
@@ -203,6 +357,217 @@ impl PgProfileMediaRowStore {
     pub fn new(pool: DatabasePool) -> Self {
         Self { pool }
     }
+}
+
+type TxError = PgTransactionError<BusinessError>;
+
+fn version_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PROFILE_VERSION_CHANGED",
+        "Your profile changed. Reload and review before saving.",
+    )
+}
+
+fn idempotency_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+}
+
+fn tx_business(error: TxError) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+fn now_millis() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(0)
+}
+
+/// Same `?` -> `$n` translation the Organization executor applies; the SQL
+/// text itself always comes from `owner_statement`, never from a caller.
+fn positional(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn bind_values(values: &[Value]) -> Result<sqlx::postgres::PgArguments, TxError> {
+    let mut args = sqlx::postgres::PgArguments::default();
+    for value in values {
+        match value {
+            Value::Null => args
+                .add(Option::<String>::None)
+                .map_err(|_| PgTransactionError::Business(unavailable()))?,
+            Value::Bool(flag) => args
+                .add(*flag)
+                .map_err(|_| PgTransactionError::Business(unavailable()))?,
+            Value::Number(number) => {
+                if let Some(integer) = number.as_i64() {
+                    args.add(integer)
+                        .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                } else if let Some(unsigned) = number.as_u64() {
+                    args.add(unsigned as i64)
+                        .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                } else {
+                    return Err(PgTransactionError::Business(unavailable()));
+                }
+            }
+            Value::String(text) => args
+                .add(text.clone())
+                .map_err(|_| PgTransactionError::Business(unavailable()))?,
+            Value::Array(_) | Value::Object(_) => args
+                .add(
+                    serde_json::to_string(value)
+                        .map_err(|_| PgTransactionError::Business(unavailable()))?,
+                )
+                .map_err(|_| PgTransactionError::Business(unavailable()))?,
+        };
+    }
+    Ok(args)
+}
+
+async fn exec_statement(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<u64, TxError> {
+    let (statement, bound) = owner_statement(kind, values)?;
+    let sql = positional(&statement);
+    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&bound)?)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| {
+            if error.as_database_error().and_then(|db| db.code()).as_deref() == Some("23505") {
+                PgTransactionError::Business(version_changed())
+            } else {
+                error.into()
+            }
+        })?
+        .rows_affected();
+    Ok(rows)
+}
+
+async fn guard_passes(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> Result<bool, TxError> {
+    let (statement, bound) = owner_statement(kind, values)?;
+    let sql = format!("SELECT {}", positional(&statement));
+    let row = sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&bound)?)
+        .fetch_one(&mut *connection)
+        .await?;
+    row.try_get::<bool, _>(0).map_err(TxError::from)
+}
+
+async fn require_active(
+    connection: &mut PgConnection,
+    user_id: &str,
+    now: i64,
+) -> Result<(), TxError> {
+    let active = sqlx::query(ACTIVE_MEMBER_SQL)
+        .bind(user_id)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .fetch_optional(&mut *connection)
+        .await?;
+    if active.is_none() {
+        return Err(PgTransactionError::Business(profile_not_found()));
+    }
+    Ok(())
+}
+
+async fn read_receipt(
+    connection: &mut PgConnection,
+    key: &str,
+    operation: &str,
+    record_id: &str,
+    request_hash: &str,
+) -> Result<Option<i64>, TxError> {
+    let row = sqlx::query(
+        "SELECT request_hash,result_json,operation,record_id \
+         FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored_hash: String = row.try_get("request_hash")?;
+    let stored_operation: String = row.try_get("operation")?;
+    let stored_record: String = row.try_get("record_id")?;
+    if stored_hash != request_hash || stored_operation != operation || stored_record != record_id {
+        return Err(PgTransactionError::Business(idempotency_conflict()));
+    }
+    let result_json: String = row.try_get("result_json")?;
+    let parsed: Value = serde_json::from_str(&result_json)
+        .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    let version = parsed
+        .get("version")
+        .and_then(Value::as_i64)
+        .filter(|value| *value >= 1)
+        .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+    Ok(Some(version))
+}
+
+async fn write_receipt(
+    connection: &mut PgConnection,
+    actor: &ProfileMediaWriteActor,
+    key: &str,
+    operation: &str,
+    request_hash: &str,
+    version: i64,
+    now: i64,
+) -> Result<(), TxError> {
+    let company = CompanyId::new(actor.company.clone())
+        .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    let owner_actor = OwnerWriteActor {
+        user_id: actor.user_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        company_id: company.clone(),
+        authority_json: actor.authority_json.clone(),
+    };
+    let result = serde_json::json!({"version": version}).to_string();
+    execute_owner_write(
+        connection,
+        &company,
+        &owner_actor,
+        COMMAND_RECEIPT,
+        &[
+            Value::String(operation.to_owned()),
+            Value::String(actor.user_id.clone()),
+            Value::String(request_hash.to_owned()),
+            Value::String(result),
+            Value::String(actor.authority_json.clone()),
+        ],
+        key,
+        now,
+    )
+    .await?;
+    Ok(())
 }
 
 impl ProfileMediaRowStore for PgProfileMediaRowStore {
@@ -257,6 +622,323 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                 PgTransactionError::Business(error) => error,
                 PgTransactionError::Persistence(_) => unavailable(),
             })
+        })
+    }
+
+    fn ready_write<'a>(&'a self, actor: &'a ProfileMediaWriteActor) -> MediaFuture<'a, ()> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let user = actor.user_id.clone();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let user = user.clone();
+                Box::pin(async move {
+                    require_active(connection, &user, now_millis()).await?;
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(tx_business)
+        })
+    }
+
+    fn replay_upload<'a>(
+        &'a self,
+        actor: &'a ProfileMediaWriteActor,
+        key: &'a str,
+        kind: MediaKind,
+        expected_version: i64,
+        digest: &'a str,
+    ) -> MediaFuture<'a, Option<i64>> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let digest = digest.to_owned();
+        Box::pin(async move {
+            let hash = upload_request_hash(&actor.user_id, kind, expected_version, &digest);
+            let user = actor.user_id.clone();
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let hash = hash.clone();
+                let key = key.clone();
+                let user = user.clone();
+                Box::pin(async move {
+                    require_active(connection, &user, now_millis()).await?;
+                    read_receipt(connection, &key, "member.profile.media", &user, &hash).await
+                })
+            })
+            .await
+            .map_err(tx_business)
+        })
+    }
+
+    fn replay_removal<'a>(
+        &'a self,
+        actor: &'a ProfileMediaWriteActor,
+        key: &'a str,
+        kind: MediaKind,
+        version: i64,
+    ) -> MediaFuture<'a, Option<i64>> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let actor = actor.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let hash = removal_request_hash(&actor.user_id, kind, version);
+            let user = actor.user_id.clone();
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let hash = hash.clone();
+                let key = key.clone();
+                let user = user.clone();
+                Box::pin(async move {
+                    require_active(connection, &user, now_millis()).await?;
+                    read_receipt(
+                        connection,
+                        &key,
+                        "member.profile.media.remove",
+                        &user,
+                        &hash,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(tx_business)
+        })
+    }
+
+    fn image_key_at_version<'a>(
+        &'a self,
+        actor: &'a ProfileMediaWriteActor,
+        kind: MediaKind,
+        version: i64,
+    ) -> MediaFuture<'a, Option<String>> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let actor = actor.clone();
+        Box::pin(async move {
+            let user = actor.user_id.clone();
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let user = user.clone();
+                Box::pin(async move {
+                    require_active(connection, &user, now_millis()).await?;
+                    let (statement, bound) = owner_statement(
+                        match kind {
+                            MediaKind::Avatar => PROFILE_MEDIA_IMAGE_AVATAR,
+                            MediaKind::Cover => PROFILE_MEDIA_IMAGE_COVER,
+                        },
+                        &[Value::String(user.clone()), Value::from(version)],
+                    )?;
+                    let sql = positional(&statement);
+                    let row =
+                        sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&bound)?)
+                            .fetch_optional(&mut *connection)
+                            .await?;
+                    Ok(row
+                        .and_then(|found| found.try_get::<Option<String>, _>("key").ok())
+                        .flatten())
+                })
+            })
+            .await
+            .map_err(tx_business)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_upload<'a>(
+        &'a self,
+        actor: &'a ProfileMediaWriteActor,
+        key: &'a str,
+        kind: MediaKind,
+        expected_version: i64,
+        digest: &'a str,
+        object_key: &'a str,
+        media_type: &'a str,
+        next_version: i64,
+        now: i64,
+    ) -> MediaFuture<'a, i64> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let digest = digest.to_owned();
+        let object_key = object_key.to_owned();
+        let media_type = media_type.to_owned();
+        Box::pin(async move {
+            let hash = upload_request_hash(&actor.user_id, kind, expected_version, &digest);
+            let user = actor.user_id.clone();
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
+                let hash = hash.clone();
+                let key = key.clone();
+                let user = user.clone();
+                let object_key = object_key.clone();
+                let media_type = media_type.clone();
+                Box::pin(async move {
+                    require_active(connection, &user, now).await?;
+                    if let Some(version) = read_receipt(
+                        connection,
+                        &key,
+                        "member.profile.media",
+                        &user,
+                        &hash,
+                    )
+                    .await?
+                    {
+                        return Ok(version);
+                    }
+                    let (guard_kind, guard_values) = if expected_version == 0 {
+                        (
+                            PROFILE_MEDIA_VERSION_ABSENT,
+                            vec![Value::String(user.clone())],
+                        )
+                    } else {
+                        (
+                            PROFILE_MEDIA_VERSION,
+                            vec![Value::String(user.clone()), Value::from(expected_version)],
+                        )
+                    };
+                    if !guard_passes(connection, guard_kind, &guard_values).await? {
+                        return Err(PgTransactionError::Business(version_changed()));
+                    }
+                    let (statement_kind, values) = match (kind, expected_version == 0) {
+                        (MediaKind::Avatar, true) => (
+                            PROFILE_MEDIA_UPLOAD_AVATAR,
+                            vec![
+                                Value::String(user.clone()),
+                                Value::String(object_key.clone()),
+                                Value::String(media_type.clone()),
+                                Value::from(next_version),
+                                Value::from(now),
+                            ],
+                        ),
+                        (MediaKind::Cover, true) => (
+                            PROFILE_MEDIA_UPLOAD_COVER,
+                            vec![
+                                Value::String(user.clone()),
+                                Value::String(object_key.clone()),
+                                Value::String(media_type.clone()),
+                                Value::from(next_version),
+                                Value::from(now),
+                            ],
+                        ),
+                        (MediaKind::Avatar, false) => (
+                            PROFILE_MEDIA_UPDATE_AVATAR,
+                            vec![
+                                Value::String(object_key.clone()),
+                                Value::String(media_type.clone()),
+                                Value::from(next_version),
+                                Value::from(now),
+                                Value::String(user.clone()),
+                                Value::from(expected_version),
+                            ],
+                        ),
+                        (MediaKind::Cover, false) => (
+                            PROFILE_MEDIA_UPDATE_COVER,
+                            vec![
+                                Value::String(object_key.clone()),
+                                Value::String(media_type.clone()),
+                                Value::from(next_version),
+                                Value::from(now),
+                                Value::String(user.clone()),
+                                Value::from(expected_version),
+                            ],
+                        ),
+                    };
+                    if exec_statement(connection, statement_kind, &values).await? != 1 {
+                        return Err(PgTransactionError::Business(version_changed()));
+                    }
+                    write_receipt(
+                        &mut *connection,
+                        &actor,
+                        &key,
+                        "member.profile.media",
+                        &hash,
+                        next_version,
+                        now,
+                    )
+                    .await?;
+                    Ok(next_version)
+                })
+            })
+            .await
+            .map_err(tx_business)
+        })
+    }
+
+    fn commit_removal<'a>(
+        &'a self,
+        actor: &'a ProfileMediaWriteActor,
+        key: &'a str,
+        kind: MediaKind,
+        version: i64,
+        object_key: &'a str,
+        next_version: i64,
+        now: i64,
+    ) -> MediaFuture<'a, i64> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let actor = actor.clone();
+        let key = key.to_owned();
+        let object_key = object_key.to_owned();
+        Box::pin(async move {
+            let hash = removal_request_hash(&actor.user_id, kind, version);
+            let user = actor.user_id.clone();
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
+                let hash = hash.clone();
+                let key = key.clone();
+                let user = user.clone();
+                let object_key = object_key.clone();
+                Box::pin(async move {
+                    require_active(connection, &user, now).await?;
+                    if let Some(prior) = read_receipt(
+                        connection,
+                        &key,
+                        "member.profile.media.remove",
+                        &user,
+                        &hash,
+                    )
+                    .await?
+                    {
+                        return Ok(prior);
+                    }
+                    let (guard_kind, statement_kind) = match kind {
+                        MediaKind::Avatar => (
+                            PROFILE_MEDIA_VERSION_AVATAR,
+                            PROFILE_MEDIA_REMOVE_AVATAR,
+                        ),
+                        MediaKind::Cover => (
+                            PROFILE_MEDIA_VERSION_COVER,
+                            PROFILE_MEDIA_REMOVE_COVER,
+                        ),
+                    };
+                    let guard_values = vec![
+                        Value::String(user.clone()),
+                        Value::from(version),
+                        Value::String(object_key.clone()),
+                    ];
+                    if !guard_passes(connection, guard_kind, &guard_values).await? {
+                        return Err(PgTransactionError::Business(version_changed()));
+                    }
+                    let values = vec![
+                        Value::from(next_version),
+                        Value::from(now),
+                        Value::String(user.clone()),
+                        Value::from(version),
+                    ];
+                    if exec_statement(connection, statement_kind, &values).await? != 1 {
+                        return Err(PgTransactionError::Business(version_changed()));
+                    }
+                    write_receipt(
+                        &mut *connection,
+                        &actor,
+                        &key,
+                        "member.profile.media.remove",
+                        &hash,
+                        next_version,
+                        now,
+                    )
+                    .await?;
+                    Ok(next_version)
+                })
+            })
+            .await
+            .map_err(tx_business)
         })
     }
 }

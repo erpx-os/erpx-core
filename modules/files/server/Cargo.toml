@@ -22,6 +22,7 @@ libvips = { workspace = true, optional = true }
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 erpx-identity-access-server.workspace = true
+erpx-organization-server.workspace = true
 erpx-workflow-server.workspace = true
 erpx-records-server.workspace = true
 erpx-learning-server.workspace = true

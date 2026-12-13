@@ -221,6 +221,26 @@ impl MinioProfileMediaFileStore {
         url: Url,
         etag: Option<&str>,
     ) -> Result<reqwest::Response, BusinessError> {
+        self.signed_request(method, url, etag, Vec::new(), Vec::new())
+            .await
+    }
+
+    /// SigV4-signed request with a real payload hash (PUT) and sorted extra
+    /// signed headers. With no extra headers and an empty body this is
+    /// byte-identical to the previous GET/HEAD signing.
+    async fn signed_request(
+        &self,
+        method: reqwest::Method,
+        url: Url,
+        etag: Option<&str>,
+        extra_headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Result<reqwest::Response, BusinessError> {
+        let payload_sha256 = if body.is_empty() {
+            EMPTY_SHA256.to_owned()
+        } else {
+            hex::encode(Sha256::digest(&body))
+        };
         let now = OffsetDateTime::now_utc();
         let date = now
             .format(format_description!("[year][month][day]"))
@@ -230,18 +250,29 @@ impl MinioProfileMediaFileStore {
                 "[year][month][day]T[hour][minute][second]Z"
             ))
             .map_err(|_| unavailable())?;
+        let mut signed: Vec<(String, String)> = vec![
+            ("host".to_owned(), self.host.clone()),
+            (AWS_PAYLOAD_SHA.to_owned(), payload_sha256.clone()),
+            (AWS_DATE.to_owned(), timestamp.clone()),
+        ];
+        if let Some(etag) = etag {
+            signed.push(("if-match".to_owned(), etag.to_owned()));
+        }
+        signed.extend(extra_headers.iter().cloned());
+        signed.sort_by(|a, b| a.0.cmp(&b.0));
+        let header_names = signed
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(";");
+        let canonical_headers = signed
+            .iter()
+            .map(|(name, value)| format!("{name}:{value}\n"))
+            .collect::<String>();
         let scope = format!("{date}/{}/s3/aws4_request", self.region);
-        let (precondition, header_names) = match etag {
-            Some(etag) => (
-                format!("if-match:{etag}\n"),
-                "host;if-match;x-amz-content-sha256;x-amz-date",
-            ),
-            None => (String::new(), "host;x-amz-content-sha256;x-amz-date"),
-        };
         let canonical_request = format!(
-            "{method}\n{}\n\nhost:{}\n{precondition}{AWS_PAYLOAD_SHA}:{EMPTY_SHA256}\n{AWS_DATE}:{timestamp}\n\n{header_names}\n{EMPTY_SHA256}",
+            "{method}\n{}\n\n{canonical_headers}\n{header_names}\n{payload_sha256}",
             url.path(),
-            self.host,
         );
         let string_to_sign = format!(
             "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{}",
@@ -260,13 +291,19 @@ impl MinioProfileMediaFileStore {
         auth.set_sensitive(true);
         let mut request = self
             .client
-            .request(method, url)
+            .request(method.clone(), url)
             .header(HOST, &self.host)
-            .header(AWS_DATE, timestamp)
-            .header(AWS_PAYLOAD_SHA, EMPTY_SHA256)
+            .header(AWS_DATE, &timestamp)
+            .header(AWS_PAYLOAD_SHA, &payload_sha256)
             .header(AUTHORIZATION, auth);
         if let Some(etag) = etag {
             request = request.header(reqwest::header::IF_MATCH, etag);
+        }
+        for (name, value) in &extra_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if method == reqwest::Method::PUT {
+            request = request.body(body);
         }
         request.send().await.map_err(|_| unavailable())
     }
@@ -339,6 +376,99 @@ impl ProfileMediaFileStore for MinioProfileMediaFileStore {
                 return Err(unavailable());
             }
             Ok(Some(body))
+        })
+    }
+
+    /// TS `put` with `onlyIf.etagDoesNotMatch:"*"`: HEAD pre-check plus
+    /// `If-None-Match:*`, manifest metadata exactly as `minio.ts:97`
+    /// (`erpx-key`/`erpx-sha256`/`erpx-http`/`erpx-custom`). `Ok(false)` is
+    /// the retained exists/race outcome; identical-key collisions are fresh
+    /// UUID keys by construction, so a hit means a true collision.
+    fn put<'a>(
+        &'a self,
+        key: &'a str,
+        bytes: &'a [u8],
+        media_type: &'a str,
+        source_sha256: &'a str,
+    ) -> MediaFuture<'a, bool> {
+        let key = key.to_owned();
+        let bytes = bytes.to_vec();
+        let media_type = media_type.to_owned();
+        let source_sha256 = source_sha256.to_owned();
+        Box::pin(async move {
+            if !valid_key(&key)
+                || bytes.is_empty()
+                || bytes.len() > ORIGINAL_LIMIT
+                || !matches!(media_type.as_str(), "image/webp" | "image/jpeg")
+                || source_sha256.len() != 64
+                || !source_sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(unavailable());
+            }
+            let mut url = self.endpoint.clone();
+            url.set_path(&format!(
+                "/{}/{}/{}",
+                self.bucket,
+                self.prefix,
+                hex::encode(Sha256::digest(key.as_bytes())),
+            ));
+            let head = self.signed(reqwest::Method::HEAD, url.clone(), None).await?;
+            if head.status() == StatusCode::OK {
+                return Ok(false);
+            }
+            if head.status() != StatusCode::NOT_FOUND {
+                return Err(unavailable());
+            }
+            let sha256 = hex::encode(Sha256::digest(&bytes));
+            let http_meta = format!(
+                "{{\"contentType\":\"{media_type}\",\"cacheControl\":\"private, no-store\"}}"
+            );
+            let custom_meta =
+                format!("{{\"sanitized\":\"true\",\"sourceSha256\":\"{source_sha256}\"}}");
+            let extra = vec![
+                ("content-type".to_owned(), media_type.clone()),
+                ("if-none-match".to_owned(), "*".to_owned()),
+                ("x-amz-meta-erpx-custom".to_owned(), custom_meta),
+                ("x-amz-meta-erpx-http".to_owned(), http_meta),
+                (
+                    "x-amz-meta-erpx-key".to_owned(),
+                    base64url_nopad(key.as_bytes()),
+                ),
+                ("x-amz-meta-erpx-sha256".to_owned(), sha256),
+            ];
+            let response = self
+                .signed_request(reqwest::Method::PUT, url, None, extra, bytes)
+                .await?;
+            match response.status() {
+                StatusCode::OK | StatusCode::CREATED => Ok(true),
+                StatusCode::PRECONDITION_FAILED => Ok(false),
+                _ => Err(unavailable()),
+            }
+        })
+    }
+
+    fn remove<'a>(&'a self, key: &'a str) -> MediaFuture<'a, ()> {
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_key(&key) {
+                return Err(unavailable());
+            }
+            let mut url = self.endpoint.clone();
+            url.set_path(&format!(
+                "/{}/{}/{}",
+                self.bucket,
+                self.prefix,
+                hex::encode(Sha256::digest(key.as_bytes())),
+            ));
+            let response = self
+                .signed(reqwest::Method::DELETE, url, None)
+                .await?;
+            match response.status() {
+                StatusCode::OK | StatusCode::NO_CONTENT | StatusCode::NOT_FOUND => Ok(()),
+                _ => Err(unavailable()),
+            }
         })
     }
 }
