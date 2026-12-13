@@ -1806,7 +1806,7 @@ const RECORD_BUILT_KINDS: [&str; 8] = [
     LEGAL_RD_RECORD_WORKSPACE_GUARD_R_FALSE_MGR_BUILT,
 ];
 
-fn artifact_version() -> &'static str {
+pub(crate) fn artifact_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION
         .get_or_init(|| {
@@ -1902,7 +1902,7 @@ fn validate_roster_identity(identity: &str) -> bool {
     count == 3
 }
 
-fn validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
+pub(crate) fn validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
     if scheduled.is_empty() || scheduled.len() > 32768 {
         return false;
     }
@@ -2036,7 +2036,7 @@ fn is_release_stamp(value: &str) -> bool {
 /// Validate one built-artifact scheduled segment by byte-equality against
 /// reconstruction from the compiled artifact stamp. Fails closed while the
 /// artifact is unbuilt (no valid stamp exists).
-fn validate_built_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
+pub(crate) fn validate_built_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
     if !is_release_stamp(artifact) {
         return false;
     }

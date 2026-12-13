@@ -578,6 +578,173 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     ],
                                 });
                             }
+                            // Enforced legal source scope (B15): legal
+                            // mode only; NOT(actual legal source) OR the
+                            // owner visibility scope, per TS
+                            // legalSourceReadScope (records surface).
+                            if package_mode("ERPX_LEGAL_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let scheduled =
+                                    erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+                                        "legal_native.company_id",
+                                        "legal",
+                                    );
+                                let (sql, binds) =
+                                    erpx_legal_server::public::legal_source_read_scope::legal_source_read_scope(
+                                        &erpx_legal_server::public::legal_source_read_scope::LegalSourceReadActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                            modules: actor.modules.clone(),
+                                        },
+                                        &scheduled,
+                                    )?;
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
+                            // Enforced marketing source scope (B17):
+                            // commerce mode only; NOT(actual marketing
+                            // source) OR the purchase scope (branch/dept,
+                            // records.read+module gate, sales.marketing
+                            // history, record-scope authority, module
+                            // member), per TS marketingSourceReadScope.
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_marketing_server::public::record_purchases::marketing_source_read_scope(
+                                        &erpx_marketing_server::public::record_purchases::SourceReadActor {
+                                            company_id: actor.company_id.as_str(),
+                                            branch_id: actor.branch_id.as_deref(),
+                                            department_id: actor.department_id.as_deref(),
+                                            assignment_id: actor.assignment_id.as_str(),
+                                            user_id: actor.user_id.as_str(),
+                                            role: selected.assignment().role.as_str(),
+                                            permissions: current.permissions().to_vec(),
+                                            modules: actor.modules.clone(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
+                            // Enforced payroll source scope (B3): people
+                            // mode only; NOT(actual payroll source) OR the
+                            // per-kind visible union with people.payroll
+                            // history, per TS payrollSourceReadScopeBase.
+                            // The TS expense sub-frag (B22) is not AND-ed
+                            // yet — fence wiring pending (NV016).
+                            if package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_people_payroll_server::public::payroll_record_scope::payroll_source_read_scope_base_records(
+                                        &erpx_people_payroll_server::public::payroll_record_scope::PayrollRecordScopeActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
+                            // Enforced learning source scope (B10): people
+                            // mode only; actual-source NOT OR visible with
+                            // per-capability history bools read on this
+                            // connection, plus the learn.assignments
+                            // generic gate, per TS learningSourceReadScope.
+                            if package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let history_courses = crate::records::capability_history(
+                                    connection,
+                                    &workspace.company_id,
+                                    "learn.courses",
+                                    PackageEnforcementMode::Enforced,
+                                    search_time,
+                                )
+                                .await
+                                .map_err(|_| unavailable())?
+                                .allowed;
+                                let history_assignments = crate::records::capability_history(
+                                    connection,
+                                    &workspace.company_id,
+                                    "learn.assignments",
+                                    PackageEnforcementMode::Enforced,
+                                    search_time,
+                                )
+                                .await
+                                .map_err(|_| unavailable())?
+                                .allowed;
+                                let history_results = crate::records::capability_history(
+                                    connection,
+                                    &workspace.company_id,
+                                    "learn.results",
+                                    PackageEnforcementMode::Enforced,
+                                    search_time,
+                                )
+                                .await
+                                .map_err(|_| unavailable())?
+                                .allowed;
+                                let history_certificates = crate::records::capability_history(
+                                    connection,
+                                    &workspace.company_id,
+                                    "learn.certificates",
+                                    PackageEnforcementMode::Enforced,
+                                    search_time,
+                                )
+                                .await
+                                .map_err(|_| unavailable())?
+                                .allowed;
+                                let (sql, binds) =
+                                    erpx_learning_server::public::record_scope::learning_source_read_scope(
+                                        &erpx_learning_server::public::record_scope::LearningRecordScopeActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                            modules: actor.modules.clone(),
+                                            history_courses,
+                                            history_assignments,
+                                            history_results,
+                                            history_certificates,
+                                            scheduled: erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+                                                "learning_source.company_id",
+                                                "learning",
+                                            ),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
+                            // Enforced count source scope (B5): commerce
+                            // mode only; NOT(relevant inventory count) OR
+                            // the authority/purchase visible scope, per TS
+                            // countSourceReadScope (records surface).
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_inventory_server::public::count_record_purchase::count_source_read_scope_records_enforced(
+                                        &erpx_inventory_server::public::count_record_purchase::CountRecordActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,

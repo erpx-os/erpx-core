@@ -4,6 +4,7 @@ pub(crate) mod native_command_postgres;
 pub(crate) mod native_command_sql;
 pub(crate) mod quality_origin_allocation_join;
 pub(crate) mod quality_lineage_counts;
+pub(crate) mod count_record_purchase;
 pub(crate) mod count_source_access;
 pub(crate) mod flow_purchase_guard;
 pub(crate) mod marked_count_authority;

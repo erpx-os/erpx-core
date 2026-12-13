@@ -50,6 +50,7 @@ pub mod payroll_schedule;
 pub mod payroll_summary;
 pub mod payroll_work_rows;
 
+pub mod payroll_record_scope;
 pub mod payroll_summary_http;
 
 pub mod journal_flow_people;

@@ -51,6 +51,7 @@ pub(crate) mod payroll_run_http;
 pub(crate) mod payroll_schedule;
 pub(crate) mod payroll_summary_http;
 pub(crate) mod payroll_summary_read;
+pub(crate) mod payroll_record_scope;
 pub(crate) mod payroll_work_rows;
 pub(crate) mod workforce_http;
 

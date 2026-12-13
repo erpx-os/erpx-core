@@ -421,14 +421,22 @@ const PLAN_EVIDENCE_EVENT: &str = concat!(
 // Verbatim purchased-history source of the enforced evidence-search variants:
 // the metric clock frame wraps the CRM candidate witness, the records.read
 // assignment guard and the sales.marketing history predicate.
+macro_rules! sales_marketing_history_predicate {
+    ($company:literal, $now:literal) => {
+        concat!(
+            "((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=", $company, " AND starts_at<=", $now, " AND state<>'inactive'\n",
+            "      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=", $company, " AND retained_at<=", $now, "\n",
+            "        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales-marketing' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=", $company, " AND starts_at<=", $now, " AND state<>'inactive'\n",
+            "      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=", $company, " AND retained_at<=", $now, "\n",
+            "        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='sales' AND parent.package_version IN (1))))",
+        )
+    };
+}
 macro_rules! evidence_search_purchased_predicate {
     () => {
-        concat!(
-            "((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=marketing_metric_owned.company_id AND starts_at<=marketing_metric_clock.now_ms AND state<>'inactive'\n",
-            "      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=marketing_metric_owned.company_id AND retained_at<=marketing_metric_clock.now_ms\n",
-            "        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales-marketing' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=marketing_metric_owned.company_id AND starts_at<=marketing_metric_clock.now_ms AND state<>'inactive'\n",
-            "      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=marketing_metric_owned.company_id AND retained_at<=marketing_metric_clock.now_ms\n",
-            "        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='sales' AND parent.package_version IN (1))))",
+        sales_marketing_history_predicate!(
+            "marketing_metric_owned.company_id",
+            "marketing_metric_clock.now_ms"
         )
     };
 }
@@ -2242,6 +2250,79 @@ pub fn invalid() -> BusinessError {
     )
 }
 
+/// Actor facts for [`marketing_source_read_scope`], resolved by the caller
+/// from its WorkContext. `branch_id`/`department_id` bind SQL `NULL` when
+/// absent; `company_id` is carried for parity but never bound (the scope
+/// compares the `workspace_records.company_id` column, as in TS).
+#[derive(Clone, Debug)]
+pub struct SourceReadActor<'a> {
+    pub company_id: &'a str,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub assignment_id: &'a str,
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub permissions: Vec<String>,
+    pub modules: Vec<String>,
+}
+
+/// Records-surface, enforced-mode `marketingSourceReadScope` WHERE fragment:
+/// `(NOT {actual} OR {scope})`. `actual` is the source-row guard over the
+/// native source-id union; `scope` is the clocked purchase frame admitting
+/// only retained `sales.marketing` history rows under the actor authority.
+/// Bind order matches the `?` order and the TS args: branch, branch,
+/// department, department (branch/department clauses), branch, department
+/// (authority COALESCEs), assignment, user, role (assignment guard),
+/// assignment (module membership). Non-enforced callers keep `TRUE`/`[]`
+/// and the staff/inbox surfaces stay with their TS readers.
+pub fn marketing_source_read_scope(actor: &SourceReadActor<'_>) -> (String, Vec<Option<String>>) {
+    const NATIVE_IDS: &str = "SELECT id FROM marketing_assets UNION ALL SELECT id FROM marketing_lead_candidates UNION ALL SELECT id FROM marketing_campaigns UNION ALL SELECT id FROM marketing_campaign_costs";
+    const ROWS: &str = concat!(
+        "SELECT asset.id,'asset' kind,asset.company_id,asset.branch_id,asset.department_id FROM (",
+        purchase_asset_rows!(),
+        ") asset UNION ALL ",
+        "SELECT candidate.id,'candidate',candidate.company_id,candidate.branch_id,candidate.department_id FROM (",
+        purchase_candidate_rows!(),
+        ") candidate UNION ALL ",
+        "SELECT id,'campaign',company_id,NULL,NULL FROM marketing_campaigns UNION ALL ",
+        "SELECT cost.id,'campaign-cost',cost.company_id,NULL,NULL FROM marketing_campaign_costs cost JOIN marketing_campaigns campaign ON campaign.id=cost.campaign_id AND campaign.company_id=cost.company_id"
+    );
+    const AUTHORITY: &str = concat!(
+        "EXISTS(SELECT 1 FROM (SELECT marketing_source.company_id,COALESCE(marketing_source.branch_id,?::text) branch_id,COALESCE(marketing_source.department_id,?::text) department_id) marketing_authority WHERE ",
+        assignment_read!("marketing_authority", "records.read"),
+        ")"
+    );
+    const HISTORY: &str =
+        sales_marketing_history_predicate!("marketing_source.company_id", "marketing_clock.now_ms");
+    const MEMBER: &str = "EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('marketing'::text)))";
+    let visible = actor.permissions.iter().any(|p| p == "records.read")
+        && actor.modules.iter().any(|m| m == "marketing");
+    let sql = format!(
+        "(NOT EXISTS(SELECT 1 FROM ({native_ids}) native_marketing WHERE native_marketing.id=workspace_records.id) OR EXISTS(WITH marketing_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM ({rows}) marketing_source CROSS JOIN marketing_clock WHERE marketing_source.id=workspace_records.id AND marketing_source.company_id=workspace_records.company_id AND {head} AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?) AND (marketing_source.department_id IS NULL OR ?::text IS NULL OR marketing_source.department_id=?) AND {history}\n AND {authority} AND {member}))",
+        native_ids = NATIVE_IDS,
+        rows = ROWS,
+        head = if visible { "TRUE" } else { "FALSE" },
+        history = HISTORY,
+        authority = AUTHORITY,
+        member = MEMBER,
+    );
+    let branch = actor.branch_id.map(str::to_owned);
+    let department = actor.department_id.map(str::to_owned);
+    let binds = vec![
+        branch.clone(),
+        branch,
+        department.clone(),
+        department,
+        actor.branch_id.map(str::to_owned),
+        actor.department_id.map(str::to_owned),
+        Some(actor.assignment_id.to_owned()),
+        Some(actor.user_id.to_owned()),
+        Some(actor.role.to_owned()),
+        Some(actor.assignment_id.to_owned()),
+    ];
+    (sql, binds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2786,6 +2867,87 @@ mod tests {
             assert!(entry.sql.contains(assignment_read!("marketing_metric_owned", "records.read")), "{kind}");
             assert!(entry.sql.contains("marketing_metric_clock"), "{kind}");
             for fragment in entry.cross_owner { assert!(entry.sql.contains(fragment), "{kind} missing {fragment}"); }
+        }
+    }
+
+    fn source_actor(permissions: &[&str], modules: &[&str]) -> SourceReadActor<'static> {
+        SourceReadActor {
+            company_id: "company-1",
+            branch_id: Some("branch-1"),
+            department_id: None,
+            assignment_id: "assignment-1",
+            user_id: "user-1",
+            role: "owner",
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            modules: modules.iter().map(|m| (*m).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn records_scope_permitted_binds_match_placeholders_in_ts_order() {
+        let (sql, binds) = marketing_source_read_scope(&source_actor(
+            &["records.read"],
+            &["marketing"],
+        ));
+        assert_eq!(binds.len(), 10);
+        assert_eq!(sql.matches('?').count(), binds.len());
+        assert_eq!(
+            binds,
+            vec![
+                Some("branch-1".to_owned()),
+                Some("branch-1".to_owned()),
+                None,
+                None,
+                Some("branch-1".to_owned()),
+                None,
+                Some("assignment-1".to_owned()),
+                Some("user-1".to_owned()),
+                Some("owner".to_owned()),
+                Some("assignment-1".to_owned()),
+            ]
+        );
+        assert!(sql.starts_with(
+            "(NOT EXISTS(SELECT 1 FROM (SELECT id FROM marketing_assets UNION ALL SELECT id FROM marketing_lead_candidates UNION ALL SELECT id FROM marketing_campaigns UNION ALL SELECT id FROM marketing_campaign_costs) native_marketing WHERE native_marketing.id=workspace_records.id) OR EXISTS(WITH marketing_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT asset.id,'asset' kind,"
+        ));
+        assert!(sql.contains(
+            "marketing_source.id=workspace_records.id AND marketing_source.company_id=workspace_records.company_id AND TRUE AND (marketing_source.branch_id IS NULL OR ?::text IS NULL OR marketing_source.branch_id=?)"
+        ));
+        assert!(sql.contains(purchase_asset_rows!()));
+        assert!(sql.contains(purchase_candidate_rows!()));
+        assert!(sql.contains(crm_candidates!()));
+        assert!(sql.contains(
+            "purchase.package_id='sales-marketing' AND purchase.package_version=1"
+        ));
+        assert!(sql.contains(
+            "parent.package_id='sales' AND parent.package_version IN (1)"
+        ));
+        assert!(sql.contains(
+            "COALESCE(marketing_source.branch_id,?::text) branch_id,COALESCE(marketing_source.department_id,?::text) department_id) marketing_authority WHERE "
+        ));
+        assert!(sql.contains(assignment_read!("marketing_authority", "records.read")));
+        assert!(sql.contains(
+            "EXISTS(SELECT 1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('marketing'::text)))"
+        ));
+        assert!(sql.ends_with("jsonb_build_array('marketing'::text)))))"));
+        // The purchase rows reuse the registered record-point union.
+        let record_point = plan(RD_RECORD_POINT).unwrap().sql;
+        let start = sql.find("(SELECT asset.id,'asset' kind,").unwrap() + 1;
+        let end = sql.find(") marketing_source CROSS JOIN").unwrap();
+        assert!(record_point.contains(&sql[start..end]));
+    }
+
+    #[test]
+    fn records_scope_not_permitted_renders_false_with_same_binds() {
+        for actor in [
+            source_actor(&[], &["marketing"]),
+            source_actor(&["records.read"], &["finance"]),
+            source_actor(&[], &[]),
+        ] {
+            let (sql, binds) = marketing_source_read_scope(&actor);
+            assert_eq!(sql.matches('?').count(), binds.len());
+            assert!(sql.starts_with("(NOT EXISTS(SELECT 1 FROM (SELECT id FROM marketing_assets"));
+            assert!(sql.contains("AND FALSE AND (marketing_source.branch_id IS NULL"));
+            assert!(!sql.contains("AND TRUE AND"));
         }
     }
 }

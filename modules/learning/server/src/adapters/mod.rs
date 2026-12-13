@@ -6,3 +6,4 @@ pub mod learning_work;
 pub mod learning_http;
 pub mod benefit_learning;
 pub mod native_lane_31;
+pub mod record_scope;

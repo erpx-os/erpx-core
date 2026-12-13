@@ -10,6 +10,7 @@ pub mod native_commit_postgres;
 pub mod native_guard;
 pub mod native_read;
 pub mod native_read_http;
+pub mod record_purchases;
 pub use crate::adapters::native_read::{bind, BoundPlan, ReadScope};
 
 pub mod asset_normalization;
