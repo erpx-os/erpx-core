@@ -3107,6 +3107,303 @@ async fn people_point_gate(
     }
 }
 
+/// Payroll point-read gate (NV014 A2 / NV028 slice-1c-19): mirrors TS
+/// `requirePayrollWorkspaceRecordRead` incl. its unconditional expense
+/// delegate — people-disabled admits; an expense claim hit runs the
+/// `people.expenses` history + authority-image probes (403
+/// `EXPENSE_ACCESS_CHANGED`); module outside `people_payroll` admits;
+/// payroll actual-source miss admits; otherwise the owner fragment
+/// builder's assembled read miss denies 404 `PAYROLL_RECORD_NOT_FOUND`,
+/// then `people.payroll` history. Deviation: the expense visibility
+/// read (`expenseFromDatabase`) is not replicated in the guard; the
+/// expense owner read still enforces visibility on direct access.
+/// Probe-less guards admit.
+async fn payroll_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_people_payroll_server::public::native_read_sql as people_read;
+    use erpx_people_payroll_server::public::payroll_record_scope::{
+        PayrollRecordScopeActor, payroll_record_read_frag,
+    };
+    let mode = package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    // Expense delegate (runs for every module in TS).
+    let claim = people_read::read_statement(people_read::RD_EXPENSE_RECORD_CLAIM_ID)
+        .ok_or_else(record_probe_unavailable)?;
+    let claim_sql = renumber(claim.sql);
+    let claim_hit = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<Option<String>, _>("id"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .flatten()
+        .is_some();
+    if claim_hit {
+        let outcome =
+            capability_history(&mut connection, &company, "people.expenses", mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+                "This package does not permit the requested work.",
+            )));
+        }
+        let authority =
+            people_read::read_statement("people_payroll_rd_expense_purchase_authority")
+                .ok_or_else(record_probe_unavailable)?;
+        let authority_sql = renumber(authority.sql);
+        let image = sqlx::query(sqlx::AssertSqlSafe(authority_sql.as_str()))
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .bind(actor.assignment_id.as_str())
+            .bind(Option::<String>::None)
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str())
+            .bind(Option::<String>::None)
+            .bind(Option::<String>::None)
+            .bind(Option::<String>::None)
+            .bind(Option::<String>::None)
+            .bind(Option::<String>::None)
+            .bind(actor.company_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(Option::<String>::None)
+            .bind(actor.company_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(Option::<String>::None)
+            .bind(Option::<String>::None)
+            .bind(Option::<String>::None)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .map(|row| row.try_get::<Option<String>, _>("image"))
+            .transpose()
+            .map_err(|_| record_probe_unavailable())?
+            .flatten();
+        if image.is_none() {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "EXPENSE_ACCESS_CHANGED",
+                "The original Expense assignment or session is no longer current.",
+            )));
+        }
+    }
+    if module_id != "people_payroll" {
+        return Ok(PointGate::Admit);
+    }
+    let exists_statement =
+        people_read::read_statement("people_payroll_rd_payroll_record_actual")
+            .ok_or_else(record_probe_unavailable)?;
+    let exists_sql = renumber(exists_statement.sql);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    let scope_actor = PayrollRecordScopeActor {
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        user_id: actor.user_id.clone(),
+        role: actor.role.clone(),
+        permissions: actor.permissions.clone(),
+    };
+    let (kind, values, predicate) = payroll_record_read_frag(&scope_actor, id);
+    let statement = people_read::read_statement(kind).ok_or_else(record_probe_unavailable)?;
+    if statement.sql.matches("__ERPX_PURCHASE_FRAGMENT__").count() != 1 {
+        return Err(record_probe_unavailable());
+    }
+    let assembled = renumber(&statement.sql.replace("__ERPX_PURCHASE_FRAGMENT__", &predicate));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(assembled.as_str()));
+    for value in &values {
+        query = match value {
+            serde_json::Value::Null => query.bind(Option::<String>::None),
+            serde_json::Value::Bool(flag) => query.bind(flag),
+            serde_json::Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => return Err(record_probe_unavailable()),
+            },
+            serde_json::Value::String(text) => query.bind(text.clone()),
+            _ => return Err(record_probe_unavailable()),
+        };
+    }
+    let visible = query
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !visible {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "PAYROLL_RECORD_NOT_FOUND",
+            "The Payroll source was not found in this workspace.",
+        )));
+    }
+    let outcome =
+        capability_history(&mut connection, &company, "people.payroll", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+            "This package does not permit the requested work.",
+        )))
+    }
+}
+
+/// Workforce point-read gate (NV014 A16 / NV028 slice-1c-20): mirrors
+/// TS `requireWorkforceWorkspaceRecordRead` — module outside
+/// `people_payroll` or people-disabled admits; actual-source probe
+/// (kind column time|leave|overtime) miss admits; otherwise the
+/// owner builder's unpurchased fragment read miss denies 404
+/// `WORKFORCE_SOURCE_NOT_FOUND`, then `people.workforce` history.
+/// Probe-less guards admit.
+async fn workforce_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_people_payroll_server::public::native_read_sql as people_read;
+    use erpx_people_payroll_server::public::workforce_record_scope::{
+        WorkforceRecordScopeActor, workforce_record_read_frag,
+        workforce_record_unpurchased_frag_kind,
+    };
+    if module_id != "people_payroll" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let exists_statement =
+        people_read::read_statement("people_payroll_rd_workforce_record_actual")
+            .ok_or_else(record_probe_unavailable)?;
+    let exists_sql = renumber(exists_statement.sql);
+    let row = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(row) = row else {
+        return Ok(PointGate::Admit);
+    };
+    let kind: String = row
+        .try_get("kind")
+        .map_err(|_| record_probe_unavailable())?;
+    let frag_kind = workforce_record_unpurchased_frag_kind(&kind)
+        .ok_or_else(record_probe_unavailable)?;
+    let scope_actor = WorkforceRecordScopeActor {
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        user_id: actor.user_id.clone(),
+        role: actor.role.clone(),
+        permissions: actor.permissions.clone(),
+        authority: None,
+        queued_assignment_version: None,
+        role_revision: None,
+        identity_version: None,
+        emergency_until: None,
+        hr_appointment_version: None,
+    };
+    let (mut values, predicate) = workforce_record_read_frag(&scope_actor, &kind);
+    let mut all_values: Vec<serde_json::Value> = vec![
+        serde_json::Value::String(id.to_owned()),
+        serde_json::Value::String(actor.company_id.clone()),
+    ];
+    all_values.append(&mut values);
+    let statement =
+        people_read::read_statement(frag_kind).ok_or_else(record_probe_unavailable)?;
+    if statement.sql.matches("__ERPX_PURCHASE_FRAGMENT__").count() != 1 {
+        return Err(record_probe_unavailable());
+    }
+    let assembled = renumber(&statement.sql.replace("__ERPX_PURCHASE_FRAGMENT__", &predicate));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(assembled.as_str()));
+    for value in &all_values {
+        query = match value {
+            serde_json::Value::Null => query.bind(Option::<String>::None),
+            serde_json::Value::Bool(flag) => query.bind(flag),
+            serde_json::Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => return Err(record_probe_unavailable()),
+            },
+            serde_json::Value::String(text) => query.bind(text.clone()),
+            _ => return Err(record_probe_unavailable()),
+        };
+    }
+    let visible = query
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !visible {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "WORKFORCE_SOURCE_NOT_FOUND",
+            "The actual Workforce source is unavailable in the current role.",
+        )));
+    }
+    let outcome =
+        capability_history(&mut connection, &company, "people.workforce", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+            "This package does not permit the requested work.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -3219,6 +3516,14 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match people_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match payroll_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match workforce_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -3307,6 +3612,14 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match people_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match payroll_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match workforce_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -3460,6 +3773,16 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match people_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match payroll_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match workforce_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
