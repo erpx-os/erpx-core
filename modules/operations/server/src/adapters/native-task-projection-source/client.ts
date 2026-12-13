@@ -1,12 +1,16 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 
 /**
  * Strict private transport for the native Operations task projection source
  * read. The axum owner executes the statement on its Holding pool and returns
  * the typed owner row; this bridge emits no SQL, accepts no SQL from a caller
  * and fails closed when the native owner is unavailable or its payload is
- * malformed. There is no TypeScript fallback.
+ * malformed. There is no TypeScript fallback. Transport uses `nativeRequest`
+ * (node:http): Node `fetch` forbids overriding `Host`, so a fetch would
+ * silently reach the PDA loopback boundary as loopback instead of the exact
+ * Holding target.
  */
 type Holding = Readonly<{
   origin: string;
@@ -164,7 +168,7 @@ export async function nativeTaskProjectionSource(
   );
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await nativeRequest(url, {
       method: 'POST',
       headers: {
         host: new URL(target.origin).host,
@@ -174,15 +178,11 @@ export async function nativeTaskProjectionSource(
         'cache-control': 'no-cache',
       },
       body: JSON.stringify({ id }),
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(config.timeoutMs),
-    });
+    }, config.timeoutMs);
   } catch {
     return unavailable();
   }
   if (response.status !== 200) {
-    void response.body?.cancel().catch(() => undefined);
     const payload = await response.json().catch((): unknown => null);
     const error = record(payload) && record(payload.error) ? payload.error : undefined;
     if (response.status >= 400 && response.status < 500)
