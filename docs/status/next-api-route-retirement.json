@@ -1,16 +1,16 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "9b406def729321308e8233136e26b74a307d659d",
- "generatedAt": "2026-12-13T15:26:43Z",
+ "sourceSha": "ded2452dd45f9c96cb148390ca86326b7579d998",
+ "generatedAt": "2026-12-13T15:58:55Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 100,
-  "remaining": 148,
+  "retired": 102,
+  "remaining": 146,
   "deleteReady": 0,
-  "catchAlls": 37,
-  "R3-ts-read": 132,
+  "catchAlls": 36,
+  "R3-ts-read": 130,
   "R2-native-exec": 3,
   "R5-provider": 13,
   "R4-transport": 0,
@@ -61,10 +61,10 @@
   },
   {
    "lane": "L06",
-   "handlers": 15,
+   "handlers": 14,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 14,
+    "R3-ts-read": 13,
     "R2-native-exec": 1
    }
   },
@@ -146,10 +146,10 @@
   },
   {
    "lane": "L16",
-   "handlers": 6,
+   "handlers": 5,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 5,
+    "R3-ts-read": 4,
     "R5-provider": 1
    }
   }
@@ -4774,7 +4774,7 @@
     "wire public /inbox/* to native and delete handler/re-exports"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L06",
@@ -12245,7 +12245,7 @@
     "Delete the TS handler, 17 app re-exports and update workspace-assistant-content.tsx."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12906,16 +12906,16 @@
   }
  ],
  "routeFiles": {
-  "current": 622,
-  "app": 505,
-  "handlers": 117,
+  "current": 604,
+  "app": 489,
+  "handlers": 115,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 572,
-  "retiredApp": 539,
-  "retiredHandlers": 33
+  "retired": 590,
+  "retiredApp": 555,
+  "retiredHandlers": 35
  }
 }
