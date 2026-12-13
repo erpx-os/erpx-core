@@ -7,6 +7,7 @@
 @source "../../../../modules/agent/server/src/adapters/native-agent-read.ts";
 @source "../../../../modules/agent/server/src/adapters/native-owner-write.ts";
 @source "../../../../modules/agent/server/src/adapters/native-quota-command.ts";
+@source "../../../../modules/agent/server/src/adapters/native-read-plan.ts";
 @source "../../../../modules/agent/server/src/adapters/social-ai-source-locks.ts";
 @source "../../../../modules/agent/server/src/application/gateway.ts";
 @source "../../../../modules/agent/server/src/application/transport.ts";
@@ -31,7 +32,6 @@
 @source "../../../../modules/benefits/server/src/adapters/attachment-read-sources.ts";
 @source "../../../../modules/benefits/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/benefits/server/src/adapters/attachments-sensitive-facts.ts";
-@source "../../../../modules/benefits/server/src/adapters/benefits-read-sql.ts";
 @source "../../../../modules/benefits/server/src/adapters/native-benefit-read.ts";
 @source "../../../../modules/benefits/server/src/adapters/purchases.ts";
 @source "../../../../modules/benefits/server/src/public/attachment-purchases.ts";
@@ -435,6 +435,9 @@
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r34.ts";
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r35.ts";
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r36.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r48.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r49.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r50.ts";
 @source "../../../../modules/identity-access/server/src/adapters/record-source-authority.ts";
 @source "../../../../modules/identity-access/server/src/adapters/requested-holding-scope.ts";
 @source "../../../../modules/identity-access/server/src/adapters/throttle.ts";
@@ -467,7 +470,6 @@
 @source "../../../../modules/identity-access/server/src/domain/throttle.ts";
 @source "../../../../modules/identity-access/server/src/domain/workspace-access.ts";
 @source "../../../../modules/identity-access/server/src/public/account-preference-snapshot.ts";
-@source "../../../../modules/identity-access/server/src/public/account-preferences.ts";
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-time-preference.ts";
@@ -991,6 +993,8 @@
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-read-tail-r58-sql.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-read-tail-r60-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms/source-policy.ts";
 @source "../../../../modules/pms/server/src/adapters/pms/source-query.ts";
 @source "../../../../modules/pms/server/src/adapters/pms/source.ts";
@@ -1396,7 +1400,6 @@
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/api/public/holdings/[holdingSlug]/media-publications/[publicationId]/content/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/account/preferences/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";

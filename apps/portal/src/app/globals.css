@@ -116,6 +116,9 @@
 @source "../../../../modules/identity-access/server/src/adapters/queued-command-authority.ts";
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r34.ts";
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r35.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r48.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r49.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r50.ts";
 @source "../../../../modules/identity-access/server/src/adapters/record-source-authority.ts";
 @source "../../../../modules/identity-access/server/src/adapters/requested-holding-scope.ts";
 @source "../../../../modules/identity-access/server/src/adapters/throttle.ts";
@@ -143,7 +146,6 @@
 @source "../../../../modules/identity-access/server/src/domain/throttle.ts";
 @source "../../../../modules/identity-access/server/src/domain/workspace-access.ts";
 @source "../../../../modules/identity-access/server/src/public/account-preference-snapshot.ts";
-@source "../../../../modules/identity-access/server/src/public/account-preferences.ts";
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-time-preference.ts";
@@ -510,7 +512,6 @@
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/account/preferences/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
 @source "../../../../platform/workplace/src/routes/global-error.tsx";

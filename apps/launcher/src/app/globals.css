@@ -1,6 +1,5 @@
 @import "@erpx/platform-workplace/routes/globals.css";
 @source "./";
-@source "../../../../modules/agent/server/src/adapters/agent-governance.ts";
 @source "../../../../modules/agent/server/src/adapters/ai-gateway.ts";
 @source "../../../../modules/agent/server/src/adapters/ai-quota.ts";
 @source "../../../../modules/agent/server/src/adapters/ai-runtime.ts";
@@ -11,20 +10,15 @@
 @source "../../../../modules/agent/server/src/adapters/collaboration-text-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/executive-metric-projections.ts";
-@source "../../../../modules/agent/server/src/adapters/native-agent-commit.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-lock.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-read.ts";
 @source "../../../../modules/agent/server/src/adapters/native-owner-write.ts";
 @source "../../../../modules/agent/server/src/adapters/native-quota-command.ts";
+@source "../../../../modules/agent/server/src/adapters/native-read-plan.ts";
 @source "../../../../modules/agent/server/src/adapters/social-ai-source-locks.ts";
-@source "../../../../modules/agent/server/src/adapters/workspace-assistant.ts";
-@source "../../../../modules/agent/server/src/application/assistant.ts";
 @source "../../../../modules/agent/server/src/application/gateway.ts";
-@source "../../../../modules/agent/server/src/application/governance.ts";
 @source "../../../../modules/agent/server/src/application/transport.ts";
-@source "../../../../modules/agent/server/src/domain/assistant.ts";
 @source "../../../../modules/agent/server/src/domain/gateway.ts";
-@source "../../../../modules/agent/server/src/domain/source-policy.ts";
 @source "../../../../modules/agent/server/src/domain/transport.ts";
 @source "../../../../modules/agent/server/src/public/agent-governance.ts";
 @source "../../../../modules/agent/server/src/public/ai-providers.ts";
@@ -38,7 +32,6 @@
 @source "../../../../modules/agent/server/src/public/executive-metric-projections.ts";
 @source "../../../../modules/agent/server/src/public/native-agent-workspace.ts";
 @source "../../../../modules/agent/server/src/public/social-ai-source-locks.ts";
-@source "../../../../modules/agent/server/src/public/workspace-assistant.ts";
 @source "../../../../modules/agent/ui/src/components/agent-governance-console.tsx";
 @source "../../../../modules/assets/server/src/adapters/attachment-purchases.ts";
 @source "../../../../modules/assets/server/src/adapters/attachment-read.ts";
@@ -64,7 +57,6 @@
 @source "../../../../modules/benefits/server/src/adapters/attachment-read-sources.ts";
 @source "../../../../modules/benefits/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/benefits/server/src/adapters/attachments-sensitive-facts.ts";
-@source "../../../../modules/benefits/server/src/adapters/benefits-read-sql.ts";
 @source "../../../../modules/benefits/server/src/adapters/executive-metric-projections.ts";
 @source "../../../../modules/benefits/server/src/adapters/native-benefit-read.ts";
 @source "../../../../modules/benefits/server/src/adapters/native-lane-32/client.ts";
@@ -588,10 +580,7 @@
 @source "../../../../modules/crm/server/src/adapters/purchases.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r33-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r35-sql.ts";
-@source "../../../../modules/crm/server/src/adapters/read-tail-r40-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r42-sql.ts";
-@source "../../../../modules/crm/server/src/adapters/read-tail-r43-sql.ts";
-@source "../../../../modules/crm/server/src/adapters/read-tail-r44-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r46-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/record-purchases.ts";
 @source "../../../../modules/crm/server/src/application/leads.ts";
@@ -1398,6 +1387,9 @@
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r34.ts";
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r35.ts";
 @source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r36.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r48.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r49.ts";
+@source "../../../../modules/identity-access/server/src/adapters/read-tail-family-r50.ts";
 @source "../../../../modules/identity-access/server/src/adapters/record-source-authority.ts";
 @source "../../../../modules/identity-access/server/src/adapters/records-employee-requests-facts.ts";
 @source "../../../../modules/identity-access/server/src/adapters/requested-holding-scope.ts";
@@ -1452,7 +1444,6 @@
 @source "../../../../modules/identity-access/server/src/domain/work-modules.ts";
 @source "../../../../modules/identity-access/server/src/domain/workspace-access.ts";
 @source "../../../../modules/identity-access/server/src/public/account-preference-snapshot.ts";
-@source "../../../../modules/identity-access/server/src/public/account-preferences.ts";
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-time-preference.ts";
@@ -2728,6 +2719,8 @@
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-read-tail-r58-sql.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-read-tail-r60-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms.ts";
 @source "../../../../modules/pms/server/src/adapters/pms/home.ts";
 @source "../../../../modules/pms/server/src/adapters/pms/read-repository.ts";
@@ -3501,7 +3494,6 @@
 @source "../../../../modules/work-projection/ui/src/lib/workspace-memory-client.ts";
 @source "../../../../modules/work-projection/ui/src/lib/workspace.ts";
 @source "../../../../modules/work-projection/ui/src/public/client.ts";
-@source "../../../../modules/workflow/server/src/adapters/agent-bootstrap-assertions.ts";
 @source "../../../../modules/workflow/server/src/adapters/approval-participant-projection.ts";
 @source "../../../../modules/workflow/server/src/adapters/approval-planning.ts";
 @source "../../../../modules/workflow/server/src/adapters/approval-projection-sources.ts";
@@ -3570,7 +3562,6 @@
 @source "../../../../modules/workflow/server/src/domain/flow-routing.ts";
 @source "../../../../modules/workflow/server/src/domain/flow-work.ts";
 @source "../../../../modules/workflow/server/src/domain/routing-attention.ts";
-@source "../../../../modules/workflow/server/src/public/agent-bootstrap-assertions.ts";
 @source "../../../../modules/workflow/server/src/public/approval-participant-projection.ts";
 @source "../../../../modules/workflow/server/src/public/approval-planning.ts";
 @source "../../../../modules/workflow/server/src/public/approvals.ts";
@@ -3949,16 +3940,12 @@
 @source "../../../../platform/workplace/src/lib/product-entry.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/account/preferences/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/account/work-context/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/assistant/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/files/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/links/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-sets/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/calendar/[...path]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/calendar/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/expenses/[[...path]]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/expenses/preview/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts";
@@ -3966,7 +3953,6 @@
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/overtime-requests/[[...path]]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/profiles/me/media/[kind]/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/routing-attention/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/self-service/summary/route.ts";
@@ -4054,7 +4040,6 @@
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/daily-plan/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/executive/[[...path]]/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/handover/route.ts";
-@source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/operations/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/ai-drafts/route.ts";
 @source "../../../../products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/route.ts";
