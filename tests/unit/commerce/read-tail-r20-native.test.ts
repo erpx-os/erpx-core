@@ -224,6 +224,6 @@ describe('commerce read-tail r20 native warehouse kinds', () => {
       }
     };
     walk(src);
-    expect(total).toBe(95);
+    expect(total).toBe(91);
   });
 });

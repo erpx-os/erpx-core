@@ -187,6 +187,6 @@ describe('commerce read-tail r19 native product kinds', () => {
       }
     };
     walk(src);
-    expect(total).toBe(95);
+    expect(total).toBe(91);
   });
 });

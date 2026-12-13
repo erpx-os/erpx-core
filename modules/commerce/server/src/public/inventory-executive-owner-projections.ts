@@ -1,1 +1,1 @@
-export { inventoryExecutiveOwnerProjections } from "@erpx/commerce-server/adapters/inventory-executive-owner-projections";
+export { inventoryExecutiveOwnerProjectionsAsync } from "@erpx/commerce-server/adapters/inventory-executive-owner-projections";

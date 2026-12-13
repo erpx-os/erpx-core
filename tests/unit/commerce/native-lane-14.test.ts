@@ -218,7 +218,7 @@ describe('native Commerce lane 14 workflow order reads', () => {
     for (const file of files) {
       count += fs.readFileSync(path.join(dir, file), 'utf8').split('SELECT ').length - 1;
     }
-    expect(count).toBe(95);
+    expect(count).toBe(91);
   });
 
   it('composes executive metrics from registered kinds and the C360 timeline planner', () => {

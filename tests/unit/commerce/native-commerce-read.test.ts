@@ -25,6 +25,14 @@ import {
 } from '../../../modules/commerce/server/src/adapters/native-commerce-lock';
 import { ecommerceCommerceSettlementSourcesAsync } from '../../../modules/commerce/server/src/adapters/ecommerce-package-sources';
 import { salesCommerceSettlementSourcesAsync } from '../../../modules/commerce/server/src/adapters/sales-package-sources';
+import { inventoryExecutiveOwnerProjectionsAsync } from '../../../modules/commerce/server/src/adapters/inventory-executive-owner-projections';
+import {
+  COMMERCE_FULFILLMENT_LINES_SQL,
+  COMMERCE_FULFILLMENTS_SQL,
+  COMMERCE_RETURNS_SQL,
+  COMMERCE_SETTINGS_SQL,
+  COMMERCE_WAREHOUSES_SQL,
+} from '../../../modules/commerce/server/src/adapters/projection-source-dedupe-sql';
 import { ecommerceNativeOrderRoots } from '@erpx/ecommerce-server/public/package-sources';
 import { commercialOwnerProjectionSources } from '@erpx/inventory-server/public/commercial-owner-projection-sources';
 import { commercialOwnerProjectionSources as financeProjectionSources } from '@erpx/finance-server/public/commercial-owner-projection-sources';
@@ -1146,10 +1154,49 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
     expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 28);');
-    // Deletion is blocked: the cross-owner consumers embed these strings.
+    // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
-    expect(source).toContain('commerce_order_lines: "SELECT');
+    expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');
+    expect(source).toContain('nativeCommerceReadPlan(kind, [])');
+    for (const wire of ['commerce_rd_projection_order_lines', 'commerce_rd_projection_products', 'commerce_rd_projection_return_lines', 'commerce_rd_projection_return_lot_allocations'])
+      expect(source, wire).toContain(`"${wire}"`);
+    for (const literal of [
+      'SELECT "id","order_id","product_id","description","quantity_milli","fulfilled_milli","price_minor","tax_bps","subtotal_minor","tax_minor","ordinal","list_price_minor","discount_bps","item_type" FROM commerce_order_lines',
+      'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products',
+      'SELECT "id","return_id","fulfillment_line_id","product_id","quantity_milli","value_minor","subtotal_minor","tax_minor","ordinal","condition_code","condition_note","quality_due_date","expected_subtotal_minor" FROM commerce_return_lines',
+      'SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations',
+    ]) expect(source.split(literal).length - 1, literal).toBe(0);
+    expect(source).not.toContain('commerce_order_lines: "SELECT');
     expect(source).toContain('COMMERCE_FULFILLMENT_LINES_SQL');
+  });
+
+  it('plans the four executive projection fragments byte-identically through the native route', async () => {
+    const sqlByKind: Record<string, string> = {
+      commerce_rd_projection_order_lines: 'SELECT "id","order_id","product_id","description","quantity_milli","fulfilled_milli","price_minor","tax_bps","subtotal_minor","tax_minor","ordinal","list_price_minor","discount_bps","item_type" FROM commerce_order_lines',
+      commerce_rd_projection_products: 'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products',
+      commerce_rd_projection_return_lines: 'SELECT "id","return_id","fulfillment_line_id","product_id","quantity_milli","value_minor","subtotal_minor","tax_minor","ordinal","condition_code","condition_note","quality_due_date","expected_subtotal_minor" FROM commerce_return_lines',
+      commerce_rd_projection_return_lot_allocations: 'SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations',
+    };
+    const base = await listen(req => {
+      if (!req.url?.endsWith('/commerce/command-plan')) return { status: 404, value: {} };
+      const { kind } = JSON.parse(req.body) as { kind: string };
+      const sql = sqlByKind[kind];
+      return sql
+        ? { status: 200, value: { data: { statements: [{ sql, values: [] }] } } }
+        : { status: 404, value: {} };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
+    const projections = await inventoryExecutiveOwnerProjectionsAsync();
+    expect(projections.commerce_order_lines).toBe(sqlByKind.commerce_rd_projection_order_lines);
+    expect(projections.commerce_products).toBe(sqlByKind.commerce_rd_projection_products);
+    expect(projections.commerce_return_lines).toBe(sqlByKind.commerce_rd_projection_return_lines);
+    expect(projections.commerce_return_lot_allocations).toBe(sqlByKind.commerce_rd_projection_return_lot_allocations);
+    expect(projections.commerce_fulfillment_lines).toBe(COMMERCE_FULFILLMENT_LINES_SQL);
+    expect(projections.commerce_fulfillments).toBe(COMMERCE_FULFILLMENTS_SQL);
+    expect(projections.commerce_returns).toBe(COMMERCE_RETURNS_SQL);
+    expect(projections.commerce_settings).toBe(COMMERCE_SETTINGS_SQL);
+    expect(projections.commerce_warehouses).toBe(COMMERCE_WAREHOUSES_SQL);
+    expect(Object.isFrozen(projections)).toBe(true);
   });
 
   it('owns the three attachment policy descriptor reads as native kinds', async () => {

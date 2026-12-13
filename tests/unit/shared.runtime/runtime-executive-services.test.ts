@@ -1,4 +1,5 @@
 import {describe,expect,test,vi} from 'vitest';
+import {createServer} from 'node:http';
 import {createExecutiveAccessApplication,type ExecutiveAccessPorts} from "@erpx/platform-runtime-server/application/executive/access";
 import {createAdministrationApplication,type AdministrationPorts} from "@erpx/platform-runtime-server/application/administration";
 import {createBusinessReadinessApplication} from "@erpx/platform-runtime-server/application/business-readiness";
@@ -121,7 +122,7 @@ describe('Metric source groups follow the aggregate boundary',()=>{
  test('Other sources exclude exactly the first99 displayed groups',()=>{const raw=Array.from({length:101},(_,i)=>({label:'Group '+i,value:'1'}));expect(metricSourceSelection({label:'Other',page:1},raw)).toEqual({other:true,labels:raw.slice(0,99).map(row=>row.label)});});
 });
 
-import {inventoryExecutiveOwnerProjections as commerceSnapshots} from "@erpx/commerce-server/public/inventory-executive-owner-projections";
+import {inventoryExecutiveOwnerProjectionsAsync} from "@erpx/commerce-server/public/inventory-executive-owner-projections";
 import {inventoryExecutiveOwnerProjections as peopleSnapshots} from "@erpx/people-payroll-server/public/inventory-executive-owner-projections";
 import {inventoryExecutiveOwnerProjections as financeSnapshots} from "../../support/finance-executive-projections-oracle";
 describe('Closed owner projections keep native Executive snapshots bounded',()=>{
@@ -130,7 +131,14 @@ describe('Closed owner projections keep native Executive snapshots bounded',()=>
   expect(Reflect.set(peopleSnapshots,'hr_people','SELECT private_rows FROM another_owner')).toBe(false);
   expect(peopleSnapshots.hr_people).toBe(original);
  });
- test('stock and financial snapshot relations enumerate owner columns instead of adopting future fields',()=>{
+ test('stock and financial snapshot relations enumerate owner columns instead of adopting future fields',async()=>{
+  const sqlByKind:Record<string,string>={commerce_rd_projection_order_lines:'SELECT "id","order_id","product_id","description","quantity_milli","fulfilled_milli","price_minor","tax_bps","subtotal_minor","tax_minor","ordinal","list_price_minor","discount_bps","item_type" FROM commerce_order_lines',commerce_rd_projection_products:'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products',commerce_rd_projection_return_lines:'SELECT "id","return_id","fulfillment_line_id","product_id","quantity_milli","value_minor","subtotal_minor","tax_minor","ordinal","condition_code","condition_note","quality_due_date","expected_subtotal_minor" FROM commerce_return_lines',commerce_rd_projection_return_lot_allocations:'SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations'};
+  const server=createServer((req,res)=>{const chunks:Buffer[]=[];req.on('data',chunk=>chunks.push(Buffer.from(chunk)));req.on('end',()=>{const {kind}=JSON.parse(Buffer.concat(chunks).toString('utf8')) as {kind:string};const sql=sqlByKind[kind];res.writeHead(sql?200:404,{'content-type':'application/json'});res.end(JSON.stringify(sql?{data:{statements:[{sql,values:[]}]}}:{}));});});
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const address=server.address();if(!address||typeof address==='string')throw Error('no listener');
+  process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG=JSON.stringify({privateBaseUrl:`http://127.0.0.1:${address.port}`,host:'acme.example.com',holdingSlug:'acme',origin:'https://acme.example.com',timeoutMs:1000});
+  let commerceSnapshots;
+  try{commerceSnapshots=await inventoryExecutiveOwnerProjectionsAsync();}finally{server.close();delete process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG;}
   for(const sources of [commerceSnapshots,peopleSnapshots,financeSnapshots])for(const query of Object.values(sources)){
    expect(query).toMatch(/^SELECT "[a-z_]+"(?:,"[a-z_]+")* FROM [a-z_]+$/);
    expect(query).not.toContain('*');
