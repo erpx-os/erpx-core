@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38824,
+    "revision": 38844,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r7",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T15:22:45.079Z",
-      "heartbeatAt": "2026-12-13T18:43:19.372Z",
-      "expiresAt": "2026-12-13T19:13:19.372Z",
+      "heartbeatAt": "2026-12-13T18:46:38.515Z",
+      "expiresAt": "2026-12-13T19:16:38.515Z",
       "generation": 355,
       "tokenHash": "5fbb21197e18971208b6d9f00f28174f0cdafdd4450e2083903d3c76bc2092cb"
     },
@@ -19207,8 +19207,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:28.780Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -121746,8 +121746,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:35.867Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -156948,8 +156948,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:32:50.873Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -242541,8 +242541,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:06:24.328Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -243007,8 +243007,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T18:43:08.799Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -243459,14 +243459,36 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:34.700Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
-        "checks": [],
+        "implementedCommit": "91e9c60e7d18349f37ca80a340d42a78e34d5c47",
+        "lastPushedSha": "91e9c60e7d18349f37ca80a340d42a78e34d5c47",
+        "checks": [
+          {
+            "command": "cargo check -p erpx-people-payroll-server --locked",
+            "result": "passed",
+            "sourceSha": "91e9c60e7d18349f37ca80a340d42a78e34d5c47",
+            "note": "R7T10W43 editor run + lead commit 91e9c60e7d"
+          },
+          {
+            "command": "cargo test -p erpx-people-payroll-server --lib pp_read_tail_r",
+            "result": "passed",
+            "sourceSha": "91e9c60e7d18349f37ca80a340d42a78e34d5c47",
+            "note": "16/16 incl. 4 new r20/r22 unit tests (R7T10W43)"
+          },
+          {
+            "command": "retirement:ts-statements census: SELECT literals in modules/people-payroll/server/src TS (r53 ruler, R7T10W27/W43 recount)",
+            "result": "passed",
+            "sourceSha": "91e9c60e7d18349f37ca80a340d42a78e34d5c47",
+            "before": 97,
+            "after": 79,
+            "residual": [],
+            "note": "r20 -17, r22 -1 landed 91e9c60e7d. Remaining 79 incl. static literals (r18/r21/identity-snapshot), parameterized builders, composite purchase builders -44 tokens (need composition ports). Progress check only — holder not terminal."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -243488,7 +243510,7 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "nextAction": "Train8 slice landed e4e2acbd7d (R7T7W03): r16 hr_people JOIN literal cut to Rust JSON contract (mirrors r15), census 99->98, suite registered, r53 census re-pinned. Packet integrating: 98 remain in classified families + composition mounts of pp_read_tail_r15/r16 ports pending. Pre-existing r53 roster pin + expense-oracle failures unchanged."
+        "nextAction": "r20+r22 native contracts landed 91e9c60e7d (census 97->79, cargo check + 16/16 tests). Remaining: static literals r18/r21/identity-snapshot x5, parameterized builders (r28/r32/r36/r42/r44/r45/r46), composite purchase builders (-44 tokens, composition ports needed), dead exports r29/r43 zero-caller deletion. TS dedupe: 2 ownership assertions pending r16-pattern migration (W56); 3 pre-existing stale pins separate. financial-entry-fallback unblock still requires this holder terminal."
       },
       {
         "goalId": "G4",
@@ -243553,8 +243575,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:39.857Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -244658,8 +244680,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:59:34.877Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -244855,8 +244877,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:32.954Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -260980,8 +261002,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:34.526Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -267023,8 +267045,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:04:29.872Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -285891,8 +285913,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:24.810Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
@@ -289718,8 +289740,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:38.640Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "checks": [
@@ -295182,8 +295204,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:39.254Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -303136,8 +303158,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:06:25.715Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -303328,8 +303350,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:31.072Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -306399,8 +306421,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:41.174Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -311064,8 +311086,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:41.783Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -311668,8 +311690,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:59:34.289Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -311709,8 +311731,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:56.866Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -315710,8 +315732,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:25.644Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -320485,8 +320507,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:27.430Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -364064,8 +364086,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:30.595Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -364176,8 +364198,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:38.399Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -364843,8 +364865,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:37.735Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -365189,8 +365211,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:45:32.183Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -365849,8 +365871,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:45:32.827Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366213,8 +366235,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:33:09.470Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366266,8 +366288,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:33:10.062Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366420,8 +366442,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:00:15.864Z",
-          "heartbeatAt": "2026-12-13T18:43:19.372Z",
-          "expiresAt": "2026-12-13T19:13:19.372Z",
+          "heartbeatAt": "2026-12-13T18:46:38.515Z",
+          "expiresAt": "2026-12-13T19:16:38.515Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366501,6 +366523,240 @@
         "handoff": null,
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.pms.night-dispatch",
+        "goalId": "G4",
+        "owner": "pms",
+        "title": "Retire TS workspace night.* dispatch to gateway POST pms/night-audit",
+        "scope": "W36 Slice B cutover (R7T10W36 drafts/editor-package.md). Native ingress is landed, mounted and migrated (migrate.pms.night-audit-ingress: POST /api/v1/holdings/{holding_slug}/pms/night-audit in native_lane_mounts.rs, gateway pin pms/night-audit in scripts/local/native-api-paths.json:1176, decoders for night.start/night.resume in night_audit_http.rs, night.step worker-only). This task retires the TS workspace dispatch for the user operations night.start/night.resume: the front and backoffice night-audit screen forms and both workspace send paths POST the native gateway route instead of workspace commands; delete the TS start/resume branches in application/pms.ts (nightCommands routing, loadNightCommand target parse, start blocker precheck, validSetup gate entries), the pms-engine.ts night.start/night.resume cases and the resume token in its closing guard, the night.resume token in workspace-command.ts receipt targets, and the night.start/night.resume rows in workspace-command-rejections.ts; remove the night. prefix capability/permission mapping only if the lead confirms it is dead after cutover. night.step stays worker-only in TS for now: the worker gate, pms-engine.ts night.step case and drainPms (application/pms.ts:2006, live caller platform/runtime/server/src/adapters/runtime/jobs.ts:249) remain until the native night_audit_worker is wired and scheduled; that step residual needs its own follow-on task and is outside this task's retirement ruler. Census at HEAD 89cd636781af64784504846ca6cd43d35ac45cbb (byte-identical counts at c612a89847): quoted night.start/night.resume lines 15 across 6 files -> 0 at migration; quoted night.step-only lines 5 retained under the follow-on condition.",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "migrate.pms.night-audit-ingress"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/pms/server/src/application/pms.ts",
+          "modules/pms/server/src/domain/package-commands.ts",
+          "modules/pms/server/src/domain/pms-model.ts",
+          "modules/pms/ui/src/components/pms-backoffice-night-audit-screen.tsx",
+          "modules/pms/ui/src/components/pms-front-night-audit-screen.tsx",
+          "modules/pms/ui/src/components/pms-front-workspace.tsx",
+          "modules/pms/ui/src/components/standard-pms-front-workspace.tsx",
+          "modules/pms/ui/src/lib/pms-engine.ts",
+          "modules/pms/ui/src/lib/workspace-command-rejections.ts",
+          "modules/pms/ui/src/lib/workspace-command.ts",
+          "tests/unit/pms/pms-application.test.ts",
+          "tests/unit/pms/pms-route-branches.test.ts"
+        ],
+        "resources": [
+          "owner:pms-night-dispatch"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "nextAction": "Claim-ready: dependsOn migrate.pms.night-audit-ingress is already migrated. Cut over night.start/night.resume from TS workspace dispatch to gateway POST pms/night-audit per R7T10W36 Slice B: screen emitters (front pms-front-night-audit-screen.tsx:137/156, backoffice :141/160) and send paths (pms-front-workspace.tsx send:708 POST:733, standard-pms-front-workspace.tsx send:843 via sendPmsWorkspaceCommand:808 in workspace-command.ts) POST the native router; delete application/pms.ts start/resume branches (:1094/:1099/:1866/:1945-1946), pms-engine.ts cases (:2432/:2451, guard token :482), workspace-command.ts:44 resume token, rejections :92-93. Keep night.step worker-only in TS (gate pms.ts:1607, engine case :2468, drainPms :2006/:2014) until native worker wiring lands under a follow-on task. Retirement ruler: quoted start/resume census 15->0; step census untouched. Editor test list: R7T10W49 REPORT.md section 4."
+      },
+      {
+        "id": "retire.sales.plan-calendar-facts",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales calendar followups plan-only reads to native execute",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/calendar-customer-followups-facts.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 3 calendar kinds (sales_rd_calendar_followups_true, sales_rd_calendar_followups_purchase_read, sales_rd_calendar_followups_purchase_deny) from plan-only to READ_EXECUTE_KINDS. Caller evidence: calendar-customer-followups-facts.ts:19 nativeSalesReadAll ternary (R7T10W29). Precondition: work-projection caps take=cursor+limit+1 at <=500 or server-paginates (legal max today 10201 vs MAX_ROWS 500), plus bound pin test. Then switch caller to nativeSalesReadRows. Parent residual draft: retire.sales.next-read-family (R7T10W29 residual-partial.json).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-followup-filter",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales followup filter plan-only reads to native execute",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/followup-purchases.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 4 filter kinds (sales_rd_followup_filter_purchase_read_sales, sales_rd_followup_filter_purchase_read_nosales, sales_rd_followup_filter_purchase_deny_sales, sales_rd_followup_filter_purchase_deny_nosales) from plan-only to READ_EXECUTE_KINDS. Caller evidence: followup-purchases.ts:52 kind ternary in filterFollowupPurchasedWork (R7T10W29). Evidence precondition (no task exists yet, hence dependsOn empty): producer followup list (B5) gains pagination or hard bound so filter bind ids become <=500-guaranteed. Then bound pin test + caller switch. Scope guard: source-scope clause kinds planned in the same file (C2) are OUT of scope. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-followup-history",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales followup recipients and events plan-only reads",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/followups.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 2 kinds (sales_rd_followup_recipients at followups.ts:32, sales_rd_followup_events at followups.ts:43) from plan-only to READ_EXECUTE_KINDS. Caller evidence: R7T10W29 fresh grep. Precondition: workspace/history contracts gain pagination or lead-approved transport-cap raise with truncation-safe client contract, plus per-kind bound pin test. Scope guard: followup_list kinds in the same file (followups.ts:27) are OUT of scope; no attribution draft exists for them. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-package-settlement",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales package settlement plan-only reads to native execute",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/package-obligations.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 2 settlement kinds (sales_rd_package_settlement_sales, sales_rd_package_settlement_ecommerce) from plan-only to READ_EXECUTE_KINDS. Caller evidence: package-obligations.ts:15-17 selection ternary, assertActiveTransaction precondition at :11 (R7T10W29). Precondition: commercial/sales redesign reads off the locked settlement transaction plus a row bound or pagination. Then bound pin test + caller switch to nativeSalesReadRows. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-price-list",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales price-list plan-only reads to native execute",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/commerce-facts.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 2 price-list kinds (sales_rd_price_list_active, sales_rd_price_list_items_active) from plan-only to READ_EXECUTE_KINDS. Caller evidence: commerce-facts.ts:8-9 nativeSalesReadAll (R7T10W29). Cross-owner precondition (sequence first, owned outside this packet): commerce re-binds CommerceSalesFacts port to autocommit reads off the locked editor transaction, and both statements gain a hard <=500 contract or pagination. Sales half: bound pin test + caller switch to nativeSalesReadRows. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-pricing-resolver",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales pricing resolver plan-only reads to native execute",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/pricing.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 3 pricing kinds (sales_rd_pricing_list_active, sales_rd_pricing_list_active_by_id, sales_rd_pricing_items_by_list) from plan-only to READ_EXECUTE_KINDS. Caller evidence: pricing.ts:33-35 nativeSalesReadFirst/All on caller db (R7T10W29). Cross-owner precondition (sequence first, owned outside this packet): commerce re-binds resolveSalesPricing port off the purchased-command transaction unit and item reads gain a hard <=500 contract. Move all 3 kinds together; do not split the LIMIT 1 kind from the sibling items read. Sales half: bound pin test + caller switch. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -366509,10 +366765,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3377,
+      "totalPackets": 3384,
       "migratedPackets": 2948,
       "statusCounts": {
-        "pending": 5,
+        "pending": 12,
         "in_progress": 5,
         "ready_for_integration": 74,
         "integrating": 19,
@@ -366523,7 +366779,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T18:43:19.380Z",
+    "updatedAt": "2026-12-13T18:47:13.428Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
