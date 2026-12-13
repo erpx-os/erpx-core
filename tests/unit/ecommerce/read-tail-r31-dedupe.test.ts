@@ -5,8 +5,9 @@ vi.mock('server-only', () => ({}));
 import {
   ecommerceModuleAssignment,
   ecommerceScalar,
-  ecommerceSelectOne,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// The retired select-one frame survives only as this local byte oracle.
+const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
 import { ecommerceAttachmentVersionStep } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources';
@@ -57,9 +58,10 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
   });
 
   test('every folded helper stays byte-identical with unchanged binds', () => {
-    expect(ecommerceSelectOne('FROM x WHERE y=?')).toBe(preR31.selectOne_bare);
-    expect(ecommerceSelectOne(moduleTail)).toBe(preR31.selectOne_module);
-    expect(ecommerceSelectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE')).toBe(preR31.selectOne_lock);
+    expect(selectOne('FROM x WHERE y=?')).toBe(preR31.selectOne_bare);
+    expect(selectOne(moduleTail)).toBe(preR31.selectOne_module);
+    expect(selectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE')).toBe(preR31.selectOne_lock);
+    expect(shared).not.toContain('export const ecommerceSelectOne = ');
     expect(ecommerceScalar('n.display_name FROM (<nodes>) n WHERE n.id=c.branch_id')).toBe(preR31.scalar);
     // r16: listing frame and EXISTS guard retired to closed native kinds;
     // the no-product image oracle was frame-generic only and stays a record.

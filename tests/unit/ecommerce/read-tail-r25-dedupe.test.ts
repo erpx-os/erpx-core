@@ -106,7 +106,7 @@ describe('Ecommerce read-tail r25 three-rank dedupe', () => {
   test('F6: locks, native bridge and r1-r24 frame sites stay intact', () => {
     // r16: exists/listing TS frames retired to native kinds.
     for (const token of [
-      'ecommerceSelectOne', 'ecommerceModuleAssignment', 'ecommerceRowProbe',
+      'ecommerceModuleAssignment', 'ecommerceRowProbe',
     ]) {
       expect(shared).toContain(`export const ${token} =`);
     }

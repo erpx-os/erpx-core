@@ -4,8 +4,9 @@ import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import {
   ecommerceScalar,
-  ecommerceSelectOne,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// The retired select-one frame survives only as this local byte oracle.
+const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
 import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
 
@@ -40,16 +41,18 @@ const preR30 = {
 
 describe('Ecommerce read-tail r30 scalar fold', () => {
   test('selectOne composes from ecommerceScalar: space after 1 and FOR UPDATE suffix preserved', () => {
-    expect(ecommerceSelectOne('FROM x WHERE y=?')).toBe(preR30.selectOne_bare);
-    expect(ecommerceSelectOne(moduleTail)).toBe(preR30.selectOne_module);
-    expect(ecommerceSelectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE')).toBe(preR30.selectOne_lock);
+    expect(selectOne('FROM x WHERE y=?')).toBe(preR30.selectOne_bare);
+    expect(selectOne(moduleTail)).toBe(preR30.selectOne_module);
+    expect(selectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE')).toBe(preR30.selectOne_lock);
     expect(preR30.selectOne_bare.startsWith('SELECT 1 ')).toBe(true);
     expect(preR30.selectOne_lock.endsWith(' FOR UPDATE')).toBe(true);
-    expect(binds(ecommerceSelectOne('FROM x WHERE y=?'))).toBe(1);
-    expect(binds(ecommerceSelectOne(moduleTail))).toBe(2);
-    expect(binds(ecommerceSelectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE'))).toBe(1);
-    expect(shared).toContain('ecommerceScalar(`1 ${tail}`)');
-    expect(defSlice('ecommerceSelectOne', 'ecommerceScalar')).not.toContain('SELECT ');
+    expect(binds(selectOne('FROM x WHERE y=?'))).toBe(1);
+    expect(binds(selectOne(moduleTail))).toBe(2);
+    expect(binds(selectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE'))).toBe(1);
+    expect(shared).toContain('ecommerceScalar(`1 FROM assignments');
+    expect(shared).toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
+    expect(shared).not.toContain('export const ecommerceSelectOne = ');
+    expect(defSlice('ecommerceScalar', 'ecommerceModuleAssignment')).not.toContain('SELECT ');
   });
 
   test('scalar stays the single terminal head', () => {
@@ -114,7 +117,6 @@ describe('Ecommerce read-tail r30 retirement check', () => {
     expect(total).toBeLessThan(5);
     expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
     for (const [name, next] of [
-      ['ecommerceSelectOne', 'ecommerceScalar'],
       ['ecommerceModuleAssignment', 'ecommerceRowProbe'],
     ]) {
       expect(defSlice(name, next)).not.toContain('SELECT ');

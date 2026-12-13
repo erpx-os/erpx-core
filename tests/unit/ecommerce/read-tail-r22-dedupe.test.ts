@@ -2,10 +2,12 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceSelectOne, ecommerceModuleAssignment } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+import { ecommerceScalar, ecommerceModuleAssignment } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// The retired select-one frame survives only as this local byte oracle.
+const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 // r16: TS EXISTS frame retired to the native GD_LISTING_VERSION kind; this
 // local stub keeps the retired frame's byte record for the F1 oracles.
-const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(${ecommerceSelectOne(`FROM ${table} WHERE ${where}`)})`;
+const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(${selectOne(`FROM ${table} WHERE ${where}`)})`;
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -25,12 +27,12 @@ const head = {
 
 // The two package-obligation frames rebuilt exactly as the adapter defines them (r22).
 const receiptAuditGuard = (kind: string, join: string, where: string) =>
-  `${kind}(${ecommerceSelectOne(`FROM command_receipts receipt${join} WHERE ${where}`)})`;
-const cartHasCheckout = ecommerceSelectOne('FROM checkouts checkout WHERE checkout.cart_id=cart.id');
+  `${kind}(${selectOne(`FROM command_receipts receipt${join} WHERE ${where}`)})`;
+const cartHasCheckout = selectOne('FROM checkouts checkout WHERE checkout.cart_id=cart.id');
 
 describe('Ecommerce read-tail r22 select-one probe dedupe', () => {
   test('F1: one-row probe frame rebuilds the module assignment and EXISTS heads byte-identically', () => {
-    expect(ecommerceSelectOne('FROM x WHERE y=?')).toBe('SELECT 1 FROM x WHERE y=?');
+    expect(selectOne('FROM x WHERE y=?')).toBe('SELECT 1 FROM x WHERE y=?');
     expect(ecommerceModuleAssignment()).toBe(head.moduleBare);
     expect(ecommerceModuleAssignment('assignment')).toBe(head.moduleAlias);
     expect(ecommerceExistsGuard('ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id', 'l.id=? AND c.company_id=? AND l.version=?')).toBe(head.existsListing);
@@ -46,14 +48,13 @@ describe('Ecommerce read-tail r22 select-one probe dedupe', () => {
   });
 
   test('raw probe literals are gone and the frame composes from exactly six sites', () => {
-    expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(1);
-    // r16: the EXISTS-guard composition site retired with its frame (3 -> 2).
-    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(2);
+    expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(0);
+    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(0);
     expect(shared).not.toContain('SELECT 1 FROM assignments WHERE');
     expect(shared).not.toContain('EXISTS(SELECT 1 FROM ${table} WHERE ${where})');
     expect(po).not.toContain('(SELECT 1 FROM command_receipts receipt');
     expect(po).not.toContain("'SELECT 1 FROM checkouts checkout WHERE checkout.cart_id=cart.id'");
-    expect(shared).toContain('return ecommerceSelectOne(`FROM assignments');
+    expect(shared).toContain('return ecommerceScalar(`1 FROM assignments');
     expect(shared).not.toContain('EXISTS(${ecommerceSelectOne');
   });
 

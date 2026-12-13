@@ -4,8 +4,10 @@ import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import {
   ecommerceRowProbe,
-  ecommerceSelectOne,
+  ecommerceScalar,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
+// The retired select-one frame survives only as this local byte oracle.
+const selectOne = (tail: string) => ecommerceScalar(`1 ${tail}`);
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -48,15 +50,14 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
     expect(src).toContain('fulfillmentLinks: async id => (await nativeDetailLinks(id, a)).fulfillmentLinks');
   });
 
-  test('F3: the row probe composes from ecommerceSelectOne byte-identically', () => {
-    expect(ecommerceSelectOne('FROM x WHERE y=?')).toBe('SELECT 1 FROM x WHERE y=?');
+  test('F3: the row probe composes from ecommerceScalar byte-identically', () => {
+    expect(selectOne('FROM x WHERE y=?')).toBe('SELECT 1 FROM x WHERE y=?');
     expect(ecommerceRowProbe(head.scopeRow, 'current.where', '')).toBe(head.assignmentProbe);
     expect(ecommerceRowProbe('command_receipts', "command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?")).toBe(head.receiptProbe);
-    expect(ecommerceRowProbe('x', 'y=?')).toBe(ecommerceSelectOne('FROM x WHERE y=?'));
-    expect(shared).toContain('ecommerceSelectOne(`FROM${gap}${from} WHERE ${where}`)');
-    expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(1);
-    // r16: the EXISTS composition site retired with its frame (3 -> 2).
-    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(2);
+    expect(ecommerceRowProbe('x', 'y=?')).toBe(selectOne('FROM x WHERE y=?'));
+    expect(shared).toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
+    expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(0);
+    expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(0);
   });
 
   test('F4: binds stay unchanged and composed frames stay read-only', () => {
@@ -77,7 +78,7 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
   test('F5: locks, native bridge and r1-r23 frame sites stay intact', () => {
     // r16: exists/listing TS frames retired to native kinds.
     for (const token of [
-      'ecommerceSelectOne', 'ecommerceModuleAssignment', 'ecommerceRowProbe',
+      'ecommerceModuleAssignment', 'ecommerceRowProbe',
     ]) {
       expect(shared).toContain(`export const ${token} =`);
     }
