@@ -180,19 +180,21 @@ describe('Identity access read-tail r34 wiring', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-family-r30.ts'))).toBe(false);
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_workflow_active_context_lock'");
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
-    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain('PC_PAYROLL_CANCELLATION_LOCK');
+    // Payroll cancellation grant delegates to the native kind in
+    // control_read_plan.rs (PC_PAYROLL_CANCELLATION_GRANT); no TS lock remains.
+    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain('pc_payroll_cancellation_grant');
     expect(readdirSync(srcRoot, { recursive: true }).filter((f) => String(f).endsWith('.rs')).length).toBeGreaterThan(0);
   });
 
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
-      ['adapters/read-tail-family-r34.ts', '8ef5ec2091fd0b66baeec7551dff9f3ac2ae673c688774b25c880e8041e5085c'],
-      ['adapters/workflow-role-facts.ts', '52e7b3c2e6a7c48823e573d582e054cccebf3858a4db352a1aef5c3793d4bba7'],
-      ['adapters/iam-service-reads.ts', '4de5f60703899c26b24f982235d56cea6acf2b5ce620fb493936131751aece7e'],
-      ['adapters/iam-store.ts', 'e4aa5f3b6e008d12920db90f57234d1fb26124b9c2d5ba041d0dbaba5db2a760'],
+      ['adapters/read-tail-family-r34.ts', '9c8adf1702a657a06a8a348b9a02cbbaa50c6c4875003b0bb631850a46154a43'],
+      ['adapters/workflow-role-facts.ts', '5080ac49f1f472858e1a5f931190107cbaca46176dd1a40b4d4dd34942371377'],
+      ['adapters/iam-service-reads.ts', '1c1a16619de81aebce7db0a59bc6643ea734ac5d42b115f16484aba4cb32ca78'],
+      ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
       ['adapters/queued-social-source-authority.ts', '5a4ec01bbb31d17bfb17e0b326abbc8b11ede05c866d1faea13f1000b68bee36'],
-      ['adapters/executive-authority-source.ts', '7391449b88631508b4f5c2815d471143fa46320c41c75ee8f8e8999633016177'],
-      ['adapters/record-source-authority.ts', '8edfe335c74407c48a69f846add67bee54f16f871e21a4597c62db17f3cd78f9'],
+      ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
+      ['adapters/record-source-authority.ts', 'dc174ab0259afeee841fe8ca847d5b1ba3ba6d8e4077ec819928e63c6cd7aec1'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
@@ -212,7 +214,7 @@ describe('Identity access read-tail r34 wiring', () => {
 });
 
 describe('Identity access read-tail r34 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35', () => {
+  test('retirement:ts-statements pins the current owner count of 32', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -223,6 +225,6 @@ describe('Identity access read-tail r34 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(468);
-    expect(total).toBe(47);
+    expect(total).toBe(32);
   });
 });
