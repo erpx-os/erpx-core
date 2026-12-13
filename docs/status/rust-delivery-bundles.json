@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37868,
+    "revision": 37873,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -363946,6 +363946,165 @@
         "planRef": "docs/production-plan.md#rust-migration-current",
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.finance.pos-facts-sql",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "finance",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "Retire finance POS facts TS SQL literals to native kinds",
+        "scope": "Bounded retire slice from hardened audit.read-tail findings (TS_SQL_EXECUTION_AUDIT:39). Convert listed TS SQL executions to native Rust plan/execute kinds with byte parity; delete TS literals only with zero-caller proof. Preserve Holding/Company isolation, auth, precision.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/pos-core-facts.ts",
+          "modules/finance/server/src/adapters/pos-daily-facts.ts",
+          "modules/finance/server/src/adapters/pos-facts.ts",
+          "modules/finance/server/src/adapters/pms-hospitality-setup-facts.ts",
+          "modules/finance/server/src/adapters/finance-engines.ts",
+          "tests/unit/finance/**",
+          "tests/integration/finance/**"
+        ],
+        "resources": [
+          "owner:finance-posfacts"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, read task record + call sites, convert to native kinds, run owner suites + ts-sql audit delta, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.commerce.hospitality-setup-facts",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "commerce",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "Retire commerce hospitality setup facts TS SQL to native fragments",
+        "scope": "Bounded retire slice from hardened audit.read-tail findings (TS_SQL_EXECUTION_AUDIT:39). Convert listed TS SQL executions to native Rust plan/execute kinds with byte parity; delete TS literals only with zero-caller proof. Preserve Holding/Company isolation, auth, precision.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/commerce/server/src/adapters/pms-hospitality-setup-facts.ts",
+          "modules/commerce/server/src/adapters/pos-core-facts.ts",
+          "tests/unit/commerce/**"
+        ],
+        "resources": [
+          "owner:commerce-hospsetup"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, read task record + call sites, convert to native kinds, run owner suites + ts-sql audit delta, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.organization.sql-values",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "Retire organization TS sql-value query executions to native plans",
+        "scope": "Bounded retire slice from hardened audit.read-tail findings (TS_SQL_EXECUTION_AUDIT:39). Convert listed TS SQL executions to native Rust plan/execute kinds with byte parity; delete TS literals only with zero-caller proof. Preserve Holding/Company isolation, auth, precision.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/organization/server/src/adapters/company-business-acceptance.ts",
+          "modules/organization/server/src/adapters/organization-drafts.ts",
+          "modules/organization/server/src/adapters/organization.ts",
+          "tests/unit/organization/**"
+        ],
+        "resources": [
+          "owner:organization-sqlvalues"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, read task record + call sites, convert to native kinds, run owner suites + ts-sql audit delta, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.pms.attachments-finance-update",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "pms",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "Retire PMS attachments interpolated UPDATE to native statement",
+        "scope": "Bounded retire slice from hardened audit.read-tail findings (TS_SQL_EXECUTION_AUDIT:39). Convert listed TS SQL executions to native Rust plan/execute kinds with byte parity; delete TS literals only with zero-caller proof. Preserve Holding/Company isolation, auth, precision.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/pms/server/src/adapters/attachments-finance-facts.ts",
+          "tests/unit/pms/**",
+          "tests/integration/pms/**"
+        ],
+        "resources": [
+          "owner:pms-attachfin"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, read task record + call sites, convert to native kinds, run owner suites + ts-sql audit delta, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.ecommerce.purchase-boundary-sql",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "ecommerce",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "Retire ecommerce purchase-boundary TS SQL calls to native reads",
+        "scope": "Bounded retire slice from hardened audit.read-tail findings (TS_SQL_EXECUTION_AUDIT:39). Convert listed TS SQL executions to native Rust plan/execute kinds with byte parity; delete TS literals only with zero-caller proof. Preserve Holding/Company isolation, auth, precision.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/ecommerce/server/src/adapters/purchase-boundary.ts",
+          "tests/unit/ecommerce/**"
+        ],
+        "resources": [
+          "owner:ecommerce-pb-sql"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, read task record + call sites, convert to native kinds, run owner suites + ts-sql audit delta, freeze uncommitted for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -363954,10 +364113,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3356,
+      "totalPackets": 3361,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 7,
+        "pending": 12,
         "in_progress": 20,
         "ready_for_integration": 96,
         "integrating": 0,
@@ -363968,7 +364127,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:15:41.720Z",
+    "updatedAt": "2026-12-13T07:16:55.659Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
