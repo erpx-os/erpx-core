@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { benefitSourceProbe } from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
 import {
   nativeBenefitGuard,
   nativeBenefitReadAll,
@@ -19,6 +18,7 @@ import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/t
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const readSqlPath = resolve(srcRoot, 'adapters', 'benefits-read-sql.ts');
 const sha = (sql: string) => createHash('sha256').update(sql).digest('hex');
 
 // Byte oracles captured at HEAD before the r29 fold. The byte-identical EXISTS
@@ -52,15 +52,11 @@ const kpi = () => {
 describe('benefits read-tail r29 exists-head extension dedupe', () => {
   // benefitExistsHead retired (lane 208): the settlement/release EXISTS
   // heads are owned by the native registry; only the native-source probe
-  // still renders through selectOneFrom in TypeScript.
-  test('the native-source probe keeps the SELECT-1 renderer and the EXISTS head is absent', () => {
-    expect(benefitSourceProbe('native_sources', 'benefit_source'))
-      .toBe('SELECT 1 FROM (native_sources) benefit_source');
-    const head = src('benefits-read-sql.ts');
-    expect(head.match(/`SELECT 1 FROM \$\{source\}\$\{tail\}`/g) ?? []).toHaveLength(1);
-    expect(head).toContain('selectOneFrom(`(${source})`, ` ${alias}`)');
-    expect(head).not.toContain('benefitExistsHead');
-    expect(head).not.toContain('`EXISTS(${selectOneFrom(table, ` ${tail}`)})`');
+  // now retired with the TS builders; the probe bytes live in the registry.
+  test('the TS probe renderer is retired and the EXISTS head is absent', () => {
+    expect(existsSync(readSqlPath)).toBe(false);
+    readOnly('SELECT 1 FROM (native_sources) benefit_source');
+    expect(src('native_owner_read_sql.rs')).toContain('SELECT 1 FROM (SELECT r.id');
   });
 
   test('the release guard EXISTS head is byte-identical in the native registry', () => {
@@ -83,10 +79,7 @@ describe('benefits read-tail r29 exists-head extension dedupe', () => {
   });
 
   test('the EXISTS renderer is absent and the people guard delegates to the registry', () => {
-    const renderer = src('benefits-read-sql.ts');
-    expect(renderer).not.toContain('benefitExistsHead');
-    expect(renderer).not.toContain('export const benefitExistsHead');
-    expect(renderer.match(/`SELECT 1 FROM \$\{source\}\$\{tail\}`/g) ?? []).toHaveLength(1);
+    expect(existsSync(readSqlPath)).toBe(false);
     // The people release guard is retired into the native registry; its
     // EXISTS head keeps the exact pre-dedupe bytes there.
     const registryMatch = src('native_owner_read_sql.rs').match(/const SQL_PEOPLE_PACKAGE_OBLIGATIONS: &str = r#"([\s\S]*?)"#;/);
@@ -100,13 +93,10 @@ describe('benefits read-tail r29 exists-head extension dedupe', () => {
   });
 
   test('the fold adds no write, row-lock, FOR UPDATE, FOR SHARE, native registry or cross-owner consumer', () => {
-    for (const name of ['benefits-read-sql.ts', 'people-package-obligations.ts']) {
-      expect(src(name), name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
-      // The only native_ token is the wave-3 doc comment naming the Rust reader
-      // that succeeded the retired payroll-input SELECT; it carries no import.
-      expect((src(name).match(/native_/g) ?? []).length, name).toBeLessThanOrEqual(name === 'benefits-read-sql.ts' ? 1 : 0);
-      expect(src(name), name).not.toContain('@erpx/benefits-server/adapters/benefits-native-read');
-    }
+    expect(existsSync(readSqlPath)).toBe(false);
+    expect(src('people-package-obligations.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
+    expect((src('people-package-obligations.ts').match(/native_/g) ?? []).length).toBe(0);
+    expect(src('people-package-obligations.ts')).not.toContain('@erpx/benefits-server/adapters/benefits-native-read');
     for (const [name, kind] of [
       ['purchases.ts', 'benefits_lk_source_read_share_row_exclusive'],
       ['package-obligations.ts', 'benefits_lk_package_obligations_share'],
@@ -117,8 +107,8 @@ describe('benefits read-tail r29 exists-head extension dedupe', () => {
     }
   });
 
-  test('retirement:ts-statements is 6, strictly below the r29 BEFORE=31 baseline', () => {
-    expect(kpi()).toBe(6);
+  test('retirement:ts-statements is 5, strictly below the r29 BEFORE=31 baseline', () => {
+    expect(kpi()).toBe(5);
     expect(kpi()).toBeLessThan(31);
   });
 });

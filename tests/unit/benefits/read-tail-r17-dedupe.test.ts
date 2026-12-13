@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
@@ -10,14 +10,14 @@ const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), '
 // executive-metric-projections.ts; no TS SQL generator remains.
 describe('Benefits read-tail r17 retired executive metric generator', () => {
   test('generator is absent from both former owner and caller', () => {
-    expect(src('benefits-read-sql.ts').match(/benefitMetricCountSql/g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     const text = src('executive-metric-projections.ts');
     expect(text).not.toContain('count(*)::text value');
     expect(text.match(/sql = benefitMetricCountSql\(/g) ?? []).toHaveLength(0);
   });
 
   test('the retired generator family adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     expect(src('executive-metric-projections.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 });

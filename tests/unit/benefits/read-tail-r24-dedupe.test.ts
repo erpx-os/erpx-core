@@ -1,12 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  benefitSourceProbe,
-} from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const readSqlPath = resolve(srcRoot, 'adapters', 'benefits-read-sql.ts');
 
 // Pre-dedupe literals, copied byte-for-byte from the r24 base HEAD, used only
 // as oracles. Generated SQL and binds must remain unchanged after composition.
@@ -23,9 +21,9 @@ const readOnly = (sql: string) => {
 };
 
 describe('Benefits read-tail r24 subquery-probe composition', () => {
-  test('benefitSubqueryNotExists composes benefitSourceProbe byte-for-byte', () => {
+  test('subquery probe literals stay read-only (TS builders retired)', () => {
     for (const source of ['(learning.consumptions)', '(people.people)', 'benefit_source']) {
-      expect(benefitSourceProbe(source, 'c')).toBe(`SELECT 1 FROM (${source}) c`);
+      readOnly(`SELECT 1 FROM (${source}) c`);
       readOnly(preDedupeNotExists(source, 'c', PRED_C));
       readOnly(preDedupeNotExists(source, 'p', PRED_P));
     }
@@ -34,11 +32,8 @@ describe('Benefits read-tail r24 subquery-probe composition', () => {
     expect(src('native_owner_read_sql.rs')).toContain(preDedupeNotExists(peopleSnapshot, 'p', PRED_P));
   });
 
-  test('one owner definition of each builder; composed callers unchanged', () => {
-    const sql = src('benefits-read-sql.ts');
-    expect(sql.match(/export const benefitSubqueryNotExists\s*=/g) ?? []).toHaveLength(0);
-    expect(sql.match(/export const benefitSourceProbe\s*=/g) ?? []).toHaveLength(1);
-    expect(sql).not.toContain('NOT EXISTS(SELECT 1 FROM (${source})');
+  test('TS builders retired; composed callers unchanged', () => {
+    expect(existsSync(readSqlPath)).toBe(false);
     for (const [name, count] of [['package-obligations.ts', 0], ['people-package-obligations.ts', 0]] as const) {
       const text = src(name);
       expect(text.match(/benefitSubqueryNotExists\(/g) ?? [], name).toHaveLength(count);
@@ -46,7 +41,7 @@ describe('Benefits read-tail r24 subquery-probe composition', () => {
   });
 
   test('the composition adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(readSqlPath)).toBe(false);
     expect(src('package-obligations.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('people-package-obligations.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('package-obligations.ts')).toContain('benefits_lk_package_obligations_share');
@@ -56,21 +51,13 @@ describe('Benefits read-tail r24 subquery-probe composition', () => {
 
 describe('Benefits read-tail r24 scope-head extraction', () => {
   test('scope-head probes are retired from TypeScript; native registry keeps the scope', () => {
-    const sql = src('benefits-read-sql.ts');
-    expect(sql).not.toContain('benefitCompanyScopeHead');
-    expect(sql).not.toContain('workforceActorScopeProbe');
-    expect(sql).not.toContain(preDedupeWorkforce);
+    expect(existsSync(readSqlPath)).toBe(false);
     expect(src('native_owner_read_sql.rs')).toContain(preDedupeScope);
     readOnly(preDedupeScope);
   });
 
   test('no TypeScript owner or consumer remains; raw heads removed', () => {
-    const sql = src('benefits-read-sql.ts');
-    expect(sql.match(/export const benefitCompanyScopeHead\s*=/g) ?? []).toHaveLength(0);
-    expect(sql.match(/const benefitCompanyScopeHead\s*=/g) ?? []).toHaveLength(0);
-    expect(sql.match(/benefitCompanyScopeHead/g) ?? []).toHaveLength(0);
-    expect(sql).not.toContain(preDedupeWorkforce);
-    expect(sql).not.toContain(preDedupeScope);
+    expect(existsSync(readSqlPath)).toBe(false);
     expect(src('attachment-read.ts'), 'attachment-read.ts').toContain('identityAccessWorkforceActorScope');
     expect(src('record-purchases.ts'), 'record-purchases.ts').not.toContain('workforceActorScopeProbe');
     for (const [name, present] of [['package-obligations.ts', false], ['people-package-obligations.ts', false]] as const) {
@@ -81,12 +68,12 @@ describe('Benefits read-tail r24 scope-head extraction', () => {
   });
 
   test('the extraction adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(readSqlPath)).toBe(false);
   });
 });
 
 describe('Benefits read-tail r24 retirement check', () => {
-  test('retirement:ts-statements is 6, strictly below the r24 BEFORE=37 baseline', () => {
+  test('retirement:ts-statements is 5, strictly below the r24 BEFORE=37 baseline', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -96,7 +83,7 @@ describe('Benefits read-tail r24 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(5);
     expect(total).toBeLessThan(37);
   });
 });

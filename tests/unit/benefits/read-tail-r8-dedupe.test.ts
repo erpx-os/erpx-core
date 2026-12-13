@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const src = (name: string) => readFileSync(new URL(`../../../modules/benefits/server/src/adapters/${name}`, import.meta.url), 'utf8');
 const registrySql = (name: string) => {
@@ -27,9 +27,7 @@ describe('Benefits read-tail r8 byte-identical dedupe', () => {
       const text = src(name);
       expect(text.match(/benefits_rd_people_package_obligations/g) ?? [], name).toHaveLength(count);
     }
-    const sql = src('benefits-read-sql.ts');
-    expect(sql.match(/benefitScopePrefix/g) ?? []).toHaveLength(0);
-    expect(sql.match(/benefitCompanyScopeHead/g) ?? []).toHaveLength(0);
+    expect(existsSync(new URL('../../../modules/benefits/server/src/adapters/benefits-read-sql.ts', import.meta.url))).toBe(false);
   });
 
   test('the remaining People SQL stays byte-identical to the pre-dedupe literal', () => {
@@ -54,7 +52,7 @@ describe('Benefits read-tail r9 byte-identical dedupe', () => {
       const text = src(name);
       expect(text.match(/benefits_rd_people_package_obligations/g) ?? [], name).toHaveLength(count);
     }
-    expect(src('benefits-read-sql.ts').match(/benefitWindowFactPrefix/g) ?? []).toHaveLength(0);
+    expect(existsSync(new URL('../../../modules/benefits/server/src/adapters/benefits-read-sql.ts', import.meta.url))).toBe(false);
   });
 
   test('the remaining People SQL stays byte-identical to the pre-dedupe literal', () => {
@@ -79,7 +77,7 @@ describe('Benefits read-tail r10 byte-identical dedupe', () => {
       const text = src(name);
       expect(text.match(/benefits_rd_people_package_obligations/g) ?? [], name).toHaveLength(count);
     }
-    expect(src('benefits-read-sql.ts').match(/benefitDependentFactPrefix/g) ?? []).toHaveLength(0);
+    expect(existsSync(new URL('../../../modules/benefits/server/src/adapters/benefits-read-sql.ts', import.meta.url))).toBe(false);
   });
 
   test('the remaining People SQL stays byte-identical to the pre-dedupe literal', () => {

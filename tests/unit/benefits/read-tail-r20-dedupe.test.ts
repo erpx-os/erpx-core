@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -42,7 +42,7 @@ describe('Benefits read-tail r20 parameterized owner existence-guard family', ()
   });
 
   test('the retired renderer is gone and both composed callers delegate to the native plan', () => {
-    expect(src('benefits-read-sql.ts').match(/benefitOwnerExistsGuard/g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     const sensitive = src('attachments-sensitive-facts.ts');
     expect(sensitive).not.toContain('EXISTS(SELECT 1 FROM ${table} WHERE id=?');
     expect(sensitive.match(/benefitOwnerExistsGuard\(/g) ?? []).toHaveLength(0);
@@ -58,7 +58,8 @@ describe('Benefits read-tail r20 parameterized owner existence-guard family', ()
   });
 
   test('the generator family adds no write or lock statement', () => {
-    for (const name of ['benefits-read-sql.ts', 'attachments-sensitive-facts.ts', 'payroll-source-facts.ts']) {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
+    for (const name of ['attachments-sensitive-facts.ts', 'payroll-source-facts.ts']) {
       expect(src(name), name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
   });

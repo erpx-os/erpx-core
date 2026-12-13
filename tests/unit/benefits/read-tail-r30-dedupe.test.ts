@@ -1,27 +1,27 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 vi.mock('server-only', () => ({}));
-import { selectOneFrom } from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
 import { nativeBenefitLock, validateEngScheduled } from '../../../modules/benefits/server/src/adapters/native-benefit-read';
-import { benefitAssignmentSelectSql } from '../../../modules/benefits/server/src/adapters/purchases';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const sha = (sql: string) => createHash('sha256').update(sql).digest('hex');
+const readSqlPath = resolve(srcRoot, 'adapters', 'benefits-read-sql.ts');
+const assignmentModuleSql = () => {
+  const match = src('native_owner_read_sql.rs').match(/const SQL_ASSIGNMENT_MODULE: &str = r#"([\s\S]*?)"#;/);
+  if (!match) throw Error('missing SQL_ASSIGNMENT_MODULE');
+  return match[1];
+};
 
 // Byte oracle captured at HEAD before the r30 fold. The inline 332-byte
 // `SELECT 1 FROM assignments selected WHERE selected.id=? AND ...` assignment
-// guard duplicated the head already rendered by the owner-local `selectOneFrom`.
-// It now routes through that renderer. Rendered SQL, bind order, module predicate
-// and both composed callers must be unchanged.
-const predicate = () => {
-  const match = src('purchases.ts').match(/benefitAssignmentModulePredicate="([^"]*)"/);
-  if (!match) throw Error('assignment module predicate literal not found');
-  return match[1];
-};
+// guard is retired from TypeScript: the native benefits_rd_assignment_module
+// kind owns its bytes and purchases delegates to it. The predicate survives
+// only as the test-local literal below.
+const predicate = () => "((selected.role LIKE 'custom_%' AND iam_role_allows(selected.role,selected.company_id,'module.benefits')) OR (selected.role NOT LIKE 'custom_%' AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('benefits'::text))))";
 const preDedupe = () => `SELECT 1 FROM assignments selected WHERE selected.id=? AND ${predicate()}`;
 const PRE_DEDUPE_SHA = 'e5906a186e3f5d8a2cbb30b3b1f8e9f67169b892b0aad8b1e37e348303d5c0a5';
 
@@ -44,52 +44,49 @@ const kpi = () => {
 };
 
 describe('benefits read-tail r30 select-one head dedupe', () => {
-  test('the renderer reproduces the pre-dedupe assignment guard byte-for-byte', () => {
+  test('the native kind reproduces the pre-dedupe assignment guard byte-for-byte', () => {
     const before = preDedupe();
-    expect(benefitAssignmentSelectSql).toBe(before);
-    expect(sha(benefitAssignmentSelectSql)).toBe(PRE_DEDUPE_SHA);
-    expect(Buffer.from(benefitAssignmentSelectSql)).toEqual(Buffer.from(before));
-    expect(Buffer.byteLength(benefitAssignmentSelectSql)).toBe(332);
-    expect(benefitAssignmentSelectSql.match(/\?/g) ?? []).toHaveLength(1);
-    readOnly(benefitAssignmentSelectSql);
+    const guard = assignmentModuleSql();
+    expect(guard).toBe(before);
+    expect(sha(guard)).toBe(PRE_DEDUPE_SHA);
+    expect(Buffer.from(guard)).toEqual(Buffer.from(before));
+    expect(Buffer.byteLength(guard)).toBe(332);
+    expect(guard.match(/\?/g) ?? []).toHaveLength(1);
+    readOnly(guard);
   });
 
-  test('the composed callers keep their exact bytes and bind positions', () => {
-    const guard = benefitAssignmentSelectSql;
-    expect(`EXISTS(${guard})`).toBe(`EXISTS(${preDedupe()})`);
+  test('the guard segment stays embedded in the native scope fragments', () => {
+    const guard = preDedupe();
+    expect(src('native_owner_read_sql.rs')).toContain(`EXISTS(${guard})`);
     expect(`prepare(${guard}).bind(actor.assignmentId)`).toContain('bind(actor.assignmentId)');
     expect(guard.indexOf('?')).toBe('SELECT 1 FROM assignments selected WHERE selected.id='.length);
     expect(guard).toContain(predicate());
   });
 
-  test('one renderer owns the SELECT-1 head and the assignment guard delegates to it', () => {
-    const head = src('benefits-read-sql.ts');
-    expect(head.match(/`SELECT 1 FROM \$\{source\}\$\{tail\}`/g) ?? []).toHaveLength(1);
+  test('the TS builders are retired; purchases delegates to the native kind', () => {
+    expect(existsSync(readSqlPath)).toBe(false);
     const purchases = src('purchases.ts');
-    expect(purchases).toContain('selectOneFrom');
-    expect(purchases).toContain("selectOneFrom('assignments selected',` WHERE selected.id=?");
-    expect(purchases).not.toContain('`SELECT 1 FROM assignments selected WHERE');
-    expect(purchases.match(/selectOneFrom\(/g) ?? []).toHaveLength(1);
+    expect(purchases).not.toContain('selectOneFrom');
+    expect(purchases).not.toContain('benefitAssignmentSelectSql');
+    expect(purchases).not.toContain('benefitAssignmentModulePredicate');
+    expect(purchases).not.toContain('benefits-read-sql');
     expect(purchases.match(/SELECT 1 FROM/g) ?? []).toHaveLength(0);
-    // benefitAssignmentModulePredicate is owner-local; the kept live
-    // benefitAssignmentSelectSql above renders it byte-for-byte.
-    expect(purchases.match(/export const benefitAssignmentModulePredicate\s*=/g) ?? []).toHaveLength(0);
-    expect(purchases.match(/const benefitAssignmentModulePredicate\s*=/g) ?? []).toHaveLength(1);
+    expect(purchases).toContain('benefits_rd_assignment_module');
+    expect(assignmentModuleSql()).toBe(preDedupe());
   });
 
   test('the fold adds no write, row-lock, native registry or cross-owner consumer', () => {
-    for (const name of ['benefits-read-sql.ts', 'purchases.ts']) {
-      expect(src(name), name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
-      expect(src(name), name).not.toContain('@erpx/benefits-server/adapters/benefits-native-read');
-    }
+    expect(existsSync(readSqlPath)).toBe(false);
+    expect(src('purchases.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
+    expect(src('purchases.ts')).not.toContain('@erpx/benefits-server/adapters/benefits-native-read');
     expect(src('purchases.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('purchases.ts')).toContain('benefits_lk_source_read_share_row_exclusive');
     const record = src('record-purchases.ts');
     expect(record.match(/benefitAssignmentSelectSql/g) ?? []).toHaveLength(0); // r33: fragment retired to native kinds
   });
 
-  test('retirement:ts-statements is 6, strictly below the r29/r30 BEFORE=26 baseline', () => {
-    expect(kpi()).toBe(6);
+  test('retirement:ts-statements is 5, strictly below the r29/r30 BEFORE=26 baseline', () => {
+    expect(kpi()).toBe(5);
     expect(kpi()).toBeLessThan(26);
   });
 });
@@ -276,8 +273,8 @@ describe('benefits read-tail r32 workspace-record dispatch dedupe', () => {
     expect(record).not.toContain('nativeBenefitEngReadFirst<{allowed:boolean}>(`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`,[...facts.args,id,actor.companyId],scheduled,database)');
   });
 
-  test('retirement:ts-statements is 6, strictly below the r32 BEFORE=12 baseline', () => {
-    expect(kpi()).toBe(6);
+  test('retirement:ts-statements is 5, strictly below the r32 BEFORE=12 baseline', () => {
+    expect(kpi()).toBe(5);
     expect(kpi()).toBeLessThan(12);
   });
 });

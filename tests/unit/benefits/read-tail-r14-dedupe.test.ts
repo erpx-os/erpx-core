@@ -1,8 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { benefitAttachmentPeopleSources as people } from '@erpx/people-payroll-server/public/benefits-owner-facts';
-import { benefitSourceProbe } from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = readFileSync(resolve(srcRoot, 'adapters/record-purchases.ts'), 'utf8');
@@ -22,8 +21,8 @@ const preDedupeSql = [arm('plan'), arm('window'), arm('dependent'), arm('electio
 
 // nativeSourceArm/nativeSourcesProbe are owner-local (no external consumers);
 // the generator template lines and the four caller lines below are their byte
-// pin, and the kept live benefitSourceProbe renders the probe wrapper over the
-// pre-dedupe UNION oracle.
+// pin. The TS probe builder is retired; its wrapper survives only as the
+// literal template below pinning the native probe kind.
 const callerLine = {
   plan: "nativeSourceArm('plan','benefit_plans',true)",
   window: "nativeSourceArm('window','benefit_enrollment_windows')",
@@ -59,12 +58,13 @@ describe('Benefits read-tail r14 nativeSources probe family', () => {
   });
 
   test('the full nativeSources UNION lives byte-identical in the native probe kind', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     expect(rust).toContain(`SELECT 1 FROM (${preDedupeSql}) benefit_actual WHERE id=?`);
     for (const alias of ['benefit_actual', 'benefit_source']) {
-      expect(benefitSourceProbe(preDedupeSql, alias)).toBe(`SELECT 1 FROM (${preDedupeSql}) ${alias}`);
-      expect(benefitSourceProbe(preDedupeSql, alias)).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+      const probe = `SELECT 1 FROM (${preDedupeSql}) ${alias}`;
+      expect(probe).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    expect(benefitSourceProbe(preDedupeSql, 'benefit_actual')).toContain('SELECT ');
+    expect(`SELECT 1 FROM (${preDedupeSql}) benefit_actual`).toContain('SELECT ');
   });
 
   test('the adapter adds no write or lock statement', () => {

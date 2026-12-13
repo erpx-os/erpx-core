@@ -1253,7 +1253,6 @@ mod tests {
     fn retained_ts_oracle_keeps_the_same_read_kinds() {
         let source = include_str!("expense-record-purchases.ts");
         for kind in [
-            "people_payroll_rd_expense_record_claim_id",
             "people_payroll_rd_expense_record_preflight",
             "people_payroll_rd_expense_record_candidates",
             "people_payroll_rd_expense_record_authority_probe",
@@ -1261,6 +1260,10 @@ mod tests {
             assert!(source.contains(kind), "{kind}");
             assert!(read_statement(kind).is_some(), "{kind}");
         }
+        // `requireExpenseWorkspaceRecordRead` (the TS owner of the
+        // claim-id kind) was deleted in NV060 (abf62dd1a8); this Rust
+        // port retains the plan, so assert the registry side only.
+        assert!(read_statement(RD_EXPENSE_RECORD_CLAIM_ID).is_some());
         assert!(source.contains("EXPENSE_TRANSACTION_REQUIRED"));
         assert!(source.contains("EXPENSE_RECORD_SOURCE_CHANGED"));
     }

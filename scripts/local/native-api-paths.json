@@ -281,6 +281,27 @@
     },
     {
       "method": "GET",
+      "path": "people/organization/position-moves"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/position-moves/preview"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/position-moves/submit"
+    },
+    {
+      "method": "GET",
+      "path": "people/organization/position-moves/{move_id}"
+    },
+    {
+      "method": "POST",
+      "path": "people/organization/position-moves/{move_id}/cancel"
+    },
+
+    {
+      "method": "GET",
       "path": "pos/customers/search"
     },
     {

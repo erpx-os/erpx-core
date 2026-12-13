@@ -641,6 +641,23 @@ describe('native CRM analytics scope read registry', () => {
     expect(analytics).not.toContain('peopleProjectionSources');
   });
 
+  it('dispatches overdue-followups off the CRM gate helper, not the sales fragment source', () => {
+    const metric = src('metric-purchases.ts');
+    const projections = src('executive-metric-projections.ts');
+    expect(metric).not.toContain('salesFollowupMetricSource');
+    expect(metric).toContain('salesFollowupMetricHistoryAccess');
+    expect(metric).toContain('export async function crmOverdueFollowupMetricSource');
+    expect(projections).toContain('crmOverdueFollowupMetricSource(sourceDb,a)');
+    expect(projections).toContain('!overdue?.enforced');
+    expect(projections).toContain('overdue?crmOverdueFollowupMetricSource(sourceDb,a):crmMetricSource(sourceDb,a,id)');
+    for (const suffix of ['', '_MONTH', '_STATUS', '_BRANCH', '_DEPARTMENT']) {
+      expect(analyticsRust).toMatch(new RegExp(`kind: CRM_RD_ANALYTICS_METRIC_OVERDUE_FOLLOWUPS${suffix},\\s*sql: SQL_ANALYTICS_METRIC_OVERDUE_FOLLOWUPS${suffix},\\s*bind_count: 7,`));
+    }
+    for (const suffix of ['_ENFORCED', '_ENFORCED_MONTH', '_ENFORCED_STATUS', '_ENFORCED_BRANCH', '_ENFORCED_DEPARTMENT']) {
+      expect(analyticsRust).toMatch(new RegExp(`kind: CRM_RD_ANALYTICS_METRIC_OVERDUE_FOLLOWUPS${suffix},\\s*sql: SQL_ANALYTICS_METRIC_OVERDUE_FOLLOWUPS${suffix},\\s*bind_count: 11,`));
+    }
+  });
+
   it('leaves no audit residuals in the CRM adapters', () => {
     const findings = audit().filter(finding => finding.path.startsWith('modules/crm/'));
     expect(findings).toHaveLength(0);

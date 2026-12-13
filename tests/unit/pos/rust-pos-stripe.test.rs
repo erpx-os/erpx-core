@@ -244,7 +244,7 @@ fn registered_return_realm_never_accepts_a_browser_host_or_another_company() {
     }
     assert!(realm.sale_return("sale&company=other").is_err());
     let request =
-        StripeProviderRequest::create_account("connection-1", "ezze-co", "h004", "US", "USD")
+        StripeProviderRequest::create_account("connection-1", "ezze-co", "h004", "US", "USD", StripeMode::Test)
             .unwrap();
     assert!(request.form.contains(&("country".into(), "US".into())));
     assert!(
@@ -254,7 +254,7 @@ fn registered_return_realm_never_accepts_a_browser_host_or_another_company() {
             .any(|(key, _)| key.contains("promptpay"))
     );
     assert!(
-        StripeProviderRequest::create_account("connection-1", "ezze-co", "h004", "TH", "THB")
+        StripeProviderRequest::create_account("connection-1", "ezze-co", "h004", "TH", "THB", StripeMode::Test)
             .unwrap()
             .form
             .iter()
@@ -447,8 +447,10 @@ fn native_provider_commands_accept_only_sandbox_intentions_and_never_browser_acc
         PosOperation::ConnectionRefresh,
     ] {
         assert!(parse(op, &json!({"livemode":false})).is_ok());
+        // Live mode is a supported StripeMode (TS z.boolean livemode);
+        // downstream adapters bind it strictly to the stored connection.
+        assert!(parse(op, &json!({"livemode":true})).is_ok());
         for bad in [
-            json!({"livemode":true}),
             json!({"livemode":false,"accountId":"acct_Foreign"}),
             json!({"livemode":false,"returnUrl":"https://evil.example"}),
             json!({"livemode":false,"country":"TH"}),

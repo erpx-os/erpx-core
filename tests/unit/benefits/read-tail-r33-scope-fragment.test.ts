@@ -7,17 +7,18 @@ import { hasModuleAccess } from '../../../platform/catalogue/src/module-access';
 import { currentAssignmentReadScope } from '../../../modules/identity-access/server/src/adapters/record-source-authority';
 import { packageClockSql, purchasedCapabilityPredicate } from '../../../modules/commercial/server/src/adapters/purchased-capability-sql';
 import { benefitAttachmentPeopleSources as people } from '../../../modules/people-payroll/server/src/public/benefits-owner-facts';
-import { benefitAssignmentSelectSql } from '../../../modules/benefits/server/src/adapters/purchases';
-import { benefitSourceProbe } from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
 
 // Byte oracle: replica of the retired TS fragment builder in
 // record-purchases.ts (visible() + benefitSourceReadScope wrappers, scheduled
-// segment = the non-production 'TRUE' form), rendered from the same live
-// primitives the builder composed. The registered Rust scope-fragment kinds
-// must reproduce it byte-for-byte for every census shape.
+// segment = the non-production 'TRUE' form). The retired TS probe/assignment
+// builders survive only as the test-local literals below; the registered
+// Rust scope-fragment kinds must reproduce the replica byte-for-byte for
+// every census shape.
 
+const assignmentGuard = "SELECT 1 FROM assignments selected WHERE selected.id=? AND ((selected.role LIKE 'custom_%' AND iam_role_allows(selected.role,selected.company_id,'module.benefits')) OR (selected.role NOT LIKE 'custom_%' AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('benefits'::text))))";
+const sourceProbe = (source: string, alias: string) => `SELECT 1 FROM (${source}) ${alias}`;
 const clock = `(SELECT ${packageClockSql} now_ms)`;
-const activeEngagementScope = `EXISTS(${benefitSourceProbe(people.engagements, 'e')} WHERE e.person_id=p.id AND e.company_id=p.company_id AND e.status='active')`;
+const activeEngagementScope = `EXISTS(${sourceProbe(people.engagements, 'e')} WHERE e.person_id=p.id AND e.company_id=p.company_id AND e.status='active')`;
 const nativeSourceArm = (kind: string, table: string, first = false, person = false, join = '') => {
   const user = person ? 'p.user_id' : 'NULL::text';
   const current = person ? `p.status='active' AND p.merged_into_id IS NULL AND ${activeEngagementScope}` : 'TRUE';
@@ -27,7 +28,7 @@ const nativeSources = `${nativeSourceArm('plan', 'benefit_plans', true)}
  UNION ALL ${nativeSourceArm('window', 'benefit_enrollment_windows')}
  UNION ALL ${nativeSourceArm('dependent', 'benefit_dependents', false, true)}
  UNION ALL ${nativeSourceArm('election', 'benefit_elections', false, true, ' JOIN benefit_plans plan ON plan.id=r.plan_id AND plan.company_id=r.company_id')}`;
-const probeFor = (alias: string) => benefitSourceProbe(nativeSources, alias);
+const probeFor = (alias: string) => sourceProbe(nativeSources, alias);
 const actualProbe = `${probeFor('benefit_actual')} WHERE`;
 
 type Actor = ReturnType<typeof actor>;
@@ -57,7 +58,7 @@ function visibleReplica(a: Actor, id: string, company: string, purchased: boolea
   const reviewArgs = hasPermission(a as never, 'benefits.review') ? [a.role, a.companyId] : [];
   return {
     sql: `EXISTS(WITH benefit_source_clock AS MATERIALIZED${clock} ${probeFor('benefit_source')} CROSS JOIN benefit_source_clock CROSS JOIN LATERAL(SELECT benefit_source.company_id,?::text branch_id,?::text department_id)workforce_actor_scope
- WHERE benefit_source.id=${id} AND benefit_source.company_id=${company} AND ${electionOnly ? "benefit_source.kind='election'" : 'TRUE'} AND ${read ? 'TRUE' : 'FALSE'} AND ${current.where} AND iam_role_allows(?,?,'records.read') AND EXISTS(${benefitAssignmentSelectSql})
+ WHERE benefit_source.id=${id} AND benefit_source.company_id=${company} AND ${electionOnly ? "benefit_source.kind='election'" : 'TRUE'} AND ${read ? 'TRUE' : 'FALSE'} AND ${current.where} AND iam_role_allows(?,?,'records.read') AND EXISTS(${assignmentGuard})
  AND (benefit_source.kind IN ('plan','window') OR (benefit_source.person_user_id=? AND benefit_source.current_person) OR (benefit_source.kind='election' AND ${review}))
  AND ${purchased ? purchasedCapabilityPredicate('benefit_source.company_id', 'people.benefits', 'history', 'benefit_source_clock.now_ms') : 'TRUE'} AND ${'TRUE'})`,
     args: [a.branchId, a.departmentId, ...current.args, a.role, a.companyId, a.assignmentId, a.userId, ...reviewArgs],

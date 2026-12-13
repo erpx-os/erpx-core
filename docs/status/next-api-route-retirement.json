@@ -1,16 +1,16 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "f069f7a1158d4a931d27fc4b58580523e2ab74d4",
- "generatedAt": "2026-12-13T20:15:14Z",
+ "sourceSha": "0a15b4cc294194a0805a11c1f63440ff8346aa04",
+ "generatedAt": "2026-12-13T20:26:32Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 109,
-  "remaining": 139,
+  "retired": 110,
+  "remaining": 138,
   "deleteReady": 0,
   "catchAlls": 35,
-  "R3-ts-read": 123,
+  "R3-ts-read": 122,
   "R2-native-exec": 3,
   "R5-provider": 13,
   "R4-transport": 0,
@@ -137,10 +137,10 @@
   },
   {
    "lane": "L15",
-   "handlers": 5,
+   "handlers": 4,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 3,
+    "R3-ts-read": 2,
     "R5-provider": 2
    }
   },
@@ -11890,7 +11890,7 @@
     "Retire now-dead helpers only after tests stop importing the Next route."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L15",
@@ -12916,16 +12916,16 @@
   }
  ],
  "routeFiles": {
-  "current": 549,
+  "current": 548,
   "app": 441,
-  "handlers": 108,
+  "handlers": 107,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 645,
+  "retired": 646,
   "retiredApp": 603,
-  "retiredHandlers": 42
+  "retiredHandlers": 43
  }
 }

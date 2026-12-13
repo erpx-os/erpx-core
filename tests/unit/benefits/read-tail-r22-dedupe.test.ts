@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
@@ -36,7 +36,7 @@ describe('Benefits read-tail r22 parameterized subquery absence-probe family', (
   });
 
   test('generator has one owner literal and one composed caller in each consumer', () => {
-    expect(src('benefits-read-sql.ts').match(/benefitSubqueryNotExists/g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     const benefits = src('package-obligations.ts');
     expect(benefits).not.toContain('NOT EXISTS(SELECT 1 FROM (${learning.consumptions})');
     expect(benefits.match(/benefitSubqueryNotExists\(/g) ?? []).toHaveLength(0);
@@ -47,7 +47,7 @@ describe('Benefits read-tail r22 parameterized subquery absence-probe family', (
   });
 
   test('the new family adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     // Fixed source locks now come from the native caller-unit contract.
     expect(src('package-obligations.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('people-package-obligations.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);

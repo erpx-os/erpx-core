@@ -9,13 +9,10 @@ import {peoplePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/public/people-purchases";
 import {benefitPeopleSourceLocks} from "@erpx/people-payroll-server/public/benefits-owner-facts";
 import {benefitEligibilitySourceLocks} from "@erpx/learning-server/public/benefit-source-facts";
-import {selectOneFrom} from "@erpx/benefits-server/adapters/benefits-read-sql";
 import {nativeBenefitLock,nativeBenefitReadFirst} from "@erpx/benefits-server/adapters/native-benefit-read";
 
 type BenefitPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
 
-const benefitAssignmentModulePredicate="((selected.role LIKE 'custom_%' AND iam_role_allows(selected.role,selected.company_id,'module.benefits')) OR (selected.role NOT LIKE 'custom_%' AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array('benefits'::text))))";
-export const benefitAssignmentSelectSql=selectOneFrom('assignments selected',` WHERE selected.id=? AND ${benefitAssignmentModulePredicate}`);
 async function current(database:SqlDatabase,actor:WorkContext,key:string){
  if(!hasModuleAccess(actor.modules,"benefits"))throw new ApiError(403,"MODULE_FORBIDDEN","Your current role cannot access Benefits.");
  await requirePeopleCurrentAuthority(database,actor,key,"records.read");

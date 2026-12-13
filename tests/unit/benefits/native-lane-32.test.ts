@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -140,8 +141,8 @@ describe('native lane-32 SQL/result oracle and TS cutover', () => {
   });
 
   it('removes the retired SQL from every switched owner file', async () => {
+    expect(existsSync(new URL('../../../modules/benefits/server/src/adapters/benefits-read-sql.ts', import.meta.url))).toBe(false);
     const files = [
-      '../../../modules/benefits/server/src/adapters/benefits-read-sql.ts',
       '../../../modules/benefits/server/src/adapters/payroll-owner-facts.ts',
       '../../../modules/benefits/server/src/adapters/payroll-source-facts.ts',
     ];

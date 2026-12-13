@@ -695,7 +695,6 @@ mod tests {
                 json!(["binding-1", "response-1"]),
                 200,
             ),
-            ("support_rd_ticket_portal_valid_bindings", json!([]), 200),
             (
                 "support_rd_ticket_portal_image_full",
                 json!(["[]"]),
@@ -956,12 +955,9 @@ mod tests {
                 json!({"kind": "support_rd_ticket_portal_valid_bindings", "values": []}),
             ),
         ));
-        assert_eq!(response.status(), 200);
-        let bytes = block_on(to_bytes(response.into_body(), SERVICE_TEAM_BODY_LIMIT)).unwrap();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["data"]["statements"][0]["fragment"], Value::Bool(true));
-        assert_eq!(body["data"]["statements"][0]["tailBindCounts"], json!([1, 4, 9]));
-        assert_eq!(body["data"]["statements"][0]["values"], json!([]));
+        // Deregistered fragment kind: composed only inside the fixed-arity
+        // binding/workspace/customer-binding reads, never plannable directly.
+        assert_eq!(response.status(), 422);
 
         let response = block_on(plan_read(
             State(state),

@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { benefitAttachmentPeopleSources as people } from '@erpx/people-payroll-server/public/benefits-owner-facts';
-import { benefitSourceProbe } from '../../../modules/benefits/server/src/adapters/benefits-read-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const readSqlPath = resolve(srcRoot, 'adapters', 'benefits-read-sql.ts');
 
 // Pre-dedupe literal, copied byte-for-byte from HEAD. The attachment file-source
 // probe and the native-source probe each rendered this exact wrapper over a
@@ -18,10 +18,9 @@ const readOnly = (sql: string) => {
 };
 
 describe('Benefits read-tail r23 parameterized source-probe family', () => {
-  test('builder reproduces both pre-dedupe probe SELECTs byte-for-byte', () => {
+  test('probe wrapper literals stay read-only (TS builder retired)', () => {
     for (const source of ['(native.sources)', '(people.engagements)', 'benefit_file_source']) {
       for (const alias of ['benefit_file_source', 'benefit_actual', 'benefit_source']) {
-        expect(benefitSourceProbe(source, alias)).toBe(preDedupe(source, alias));
         readOnly(preDedupe(source, alias));
       }
     }
@@ -31,7 +30,7 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
     // Guard against regressing the earlier r14 contract when it became a caller.
     // nativeSourceArm/nativeSourcesProbe are owner-local; the generator template
     // and caller lines in record-purchases.ts are their byte pin (see r14), and
-    // the kept live benefitSourceProbe renders the probe wrapper over the oracle.
+    // the retired probe wrapper survives only as the literal template below.
     const activeEngagementScope = `EXISTS(SELECT 1 FROM (${people.engagements}) e WHERE e.person_id=p.id AND e.company_id=p.company_id AND e.status='active')`;
     const nativeSources = [
       `SELECT r.id,r.company_id,'plan' kind,NULL::text person_user_id,TRUE current_person FROM benefit_plans r`,
@@ -40,7 +39,7 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
       `SELECT r.id,r.company_id,'election',p.user_id,p.status='active' AND p.merged_into_id IS NULL AND ${activeEngagementScope} FROM benefit_elections r JOIN benefit_plans plan ON plan.id=r.plan_id AND plan.company_id=r.company_id JOIN (${people.people}) p ON p.id=r.person_id AND p.company_id=r.company_id`,
     ].join('\n UNION ALL ');
     for (const alias of ['benefit_actual', 'benefit_source']) {
-      expect(benefitSourceProbe(nativeSources, alias)).toBe(preDedupe(nativeSources, alias));
+      readOnly(preDedupe(nativeSources, alias));
     }
     const record = src('record-purchases.ts');
     // r33: the TS generator family retired to the native Rust kinds; the
@@ -52,8 +51,8 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
     expect(registry).toContain(`SELECT 1 FROM (${nativeSources}) benefit_actual WHERE id=?`);
   });
 
-  test('one builder definition; record consumer keeps two callers, attachment dispatch renders none', () => {
-    expect(src('benefits-read-sql.ts').match(/benefitSourceProbe\s*=/g) ?? []).toHaveLength(1);
+  test('TS probe builder retired; record consumer keeps two callers, attachment dispatch renders none', () => {
+    expect(existsSync(readSqlPath)).toBe(false);
     const attach = src('attachment-purchases.ts');
     expect(attach).not.toContain('`SELECT 1 FROM (${source(type)}) benefit_file_source WHERE`');
     // Attachment policy dispatch consumes only native kind + binds (r33
@@ -65,7 +64,7 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
   });
 
   test('the new family adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(readSqlPath)).toBe(false);
     // Pre-existing source locks in the consumers are untouched.
     expect(src('attachment-purchases.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('record-purchases.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
@@ -87,18 +86,14 @@ describe('Benefits read-tail r23 UNION fact-arm family', () => {
   });
 
   test('one owner generator and three composed callers; no raw arm literals remain', () => {
-    const sql = src('benefits-read-sql.ts');
-    expect(sql.match(/export const benefitLearningFactArm\s*=/g) ?? []).toHaveLength(0);
-    expect(sql.match(/const benefitLearningFactArm\s*=/g) ?? []).toHaveLength(0);
-    expect(sql.match(/benefitLearningFactArm\(/g) ?? []).toHaveLength(0);
-    for (const literal of Object.values(preDedupe)) expect(sql).not.toContain(literal);
+    expect(existsSync(readSqlPath)).toBe(false);
     const people = src('people-package-obligations.ts');
     expect(people.match(/benefitElectionFactPrefix|benefitWindowFactPrefix|benefitDependentFactPrefix/g) ?? []).toHaveLength(0);
     expect(people.match(/benefits_rd_people_package_obligations/g) ?? []).toHaveLength(1);
   });
 
   test('the new family adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(readSqlPath)).toBe(false);
     expect(src('package-obligations.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('people-package-obligations.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('package-obligations.ts')).toContain('benefits_lk_package_obligations_share');

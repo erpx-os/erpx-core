@@ -1,11 +1,12 @@
 import { describe, expect, test, vi } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const readSqlPath = resolve(srcRoot, 'adapters', 'benefits-read-sql.ts');
 const sha = (sql: string) => createHash('sha256').update(sql).digest('hex');
 const registrySql = (name: string) => {
   const match = src('native_owner_read_sql.rs').match(new RegExp(`const SQL_${name}: &str = r#"([\\s\\S]*?)"#;`));
@@ -87,18 +88,14 @@ describe('benefits read-tail r28 exists-head dedupe', () => {
   });
 
   test('the shared renderer is absent and the registry owns both head families', () => {
-    const head = src('benefits-read-sql.ts');
-    expect(head).not.toContain('benefitExistsHead');
-    expect(head.match(/`SELECT 1 FROM \$\{source\}\$\{tail\}`/g) ?? []).toHaveLength(1);
+    expect(existsSync(readSqlPath)).toBe(false);
     expect(registrySql('GUARD_ATTACHMENT_PLAN_VERSION')).toBe(preDedupe.versionGuard('benefit_plans'));
     expect(sha(preDedupe.versionGuard('benefit_plans'))).toBe('44d2905bd272562514d4016ee8ec9d9d4cf1880236f81eb0cdb6eb0ce399d792');
     expect(src('native_owner_read_sql.rs')).toContain(preDedupe.terminal('benefit_plan_events', 'p', 'plan'));
   });
 
   test('no EXISTS head renderer or settlement caller remains in TypeScript', () => {
-    const head = src('benefits-read-sql.ts');
-    expect(head).not.toContain('benefitOwnerExistsGuard');
-    expect(head.match(/benefitExistsHead/g) ?? []).toHaveLength(0);
+    expect(existsSync(readSqlPath)).toBe(false);
     const obligations = src('package-obligations.ts');
     expect(obligations).not.toContain('benefitExistsHead');
     expect(obligations).not.toContain('`EXISTS(SELECT 1 FROM ${table} event JOIN');
@@ -107,12 +104,10 @@ describe('benefits read-tail r28 exists-head dedupe', () => {
   });
 
   test('the fold adds no write, row-lock, FOR UPDATE, FOR SHARE, native registry or cross-owner consumer', () => {
-    for (const name of ['benefits-read-sql.ts', 'package-obligations.ts']) {
-      expect(src(name), name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
-      // Wave-3 documents the retired payroll-input SELECT's Rust successor; no import follows.
-      expect((src(name).match(/native_/g) ?? []).length, name).toBeLessThanOrEqual(name === 'benefits-read-sql.ts' ? 1 : 0);
-      expect(src(name), name).not.toContain('@erpx/benefits-server/adapters/benefits-native-read');
-    }
+    expect(existsSync(readSqlPath)).toBe(false);
+    expect(src('package-obligations.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE/i);
+    expect((src('package-obligations.ts').match(/native_/g) ?? []).length).toBe(0);
+    expect(src('package-obligations.ts')).not.toContain('@erpx/benefits-server/adapters/benefits-native-read');
     for (const [name, kind] of [
       ['purchases.ts', 'benefits_lk_source_read_share_row_exclusive'],
       ['package-obligations.ts', 'benefits_lk_package_obligations_share'],
@@ -123,8 +118,8 @@ describe('benefits read-tail r28 exists-head dedupe', () => {
     }
   });
 
-  test('retirement:ts-statements is 6, strictly below the r28 BEFORE=32 baseline', () => {
-    expect(kpi()).toBe(6);
+  test('retirement:ts-statements is 5, strictly below the r28 BEFORE=32 baseline', () => {
+    expect(kpi()).toBe(5);
     expect(kpi()).toBeLessThan(32);
   });
 });

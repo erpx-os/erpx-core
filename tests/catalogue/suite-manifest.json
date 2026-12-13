@@ -53910,7 +53910,8 @@
       "files": [
         "tests/unit/identity_access/account-preference-snapshot.test.ts",
         "tests/unit/identity_access/account-preferences-client.test.ts",
-        "tests/unit/identity_access/account-preferences-boundary.test.tsx"
+        "tests/unit/identity_access/account-preferences-boundary.test.tsx",
+        "tests/unit/identity_access/account-preferences-route-gone.test.ts"
       ],
       "fixture": "none",
       "requires": {

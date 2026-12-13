@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
@@ -10,7 +10,7 @@ const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), '
 // via nativeBenefitReadFirst in attachment-purchases.ts; no TS SQL remains.
 describe('Benefits read-tail r21 retired attachment source projection', () => {
   test('generator is absent from both former owner and caller', () => {
-    expect(src('benefits-read-sql.ts').match(/benefitAttachmentSourceSelect/g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     const purchases = src('attachment-purchases.ts');
     expect(purchases).not.toContain('SELECT r.company_id,NULL::text branch_id');
     expect(purchases).not.toContain('SELECT r.company_id,e.branch_id,e.department_id');
@@ -18,7 +18,8 @@ describe('Benefits read-tail r21 retired attachment source projection', () => {
   });
 
   test('the retired generator family adds no write or lock statement', () => {
-    for (const name of ['benefits-read-sql.ts', 'attachment-purchases.ts']) {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
+    for (const name of ['attachment-purchases.ts']) {
       expect(src(name), name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
   });

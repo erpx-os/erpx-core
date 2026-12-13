@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
@@ -24,7 +24,7 @@ describe('Benefits read-tail r16 plan-fact prefix family', () => {
   });
 
   test('plan fact prefix keeps one owner literal and the remaining People caller', () => {
-    expect(src('benefits-read-sql.ts').match(/benefitPlanFactPrefix/g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     for (const [name, count] of [['package-obligations.ts', 0], ['people-package-obligations.ts', 1]] as const) {
       const text = src(name);
       expect(text.match(/benefits_rd_people_package_obligations/g) ?? [], name).toHaveLength(count);
@@ -40,8 +40,7 @@ describe('Benefits read-tail r16 plan-fact prefix family', () => {
   });
 
   test('the generator family adds no write or lock statement', () => {
-    const family = src('benefits-read-sql.ts');
-    expect(family).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
   });
 });
 

@@ -386,6 +386,7 @@ fn provider_profile_results_are_immutable_and_never_rebind_an_existing_company_a
         p.actor.branch_id = None;
         p.actor.binding_json=serde_json::json!({"userId":"actual-fixture-cashier","assignmentId":"fixture-assignment","holdingId":"h004","companyId":"ezze-co","branchId":null}).to_string();
         p.work = StripeWork::Connect {
+            mode: StripeMode::Test,
             country: "US".into(),
             settlement_currency: "USD".into(),
             holding_slug: "ezze".into(),
@@ -578,6 +579,7 @@ fn account_updated_webhook_stores_once_and_derives_one_native_refresh_replay_sta
         p.actor.branch_id = None;
         p.actor.binding_json = serde_json::json!({"userId":"actual-fixture-cashier","assignmentId":"fixture-assignment","holdingId":"h004","companyId":"ezze-co","branchId":null}).to_string();
         p.work = StripeWork::Connect {
+            mode: StripeMode::Test,
             country: "US".into(),
             settlement_currency: "USD".into(),
             holding_slug: "ezze".into(),
@@ -681,6 +683,7 @@ fn account_updated_derives_refresh_from_refresh_only_intention() {
         p.actor.branch_id = None;
         p.actor.binding_json = serde_json::json!({"userId":"actual-fixture-cashier","assignmentId":"fixture-assignment","holdingId":"h004","companyId":"ezze-refresh-co","branchId":null}).to_string();
         p.work = StripeWork::Refresh {
+            mode: StripeMode::Test,
             account_id: "acct_EzzeSandbox".into(),
             holding_slug: "ezze".into(),
             return_url: "https://ezze.example.test/pos/settings?company=ezze".into(),
@@ -759,6 +762,7 @@ fn account_updated_never_derives_from_a_refresh_for_a_different_account() {
         p.actor.branch_id = None;
         p.actor.binding_json = serde_json::json!({"userId":"actual-fixture-cashier","assignmentId":"fixture-assignment","holdingId":"h004","companyId":"ezze-foreign-refresh-co","branchId":null}).to_string();
         p.work = StripeWork::Refresh {
+            mode: StripeMode::Test,
             account_id: "acct_OtherSandbox".into(),
             holding_slug: "ezze".into(),
             return_url: "https://ezze.example.test/pos/settings?company=ezze".into(),
@@ -912,6 +916,7 @@ fn external_account_webhook_derives_one_native_refresh_and_replay_stably() {
         p.actor.branch_id = None;
         p.actor.binding_json = serde_json::json!({"userId":"actual-fixture-cashier","assignmentId":"fixture-assignment","holdingId":"h004","companyId":"ezze-ext-co","branchId":null}).to_string();
         p.work = StripeWork::Connect {
+            mode: StripeMode::Test,
             country: "US".into(),
             settlement_currency: "USD".into(),
             holding_slug: "ezze".into(),
@@ -1026,6 +1031,7 @@ fn external_account_card_deleted_derives_refresh_from_refresh_only_intention() {
         p.actor.branch_id = None;
         p.actor.binding_json = serde_json::json!({"userId":"actual-fixture-cashier","assignmentId":"fixture-assignment","holdingId":"h004","companyId":"ezze-ext-card-co","branchId":null}).to_string();
         p.work = StripeWork::Refresh {
+            mode: StripeMode::Test,
             account_id: "acct_EzzeSandbox".into(),
             holding_slug: "ezze".into(),
             return_url: "https://ezze.example.test/pos/settings?company=ezze".into(),

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/benefits/server/src');
@@ -29,7 +29,7 @@ describe('Benefits read-tail r19 parameterized learning fact arm family', () => 
     // in the native registry (see read-tail-r23). The
     // learning-consumption and missing-learning-consumption arms themselves
     // are owned by native_owner_read_sql.rs, pinned by the registry test below.
-    expect(src('benefits-read-sql.ts')).not.toContain('benefitLearningFactArm');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     readOnly(preDedupe.consumption);
     readOnly(preDedupe.missing);
   });
@@ -37,9 +37,7 @@ describe('Benefits read-tail r19 parameterized learning fact arm family', () => 
   test('generator has one owner literal and two composed callers', () => {
     // No owner definition remains; the three package-settlement fact-arm
     // prefixes live in the native registry pins (see read-tail-r23).
-    expect(src('benefits-read-sql.ts').match(/export const benefitLearningFactArm\s*=/g) ?? []).toHaveLength(0);
-    expect(src('benefits-read-sql.ts').match(/const benefitLearningFactArm\s*=/g) ?? []).toHaveLength(0);
-    expect(src('benefits-read-sql.ts').match(/benefitLearningFactArm\(/g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
     const text = src('package-obligations.ts');
     expect(text).not.toContain("UNION ALL SELECT 'learning-consumption',");
     expect(text).not.toContain("UNION ALL SELECT 'missing-learning-consumption',");
@@ -50,7 +48,7 @@ describe('Benefits read-tail r19 parameterized learning fact arm family', () => 
   });
 
   test('the generator family adds no write or lock statement', () => {
-    expect(src('benefits-read-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters', 'benefits-read-sql.ts'))).toBe(false);
   });
 });
 
