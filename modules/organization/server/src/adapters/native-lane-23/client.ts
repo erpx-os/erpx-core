@@ -432,6 +432,16 @@ export async function nativeExecutiveEvidence(
   if (scope.cursorName != null && !identifier(scope.cursorName)) return invalid();
   if (scope.cursorAt != null && !integer(scope.cursorAt)) return invalid();
   if (scope.cursorId != null && !scopeId(scope.cursorId)) return invalid();
+  // Mirrors the Rust owner request check (native_lane_23/application.rs):
+  // a single-record read (nodeId) for node/pending evidence cannot also carry
+  // a search limit, query or record cursor. An empty query is dropped from
+  // the body below, so only a non-empty query counts here.
+  if (
+    (scope.kind === 'node-evidence' || scope.kind === 'pending-evidence') &&
+    scope.nodeId != null &&
+    (scope.limit != null || Boolean(scope.query) || scope.cursorId != null)
+  )
+    return invalid();
   const body: Record<string, unknown> = { kind: scope.kind, companyId: scope.companyId };
   if (scope.values !== undefined) body.values = [...scope.values];
   if (scope.query) body.query = scope.query;

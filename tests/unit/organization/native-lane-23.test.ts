@@ -309,6 +309,33 @@ describe('native lane 23 — organization executive evidence', () => {
     expect(nativeRequest).not.toHaveBeenCalled();
   });
 
+  it('fails closed locally when a single-record evidence read also carries search bounds', async () => {
+    useSharedConfig();
+    for (const scope of [
+      { kind: 'node-evidence', companyId: 'company-1', nodeId: 'node-1', limit: 10 },
+      { kind: 'node-evidence', companyId: 'company-1', nodeId: 'node-1', query: 'branch' },
+      { kind: 'pending-evidence', companyId: 'company-1', nodeId: 'node-1', cursorId: 'node-2' },
+    ] as const) {
+      await expect(nativeExecutiveEvidence({ holdingId: 'h001', holdingSlug: 'acme' }, scope))
+        .rejects.toMatchObject({ status: 503, code: 'ORGANIZATION_DIRECTORY_HIERARCHY_INVALID' });
+    }
+    expect(nativeRequest).not.toHaveBeenCalled();
+  });
+
+  it('allows a single-record evidence read with only a named cursor', async () => {
+    useSharedConfig();
+    nativeRequest.mockResolvedValueOnce(jsonResponse(EVIDENCE_PAYLOAD));
+    const facts = await nativeExecutiveEvidence(
+      { holdingId: 'h001', holdingSlug: 'acme' },
+      { kind: 'node-evidence', companyId: 'company-1', nodeId: 'node-1', cursorName: 'evidence' },
+    );
+    expect(facts.rows[0]!.id).toBe('node-1');
+    const [, init] = transportCall();
+    expect(JSON.parse(init.body!)).toEqual({
+      kind: 'node-evidence', companyId: 'company-1', nodeId: 'node-1', cursorName: 'evidence',
+    });
+  });
+
   it('posts a bounded evidence body to the selected Holding', async () => {
     useSharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(EVIDENCE_PAYLOAD));
