@@ -117,8 +117,9 @@ const READ_FRAG_NA_KINDS = new Map<string, string>([
  *  The open SQL was probed byte-identical under NODE_ENV=production (no
  *  scheduledFeaturePredicate exists in the visibility/cohort/evidence
  *  chain); forms carrying company_feature_rollouts/engineering_subject
- *  text fail closed to the retained prepare below. Assignment-absent
- *  shapes likewise keep the retained prepare on the flat dispatch.
+ *  text in that scope fail closed locally (503, no retained prepare).
+ *  Assignment-absent shapes likewise cannot use the flat dispatch and
+ *  route through the assignment-absent fragment templates below.
  *  Binds/order and the visibility/cohort/purchase calls above are
  *  unchanged.
  *  Non-TRUE purchase shapes (shadow/enforced classes) go through the

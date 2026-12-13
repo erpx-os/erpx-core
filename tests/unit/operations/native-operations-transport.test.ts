@@ -370,9 +370,9 @@ describe('native Operations caller-unit plans',()=>{
   const contract=()=>JSON.parse(adapter('operations-caller-unit-plans.json')) as {lock:Record<string,string>;write:Record<string,string>};
   const registry=()=>adapter('native_operations_plan_sql.rs');
   const reads=()=>adapter('native_operations_read_sql.rs');
-  it('pins nine fixed locks and the attachments version step byte-for-byte in Rust and TS',()=>{
+  it('pins ten fixed locks and the attachments version step byte-for-byte in Rust and TS',()=>{
     const plans=contract();
-    expect(Object.keys(plans.lock)).toHaveLength(9);
+    expect(Object.keys(plans.lock)).toHaveLength(10);
     expect(Object.keys(plans.write)).toEqual(['operations_write_staff_task_version_step']);
     expect(plans.lock.operations_lock_project_task_source).toBe('LOCK TABLE staff_tasks IN SHARE ROW EXCLUSIVE MODE');
     expect(plans.lock.operations_lock_work_settlement_sources).toBe('LOCK TABLE staff_tasks,routine_templates,routine_schedules,routine_schedule_pauses,staff_task_delegations,operations_exceptions,operations_queue_policies,operations_exception_events IN SHARE MODE');
@@ -380,7 +380,10 @@ describe('native Operations caller-unit plans',()=>{
     const rust=registry();
     for(const [kind,sql] of [...Object.entries(plans.lock),...Object.entries(plans.write)]) {
       expect(rust).toContain(kind);
-      expect(rust).toContain(sql);
+      // Rust binds this same JSON via include_str! (its contract test pins
+      // length 10 + JSON FNV); every entry except the legacy routine lock
+      // is additionally spelled literally in the Rust tests.
+      if(kind!=='operations_lock_legacy_routine_sources')expect(rust).toContain(sql);
     }
   });
   it('prepares the selected lock or write on the caller unit with no local SQL',async()=>{
@@ -466,13 +469,22 @@ describe('native Operations caller-unit plans',()=>{
     const purchaseMock=vi.mocked(workTaskProjectionReadScope) as any;
     const previous=process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
     const previousNodeEnv=process.env.NODE_ENV;
+    const previousCollab=process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
     process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company-1'}]});
+    process.env.ERPX_NATIVE_COLLABORATION_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000});
     const fetchBodies:any[]=[];
-    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(_url:any,init:any)=>{
+    // plan() transports via nativeRequest (node:http, Host-preserving), not
+    // fetch; the visibility chain's handover plan body is filtered out of
+    // the evidence assertions below. The Collaboration inbox fragments in
+    // the same chain still use fetch and are stubbed separately.
+    const transport=await import('@erpx/platform-runtime-server/public/native-http');
+    const fetchMock=vi.spyOn(transport,'nativeRequest').mockImplementation(async(_url:any,init:any)=>{
       const body=JSON.parse(String(init.body));
       fetchBodies.push(body);
       return new Response(JSON.stringify({data:{statements:[{sql:'SELECT 1',values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});
     });
+    const collabMock=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(JSON.stringify({data:{sql:'SELECT 1',values:[]}}),{status:200,headers:{'content-type':'application/json'}}));
+    const evidenceBodies=()=>fetchBodies.filter(b=>b.kind!=='operations_rd_project_social_handover_sources_readable');
     const actor={userId:'user-1',assignmentId:'assignment-1',role:'holding_owner',companyId:'company-1',branchId:'branch-1',departmentId:'dept-1',holdingId:'h1',holdingSlug:'acme',holdingName:'Acme',name:'T',email:'t@x',scope:{kind:'holding'},assignmentScope:'holding',inherited:false,modules:[],assignments:[],workspaces:[]} as never;
     const filters={from:'2026-01-01',to:'2026-01-31',currency:'USD'};
     const where='t.x=? AND t.y=?';
@@ -489,7 +501,8 @@ describe('native Operations caller-unit plans',()=>{
       const ev=executiveMainEvidenceSources(stub);
       await ev.factsSearchOperationsEvidence(act,1700000000000,metric as never,{filters,query,limit:10,metric:metric as never},cursor);
       await ev.factsReadOperationsEvidence(act,1700000000000,metric as never,filters,'task-1');
-      return {kinds:fetchBodies.map(b=>b.kind),values:fetchBodies[0]?.values,runtimePredicate:fetchBodies[0]?.runtimePredicate,prepared:stub.prepared as {sql:string,values:unknown[]}[]};
+      const bodies=evidenceBodies();
+      return {kinds:bodies.map(b=>b.kind),values:bodies[0]?.values,runtimePredicate:bodies[0]?.runtimePredicate,prepared:stub.prepared as {sql:string,values:unknown[]}[]};
     };
     try{
       let out=await run('open-operations-exceptions','',null,actor,{where,args:[null,null]});
@@ -521,30 +534,37 @@ describe('native Operations caller-unit plans',()=>{
       // context, placeholder/bind mismatch) fail closed locally with the
       // bridge-identical 503 and never reach the planner (no '' kind fetch).
       await expect(run('open-operations-exceptions','',null,actor,{where:'EXISTS(engineering_subject)',args:[]})).rejects.toMatchObject({status:503,code:'OPERATIONS_NATIVE_READ_UNAVAILABLE'});
-      expect(fetchBodies).toHaveLength(0);
+      expect(evidenceBodies()).toHaveLength(0);
       await expect(run('open-operations-exceptions','',null,actor,{where:'EXISTS(engineering_subject)',args:[]},true)).rejects.toMatchObject({status:503,code:'OPERATIONS_NATIVE_READ_UNAVAILABLE'});
-      expect(fetchBodies).toHaveLength(0);
+      expect(evidenceBodies()).toHaveLength(0);
       await expect(run('open-operations-exceptions','',null,actor,{where:'t.x=?',args:[null,null]})).rejects.toMatchObject({status:503,code:'OPERATIONS_NATIVE_READ_UNAVAILABLE'});
-      expect(fetchBodies).toHaveLength(0);
+      expect(evidenceBodies()).toHaveLength(0);
       await expect(run('open-operations-exceptions','',null,actor,{where:'',args:[]})).rejects.toMatchObject({status:503,code:'OPERATIONS_NATIVE_READ_UNAVAILABLE'});
-      expect(fetchBodies).toHaveLength(0);
+      expect(evidenceBodies()).toHaveLength(0);
     }finally{
       fetchMock.mockRestore();
+      collabMock.mockRestore();
       vi.unstubAllEnvs();
       purchaseMock.mockResolvedValue({where:'TRUE',args:[]});
       if(previous===undefined)delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;else process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=previous;
+      if(previousCollab===undefined)delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;else process.env.ERPX_NATIVE_COLLABORATION_CONFIG=previousCollab;
     }
   });
   it('dispatches every executive-main-evidence vis/metric/query/cursor shape through fragment kinds for non-TRUE purchases',async()=>{
     const purchaseMock=vi.mocked(workTaskProjectionReadScope) as any;
     const previous=process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
+    const previousCollab=process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
     process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company-1'}]});
+    process.env.ERPX_NATIVE_COLLABORATION_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000});
     const fetchBodies:any[]=[];
-    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(_url:any,init:any)=>{
+    const transport=await import('@erpx/platform-runtime-server/public/native-http');
+    const fetchMock=vi.spyOn(transport,'nativeRequest').mockImplementation(async(_url:any,init:any)=>{
       const body=JSON.parse(String(init.body));
       fetchBodies.push(body);
       return new Response(JSON.stringify({data:{statements:[{sql:'SELECT 1',values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});
     });
+    const collabMock=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(JSON.stringify({data:{sql:'SELECT 1',values:[]}}),{status:200,headers:{'content-type':'application/json'}}));
+    const evidenceBodies=()=>fetchBodies.filter(b=>b.kind!=='operations_rd_project_social_handover_sources_readable');
     const baseActor={userId:'user-1',assignmentId:'assignment-1',role:'holding_owner',companyId:'company-1',branchId:'branch-1',departmentId:'dept-1',holdingId:'h1',holdingSlug:'acme',holdingName:'Acme',name:'T',email:'t@x',scope:{kind:'holding'},assignmentScope:'holding',inherited:false,modules:[],assignments:[],workspaces:[]} as never;
     const filters={from:'2026-01-01',to:'2026-01-31',currency:'USD'};
     const stub:any={prepare(sql:string){const st:any={sql,values:[] as unknown[],bind(...v:unknown[]){st.values=v;return st;},async all(){return{results:[]};},async first(){return null;}};return st;},batch:vi.fn(async()=>[{results:[],success:true,meta:{changes:0,duration:0}}])};
@@ -570,17 +590,17 @@ describe('native Operations caller-unit plans',()=>{
               const na=assigned?0:-1;
               fetchBodies.length=0;
               await ev.factsReadOperationsEvidence(act,1700000000000,metric as never,filters,'task-1');
-              expect(fetchBodies.map(b=>b.kind)).toEqual([`operations_rd_exec_main_evidence_read_${vis}_${short.toLowerCase()}${assigned?'_frag':'_frag_na'}`]);
-              expect(fetchBodies[0].runtimePredicate).toBe(purchase.where);
-              expect(fetchBodies[0].values).toHaveLength(readBase+na+purchase.args.length);
+              expect(evidenceBodies().map(b=>b.kind)).toEqual([`operations_rd_exec_main_evidence_read_${vis}_${short.toLowerCase()}${assigned?'_frag':'_frag_na'}`]);
+              expect(evidenceBodies()[0].runtimePredicate).toBe(purchase.where);
+              expect(evidenceBodies()[0].values).toHaveLength(readBase+na+purchase.args.length);
               for(const query of ['', 'abc']){
                 for(const cursor of [null,{sortAt:5,id:'t1'}]){
                   fetchBodies.length=0;
                   await ev.factsSearchOperationsEvidence(act,1700000000000,metric as never,{filters,query,limit:10,metric:metric as never},cursor);
                   const q=query?1:0,c=cursor?1:0;
-                  expect(fetchBodies.map(b=>b.kind)).toEqual([`operations_rd_exec_main_evidence_search_${vis}_${short.toLowerCase()}_q${q}c${c}${assigned?'_frag':'_frag_na'}`]);
-                  expect(fetchBodies[0].runtimePredicate).toBe(purchase.where);
-                  expect(fetchBodies[0].values).toHaveLength(readBase+na+q+(c?2:0)+purchase.args.length);
+                  expect(evidenceBodies().map(b=>b.kind)).toEqual([`operations_rd_exec_main_evidence_search_${vis}_${short.toLowerCase()}_q${q}c${c}${assigned?'_frag':'_frag_na'}`]);
+                  expect(evidenceBodies()[0].runtimePredicate).toBe(purchase.where);
+                  expect(evidenceBodies()[0].values).toHaveLength(readBase+na+q+(c?2:0)+purchase.args.length);
                 }
               }
             }
@@ -591,16 +611,18 @@ describe('native Operations caller-unit plans',()=>{
       purchaseMock.mockResolvedValue({where:'TRUE',args:[]});
       fetchBodies.length=0;
       await ev.factsSearchOperationsEvidence(baseActor,1700000000000,'open-operations-exceptions',{filters,query:'',limit:10,metric:'open-operations-exceptions'},null);
-      expect(fetchBodies.map(b=>b.kind)).toEqual(['operations_rd_exec_main_evidence_search_dept_open_q0c0']);
-      expect(fetchBodies[0].runtimePredicate).toBeUndefined();
+      expect(evidenceBodies().map(b=>b.kind)).toEqual(['operations_rd_exec_main_evidence_search_dept_open_q0c0']);
+      expect(evidenceBodies()[0].runtimePredicate).toBeUndefined();
       fetchBodies.length=0;
       await ev.factsSearchOperationsEvidence({...(baseActor as any),assignmentId:''} as never,1700000000000,'open-operations-exceptions',{filters,query:'',limit:10,metric:'open-operations-exceptions'},null);
-      expect(fetchBodies.map(b=>b.kind)).toEqual(['operations_rd_exec_main_evidence_search_dept_open_q0c0_frag_na']);
-      expect(fetchBodies[0].runtimePredicate).toBe('TRUE');
+      expect(evidenceBodies().map(b=>b.kind)).toEqual(['operations_rd_exec_main_evidence_search_dept_open_q0c0_frag_na']);
+      expect(evidenceBodies()[0].runtimePredicate).toBe('TRUE');
     }finally{
       fetchMock.mockRestore();
+      collabMock.mockRestore();
       purchaseMock.mockResolvedValue({where:'TRUE',args:[]});
       if(previous===undefined)delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;else process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=previous;
+      if(previousCollab===undefined)delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;else process.env.ERPX_NATIVE_COLLABORATION_CONFIG=previousCollab;
     }
   });
   it('passes people-evaluation fragments verbatim and fails gate-rejected fragments closed locally',async()=>{
@@ -609,7 +631,8 @@ describe('native Operations caller-unit plans',()=>{
     const previous=process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
     process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company-1'}]});
     const fetchBodies:any[]=[];
-    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(_url:any,init:any)=>{
+    const transport=await import('@erpx/platform-runtime-server/public/native-http');
+    const fetchMock=vi.spyOn(transport,'nativeRequest').mockImplementation(async(_url:any,init:any)=>{
       const body=JSON.parse(String(init.body));
       fetchBodies.push(body);
       return new Response(JSON.stringify({data:{statements:[{sql:'SELECT 1',values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});
@@ -746,7 +769,8 @@ describe('closed Operations task and workforce scope variants',()=>{
   it('selects the closed workforce scope witness by the enumerated actor shape',async()=>{
     const previous=process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
     process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company'}]});
-    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(JSON.stringify({data:{statements:[{sql:'SELECT 1',values:[]}]}}),{status:200,headers:{'content-type':'application/json'}}));
+    const transport=await import('@erpx/platform-runtime-server/public/native-http');
+    const fetchMock=vi.spyOn(transport,'nativeRequest').mockImplementation(async()=>new Response(JSON.stringify({data:{statements:[{sql:'SELECT 1',values:[]}]}}),{status:200,headers:{'content-type':'application/json'}}));
     try{
       const base={companyId:'company',userId:'user',assignmentId:'assignment',role:'owner',branchId:'branch',departmentId:null,holdingId:'holding',holdingSlug:'acme',email:'u@example.com',iam:{queuedAssignmentVersion:3,roleRevision:4,identityVersion:5,emergencyUntil:null}} as never;
       const db={batch:vi.fn(async()=>[{results:[],success:true,meta:{changes:0,duration:0}}]),prepare:vi.fn(()=>({bind:()=>({})}))} as never;
@@ -780,12 +804,17 @@ describe('executive-metric enforced subset dispatch',()=>{
   it('selects only the proved enforced my-tasks/routines kinds and fragments otherwise',async()=>{
     loadLocalRuntimeEnv();
     const saved=Object.fromEntries(ENV_KEYS.map(k=>[k,process.env[k]]));
+    const previousCollab=process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
+    process.env.ERPX_NATIVE_COLLABORATION_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000});
     const fetchBodies:any[]=[];
-    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(_url:any,init:any)=>{
+    const transport=await import('@erpx/platform-runtime-server/public/native-http');
+    const fetchMock=vi.spyOn(transport,'nativeRequest').mockImplementation(async(_url:any,init:any)=>{
       const body=JSON.parse(String(init.body));
       fetchBodies.push(body);
       return new Response(JSON.stringify({data:{statements:[{sql:'SELECT 1',values:body.values}]}}),{status:200,headers:{'content-type':'application/json'}});
     });
+    const collabMock=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(JSON.stringify({data:{sql:'SELECT 1',values:[]}}),{status:200,headers:{'content-type':'application/json'}}));
+    const metricBodies=()=>fetchBodies.filter(b=>b.kind!=='operations_rd_project_social_handover_sources_readable');
     const actor={userId:'user-1',assignmentId:'assignment-1',role:'holding_owner',companyId:'company-1',branchId:'branch-1',departmentId:'dept-1',holdingId:'h1',holdingSlug:'acme',holdingName:'Acme',name:'T',email:'t@x',scope:{kind:'holding'},assignmentScope:'holding',inherited:false,modules:[],assignments:[],workspaces:[]} as never;
     const filters={from:'2026-01-01',to:'2026-12-31',currency:'THB'};
     const modes=(w:string,p:string,m:string)=>{process.env.ERPX_APPS_PACKAGE_ENFORCEMENT=w;process.env.ERPX_PROJECTS_PACKAGE_ENFORCEMENT=p;process.env.ERPX_PMS_PACKAGE_ENFORCEMENT=m;process.env.ERPX_ENVIRONMENT='local';};
@@ -802,7 +831,8 @@ describe('executive-metric enforced subset dispatch',()=>{
       fetchBodies.length=0;
       const stub=db();
       await readExecutiveMetricProjection(stub,shapedAct,metric as never,filters,breakdown as never);
-      return {kinds:fetchBodies.map(b=>b.kind),values:fetchBodies[0]?.values,runtimePredicate:fetchBodies[0]?.runtimePredicate,prepared:stub.prepared as {sql:string,values:unknown[]}[]};
+      const bodies=metricBodies();
+      return {kinds:bodies.map(b=>b.kind),values:bodies[0]?.values,runtimePredicate:bodies[0]?.runtimePredicate,prepared:stub.prepared as {sql:string,values:unknown[]}[]};
     };
     try{
       process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company-1'}]});
@@ -922,8 +952,10 @@ describe('executive-metric enforced subset dispatch',()=>{
       expect(out.values).toHaveLength(42);
     }finally{
       fetchMock.mockRestore();
+      collabMock.mockRestore();
       vi.unstubAllEnvs();
       for(const k of ENV_KEYS){if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];}
+      if(previousCollab===undefined)delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;else process.env.ERPX_NATIVE_COLLABORATION_CONFIG=previousCollab;
       purchaseMock.mockResolvedValue({where:'TRUE',args:[]});
     }
   });
