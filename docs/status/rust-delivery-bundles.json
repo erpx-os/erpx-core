@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38350,
+    "revision": 38352,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -295376,7 +295376,7 @@
         "owner": "learning",
         "title": "Bind Learning metric reads and sources to authenticated Axum",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295390,28 +295390,21 @@
           "owner:learning",
           "shared-integration"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T08:51:37.910Z",
-          "heartbeatAt": "2026-12-13T11:05:45.315Z",
-          "expiresAt": "2026-12-13T11:35:45.315Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": "580a69473dc96a9c70e972aa046ad82ff0a4ae9f",
         "implementedCommit": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
-        "lastPushedSha": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
+        "lastPushedSha": "71d34f7d037cb604ee5a945ff16726d902a08b24",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "private_development_api boundary probe now admits POST learning/executive-metric + benefits/consumption (+21); integration 1/1 pass incl enforced mode, learning_http 5/5. Blocker: fresh composition compile fails on unrelated staff_approval.rs:630 lifetime error; bun harness blocked by TEST_INVENTORY_MISMATCH (concurrent manifest WIP). Lead: re-run cargo check --features private-development-api after workflow WIP lands; extend fixture with retained-history-only (expired grant) + branch/department cases; then caller switch.",
+        "blocker": "released with work preserved",
+        "nextAction": "Landed 71d34f7d037cb604ee5a945ff16726d902a08b24. PMS blocker resolved by 903 recovery (9879d0caee); test-inventory mismatch recheck at drained gate. Composition compiles.",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r14",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T18:38:39.031Z",
-          "previousStatus": "integrating",
-          "reason": "handoff",
-          "nextAction": "private_development_api boundary probe now admits POST learning/executive-metric + benefits/consumption (+21); integration 1/1 pass incl enforced mode, learning_http 5/5. Blocker: fresh composition compile fails on unrelated staff_approval.rs:630 lifetime error; bun harness blocked by TEST_INVENTORY_MISMATCH (concurrent manifest WIP). Lead: re-run cargo check --features private-development-api after workflow WIP lands; extend fixture with retained-history-only (expired grant) + branch/department cases; then caller switch."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T11:10:09.054Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "Landed 71d34f7d037cb604ee5a945ff16726d902a08b24. PMS blocker resolved by 903 recovery (9879d0caee); test-inventory mismatch recheck at drained gate. Composition compiles."
         },
         "scopeRefinementRequired": false
       },
@@ -364702,8 +364695,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 26,
-        "ready_for_integration": 188,
+        "in_progress": 25,
+        "ready_for_integration": 189,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 286,
@@ -364712,7 +364705,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T11:08:41.548Z",
+    "updatedAt": "2026-12-13T11:10:09.066Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
