@@ -7,7 +7,6 @@
 @source "../../../../modules/agent/server/src/adapters/ai-transport.ts";
 @source "../../../../modules/agent/server/src/adapters/collaboration-home-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/collaboration-text-sources.ts";
-@source "../../../../modules/agent/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-commit.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-lock.ts";
 @source "../../../../modules/agent/server/src/adapters/native-agent-read.ts";
@@ -28,16 +27,13 @@
 @source "../../../../modules/agent/server/src/public/ai-transport.ts";
 @source "../../../../modules/agent/server/src/public/collaboration-home-sources.ts";
 @source "../../../../modules/agent/server/src/public/collaboration-text-sources.ts";
-@source "../../../../modules/agent/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/agent/server/src/public/social-ai-source-locks.ts";
 @source "../../../../modules/agent/server/src/public/workspace-assistant.ts";
-@source "../../../../modules/assets/server/src/adapters/asset-scope-tuple.ts";
 @source "../../../../modules/assets/server/src/adapters/attachment-purchases.ts";
 @source "../../../../modules/assets/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/assets/server/src/adapters/attachments-operational-facts.ts";
 @source "../../../../modules/assets/server/src/adapters/attachments-policy-facts.ts";
 @source "../../../../modules/assets/server/src/adapters/attachments-service-facts.ts";
-@source "../../../../modules/assets/server/src/adapters/financial-workflow-sources.ts";
 @source "../../../../modules/assets/server/src/adapters/native-assets-read.ts";
 @source "../../../../modules/assets/server/src/adapters/native-caller-unit.ts";
 @source "../../../../modules/assets/server/src/adapters/purchases.ts";
@@ -47,7 +43,6 @@
 @source "../../../../modules/assets/server/src/public/attachments-operational-facts.ts";
 @source "../../../../modules/assets/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/assets/server/src/public/attachments-service-facts.ts";
-@source "../../../../modules/assets/server/src/public/financial-workflow-sources.ts";
 @source "../../../../modules/assets/server/src/public/purchases.ts";
 @source "../../../../modules/assets/server/src/public/record-purchases.ts";
 @source "../../../../modules/benefits/server/src/adapters/attachment-purchases.ts";
@@ -74,6 +69,7 @@
 @source "../../../../modules/brand/server/src/adapters/native-brand-management.ts";
 @source "../../../../modules/brand/server/src/adapters/native-lane-39/client.ts";
 @source "../../../../modules/brand/server/src/adapters/workspace-choice-brand.ts";
+@source "../../../../modules/brand/server/src/public/native-brand-management.ts";
 @source "../../../../modules/brand/server/src/public/workspace-choice-brand.ts";
 @source "../../../../modules/brand/ui/src/adapters/server/native-brand-identity-page.ts";
 @source "../../../../modules/brand/ui/src/adapters/server/native-brand-identity.ts";
@@ -83,6 +79,7 @@
 @source "../../../../modules/brand/ui/src/components/product-brand.tsx";
 @source "../../../../modules/brand/ui/src/components/workspace-brand.tsx";
 @source "../../../../modules/brand/ui/src/lib/native-brand-identity.ts";
+@source "../../../../modules/brand/ui/src/public/server/native-brand-presentation.ts";
 @source "../../../../modules/collaboration/server/src/adapters/attachment-current.ts";
 @source "../../../../modules/collaboration/server/src/adapters/attachments-portal-facts.ts";
 @source "../../../../modules/collaboration/server/src/adapters/attachments-service-facts.ts";
@@ -266,6 +263,7 @@
 @source "../../../../modules/collaboration/server/src/public/social-text.ts";
 @source "../../../../modules/collaboration/server/src/public/staff-notifications.ts";
 @source "../../../../modules/collaboration/server/src/public/work-social-read-policy.ts";
+@source "../../../../modules/collaboration/server/src/public/work-social-unit-state.ts";
 @source "../../../../modules/collaboration/server/src/public/work-task-purchase-source.ts";
 @source "../../../../modules/collaboration/server/src/public/work-task-read-policy.ts";
 @source "../../../../modules/collaboration/server/src/public/work-ui-home-counts.ts";
@@ -450,7 +448,6 @@
 @source "../../../../modules/crm/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/crm/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/crm/server/src/adapters/leads.ts";
-@source "../../../../modules/crm/server/src/adapters/native-activity-workspace.ts";
 @source "../../../../modules/crm/server/src/adapters/native-crm-attachment-policy.ts";
 @source "../../../../modules/crm/server/src/adapters/native-crm-calendar-lead-facts.ts";
 @source "../../../../modules/crm/server/src/adapters/native-crm-collaboration-lead.ts";
@@ -476,6 +473,10 @@
 @source "../../../../modules/crm/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/crm/server/src/public/crm.ts";
 @source "../../../../modules/crm/server/src/public/lead-handoff.ts";
+@source "../../../../modules/crm/server/src/public/native-crm-attachment-policy.ts";
+@source "../../../../modules/crm/server/src/public/native-crm-calendar-lead-facts.ts";
+@source "../../../../modules/crm/server/src/public/native-crm-collaboration-lead.ts";
+@source "../../../../modules/crm/server/src/public/native-crm-read.ts";
 @source "../../../../modules/crm/server/src/public/purchases.ts";
 @source "../../../../modules/crm/server/src/public/record-purchases.ts";
 @source "../../../../modules/customer-360/server/src/adapters/native-customer-360-lock.ts";
@@ -507,10 +508,10 @@
 @source "../../../../modules/ecommerce/server/src/adapters/attachment-read.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/attachments-operational-facts.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/commerce-source-locks.ts";
+@source "../../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r3-sources.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources.ts";
 @source "../../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources.ts";
-@source "../../../../modules/ecommerce/server/src/adapters/read-tail-sql.ts";
 @source "../../../../modules/ecommerce/server/src/public/attachment-purchases.ts";
 @source "../../../../modules/ecommerce/server/src/public/attachment-read.ts";
 @source "../../../../modules/ecommerce/server/src/public/attachments-operational-facts.ts";
@@ -845,8 +846,6 @@
 @source "../../../../modules/finance/server/src/domain/ai.ts";
 @source "../../../../modules/finance/server/src/domain/asset-policies.ts";
 @source "../../../../modules/finance/server/src/domain/assets-financial-entry.ts";
-@source "../../../../modules/finance/server/src/domain/assets-financial-workflow.ts";
-@source "../../../../modules/finance/server/src/domain/assets-posting-prerequisites.ts";
 @source "../../../../modules/finance/server/src/domain/assets.ts";
 @source "../../../../modules/finance/server/src/domain/company-money.ts";
 @source "../../../../modules/finance/server/src/domain/company-tools.ts";
@@ -1046,7 +1045,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/beta-access.ts";
 @source "../../../../modules/identity-access/server/src/adapters/calendar-access-facts.ts";
 @source "../../../../modules/identity-access/server/src/adapters/calendar-appointments-facts.ts";
-@source "../../../../modules/identity-access/server/src/adapters/calendar-availability-facts.ts";
 @source "../../../../modules/identity-access/server/src/adapters/calendar-commands-facts.ts";
 @source "../../../../modules/identity-access/server/src/adapters/collaboration-home-sources.ts";
 @source "../../../../modules/identity-access/server/src/adapters/collaboration-inbox-sources.ts";
@@ -1103,7 +1101,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/payroll-recovery-grant.ts";
 @source "../../../../modules/identity-access/server/src/adapters/people-directory-facts.ts";
 @source "../../../../modules/identity-access/server/src/adapters/people-lifecycle-facts.ts";
-@source "../../../../modules/identity-access/server/src/adapters/people-payroll-final-owner-projections.ts";
 @source "../../../../modules/identity-access/server/src/adapters/people-roster-facts.ts";
 @source "../../../../modules/identity-access/server/src/adapters/people-template-attributes.ts";
 @source "../../../../modules/identity-access/server/src/adapters/platform-owner-projection-sources.ts";
@@ -1187,6 +1184,7 @@
 @source "../../../../modules/identity-access/server/src/domain/workspace-access.ts";
 @source "../../../../modules/identity-access/server/src/public/account-access.ts";
 @source "../../../../modules/identity-access/server/src/public/account-preference-snapshot.ts";
+@source "../../../../modules/identity-access/server/src/public/account-preferences.ts";
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-time-preference.ts";
@@ -1200,7 +1198,6 @@
 @source "../../../../modules/identity-access/server/src/public/beta-access.ts";
 @source "../../../../modules/identity-access/server/src/public/calendar-access-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/calendar-appointments-facts.ts";
-@source "../../../../modules/identity-access/server/src/public/calendar-availability-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/calendar-commands-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/collaboration-home-sources.ts";
 @source "../../../../modules/identity-access/server/src/public/collaboration-inbox-sources.ts";
@@ -1245,7 +1242,6 @@
 @source "../../../../modules/identity-access/server/src/public/payroll-recovery-grant.ts";
 @source "../../../../modules/identity-access/server/src/public/people-directory-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/people-lifecycle-facts.ts";
-@source "../../../../modules/identity-access/server/src/public/people-payroll-final-owner-projections.ts";
 @source "../../../../modules/identity-access/server/src/public/people-roster-facts.ts";
 @source "../../../../modules/identity-access/server/src/public/people-template-attributes.ts";
 @source "../../../../modules/identity-access/server/src/public/platform-owner-projection-sources.ts";
@@ -1452,7 +1448,6 @@
 @source "../../../../modules/legal/server/src/adapters/attachment-read-state.ts";
 @source "../../../../modules/legal/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/legal/server/src/adapters/canonical-attachment-read.ts";
-@source "../../../../modules/legal/server/src/adapters/closed-projection-source.ts";
 @source "../../../../modules/legal/server/src/adapters/evidence-attachment-read.ts";
 @source "../../../../modules/legal/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/legal/server/src/adapters/legal-read-tail-r29-sources.ts";
@@ -1512,8 +1507,6 @@
 @source "../../../../modules/manage-erpx/server/src/adapters/beta-email.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/company-provisioning-attachment-read-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/company-provisioning-attachment-read.ts";
-@source "../../../../modules/manage-erpx/server/src/adapters/hospitality-owner-projection-sources.ts";
-@source "../../../../modules/manage-erpx/server/src/adapters/identity-snapshot-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/native-email-delivery-command.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/native-lane-34/client.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/native-owner-read.ts";
@@ -1527,7 +1520,6 @@
 @source "../../../../modules/manage-erpx/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/public/beta-email.ts";
 @source "../../../../modules/manage-erpx/server/src/public/company-provisioning-attachment-read.ts";
-@source "../../../../modules/manage-erpx/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/public/public-origin.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/accounting.ts";
 @source "../../../../modules/manufacturing/server/src/adapters/attachment-purchases.ts";
@@ -1558,6 +1550,7 @@
 @source "../../../../modules/manufacturing/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/manufacturing/server/src/public/finance-record-sources.ts";
 @source "../../../../modules/manufacturing/server/src/public/initial-physical-stock-sources.ts";
+@source "../../../../modules/manufacturing/server/src/public/native-manufacturing-read.ts";
 @source "../../../../modules/manufacturing/server/src/public/posting-setup-sources.ts";
 @source "../../../../modules/manufacturing/server/src/public/posting-setup.ts";
 @source "../../../../modules/manufacturing/server/src/public/production-accounting.ts";
@@ -1675,6 +1668,7 @@
 @source "../../../../modules/operations/server/src/public/identity-policy-version-guard.ts";
 @source "../../../../modules/operations/server/src/public/leave-review-facts.ts";
 @source "../../../../modules/operations/server/src/public/leave-self-service-facts.ts";
+@source "../../../../modules/operations/server/src/public/native-operations-read.ts";
 @source "../../../../modules/operations/server/src/public/operations-exceptions.ts";
 @source "../../../../modules/operations/server/src/public/people-directory-facts.ts";
 @source "../../../../modules/operations/server/src/public/people-evaluation-work-facts.ts";
@@ -1723,6 +1717,7 @@
 @source "../../../../modules/organization/server/src/adapters/member-profiles.ts";
 @source "../../../../modules/organization/server/src/adapters/native-lane-23/client.ts";
 @source "../../../../modules/organization/server/src/adapters/native-lane-24/client.ts";
+@source "../../../../modules/organization/server/src/adapters/native-leave-decision.ts";
 @source "../../../../modules/organization/server/src/adapters/native-organization-change-notice.ts";
 @source "../../../../modules/organization/server/src/adapters/native-organization-command.ts";
 @source "../../../../modules/organization/server/src/adapters/native-organization-lock.ts";
@@ -1763,7 +1758,6 @@
 @source "../../../../modules/organization/server/src/adapters/queued-command-authority.ts";
 @source "../../../../modules/organization/server/src/adapters/records-request-page-facts.ts";
 @source "../../../../modules/organization/server/src/adapters/roster-source-scope.ts";
-@source "../../../../modules/organization/server/src/adapters/spending-position.ts";
 @source "../../../../modules/organization/server/src/adapters/spending-template-owner.ts";
 @source "../../../../modules/organization/server/src/adapters/staff-defaults.ts";
 @source "../../../../modules/organization/server/src/adapters/work-report-facts.ts";
@@ -1846,7 +1840,6 @@
 @source "../../../../modules/organization/server/src/public/records-request-page-facts.ts";
 @source "../../../../modules/organization/server/src/public/roster-source-scope.ts";
 @source "../../../../modules/organization/server/src/public/rules/organization-domain.ts";
-@source "../../../../modules/organization/server/src/public/spending-position.ts";
 @source "../../../../modules/organization/server/src/public/spending-template-owner.ts";
 @source "../../../../modules/organization/server/src/public/staff-defaults.ts";
 @source "../../../../modules/organization/server/src/public/work-report-facts.ts";
@@ -1869,7 +1862,6 @@
 @source "../../../../modules/people-payroll/server/src/adapters/benefits-owner-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/calendar-access-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/calendar-appointments-facts.ts";
-@source "../../../../modules/people-payroll/server/src/adapters/calendar-availability-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/calendar-commands-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/calendar-index-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/calendar-leave-facts.ts";
@@ -1934,6 +1926,7 @@
 @source "../../../../modules/people-payroll/server/src/adapters/native-pay-group-options.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/native-people-payroll-command.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/native-people-payroll-commit.ts";
+@source "../../../../modules/people-payroll/server/src/adapters/native-people-payroll-effects.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/native-people-payroll-read.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/operations-leave-legacy-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/operations-leave-self-service-facts.ts";
@@ -1988,7 +1981,6 @@
 @source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r32-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts";
-@source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts";
@@ -2025,7 +2017,6 @@
 @source "../../../../modules/people-payroll/server/src/adapters/roster-purchases.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/self-service-product-entry.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/spending-template-read.ts";
-@source "../../../../modules/people-payroll/server/src/adapters/spending-templates.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/work-read-facts.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/work-report-candidates.ts";
 @source "../../../../modules/people-payroll/server/src/adapters/work-report-facts.ts";
@@ -2116,7 +2107,6 @@
 @source "../../../../modules/people-payroll/server/src/public/benefits-owner-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/calendar-access-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/calendar-appointments-facts.ts";
-@source "../../../../modules/people-payroll/server/src/public/calendar-availability-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/calendar-commands-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/calendar-index-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/calendar-leave-facts.ts";
@@ -2208,7 +2198,6 @@
 @source "../../../../modules/people-payroll/server/src/public/rules/self-service-product-entry.ts";
 @source "../../../../modules/people-payroll/server/src/public/self-service-product-entry.ts";
 @source "../../../../modules/people-payroll/server/src/public/spending-template-read.ts";
-@source "../../../../modules/people-payroll/server/src/public/spending-templates.ts";
 @source "../../../../modules/people-payroll/server/src/public/work-read-facts.ts";
 @source "../../../../modules/people-payroll/server/src/public/work-report-candidates.ts";
 @source "../../../../modules/people-payroll/server/src/public/work-report-facts.ts";
@@ -2406,7 +2395,6 @@
 @source "../../../../modules/pos/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/pos/server/src/adapters/attachments-policy-facts.ts";
 @source "../../../../modules/pos/server/src/adapters/commerce-attachment-sources.ts";
-@source "../../../../modules/pos/server/src/adapters/commerce-final-owner-projection-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/finance-record-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/finance-snapshot-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/initial-physical-stock-sources.ts";
@@ -2447,10 +2435,10 @@
 @source "../../../../modules/pos/server/src/public/attachments-finance-facts.ts";
 @source "../../../../modules/pos/server/src/public/attachments-policy-facts.ts";
 @source "../../../../modules/pos/server/src/public/commerce-attachment-sources.ts";
-@source "../../../../modules/pos/server/src/public/commerce-final-owner-projection-sources.ts";
 @source "../../../../modules/pos/server/src/public/finance-record-sources.ts";
 @source "../../../../modules/pos/server/src/public/finance-snapshot-sources.ts";
 @source "../../../../modules/pos/server/src/public/initial-physical-stock-sources.ts";
+@source "../../../../modules/pos/server/src/public/native-pos-core-statement.ts";
 @source "../../../../modules/pos/server/src/public/platform-owner-projection-sources.ts";
 @source "../../../../modules/pos/server/src/public/pms-command-facts.ts";
 @source "../../../../modules/pos/server/src/public/pms-day-control-facts.ts";
@@ -2545,7 +2533,6 @@
 @source "../../../../modules/projects/server/src/adapters/read-tail-r32.ts";
 @source "../../../../modules/projects/server/src/adapters/read-tail-r34.ts";
 @source "../../../../modules/projects/server/src/adapters/read-tail-r38.ts";
-@source "../../../../modules/projects/server/src/adapters/read-tail-r39.ts";
 @source "../../../../modules/projects/server/src/adapters/read-tail-r40.ts";
 @source "../../../../modules/projects/server/src/adapters/read-tail-r41.ts";
 @source "../../../../modules/projects/server/src/adapters/read-tail-r45.ts";
@@ -2647,8 +2634,6 @@
 @source "../../../../modules/quality/server/src/adapters/purchases.ts";
 @source "../../../../modules/quality/server/src/adapters/quality-lineage-recursion-sql.ts";
 @source "../../../../modules/quality/server/src/adapters/quality-lineage-terminal-sql.ts";
-@source "../../../../modules/quality/server/src/adapters/quality-scope-sql.ts";
-@source "../../../../modules/quality/server/src/adapters/quality-source-arm-head.ts";
 @source "../../../../modules/quality/server/src/adapters/quality.ts";
 @source "../../../../modules/quality/server/src/adapters/record-purchases.ts";
 @source "../../../../modules/quality/server/src/application/alerts.ts";
@@ -2670,7 +2655,6 @@
 @source "../../../../modules/quality/server/src/public/rules/product-entry.ts";
 @source "../../../../modules/quality/ui/src/adapters/server/native-quality-context-read.ts";
 @source "../../../../modules/quality/ui/src/public/server.ts";
-@source "../../../../modules/records/server/src/adapters/ai-usage-projection.ts";
 @source "../../../../modules/records/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/records/server/src/adapters/business-evidence.ts";
 @source "../../../../modules/records/server/src/adapters/commerce-final-owner-projection-sources.ts";
@@ -2678,16 +2662,15 @@
 @source "../../../../modules/records/server/src/adapters/department-override-facts.ts";
 @source "../../../../modules/records/server/src/adapters/employee-requests-read.ts";
 @source "../../../../modules/records/server/src/adapters/employee-requests.ts";
-@source "../../../../modules/records/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/records/server/src/adapters/native-caller-unit.ts";
 @source "../../../../modules/records/server/src/adapters/native-department-override-read/client.ts";
+@source "../../../../modules/records/server/src/adapters/native-employee-request-act/client.ts";
 @source "../../../../modules/records/server/src/adapters/native-employee-request-detail/client.ts";
-@source "../../../../modules/records/server/src/adapters/native-employee-request-http.ts";
 @source "../../../../modules/records/server/src/adapters/native-employee-request-override/client.ts";
 @source "../../../../modules/records/server/src/adapters/native-lane-35/client.ts";
 @source "../../../../modules/records/server/src/adapters/native-records-guard.ts";
+@source "../../../../modules/records/server/src/adapters/native-records-operation.ts";
 @source "../../../../modules/records/server/src/adapters/native-records-read.ts";
-@source "../../../../modules/records/server/src/adapters/records.ts";
 @source "../../../../modules/records/server/src/adapters/request-page.ts";
 @source "../../../../modules/records/server/src/adapters/request-preview.ts";
 @source "../../../../modules/records/server/src/adapters/self-service.ts";
@@ -2711,12 +2694,10 @@
 @source "../../../../modules/records/server/src/public/commerce-owner-sources.ts";
 @source "../../../../modules/records/server/src/public/department-override-facts.ts";
 @source "../../../../modules/records/server/src/public/employee-requests.ts";
-@source "../../../../modules/records/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/records/server/src/public/native-caller-unit.ts";
-@source "../../../../modules/records/server/src/public/native-employee-request-http.ts";
+@source "../../../../modules/records/server/src/public/native-employee-requests.ts";
 @source "../../../../modules/records/server/src/public/native-record-context.ts";
 @source "../../../../modules/records/server/src/public/native-records-read.ts";
-@source "../../../../modules/records/server/src/public/records.ts";
 @source "../../../../modules/records/server/src/public/request-page.ts";
 @source "../../../../modules/records/server/src/public/request-preview.ts";
 @source "../../../../modules/records/server/src/public/self-service.ts";
@@ -2823,7 +2804,6 @@
 @source "../../../../modules/talent/server/src/adapters/attachments-sensitive-facts.ts";
 @source "../../../../modules/talent/server/src/adapters/native-talent-read.ts";
 @source "../../../../modules/talent/server/src/adapters/native-talent-scope.ts";
-@source "../../../../modules/talent/server/src/adapters/people-hire-handoff-facts.ts";
 @source "../../../../modules/talent/server/src/adapters/product-entry.ts";
 @source "../../../../modules/talent/server/src/adapters/purchases.ts";
 @source "../../../../modules/talent/server/src/domain/product-entry.ts";
@@ -2831,7 +2811,7 @@
 @source "../../../../modules/talent/server/src/public/attachment-read.ts";
 @source "../../../../modules/talent/server/src/public/attachments-sensitive-facts.ts";
 @source "../../../../modules/talent/server/src/public/native-talent-detail-page.ts";
-@source "../../../../modules/talent/server/src/public/people-hire-handoff-facts.ts";
+@source "../../../../modules/talent/server/src/public/native-talent-read.ts";
 @source "../../../../modules/talent/server/src/public/product-entry.ts";
 @source "../../../../modules/talent/server/src/public/purchases.ts";
 @source "../../../../modules/talent/server/src/public/rules/product-entry.ts";
@@ -2839,13 +2819,11 @@
 @source "../../../../modules/work-projection/server/src/adapters/admin-launcher.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar-announcements-facts.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar-appointments-facts.ts";
-@source "../../../../modules/work-projection/server/src/adapters/calendar-availability-facts.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar-commands-facts.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar-index-facts.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar/access.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar/announcements.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar/appointments.ts";
-@source "../../../../modules/work-projection/server/src/adapters/calendar/availability.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar/commands.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar/crm.ts";
 @source "../../../../modules/work-projection/server/src/adapters/calendar/customer-followups.ts";
@@ -2899,7 +2877,6 @@
 @source "../../../../modules/work-projection/server/src/application/calendar/access.ts";
 @source "../../../../modules/work-projection/server/src/application/calendar/announcements.ts";
 @source "../../../../modules/work-projection/server/src/application/calendar/appointments.ts";
-@source "../../../../modules/work-projection/server/src/application/calendar/availability.ts";
 @source "../../../../modules/work-projection/server/src/application/calendar/commands.ts";
 @source "../../../../modules/work-projection/server/src/application/calendar/crm.ts";
 @source "../../../../modules/work-projection/server/src/application/calendar/customer-followups.ts";
@@ -2945,13 +2922,11 @@
 @source "../../../../modules/work-projection/server/src/domain/work-reports.ts";
 @source "../../../../modules/work-projection/server/src/public/account-switcher.ts";
 @source "../../../../modules/work-projection/server/src/public/admin-launcher.ts";
-@source "../../../../modules/work-projection/server/src/public/calendar/announcements.ts";
-@source "../../../../modules/work-projection/server/src/public/calendar/availability.ts";
-@source "../../../../modules/work-projection/server/src/public/calendar/commands.ts";
 @source "../../../../modules/work-projection/server/src/public/calendar/index.ts";
 @source "../../../../modules/work-projection/server/src/public/front-app.ts";
 @source "../../../../modules/work-projection/server/src/public/home-cache.ts";
 @source "../../../../modules/work-projection/server/src/public/list-page.ts";
+@source "../../../../modules/work-projection/server/src/public/native-work-plan.ts";
 @source "../../../../modules/work-projection/server/src/public/navigation-context.ts";
 @source "../../../../modules/work-projection/server/src/public/navigation-snapshot.ts";
 @source "../../../../modules/work-projection/server/src/public/page-error.ts";
@@ -2982,11 +2957,9 @@
 @source "../../../../modules/work-projection/ui/src/lib/ai/workspace-assistant.ts";
 @source "../../../../modules/work-projection/ui/src/lib/apps-launcher.ts";
 @source "../../../../modules/work-projection/ui/src/lib/calendar-date-domain.ts";
-@source "../../../../modules/work-projection/ui/src/lib/calendar-date.ts";
 @source "../../../../modules/work-projection/ui/src/lib/calendar-domain.ts";
 @source "../../../../modules/work-projection/ui/src/lib/calendar-recurrence.ts";
 @source "../../../../modules/work-projection/ui/src/lib/calendar-timeline.ts";
-@source "../../../../modules/work-projection/ui/src/lib/calendar.ts";
 @source "../../../../modules/work-projection/ui/src/lib/command-completion.ts";
 @source "../../../../modules/work-projection/ui/src/lib/command-context.ts";
 @source "../../../../modules/work-projection/ui/src/lib/context-switch.ts";
@@ -3161,8 +3134,6 @@
 @source "../../../../platform/runtime/server/src/adapters/crypto.ts";
 @source "../../../../platform/runtime/server/src/adapters/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/adapters/executive/access.ts";
-@source "../../../../platform/runtime/server/src/adapters/final-root-owner-projection-sources.ts";
-@source "../../../../platform/runtime/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../platform/runtime/server/src/adapters/http.ts";
 @source "../../../../platform/runtime/server/src/adapters/native-lane-33/client.ts";
 @source "../../../../platform/runtime/server/src/adapters/native-runtime-control-plane.ts";
@@ -3190,7 +3161,6 @@
 @source "../../../../platform/runtime/server/src/public/crypto.ts";
 @source "../../../../platform/runtime/server/src/public/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/public/executive/access.ts";
-@source "../../../../platform/runtime/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../platform/runtime/server/src/public/http.ts";
 @source "../../../../platform/runtime/server/src/public/native-engineering-roster.ts";
 @source "../../../../platform/runtime/server/src/public/native-http.ts";
@@ -3326,6 +3296,7 @@
 @source "../../../../platform/workplace/src/lib/native-learning.ts";
 @source "../../../../platform/workplace/src/lib/product-entry.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
+@source "../../../../platform/workplace/src/routes/api/v1/account/preferences/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/account/work-context/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/assistant/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts";

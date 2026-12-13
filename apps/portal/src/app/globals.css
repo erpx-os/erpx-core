@@ -1,10 +1,5 @@
 @import "@erpx/platform-workplace/routes/globals.css";
 @source "./";
-@source "../../../../modules/billing/server/src/adapters/billing-attachments.ts";
-@source "../../../../modules/billing/server/src/adapters/native-billing-owner-write.ts";
-@source "../../../../modules/billing/server/src/application/evidence.ts";
-@source "../../../../modules/billing/server/src/domain/evidence.ts";
-@source "../../../../modules/billing/server/src/public/billing-attachments.ts";
 @source "../../../../modules/brand/server/src/adapters/native-lane-39/client.ts";
 @source "../../../../modules/brand/server/src/adapters/workspace-choice-brand.ts";
 @source "../../../../modules/brand/server/src/public/workspace-choice-brand.ts";
@@ -49,24 +44,14 @@
 @source "../../../../modules/customer-authority/ui/src/lib/portal-command-attempt.ts";
 @source "../../../../modules/customer-authority/ui/src/lib/portal-display.ts";
 @source "../../../../modules/customer-authority/ui/src/lib/support-ticket-portal-command.ts";
-@source "../../../../modules/files/server/src/adapters/app-attachment-sources.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/feature.ts";
-@source "../../../../modules/files/server/src/adapters/attachments/preview.ts";
-@source "../../../../modules/files/server/src/adapters/attachments/readiness.ts";
-@source "../../../../modules/files/server/src/adapters/attachments/scanner.ts";
 @source "../../../../modules/files/server/src/adapters/native-files-command.ts";
 @source "../../../../modules/files/server/src/adapters/native-files-lock.ts";
 @source "../../../../modules/files/server/src/adapters/private-attachment-reads.ts";
 @source "../../../../modules/files/server/src/adapters/runtime-minio-preservation-sources.ts";
 @source "../../../../modules/files/server/src/adapters/support-ticket-portal-files.ts";
-@source "../../../../modules/files/server/src/application/attachments/readiness.ts";
 @source "../../../../modules/files/server/src/domain/attachments/feature.ts";
-@source "../../../../modules/files/server/src/domain/attachments/media-signature.ts";
-@source "../../../../modules/files/server/src/public/app-attachment-sources.ts";
 @source "../../../../modules/files/server/src/public/attachments/feature.ts";
-@source "../../../../modules/files/server/src/public/attachments/preview.ts";
-@source "../../../../modules/files/server/src/public/attachments/readiness.ts";
-@source "../../../../modules/files/server/src/public/attachments/scanner.ts";
 @source "../../../../modules/files/server/src/public/private-attachment-reads.ts";
 @source "../../../../modules/files/server/src/public/runtime-minio-preservation-sources.ts";
 @source "../../../../modules/files/server/src/public/support-ticket-portal-files.ts";
@@ -330,7 +315,6 @@
 @source "../../../../modules/sales/server/src/public/commerce-owner-sources.ts";
 @source "../../../../modules/sales/server/src/public/rules/navigation.ts";
 @source "../../../../modules/support/server/src/adapters/native-support-read.ts";
-@source "../../../../modules/support/server/src/adapters/read-tail-r43-sql.ts";
 @source "../../../../modules/support/server/src/adapters/ticket-portal-customer.ts";
 @source "../../../../modules/support/server/src/adapters/ticket-portal-request.ts";
 @source "../../../../modules/support/server/src/adapters/ticket-portal-sources.ts";
@@ -414,7 +398,6 @@
 @source "../../../../platform/native-sdk/src/holding-target.ts";
 @source "../../../../platform/native-sdk/src/loopback.ts";
 @source "../../../../platform/native-sdk/src/session.ts";
-@source "../../../../platform/runtime/server/src/adapters/app-native-sources.ts";
 @source "../../../../platform/runtime/server/src/adapters/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/adapters/http.ts";
 @source "../../../../platform/runtime/server/src/adapters/native-lane-33/client.ts";
@@ -431,7 +414,6 @@
 @source "../../../../platform/runtime/server/src/adapters/runtime/resources.ts";
 @source "../../../../platform/runtime/server/src/adapters/runtime/types.ts";
 @source "../../../../platform/runtime/server/src/domain/native-engineering-roster.ts";
-@source "../../../../platform/runtime/server/src/public/app-native-sources.ts";
 @source "../../../../platform/runtime/server/src/public/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/public/http.ts";
 @source "../../../../platform/runtime/server/src/public/native-engineering-roster.ts";
@@ -439,9 +421,7 @@
 @source "../../../../platform/runtime/server/src/public/native-plan.ts";
 @source "../../../../platform/runtime/server/src/public/presentation-configuration.ts";
 @source "../../../../platform/runtime/server/src/public/runtime.ts";
-@source "../../../../platform/runtime/server/src/public/runtime/filesystem.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/holding-scope.ts";
-@source "../../../../platform/runtime/server/src/public/runtime/minio.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/postgres.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/read-metrics.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/request-memo.ts";
@@ -530,7 +510,6 @@
 @source "../../../../platform/workplace/src/holding-proxy.ts";
 @source "../../../../platform/workplace/src/proxy.ts";
 @source "../../../../platform/workplace/src/routes/api/auth/[...all]/route.ts";
-@source "../../../../platform/workplace/src/routes/api/health/route.ts";
 @source "../../../../platform/workplace/src/routes/api/v1/account/preferences/route.ts";
 @source "../../../../platform/workplace/src/routes/error.tsx";
 @source "../../../../platform/workplace/src/routes/forbidden.tsx";
