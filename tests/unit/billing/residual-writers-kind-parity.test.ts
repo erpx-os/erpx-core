@@ -133,6 +133,26 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     }
   });
 
+  it('authors the fixed platform accounts read byte-identically in the Rust owner kind', async () => {
+    // Pre-r24 oracle: the statement platform billingHoldingFacts.platformAccounts()
+    // composed from the holdingBindingsSql shape + billing accounts projection.
+    const BEFORE =
+      'SELECT h.holding_id,h.slug,h.display_name,a.version,a.payment_mode FROM holding_bindings h LEFT JOIN (SELECT "holding_id","version","payment_mode" FROM billing_accounts) a ON a.holding_id=h.holding_id WHERE h.holding_id <> \'h003\' ORDER BY h.display_name';
+    const { kinds, sqlByKind } = await ownerSql();
+    expect(kinds.has('billing_rd_platform_accounts')).toBe(true);
+    expect(sqlByKind.get('billing_rd_platform_accounts')).toBe(BEFORE);
+    expect(placeholders(BEFORE)).toBe(0);
+    const domain = await src('domain/billing_owner_write.rs');
+    const fixed = domain.match(/FIXED_STATEMENT_KINDS: &\[&str\] = &\[([\s\S]*?)\];/)?.[1] ?? '';
+    expect(fixed).toContain('BILLING_RD_PLATFORM_ACCOUNTS,');
+    const api = await src('adapters/billing-api.ts');
+    expect(api).toContain("nativeBillingOwnerQuery(database().pool,'billing_rd_platform_accounts',[])");
+    expect(api).not.toContain('billingHoldingFacts(database().pool).platformAccounts()');
+    const presentation = await src('adapters/billing-presentation.ts');
+    expect(presentation).toContain("nativeBillingOwnerQuery(db.pool, 'billing_rd_platform_accounts', [])");
+    expect(presentation).not.toContain('billingHoldingFacts');
+  });
+
   it('pins the approved-target-period read to its lowercase Rust kind', async () => {
     const billing = await src('adapters/billing.ts');
     expect(billing).toContain("approvedTargetPeriod:(value0,value1)=>nativeBillingOwnerQuery(c, 'approved_rated_period', [value0,value1])");

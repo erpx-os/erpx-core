@@ -2,7 +2,7 @@ import 'server-only';
 import { forbidden, notFound } from 'next/navigation';
 import { requireManageErpxContext } from '@erpx/identity-access-server/public/authorization';
 import { runtimeEnv } from '../../../../../platform/runtime/server/src/public/runtime';
-import { billingHoldingFacts } from '@erpx/platform-runtime-server/public/billing-holding-facts';
+import { nativeBillingOwnerQuery } from '@erpx/billing-server/adapters/native-billing-owner-write';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { PostgresDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
 import { nativeBillingWorkspace } from '@erpx/billing-server/public/native-billing-page';
@@ -12,7 +12,7 @@ export async function platformBillingPresentation(holdingId?: string) {
   if (!['platform_admin', 'platform_auditor'].includes(platform.role)) forbidden();
   const db = (await runtimeEnv()).CONTROL_DB as PostgresDatabase;
   const accounts = (
-    await billingHoldingFacts(db.pool).platformAccounts()
+    await nativeBillingOwnerQuery(db.pool, 'billing_rd_platform_accounts', [])
   ).rows.map((row) => ({
     holding_id: String(row.holding_id),
     display_name: String(row.display_name),

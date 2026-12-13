@@ -98,6 +98,7 @@ pub const BILLING_RD_PENDING_EVENTS: &str = "billing_rd_pending_events";
 pub const BILLING_RD_EVENT_INVOICES: &str = "billing_rd_event_invoices";
 pub const BILLING_RD_STALE_INVOICES: &str = "billing_rd_stale_invoices";
 pub const BILLING_RD_ACCOUNT_HOLDINGS: &str = "billing_rd_account_holdings";
+pub const BILLING_RD_PLATFORM_ACCOUNTS: &str = "billing_rd_platform_accounts";
 pub const BILLING_RD_LEGACY_EVENTS: &str = "billing_rd_legacy_events";
 pub const BILLING_RD_ADVISORY_TRY_LOCK: &str = "billing_rd_advisory_try_lock";
 pub const BILLING_RD_EVIDENCE_READINESS_COUNTS: &str = "billing_rd_evidence_readiness_counts";
@@ -108,14 +109,15 @@ pub const BILLING_RD_EVIDENCE_STORED_TOTALS: &str = "billing_rd_evidence_stored_
 pub const BILLING_RD_EVIDENCE_PENDING_SCANS: &str = "billing_rd_evidence_pending_scans";
 
 /// Fixed owner statements that carry no caller binds: transaction boundaries,
-/// the unbound whole-account holding read and the fixed evidence read
-/// family. Only these kinds may return an empty values array; every other
-/// owner kind stays parameterized.
+/// the unbound whole-account holding read, the fixed platform accounts read
+/// and the fixed evidence read family. Only these kinds may return an empty
+/// values array; every other owner kind stays parameterized.
 pub const FIXED_STATEMENT_KINDS: &[&str] = &[
     BILLING_RD_TX_BEGIN,
     BILLING_RD_TX_COMMIT,
     BILLING_RD_TX_ROLLBACK,
     BILLING_RD_ACCOUNT_HOLDINGS,
+    BILLING_RD_PLATFORM_ACCOUNTS,
     BILLING_RD_EVIDENCE_READINESS_COUNTS,
     BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION,
     BILLING_RD_EVIDENCE_SOURCES,
@@ -216,6 +218,7 @@ pub const OWNER_WRITE_KINDS: &[&str] = &[
     BILLING_RD_EVENT_INVOICES,
     BILLING_RD_STALE_INVOICES,
     BILLING_RD_ACCOUNT_HOLDINGS,
+    BILLING_RD_PLATFORM_ACCOUNTS,
     BILLING_RD_LEGACY_EVENTS,
     BILLING_RD_ADVISORY_TRY_LOCK,
     BILLING_RD_EVIDENCE_READINESS_COUNTS,
@@ -281,9 +284,10 @@ mod tests {
         // retry job, forecast read, native evidence-scan drain, enrollment
         // and admin commands, evidence transfer); the owner-write
         // duplicates were retired fail-closed (152 -> 139 -> 126 -> 106
-        // kinds). The retired-kind literals and their rejection assertions
+        // kinds), then the fixed platform accounts read joined (106 -> 107).
+        // The retired-kind literals and their rejection assertions
         // live in the adapter test so this registry file carries no
         // retired-kind text.
-        assert_eq!(OWNER_WRITE_KINDS.len(), 106);
+        assert_eq!(OWNER_WRITE_KINDS.len(), 107);
     }
 }

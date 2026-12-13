@@ -181,6 +181,7 @@ fn sql(kind: &str) -> Option<&'static str> {
         BILLING_RD_EVENT_INVOICES => r####"SELECT id FROM billing_invoices WHERE holding_id=$1 AND stripe_id=$2"####,
         BILLING_RD_STALE_INVOICES => r####"SELECT id FROM billing_invoices WHERE holding_id=$1 AND status IN ('open','draft') AND stripe_id IS NOT NULL AND updated_at<$2 LIMIT 10"####,
         BILLING_RD_ACCOUNT_HOLDINGS => r####"SELECT holding_id FROM billing_accounts"####,
+        BILLING_RD_PLATFORM_ACCOUNTS => r####"SELECT h.holding_id,h.slug,h.display_name,a.version,a.payment_mode FROM holding_bindings h LEFT JOIN (SELECT "holding_id","version","payment_mode" FROM billing_accounts) a ON a.holding_id=h.holding_id WHERE h.holding_id <> 'h003' ORDER BY h.display_name"####,
         BILLING_RD_LEGACY_EVENTS => r####"SELECT * FROM stripe_inbox WHERE state='pending' AND next_at<=$1 AND NOT EXISTS(SELECT 1 FROM billing_accounts a WHERE a.customer_id=stripe_inbox.payload_json::jsonb #>> '{data,object,customer}') LIMIT 20"####,
         BILLING_RD_ADVISORY_TRY_LOCK => r####"SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked"####,
         BILLING_RD_EVIDENCE_READINESS_COUNTS => r####"SELECT count(*) FILTER (WHERE source_state IN ('legacy_unscanned','quarantined','scanning','scan_error'))::bigint pending,count(*) FILTER (WHERE source_state='malware_rejected')::bigint sealed_malware FROM billing_evidence"####,
@@ -394,6 +395,28 @@ mod tests {
         assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
             kind: BETA_MANAGEMENT_BILLING_STATUS.into(),
             values: vec![],
+            now: 1,
+        })
+        .is_err());
+    }
+    #[test]
+    fn platform_accounts_read_is_owner_authored_fixed_statement() {
+        let holding = HoldingId::new("h001").unwrap();
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: BILLING_RD_PLATFORM_ACCOUNTS.into(),
+            values: vec![],
+            now: 1,
+        })
+        .expect("billing_rd_platform_accounts is an allow-listed fixed owner read kind");
+        assert_eq!(
+            statement.sql,
+            "SELECT h.holding_id,h.slug,h.display_name,a.version,a.payment_mode FROM holding_bindings h LEFT JOIN (SELECT \"holding_id\",\"version\",\"payment_mode\" FROM billing_accounts) a ON a.holding_id=h.holding_id WHERE h.holding_id <> 'h003' ORDER BY h.display_name"
+        );
+        assert!(statement.values.is_empty());
+        // Fixed statement: any caller bind is rejected, never widened into SQL.
+        assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: BILLING_RD_PLATFORM_ACCOUNTS.into(),
+            values: vec![serde_json::json!("h001")],
             now: 1,
         })
         .is_err());

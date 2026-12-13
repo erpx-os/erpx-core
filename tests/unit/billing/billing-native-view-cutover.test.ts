@@ -18,7 +18,9 @@ describe('billing native-authoritative view cutover', () => {
     expect(billing).toContain('billing_rd_active_enrollment_lock');
     expect(billing).toContain('billing_rd_locked_account');
 
-    const barrel = await src('public/billing.ts');
+    // The public billing.ts barrel was retired in the facades stage; an absent
+    // barrel satisfies the no-billingView-export intent.
+    const barrel = await src('public/billing.ts').catch(() => '');
     expect(barrel).not.toContain('billingView');
   });
 
