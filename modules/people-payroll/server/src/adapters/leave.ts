@@ -15,7 +15,7 @@ import { sha256 } from "@erpx/platform-runtime-server/public/crypto";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {peopleRequestRoute} from '@erpx/organization-server/public/department-authority-reads';
 import {replayCommand} from "@erpx/workflow-server/public/commands";
-import {nativePpCommit} from '@erpx/people-payroll-server/adapters/native-people-payroll-commit';
+import {nativePpCommit, nativePpLedgerCommit} from '@erpx/people-payroll-server/adapters/native-people-payroll-commit';
 import { activeStaff, staffGuard } from "@erpx/operations-server/public/staff-policy";
 import {approvalView,openApproval,prepareDecision,closeApprovals} from '@erpx/workflow-server/public/approval-planning';
 
@@ -79,7 +79,7 @@ function application(provided?: SqlDatabase) {
                 .bind(value, kind, multiplier, key, value2, actor, now, id, company_id, action === 'reverse');
         } };
     return createLeaveApplication({ repository, clock: { now: Date.now }, identifiers: { next: () => crypto.randomUUID() }, hash: sha256, prepare: async (holding) => { if (!provided)
-            database = (await holdingResources(holding)).write; }, commands: { replay: (...args) => replayCommand(database, ...args), commit: (...args) => nativePpCommit(database, ...args) }, peopleRequestRoute: (...args) => fromNative(() => peopleRequestRoute(database, ...args)), activeStaff: (...args) => fromNative(() => activeStaff(database, ...args)), staffGuard: (...args) => staffGuard(database, ...args), approvalView: (...args) => fromNative(() => approvalView(database, ...args)), openApproval: (...args) => fromNative(() => openApproval(database, ...args)), prepareDecision: (...args) => fromNative(() => prepareDecision(database, ...args)), closeApprovals: (...args) => closeApprovals(database, ...args), prepareAttachmentBinding: (...args) => fromNative(() => prepareAttachmentBinding(database, ...args)), availableLeaveEvidence: (...args) => fromNative(() => availableLeaveEvidence(database, ...args)), leaveEvidenceManifest: (...args) => fromNative(() => leaveEvidenceManifest(database, ...args)), pendingLeaveEvidenceCount: (...args) => fromNative(() => pendingLeaveEvidenceCount(database, ...args)) });
+            database = (await holdingResources(holding)).write; }, commands: { replay: (...args) => replayCommand(database, ...args), commit: (...args) => args[2] === "leave.create" ? nativePpLedgerCommit(database, ...args) : nativePpCommit(database, ...args) }, peopleRequestRoute: (...args) => fromNative(() => peopleRequestRoute(database, ...args)), activeStaff: (...args) => fromNative(() => activeStaff(database, ...args)), staffGuard: (...args) => staffGuard(database, ...args), approvalView: (...args) => fromNative(() => approvalView(database, ...args)), openApproval: (...args) => fromNative(() => openApproval(database, ...args)), prepareDecision: (...args) => fromNative(() => prepareDecision(database, ...args)), closeApprovals: (...args) => closeApprovals(database, ...args), prepareAttachmentBinding: (...args) => fromNative(() => prepareAttachmentBinding(database, ...args)), availableLeaveEvidence: (...args) => fromNative(() => availableLeaveEvidence(database, ...args)), leaveEvidenceManifest: (...args) => fromNative(() => leaveEvidenceManifest(database, ...args)), pendingLeaveEvidenceCount: (...args) => fromNative(() => pendingLeaveEvidenceCount(database, ...args)) });
 }
 async function fromNative<Result>(run: () => Promise<Result>) { try {
     return await run();
