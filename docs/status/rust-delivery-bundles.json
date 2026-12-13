@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40796,
+    "revision": 40824,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:34:40.161Z",
-      "expiresAt": "2026-12-14T00:04:40.161Z",
+      "heartbeatAt": "2026-12-13T23:54:09.910Z",
+      "expiresAt": "2026-12-14T00:24:09.910Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "heartbeatAt": "2026-12-13T23:54:09.910Z",
+          "expiresAt": "2026-12-14T00:24:09.910Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "heartbeatAt": "2026-12-13T23:54:09.910Z",
+          "expiresAt": "2026-12-14T00:24:09.910Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "heartbeatAt": "2026-12-13T23:54:09.910Z",
+          "expiresAt": "2026-12-14T00:24:09.910Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "heartbeatAt": "2026-12-13T23:54:09.910Z",
+          "expiresAt": "2026-12-14T00:24:09.910Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421696,22 +421696,238 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T23:34:05.564Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "7b65993e24f099c1ce3c36224b15a1985164825c",
+        "implementedCommit": "fb025efe9fe66fa235c215cb6693499415165eeb",
+        "lastPushedSha": "fb025efe9fe66fa235c215cb6693499415165eeb",
+        "checks": [
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bunx tsc -p modules/finance/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb",
+            "before": 99,
+            "after": 86,
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.finance.supplier-payment-correction-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.finance.supplier-payment-correction-sql",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.finance.next-sql-residual",
+                "removalCondition": "Converts when its named native read family slice lands; census regenerated at claim time."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -421726,28 +421942,50 @@
         "resources": [
           "owner:finance"
         ],
-        "nextAction": "Deletion-only: dead reconciliationSql/missingSql/pendingCorrectionsSql (13 SELECT, live paths already native); re-scope test pins per W559 packet.",
+        "nextAction": "Migrated Train R8-174; residual 86 bound to supplier-payment + next-sql-residual slices",
         "scope": null
       },
       {
         "goalId": "G4",
         "owner": "marketing",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T23:34:06.785Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "d8fdd4158ad4add89f2e52a5a5987fa7c612c201",
+        "implementedCommit": "fb025efe9fe66fa235c215cb6693499415165eeb",
+        "lastPushedSha": "fb025efe9fe66fa235c215cb6693499415165eeb",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-marketing-server --lib marketing_select_head",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bunx tsc -p modules/marketing/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/marketing/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb",
+            "before": 1,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -421761,28 +421999,58 @@
         "resources": [
           "owner:marketing"
         ],
-        "nextAction": "Single-file: replace SELECT-head renderer with JSON contract fill (W560); signature preserved, 9 consumers untouched.",
+        "nextAction": "Migrated Train R8-174; contract bytes sha 5e971323c8 bound in Rust twin",
         "scope": null
       },
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T23:34:08.624Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "635e5b28ebf1a90837fcaceea60d334879fdd848",
+        "implementedCommit": "fb025efe9fe66fa235c215cb6693499415165eeb",
+        "lastPushedSha": "fb025efe9fe66fa235c215cb6693499415165eeb",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib --locked",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "fb025efe9fe66fa235c215cb6693499415165eeb",
+            "before": 19,
+            "after": 9,
+            "residual": [
+              {
+                "path": "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.next-read-family-16",
+                "removalCondition": "Converts in family-16 slice; census regenerated at claim."
+              },
+              {
+                "path": "modules/collaboration/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.collaboration.next-read-family-16",
+                "removalCondition": "Converts in family-16 slice; census regenerated at claim."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -421797,7 +422065,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "nextAction": "Implement W563 fam15 spec: 17 notification_statement kinds cut social cluster 19->9; pin sweep toBe(19)->toBe(9) 37 files; oracles byte-unchanged.",
+        "nextAction": "Migrated Train R8-174; residual 9 bound to family-16",
         "scope": null
       },
       {
@@ -421840,15 +422108,37 @@
         "goalId": "G4",
         "owner": "quality",
         "kind": "migration",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T23:33:47.728Z",
-          "heartbeatAt": "2026-12-13T23:34:40.161Z",
-          "expiresAt": "2026-12-14T00:04:40.161Z",
-          "generation": 356
-        },
-        "checks": [],
+        "claim": null,
+        "checks": [
+          {
+            "command": "cargo test -p erpx-quality-server --lib",
+            "result": "passed",
+            "sourceSha": "7b65993e24f099c1ce3c36224b15a1985164825c"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit",
+            "result": "passed",
+            "sourceSha": "7b65993e24f099c1ce3c36224b15a1985164825c"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7b65993e24f099c1ce3c36224b15a1985164825c"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "7b65993e24f099c1ce3c36224b15a1985164825c"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/quality/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "7b65993e24f099c1ce3c36224b15a1985164825c",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "allowedPaths": [
           "modules/quality/server/src/adapters/native-customer-return-hold.ts",
           "modules/quality/server/src/adapters/quality.ts",
@@ -421857,8 +422147,8 @@
           "tests/unit/quality/**"
         ],
         "requiredPorts": [],
-        "baseSha": null,
-        "lastPushedSha": null,
+        "baseSha": "5dbe20013e6ba24502d8829cf2e2e9f10a4b65b4",
+        "lastPushedSha": "7b65993e24f099c1ce3c36224b15a1985164825c",
         "retainedLegacy": [
           {
             "path": "modules/quality/server/src/adapters/native-customer-return-hold.ts",
@@ -421869,13 +422159,114 @@
           }
         ],
         "title": "quality next read family 4: post-family-3 zero-SELECT closure",
-        "status": "in_progress",
-        "implementedCommit": null,
-        "nextAction": "Lead: land retire.quality.next-read-family-3 first (R8W496 WT slice plus W445 cutovers 1-2), re-grep the census at the integration HEAD, then insert this JSON verbatim (refresh baseSha), validate, and claim. Decide at insert: close fam4 as a zero-census closure with the customer-return-hold pair retained under fam4 retainedLegacy, or split that pair into a follow-up descriptor-port id and close fam4 with residual []. The dependsOn fam3 entry above sequences the insert after fam3 lands; drop it only if the train order guarantees the same ordering. Stamp actual check results/sourceShas at execution; never copy R8W496/R8W463 numbers.",
+        "status": "migrated",
+        "implementedCommit": "7b65993e24f099c1ce3c36224b15a1985164825c",
+        "nextAction": "Migrated Train R8-174 zero-census; bespoke hold converts with TS descriptor port follow-up",
         "workflowIds": [],
         "blocker": null,
         "scopeRefinementRequired": false,
         "id": "retire.quality.next-read-family-4"
+      },
+      {
+        "goalId": "G4",
+        "owner": "finance",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.tax-register-dead-reconciliation-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.finance.supplier-payment-correction-sql",
+        "title": "Retire finance supplier-payment correction SQL (W575)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+          "modules/finance/server/src/public/supplier-payment-correction-sources.ts",
+          "modules/finance/server/package.json",
+          "modules/finance/server/src/adapters/supplier-payment-money.ts",
+          "modules/commerce/server/src/adapters/finance-record-sources.ts",
+          "modules/finance/server/src/adapters/document-purchases.ts",
+          "modules/finance/server/src/adapters/native_finance_read_sql.rs",
+          "tests/unit/finance/read-tail-r41-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r43-dedupe.test.ts",
+          "tests/unit/finance/native-finance-read-plan.test.ts",
+          "tests/unit/finance/initial-stock-journal-filter.test.ts"
+        ],
+        "resources": [
+          "owner:finance",
+          "owner:commerce"
+        ],
+        "nextAction": "Delete supplier-payment-correction-sources TS (7 raw/14 rendered SELECTs already native byte-for-byte, W575); drop dead imports; notification-scope cutover design point in W575 packet."
+      },
+      {
+        "goalId": "G4",
+        "owner": "finance",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.supplier-payment-correction-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.finance.next-sql-residual",
+        "title": "Finance next SQL residual families (bound from tax-register checkpoint)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/finance/server/src/**",
+          "tests/unit/finance/**"
+        ],
+        "resources": [
+          "owner:finance"
+        ],
+        "nextAction": "Bound residual of tax-register checkpoint: 79 SELECTs in finance TS after supplier slice (86-7); split into next-read families per file census at claim time."
+      },
+      {
+        "goalId": "G4",
+        "owner": "collaboration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.collaboration.next-read-family-15"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.collaboration.next-read-family-16",
+        "title": "Collaboration read family-16 residual (bound from fam15 checkpoint)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+          "modules/collaboration/server/src/public/field-outbox-predicate.generated.ts",
+          "tests/unit/collaboration/**"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "nextAction": "Residual 9 after fam15: final-root-owner-projection-sources (5) + field-outbox-predicate.generated (4); spec census at claim time."
       }
     ],
     "migrationProgress": {
@@ -421884,21 +422275,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3402,
-      "migratedPackets": 3242,
+      "totalPackets": 3405,
+      "migratedPackets": 3246,
       "statusCounts": {
-        "pending": 6,
-        "in_progress": 8,
+        "pending": 9,
+        "in_progress": 4,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3242,
+        "migrated": 3246,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:34:40.171Z",
+    "updatedAt": "2026-12-13T23:54:17.687Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
