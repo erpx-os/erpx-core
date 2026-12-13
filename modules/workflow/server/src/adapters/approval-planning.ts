@@ -9,7 +9,7 @@ import { legacyApprovalRecord, stageLegacyApprovalScope, stagePeopleApprovalRevi
 import {departmentRoute} from '@erpx/organization-server/public/department-authority-reads';
 import { personIdentityIds, currentPersonPrincipals } from "@erpx/identity-access-server/public/iam-person";
 import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
-import {assertion,assertionPlan} from "@erpx/workflow-server/public/command-assertions";
+import {assertionPlan,routeCheckAssertion} from "@erpx/workflow-server/public/command-assertions";
 import {appointedHrEligible,departmentStepEligible} from '@erpx/organization-server/public/department-authority-reads';
 import {organizationGuard} from '@erpx/organization-server/public/organization-graph-guard';
 import { expensePoolCandidates, expenseAuthoritySnapshot, legacyExpenseRoute } from "@erpx/people-payroll-server/public/expense-routing";
@@ -54,7 +54,7 @@ export function nativeApprovalPlanningPorts(database: SqlDatabase, readOverrides
         async readOpenApprovalPrevious(kind: ApprovalKind, id: string, phase: ApprovalPhase, companyId: string) {
             return nativeWorkflowReadFirst<{cycle: number}>('wf_native_open_approval_previous', [kind, id, phase], companyId, database);
         },
-        guard9(key: string, value: string, check: NonNullable<ApprovalRoute["checks"]>[number]) { return assertion(database, key, value, check.query, check.args); },
+        guard9(key: string, value: string, check: NonNullable<ApprovalRoute["checks"]>[number]) { return routeCheckAssertion(database, key, value, check); },
         async stageOpenApprovalStatements(now: number, kind: ApprovalKind, id: string) {
             return workflowWave3Statement(database, {kind:'system'}, 'wf_openapproval', [now, kind, id], String(now).slice(0,180), now);
         },
@@ -74,7 +74,7 @@ export function nativeApprovalPlanningPorts(database: SqlDatabase, readOverrides
             const { table, column } = nativeApprovalRecord(kind);
             return assertionPlan(database, key, value, { sql: approvalRecordVersionExists(table, column), values: [record_id, company_id, pendingState, version] });
         },
-        guard18(key: string, value: string, check: NonNullable<ApprovalRoute["checks"]>[number]) { return assertion(database, key, value, check.query, check.args); },
+        guard18(key: string, value: string, check: NonNullable<ApprovalRoute["checks"]>[number]) { return routeCheckAssertion(database, key, value, check); },
         async stageInitializeLegacyApprovalEffect(value: string, id: string, ordinal: number, userId: string, authority: "named" | "department" | "hr_admin" | "holding_owner" | "people_manager") {
             return workflowWave3Statement(database, {kind:'system'}, 'wf_initializelegacyapproval', [value, id, ordinal, userId, authority], String(value).slice(0,180), Date.now());
         },

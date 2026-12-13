@@ -56,6 +56,26 @@ pub const WF_NATIVE_APPROVAL_PLANNING_0: &str = "wf_native_approval_planning_0";
 pub const WF_NATIVE_APPROVAL_PLANNING_1: &str = "wf_native_approval_planning_1";
 pub const WF_NATIVE_BETA_INVITATION_SOURCES_2: &str = "wf_native_beta_invitation_sources_2";
 pub const WF_NATIVE_COMMAND_ASSERTIONS_3: &str = "wf_native_command_assertions_3";
+/// Owner-authored route-snapshot assertion. The caller supplies only the
+/// command id, step, positional binds and the producer's check selector as
+/// the last value; the planner renders the assertion only when that selector
+/// byte-matches one of [`ROUTE_CHECK_CONDITIONS`] and substitutes the Rust
+/// owner's own copy of the condition. Unknown selectors fail closed, so no
+/// caller-supplied SQL ever reaches the statement.
+pub const WF_NATIVE_ROUTE_CHECK_ASSERTION: &str = "wf_native_route_check_assertion";
+/// Closed route-check conditions, byte-identical to the retired TypeScript
+/// renderings: department-policy version (Organization
+/// `dept_auth_read_policy_check`), staff-engagement version+Company+active
+/// (Organization `dept_auth_read_engagement_check`, also rendered by the
+/// Operations request-route checks), department-head join (Operations
+/// request-route head check), and staff-engagement version+active without
+/// Company (People Payroll expense-route engagement guard).
+pub const ROUTE_CHECK_CONDITIONS: &[&str] = &[
+    "EXISTS(SELECT 1 FROM department_flow_versions WHERE id=? AND company_id=? AND version=?)",
+    "EXISTS(SELECT 1 FROM (SELECT \"id\",\"person_id\",\"company_id\",\"branch_id\",\"department_id\",\"worker_type\",\"employment_type\",\"status\",\"start_date\",\"end_date\",\"manager_person_id\",\"job_title\",\"currency\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"pay_group_id\",\"level_id\",\"position_id\",\"self_service_top_level\" FROM hr_engagements) hr_engagements WHERE id=? AND company_id=? AND version=? AND status='active')",
+    "EXISTS(SELECT 1 FROM (SELECT \"department_id\",\"company_id\",\"person_id\",\"version\",\"updated_by\",\"updated_at\" FROM department_heads) h JOIN (SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes) n ON n.id=h.department_id WHERE h.department_id=? AND h.company_id=? AND h.version=? AND n.status='active')",
+    "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND version=? AND status='active')",
+];
 pub const WF_NATIVE_FINANCE_BOOK_ADJUSTMENT_EFFECTS_4: &str =
     "wf_native_finance_book_adjustment_effects_4";
 pub const WF_NATIVE_FINANCE_BUSINESS_CONTRACT_EFFECTS_5: &str =
@@ -298,6 +318,7 @@ pub const KINDS: &[&str] = &[
     WF_NATIVE_INVENTORY_AUDIT_HISTORY,
     WF_NATIVE_FLOW_EVENTS_HISTORY,
     WF_NATIVE_FLOW_EVENTS_RECORD_HISTORY,
+    WF_NATIVE_ROUTE_CHECK_ASSERTION,
 ];
 
 fn statement(kind: &str) -> Option<(&'static str, usize)> {
@@ -473,6 +494,7 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
         WF_NATIVE_APPROVAL_PLANNING_1 => ("UPDATE approval_instances SET state=?,version=version+1,updated_at=? WHERE record_type=? AND record_id=? AND state IN ('pending','blocked','approved')", 4),
         WF_NATIVE_BETA_INVITATION_SOURCES_2 => ("\"INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at) VALUES(?,?,?,?,'beta.member.join','beta_member',?,1,'Verified invitation acceptance',?)\",", 6),
         WF_NATIVE_COMMAND_ASSERTIONS_3 => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
+        WF_NATIVE_ROUTE_CHECK_ASSERTION => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
         WF_NATIVE_FINANCE_BOOK_ADJUSTMENT_EFFECTS_4 => ("INSERT INTO decision_evidence VALUES(?,?,?,?,?,?,?,?,?)", 9),
         WF_NATIVE_FINANCE_BUSINESS_CONTRACT_EFFECTS_5 => ("INSERT INTO decision_evidence VALUES(?,?,?,?,?,?,?,?,?)", 9),
         WF_NATIVE_FINANCE_OWNER_DECISION_EFFECTS_6 => ("INSERT INTO decision_evidence VALUES(?,?,?,?,?,?,?,?,?)", 9),
@@ -672,15 +694,27 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
     // transport body limit; authority stays narrow because the fragment is
     // still code-owned, placeholder-exact, and executed with the caller-unit
     // receipt/replay/audit.
-    if kind == WF_NATIVE_COMMAND_ASSERTIONS_3 {
+    if kind == WF_NATIVE_COMMAND_ASSERTIONS_3 || kind == WF_NATIVE_ROUTE_CHECK_ASSERTION {
         let (template, _) = statement(kind).ok_or_else(invalid)?;
         if values.len() < 3 || values.len() > 64 {
             return Err(invalid());
         }
-        let condition = values
+        let selected = values
             .last()
             .and_then(Value::as_str)
             .ok_or_else(invalid)?;
+        // Route-check assertions never embed caller text: the selector must
+        // byte-match a closed owner condition, and the owner's own copy is
+        // substituted into the template.
+        let condition = if kind == WF_NATIVE_ROUTE_CHECK_ASSERTION {
+            ROUTE_CHECK_CONDITIONS
+                .iter()
+                .copied()
+                .find(|owner| *owner == selected)
+                .ok_or_else(invalid)?
+        } else {
+            selected
+        };
         if condition.trim().is_empty()
             || condition.len() > 32768
             || condition.contains(';')
@@ -772,6 +806,72 @@ mod tests {
             plan(WF_NATIVE_COMMAND_ASSERTIONS_3, inexact).is_err(),
             "placeholder-inexact condition must be rejected"
         );
+    }
+
+    /// Route-check assertions are closed to the four byte-exact producer
+    /// conditions (lengths captured from the retired TypeScript renderings);
+    /// the planner renders from its own copy, trims the selector from the
+    /// binds, and rejects unknown or placeholder-inexact selectors.
+    #[test]
+    fn route_check_assertion_kind_is_closed_and_byte_exact() {
+        let expected_lengths = [88usize, 407, 377, 81];
+        assert_eq!(ROUTE_CHECK_CONDITIONS.len(), expected_lengths.len());
+        assert!(supported(WF_NATIVE_ROUTE_CHECK_ASSERTION));
+        for (condition, len) in ROUTE_CHECK_CONDITIONS.iter().zip(expected_lengths) {
+            assert_eq!(condition.len(), len, "route-check condition length");
+            let binds = condition.matches('?').count();
+            let mut values = vec![json!("command-1"), json!("route-snapshot-0")];
+            for index in 0..binds {
+                values.push(json!(format!("bind-{index}")));
+            }
+            values.push(json!(*condition));
+            let planned = plan(WF_NATIVE_ROUTE_CHECK_ASSERTION, values.clone())
+                .expect("closed route-check condition must be admitted");
+            assert_eq!(
+                planned.sql,
+                format!(
+                    "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+                )
+            );
+            assert_eq!(planned.values, values[..values.len() - 1]);
+            assert_eq!(planned.sql.matches('?').count(), planned.values.len());
+        }
+        for unknown in [
+            "EXISTS(SELECT 1 FROM hr_people WHERE user_id=?)",
+            "EXISTS(SELECT 1 FROM department_flow_versions WHERE id=? AND company_id=?)",
+            "SELECT 1; DELETE FROM approval_instances",
+            "",
+        ] {
+            let values = vec![
+                json!("command-1"),
+                json!("route-snapshot-0"),
+                json!("bind-0"),
+                json!("bind-1"),
+                json!("bind-2"),
+                json!(unknown),
+            ];
+            assert!(
+                plan(WF_NATIVE_ROUTE_CHECK_ASSERTION, values).is_err(),
+                "unknown route-check selector must be rejected: {unknown}"
+            );
+        }
+        // Placeholder-inexact binds for a known condition are rejected.
+        let known = ROUTE_CHECK_CONDITIONS[3];
+        let inexact = vec![
+            json!("command-1"),
+            json!("route-snapshot-0"),
+            json!("only-one-bind"),
+            json!(known),
+        ];
+        assert!(plan(WF_NATIVE_ROUTE_CHECK_ASSERTION, inexact).is_err());
+        // Non-string selector (the retired authority-snapshot check shape)
+        // fails closed.
+        let non_string = vec![
+            json!("command-1"),
+            json!("route-snapshot-0"),
+            json!(Value::Null),
+        ];
+        assert!(plan(WF_NATIVE_ROUTE_CHECK_ASSERTION, non_string).is_err());
     }
 
     /// Owner-local Work UI read kinds stay fixed, SELECT-only and on the
