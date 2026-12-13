@@ -17,8 +17,6 @@ import {nativeSalesNotificationReconcile,salesNotificationReconciliationInput} f
 type Context={params:Promise<{holdingSlug:string;path:string[]}>};
 async function nativePricing(...args:Parameters<typeof nativeSalesPricingCommand>){const data=await nativeSalesPricingCommand(...args);if(data===undefined)throw new ApiError(503,'NATIVE_SALES_PRICING_UNAVAILABLE','The native Sales pricing service is unavailable.');return data;}
 async function assertPilotCommercePath(actor:Awaited<ReturnType<typeof requireWorkContext>>,path:string[],input:unknown){
-  if(path[0]==='posting-setup'&&!(path.length===2&&['charts','accounts','periods','rates'].includes(path[1])))throw new ApiError(404,'NOT_FOUND','Workflow action not found.');
-  if(path[0]==='sales-posting-setup'&&!(path.length===2&&['charts','accounts','periods','rates','defaults'].includes(path[1])||path.length===4&&path[1]==='defaults'&&path[3]==='decide'))throw new ApiError(404,'NOT_FOUND','Workflow action not found.');
   if(process.env.NODE_ENV!=='production')return;
   const db=(await holdingResources(actor.holdingId)).write;
   const root=path[0];
