@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, type Dirent } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -64,25 +64,23 @@ describe('Talent read-tail r44 candidate privacy workspace native read', () => {
     expect(REGISTRY.match(new RegExp(`"${KIND}"`, 'g')) ?? []).toHaveLength(1);
   });
 
-  test('the TypeScript workspace read carries no SQL and sends only kind and values', () => {
-    const callsite = src('native-privacy-workspace.ts');
-    expect(callsite.match(/\bSELECT\b/g) ?? []).toHaveLength(0);
-    expect(callsite).not.toContain('privacy_viewer AS');
-    expect(callsite).not.toContain('assignmentReadSql');
-    expect(callsite).not.toContain('talentCompanyScopeCte');
-    // The retired commercial purchase reads are gone: the owner verdict
-    // kind carries the gate, the product source entry stays the
-    // strict-product witness.
-    expect(callsite).not.toContain('withTalentPurchasedRead');
-    expect(callsite).not.toContain('readPurchasedAccesses');
-    expect(callsite).not.toContain('checkPurchasedCapability');
-    expect(callsite).not.toContain('beginTalentProductSourceRead');
-    expect(callsite).toContain('"talent_rd_privacy_purchase"');
-    expect(callsite).toContain('PACKAGE_REQUIRED');
-    // Company scope, four fixed assignment triplets, then the candidate id.
-    const binds = `'${KIND}', [actor.companyId, ...permissions.flatMap(() => [actor.assignmentId, actor.userId, actor.role]), id], database`;
-    expect(callsite.split(binds).length - 1).toBe(1);
-    expect(callsite).toContain('nativeTalentReadAll<');
+  test('the TypeScript workspace runtime is deleted over the mounted native GET route', () => {
+    // W268 deleted the TS runtime (former adapter below) over the mounted
+    // native route; the public facade is type-only (pinned also in r30).
+    // Restoring a runtime or the export must update this test together.
+    expect(existsSync(resolve(adapters, 'native-privacy-workspace.ts'))).toBe(false);
+    const pkg = readFileSync(resolve(__dirname, '../../../modules/talent/server/package.json'), 'utf8');
+    expect(pkg).not.toContain('"./adapters/native-privacy-workspace"');
+    const facade = readFileSync(
+      resolve(__dirname, '../../../modules/talent/server/src/public/candidate-privacy-workspace.ts'),
+      'utf8',
+    );
+    expect(facade).toContain('export declare const candidatePrivacyWorkspace');
+    const http = src('talent_http.rs');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/talent/candidates/{candidate_id}/privacy"');
+    expect(http).toContain('get(read_candidate_privacy)');
+    // The registry kinds the deleted adapter planned remain registered.
+    expect(REGISTRY).toContain('pub const RD_PRIVACY_PURCHASE: &str = "talent_rd_privacy_purchase"');
   });
 
   test('the transport plans the exact owner statement with fourteen positional values', async () => {

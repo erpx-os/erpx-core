@@ -10,7 +10,6 @@
     "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
     "./adapters/product-presentation-request": "./src/adapters/product-presentation-request.ts",
     "./adapters/native-metric-gate": "./src/adapters/native-metric-gate.ts",
-    "./adapters/native-privacy-workspace": "./src/adapters/native-privacy-workspace.ts",
     "./adapters/attachment-purchases": "./src/adapters/attachment-purchases.ts",
     "./adapters/attachment-read": "./src/adapters/attachment-read.ts",
     "./adapters/purchases": "./src/adapters/purchases.ts",
