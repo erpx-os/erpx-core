@@ -252,3 +252,21 @@ describe('finance flow-routing posted_by read dedupe',()=>{
   expect(rust).toContain(SQL);
  });
 });
+
+describe('finance next-read-family retirement lock (retire.finance.next-read-family)',()=>{
+ it('executes zero TS SQL under modules/finance/server/src; Rust native read owns the reads',async()=>{
+  const {audit}=await import('../../../scripts/testing/ts-sql-execution-audit');
+  const findings=audit().filter(f=>f.path.startsWith('modules/finance/server/src/'));
+  expect(findings).toEqual([]);
+ },120_000);
+ it('keeps the TS read/lock bridges kind-based with no SQL literal',async()=>{
+  const source=(path:string)=>readFile(new URL('../../../'+path,import.meta.url),'utf8');
+  const [read,lock]=await Promise.all([
+   source('modules/finance/server/src/adapters/native-finance-read.ts'),
+   source('modules/finance/server/src/adapters/native-finance-lock.ts'),
+  ]);
+  expect(read+lock).not.toMatch(/SELECT |INSERT INTO|DELETE FROM|UPDATE \w+ SET/);
+  expect(read).toContain('financePlanStatements');
+  expect(read).toContain('FINANCE_NATIVE_READ_UNAVAILABLE');
+ });
+});
