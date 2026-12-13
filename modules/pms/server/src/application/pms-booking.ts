@@ -294,27 +294,6 @@ export function createPmsBooking<Effect extends PmsBookingEffect>(ports: {
         if(records(snapshot,"entry").some(row=>row.data.kind==="adjustment"&&row.data.total<0&&row.data.originalId))await db.hydrateReceiptAllocationCredits(snapshot);
         return snapshot;
     }
-    async function bookingCatalog(db: PmsBookingUnit<Effect>) {
-        const hotels = await db.readPmsProperties3({});
-        const approved = new Set((await db.readAttachmentPublications1({})).map(r => r.id));
-        return hotels.map((r) => {
-            const c = parseGuestAccountJson(r.config_json) as Property["config"], b = c.booking!;
-            return {
-                id: r.id,
-                name: r.name,
-                description: b.description,
-                address: b.address,
-                contactEmail: b.contactEmail,
-                contactPhone: b.contactPhone,
-                currency: c.currency,
-                checkIn: c.checkIn,
-                checkOut: c.checkOut,
-                timezone: c.timezone,
-                images: (b.images ?? []).filter(i => approved.has(i.publicationId)),
-                roomContent: b.roomContent.map(room => ({ ...room, images: (room.images ?? []).filter(i => approved.has(i.publicationId)) })),
-            };
-        });
-    }
     async function persist(db: PmsBookingUnit<Effect>, s: Snapshot, before: Map<string, string>) {
         await db.persistPmsRecords(s, before);
         await db.writePmsProperties1({ version: s.property.version, fact1: ports.clock.now(), id: s.property.id });
@@ -603,5 +582,5 @@ export function createPmsBooking<Effect extends PmsBookingEffect>(ports: {
             }
         }
     }
-    return { bookingSnapshot, bookingCatalog, persist, queueMail, bookingSummary, bookingCheckout, bookingPaymentStatus, reconcileBookingPayment, authorizedBooking, manageBooking, bookingRateLimit, bookingError, deliverBookingEmails };
+    return { bookingSnapshot, persist, queueMail, bookingSummary, bookingCheckout, bookingPaymentStatus, reconcileBookingPayment, authorizedBooking, manageBooking, bookingRateLimit, bookingError, deliverBookingEmails };
 }

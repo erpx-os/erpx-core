@@ -1,5 +1,5 @@
 import { bookingPaymentPresentationQueries } from "@erpx/pms-server/public/presentation-context-queries";
-import { nativePublicCatalogCommand, type bookingCatalog } from "@erpx/pms-server/public/pms-booking";
+import { nativePublicCatalogCommand, type BookingCatalogHotel } from "@erpx/pms-server/public/pms-booking";
 import { notFound } from "next/navigation";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {BookingPaymentReturn} from "@erpx/pms-ui/components/booking-payment-return";
@@ -9,7 +9,7 @@ import { BookingGallery } from "@erpx/pms-ui/components/booking-gallery";
 import { BookingCopy } from "@erpx/pms-ui/components/booking-copy";
 import styles from "@erpx/pms-ui/components/booking.module.css";
 export const dynamic = "force-dynamic";
-type Hotel = Awaited<ReturnType<typeof bookingCatalog>>[number];
+type Hotel = BookingCatalogHotel;
 const noCookieHeaders: Pick<Headers, "get"> = { get: () => null };
 async function catalogQueries(holdingSlug: string) {
   return {

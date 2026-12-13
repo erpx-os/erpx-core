@@ -2,7 +2,8 @@ import { cancellationEligibility, localDeadline } from "@erpx/pms-server/public/
 import {
   bookingPaymentStatus,
   manageBooking,
-  bookingCatalog,
+  nativePublicCatalogCommand,
+  type BookingCatalogHotel,
   bookingSnapshot,
   queueMail,
   bookingSummary,
@@ -34,6 +35,8 @@ vi.mock("@erpx/platform-runtime-server/adapters/runtime", async () => {
   const { env } = await import("../../support/runtime-env");
   return { holdingResources: async (id:string) => ({ write: id==="h002"?env.H002_DB:env.H001_DB }), holdingBindingBySlug:async(slug:string)=>({id:slug==="other-tenant"?"h002":"h001",slug}), activeHoldingBindings:vi.fn(async()=>[]),runtimeEnv:async()=>({CONTROL_DB:env.CONTROL_DB,ERPX_ENVIRONMENT:"local",BETTER_AUTH_SECRET:"test-booking-secret-32-characters-long",ERPX_PUBLIC_ORIGIN:"https://hotel.example.test",RESEND_API_KEY:"test-key",RESEND_FROM:"hotel@example.test",ERPX_RESOURCE_SLOTS:JSON.stringify([{id:'h001',write:'H001_DB',read:'H001_READ_DB',files:'H001_FILES'},{id:'h002',write:'H002_DB',read:'H002_READ_DB',files:'H002_FILES',beta:true},{id:'h003',write:'H003_DB',read:'H003_READ_DB',files:'H003_FILES',internal:true}])}) };
 });
+const catalog = async (): Promise<BookingCatalogHotel[]> =>
+  (await nativePublicCatalogCommand(new Headers(), "acme")) as unknown as BookingCatalogHotel[];
 const db = env.H001_DB,
   key = () => crypto.randomUUID();
 let f: Awaited<ReturnType<typeof seedExpenseCompany>>,
@@ -226,7 +229,7 @@ it("atomically confirms and queues email without creating money entries", async 
 });
 it("requires explicit publication for the public catalog", async () => {
   await cmd("booking.save", settings(false));
-  expect((await bookingCatalog(db)).some((h) => h.id === propertyId)).toBe(
+  expect((await catalog()).some((h) => h.id === propertyId)).toBe(
     false,
   );
   await cmd("booking.save", settings());
@@ -413,7 +416,7 @@ it('package Booking directory publishes only guest hotel cards in ordinary activ
 it('package Booking retains a shorter stay and cancellation while draining without POS or Finance management',async()=>{
  await counterPackage();vi.stubEnv('ERPX_PMS_PACKAGE_ENFORCEMENT','enforced');const booking=await bookPublic(),access=await token(booking.id);
  const stay=records(await snapshot(),'stay').find(row=>row.data.reservationId===booking.id)!;await counterPackage('draining');
- expect(await bookingCatalog(db)).toEqual([]);expect((await manageBooking(db,access,now+1000)).purchases).toEqual({newWork:false,settleExisting:true,history:true});
+ expect(await catalog()).toEqual([]);expect((await manageBooking(db,access,now+1000)).purchases).toEqual({newWork:false,settleExisting:true,history:true});
  expect((await manageBooking(db,access,now+1000)).editableRates.map(row=>row.id)).toContain(rateId);
  await expect(publicChangeQuote(db,access,'change',{items:[{stayId:stay.id,room:selection({departure:'2026-09-08'})}]},delivery,now+1000)).rejects.toMatchObject({code:'PACKAGE_DRAINING'});
  const reduced=await publicChangeQuote(db,access,'change',{items:[{stayId:stay.id,room:selection({departure:'2026-09-06'})}]},delivery,now+1000),changeKey=key();
@@ -449,7 +452,7 @@ await confirmBookingChange(db, "acme", access, cancelQuote.token, key(), deliver
  const change={companyId:f.company,expectedRevision:packageGrantRevision(f.company,grants),idempotencyKey:key(),changes:[{expectedVersion:current.version,grant:{...current,state:'inactive' as const,version:current.version+1,reason:'Hotel settlement completed; retain guest history',evidence:'test:guest-history-inactivation'}}]};
  await withOwnerPackageObligations(db,scope,async tx=>{expect((await readOwnerPackageObligations(db,tx,{...scope,now:Date.now()})).total).toBe(0);await store.batch.previewIn(tx,change);await store.batch.applyIn(tx,change,async()=>{});});
  expect((await manageBooking(db,access,now+3000)).purchases).toEqual({newWork:false,settleExisting:false,history:true});expect(await guestBookingDocument(db,access,{id:documents.documents[0].id},now+3000)).toEqual(document);
- expect(await bookingCatalog(db)).not.toContainEqual(expect.objectContaining({id:propertyId}));
+ expect(await catalog()).not.toContainEqual(expect.objectContaining({id:propertyId}));
  await expect(publicChangeQuote(db,access,'cancel',{items:[{stayId:documents.rooms[0].id}]},delivery,now+3000)).rejects.toMatchObject({code:'PACKAGE_INACTIVE'});
  const fail=vi.fn<typeof fetch>().mockResolvedValue(Response.json({error:'fixture delivery failure'},{status:503}));
  for(let attempt=0;attempt<8;attempt++){await db.prepare("UPDATE pms_booking_emails SET next_attempt_at=0 WHERE reservation_id=? AND state='pending'").bind(booking.id).run();await deliverBookingEmails(db,delivery,fail,now+4000+attempt*1000);}

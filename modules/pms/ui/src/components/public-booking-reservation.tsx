@@ -8,13 +8,13 @@ import {FrontLocalizedTree,useFrontLanguage} from '@erpx/platform-front/componen
 import {registerUnsavedWork} from '@erpx/work-projection-ui/lib/context-switch';
 import {money,plusDays} from '@erpx/pms-server/public/rules/pms-model';
 import type {BookingQuote,RoomSelection} from '@erpx/pms-server/public/rules/pms-booking';
-import type {bookingCatalog} from '@erpx/pms-server/public/pms-booking';
+import type {BookingCatalogHotel} from '@erpx/pms-server/public/pms-booking';
 import {BookingGallery} from '@erpx/pms-ui/components/booking-gallery';
 import {BookingQuoteDetailsStandard} from '@erpx/pms-ui/components/booking-quote-details-standard';
 import {BookingPaymentReturn,type BookingPaymentReturnStatus} from '@erpx/pms-ui/components/booking-payment-return';
 import {createPublicReservationClient,publicBookingCheckoutUrl,type PublicReservationReceipt,type PublicReservationScope} from '@erpx/pms-ui/lib/public-booking-reservation-command';
 import styles from '@erpx/pms-ui/components/public-booking-reservation.module.css';
-type PublicBookingHotel=Awaited<ReturnType<typeof bookingCatalog>>[number];
+type PublicBookingHotel=BookingCatalogHotel;
 type Offer={hotel:PublicBookingHotel;offers:BookingQuote[]};
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const text=(value:unknown):value is string=>typeof value==='string';

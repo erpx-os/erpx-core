@@ -138,6 +138,20 @@ export type Property = {
     version: number;
     config: Config;
 };
+export type BookingCatalogHotel = {
+    id: string;
+    name: string;
+    description: string;
+    address: string;
+    contactEmail: string;
+    contactPhone: string;
+    currency: string;
+    checkIn: string;
+    checkOut: string;
+    timezone: string;
+    images: BookingImage[];
+    roomContent: BookingSettings["roomContent"];
+};
 export type Kind = "room_type" | "room" | "rate" | "guest" | "reservation" | "stay" | "guest_account" | "entry" | "task" | "block" | "shift" | "refund" | "item" | "movement" | "lost" | "credit" | "night";
 type RoomType = {
     name: string;

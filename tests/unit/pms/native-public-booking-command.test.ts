@@ -569,9 +569,12 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
     const application = read('modules/pms/server/src/application/pms-booking.ts');
     expect(application).not.toContain('function cancelPublicReservation');
     expect(application).not.toContain('function recoverBooking');
-    // Scope guards: still-live TS retained — catalog (SSR/directory),
-    // payment status (bookingCheckout delegate), manage (UI type), guards.
-    expect(barrel).toContain('bookingCatalog');
+    // Scope guards: catalog producer retired (native public_catalog is
+    // sole authority; BookingCatalogHotel type retained); payment status
+    // (bookingCheckout delegate), manage (UI type), guards still live TS.
+    expect(barrel).not.toContain('bookingCatalog,');
+    expect(adapter).not.toContain('function bookingCatalog');
+    expect(application).not.toContain('function bookingCatalog');
     expect(barrel).toContain('bookingPaymentStatus');
     expect(barrel).toContain('manageBooking');
     expect(barrel).toContain('bookingSnapshot');
@@ -596,7 +599,9 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
     expect(composition).toContain('manage_booking(&mut repository, &guard, &config, &token, now)');
     expect(read('platform/composition/src/private_development_api.rs')).toContain(
       'erpx_pms_server::public::pms_http::pms_http_router(pms_targets)');
-    // Loopback proof applies: no direct gateway-to-Rust template exists.
-    expect(read('scripts/local/native-api-paths.json')).not.toContain('pms/public-booking');
+    // Guest reservation creation is gateway-templated (POST
+    // pms/public-booking/reservations); quote/manage stay loopback-only.
+    expect(read('scripts/local/native-api-paths.json')).toContain('pms/public-booking/reservations');
+    expect(read('scripts/local/native-api-paths.json')).not.toContain('pms/public-booking/quote');
   });
 });
