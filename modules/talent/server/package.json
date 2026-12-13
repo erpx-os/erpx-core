@@ -31,7 +31,8 @@
     "./public/package-obligations": "./src/public/package-obligations.ts",
     "./public/attachments-sensitive-facts": "./src/public/attachments-sensitive-facts.ts",
     "./domain/product-entry": "./src/domain/product-entry.ts",
-    "./public/native-talent-detail-page": "./src/public/native-talent-detail-page.ts"
+    "./public/native-talent-detail-page": "./src/public/native-talent-detail-page.ts",
+    "./public/native-talent-read": "./src/public/native-talent-read.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
