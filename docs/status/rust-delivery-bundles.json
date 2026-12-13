@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37899,
+    "revision": 37915,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:18:28.326Z",
-      "expiresAt": "2026-12-13T07:48:28.326Z",
+      "heartbeatAt": "2026-12-13T07:29:27.149Z",
+      "expiresAt": "2026-12-13T07:59:27.149Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -20694,8 +20694,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:08:58.929Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
+          "heartbeatAt": "2026-12-13T07:29:27.149Z",
+          "expiresAt": "2026-12-13T07:59:27.149Z",
           "generation": 354
         },
         "baseSha": null,
@@ -120012,8 +120012,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:08:57.068Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
+          "heartbeatAt": "2026-12-13T07:29:27.149Z",
+          "expiresAt": "2026-12-13T07:59:27.149Z",
           "generation": 354
         },
         "baseSha": null,
@@ -120167,7 +120167,7 @@
         "owner": "identity_access",
         "title": "Extend native GPO overview + not-required command (owner-side)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -120184,17 +120184,10 @@
         "resources": [
           "owner:identity_access"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:50.039Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
+        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
         "checks": [
           {
             "command": "cargo check -p erpx-server-identity-access --features position-gpo-connector --all-targets",
@@ -120213,15 +120206,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: GPO guards verified 423->423; private-file-denial needs wider paths",
+        "blocker": "released with work preserved",
+        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-identity-access",
-          "at": "2026-11-25T17:55:59.777Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "GPO guards verified 423->423; private-file-denial needs wider paths"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:29:22.029Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         },
         "scopeRefinementRequired": false
       },
@@ -237873,18 +237866,11 @@
           "lane:05",
           "cargo:lane-05"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:48.791Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
+        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
         "checks": [
           {
             "command": "retirement:ts-statements",
@@ -237896,15 +237882,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Wave-2 floor verified; reassigned to record-details finance slice",
+        "blocker": "released with work preserved",
+        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green",
         "handoff": {
-          "runId": "run-20261125-f",
-          "agentId": "wm504",
-          "at": "2026-11-25T06:59:01.209Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Wave-2 floor verified; reassigned to record-details finance slice"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:29:18.242Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         },
         "scopeRefinementRequired": false
       },
@@ -239560,8 +239546,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
+          "heartbeatAt": "2026-12-13T07:29:27.149Z",
+          "expiresAt": "2026-12-13T07:59:27.149Z",
           "generation": 354
         },
         "baseSha": null,
@@ -243603,31 +243589,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:09:02.317Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "b2bf1d058edb585c77b4e071f04da22dcdf88886",
+        "lastPushedSha": "b2bf1d058edb585c77b4e071f04da22dcdf88886",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-planning",
-          "at": "2026-11-25T18:42:27.365Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Attachment-target head 11->10; next command-guard EXISTS head 10->9; lead registers r29"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:29:33.939Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "zero-residual integrated; 67 planning tests pass"
         },
         "scopeRefinementRequired": false,
         "id": "retire.planning.calendar-guard-head",
@@ -243640,7 +243619,7 @@
         "resources": [
           "owner:planning"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment-target head 11->10; next command-guard EXISTS head 10->9; lead registers r29"
+        "nextAction": "zero-residual integrated; 67 planning tests pass"
       },
       {
         "goalId": "G4",
@@ -255368,31 +255347,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:53.059Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
+        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-legal",
-          "at": "2026-11-25T19:59:39.149Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Work purchases 4 templates 91->87; next legal family queued"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:29:23.840Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         },
         "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-10",
@@ -255405,7 +255377,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Work purchases 4 templates 91->87; next legal family queued"
+        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
       },
       {
         "goalId": "G4",
@@ -266093,8 +266065,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:08:55.182Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
+          "heartbeatAt": "2026-12-13T07:29:27.149Z",
+          "expiresAt": "2026-12-13T07:59:27.149Z",
           "generation": 354
         },
         "baseSha": null,
@@ -302714,8 +302686,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:08:47.490Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
+          "heartbeatAt": "2026-12-13T07:29:27.149Z",
+          "expiresAt": "2026-12-13T07:59:27.149Z",
           "generation": 354
         },
         "baseSha": null,
@@ -363420,21 +363392,14 @@
         "owner": "files",
         "title": "Files G2 publication manage port + composition adapter",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:48.132Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "3264f467f3c19d9563eb5597d702694f3aec933e",
-        "lastPushedSha": "3264f467f3c19d9563eb5597d702694f3aec933e",
+        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
+        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
         "checks": [
           {
             "command": "cargo check -p erpx-files-server --locked",
@@ -363444,14 +363409,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T04:15:12.653Z",
-          "previousStatus": "integrating",
-          "reason": "handoff",
-          "nextAction": "Lead composition fix: switch media_r3 mount_publications to bundle router (per-Holding merge panics with 2+ holdings), boot proof with 2 holdings + MinIO env, decide read-probe widening, then delete TS media-publications route + list/create service pair (W02)"
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:29:25.621Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         },
         "scopeRefinementRequired": false,
         "allowedPaths": [
@@ -363460,7 +363425,7 @@
         "resources": [
           "owner:files"
         ],
-        "nextAction": "Lead composition fix: switch media_r3 mount_publications to bundle router (per-Holding merge panics with 2+ holdings), boot proof with 2 holdings + MinIO env, decide read-probe widening, then delete TS media-publications route + list/create service pair (W02)"
+        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
       },
       {
         "id": "migrate.people_payroll.expenses-flow-adapters",
@@ -363901,8 +363866,15 @@
         "resources": [
           "owner:finance-posfacts"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:29:26.349Z",
+          "heartbeatAt": "2026-12-13T07:29:27.149Z",
+          "expiresAt": "2026-12-13T07:59:27.149Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -364030,29 +364002,22 @@
         "resources": [
           "owner:ecommerce-pb-sql"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:20:40.239Z",
-          "heartbeatAt": "2026-12-13T07:20:40.239Z",
-          "expiresAt": "2026-12-13T07:50:40.239Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "696185472bc80d717fb9f528fd437597cd2374aa",
-        "lastPushedSha": "696185472bc80d717fb9f528fd437597cd2374aa",
+        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
+        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Refined scope after blocked audit: add RD_PURCHASE_MODULE_ASSIGNMENT (ecommerce_rd_purchase_module_assignment, Read, binds [assignmentId, companyId]) + RD_PURCHASE_RECEIPT (ecommerce_rd_purchase_receipt, Read, binds [key, operation, id, userId, companyId]) to r33 registry+sources+public re-export with byte pins; cut purchase-boundary.ts:32/:54 to native plans; delete read-tail-sql helpers after zero-caller proof.",
+        "blocker": "released with work preserved",
+        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:20:29.379Z",
-          "previousStatus": "blocked",
+          "at": "2026-12-13T07:29:20.134Z",
+          "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
-          "nextAction": "blocked verified: RD_PURCHASE_MODULE_ASSIGNMENT + RD_PURCHASE_RECEIPT kinds missing (exact contracts in worker report); refining scope to r33 Rust+bridge files"
+          "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         }
       }
     ],
@@ -364065,9 +364030,9 @@
       "totalPackets": 3361,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 11,
-        "in_progress": 11,
-        "ready_for_integration": 103,
+        "pending": 10,
+        "in_progress": 6,
+        "ready_for_integration": 109,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 367,
@@ -364076,7 +364041,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:24:47.472Z",
+    "updatedAt": "2026-12-13T07:29:33.949Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
