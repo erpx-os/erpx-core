@@ -149,15 +149,15 @@ describe('OC66 C1 manufacturing posting prerequisites (native client swap landed
     expect(http).toContain('pub fn prerequisites_router');
     expect(read('modules/manufacturing/server/src/public/native_r3_posting_prereq.rs')).toContain('prerequisites_router');
 
-    // Composition mount landed (b98a152b54); no gateway template today.
+    // Composition mount landed (b98a152b54); gateway pin + TS arm swap landed Train2 (R7W23).
     expect(read('platform/composition/src/private_development_api.rs')).toContain(
       'erpx_manufacturing_server::public::native_r3_posting_prereq',
     );
-    expect(read('scripts/local/native-api-paths.json')).not.toContain('production/posting-setup/prerequisites');
+    expect(read('scripts/local/native-api-paths.json')).toContain('"path": "production/posting-setup/prerequisites"');
 
     const route = read(routePath);
-    expect(route).toContain("['prerequisites','profiles','existing'].includes(path[0])");
-    expect(route).toContain('await nativeManufacturingPostingPrerequisites(request,actor,holdingSlug)');
+    expect(route).toContain("['profiles','existing'].includes(path[0])");
+    expect(route).not.toContain('await nativeManufacturingPostingPrerequisites(request,actor,holdingSlug)');
     expect(route).toContain('await manufacturingPostingProfiles(actor)');
     expect(route).toContain('await manufacturingExistingPostingSetup(actor)');
     expect(route).toContain('await createManufacturingPostingChart(actor');
@@ -166,6 +166,6 @@ describe('OC66 C1 manufacturing posting prerequisites (native client swap landed
     expect(route).toContain('await confirmManufacturingPostingRate(actor');
     expect(route).toContain('await confirmExistingManufacturingPostingSetup(actor');
     expect(route).toContain('nativeAccountingProfileCommand');
-    expect(route).toContain('nativeManufacturingPostingPrerequisites');
+    expect(route).not.toContain('nativeManufacturingPostingPrerequisites');
   });
 });
