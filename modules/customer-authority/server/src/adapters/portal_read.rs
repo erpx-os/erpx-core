@@ -4,7 +4,7 @@
 //! commits, locks or changes a live TypeScript reader; authority stays with the
 //! retained caller until G4 retires it. Dynamic fragments and the support
 //! source lease are not bindable here.
-use crate::public::portal_read::{self, BindField, ReadPlan};
+use crate::public::portal_read::{self, BindField, ReadPlan, ScopeRequirement};
 use erpx_platform_shared_server::public::BusinessError;
 
 /// Scope facts the live caller already resolved from its session/context.
@@ -43,6 +43,23 @@ fn scope_required(field: BindField) -> BusinessError {
     BusinessError::invalid("CUSTOMER_AUTHORITY_READ_SCOPE_REQUIRED", message)
 }
 
+/// Whether a plan's declared scope requirement makes this field mandatory.
+/// A nullable field (staff-thread user, work-scope branch/department) may
+/// bind SQL NULL only on plans whose scope does not require it; on plans
+/// that require it (the customer request-id and identity-exists reads) a
+/// missing value is the scope error, never a silent NULL bind.
+fn scope_requires(scope: ScopeRequirement, field: BindField) -> bool {
+    match field {
+        BindField::BindingId => scope.binding,
+        BindField::RequestId => scope.request,
+        BindField::UserId => scope.user,
+        BindField::Email => scope.email,
+        BindField::CompanyId => scope.company,
+        BindField::BranchId => scope.branch,
+        BindField::DepartmentId => scope.department,
+    }
+}
+
 fn bind_value<'a>(field: BindField, scope: &'a ReadScope<'_>) -> Option<String> {
     match field {
         BindField::BindingId => scope.binding_id.map(str::to_owned),
@@ -76,14 +93,16 @@ pub fn pg_sql(kind: &str) -> Option<String> {
 }
 
 /// `kind` must be an owner data-read plan; fragments and source leases are
-/// rejected. A nullable field with no scope value is bound as SQL NULL.
+/// rejected. A nullable field with no scope value is bound as SQL NULL,
+/// unless the plan's scope requirement makes that field mandatory, in
+/// which case the missing value is a scope error.
 pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessError> {
     let plan: &'static ReadPlan = portal_read::plan(kind).ok_or_else(portal_read::invalid)?;
     let mut binds = Vec::with_capacity(plan.binds.len());
     for &field in plan.binds {
         match bind_value(field, scope) {
             Some(value) => binds.push(Some(value)),
-            None if field.nullable() => binds.push(None),
+            None if field.nullable() && !scope_requires(plan.scope, field) => binds.push(None),
             None => return Err(scope_required(field)),
         }
     }
@@ -211,6 +230,55 @@ mod tests {
                 .unwrap_err()
                 .code,
             "CUSTOMER_AUTHORITY_READ_SCOPE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn mandatory_user_is_a_scope_error_where_staff_threads_allow_null() {
+        // The customer request-id and identity-exists plans declare a
+        // mandatory user in their scope, so a missing user must error
+        // rather than bind SQL NULL -- unlike staff threads above, whose
+        // scope does not require the user and which bind NULL.
+        let binding_only = ReadScope {
+            binding_id: Some("binding-1"),
+            ..ReadScope::default()
+        };
+        assert_eq!(
+            bind(kinds::RD_SUPPORT_REQUEST_ID, &binding_only)
+                .unwrap_err()
+                .code,
+            "CUSTOMER_AUTHORITY_READ_SCOPE_REQUIRED",
+            "request-id plan requires the verified portal user"
+        );
+        let binding_email = ReadScope {
+            email: Some("customer@example.invalid"),
+            ..binding_only
+        };
+        assert_eq!(
+            bind(kinds::RD_BINDING_IDENTITY_EXISTS, &binding_email)
+                .unwrap_err()
+                .code,
+            "CUSTOMER_AUTHORITY_READ_SCOPE_REQUIRED",
+            "identity-exists plan requires the verified portal user"
+        );
+        // With the mandatory user present both plans bind in wire order.
+        let with_user = ReadScope {
+            user_id: Some("customer"),
+            ..binding_email
+        };
+        assert_eq!(
+            bind(kinds::RD_SUPPORT_REQUEST_ID, &with_user).unwrap().binds,
+            vec![Some("binding-1".to_owned()), Some("customer".to_owned())]
+        );
+        assert_eq!(
+            bind(kinds::RD_BINDING_IDENTITY_EXISTS, &with_user)
+                .unwrap()
+                .binds,
+            vec![
+                Some("binding-1".to_owned()),
+                Some("customer".to_owned()),
+                Some("customer@example.invalid".to_owned()),
+            ]
         );
     }
 
