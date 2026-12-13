@@ -742,3 +742,8 @@ required-features = ["existing-business"]
 name = "agent_ai_transport_postgres"
 path = "../../tests/integration/agent/rust-agent-ai-transport-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "media_publications_postgres"
+path = "../../tests/integration/files/rust-media-publications-postgres.test.rs"
+required-features = ["existing-business"]
