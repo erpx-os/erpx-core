@@ -95,15 +95,20 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
       COMMERCE_FULFILLMENT_LINES_SQL,
       COMMERCE_SETTINGS_SQL,
       COMMERCE_WAREHOUSES_SQL,
-      COMMERCE_FULFILLMENTS_SQL,
-      COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL,
     ]) expect(textCopies(inner)).toBe(1);
+    // The two fulfillments inners compose from one shared head literal.
+    const dedupe = read('projection-source-dedupe-sql.ts');
+    for (const inner of [COMMERCE_FULFILLMENTS_SQL, COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL])
+      expect(textCopies(inner)).toBe(0);
+    expect(dedupe).toContain('const fulfillmentsHead = (extra = \'\') => `SELECT ');
+    expect(dedupe).toContain('export const COMMERCE_FULFILLMENTS_SQL = fulfillmentsHead();');
+    expect(dedupe).toContain("export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = fulfillmentsHead(',\"completion_kind\",\"completion_note\"');");
   });
 
   test('exports and SELECT census are preserved at the deduped total', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(77);
+    expect(count(src, /SELECT /g)).toBe(76);
   });
 });
