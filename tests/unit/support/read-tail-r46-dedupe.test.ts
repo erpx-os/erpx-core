@@ -77,8 +77,8 @@ describe('support read-tail r46 selected-bindings retirement', () => {
     expect(expected).not.toMatch(/\bINSERT\b|\bUPDATE\b|\bDELETE\b|FOR UPDATE|FOR SHARE|LOCK TABLE/i);
   });
 
-  test('retirement:ts-statements is 18 with the retained r43/r45 renderers', () => {
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(24);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync, type Dirent } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 
 const src = (name: string) => readFileSync(new URL(`../../../modules/people-payroll/server/src/adapters/${name}`, import.meta.url), 'utf8');
 const readOnly = (literal: string) => {
@@ -82,7 +82,9 @@ describe('People Payroll read-tail r48 three-family dedupe', () => {
     // The expense-version guards now route through the native guard plan.
     expect(src('expenses.ts')).toContain('nativePpGuard(kind, key, "expense-version", [id, actor.companyId, version])');
     expect(src('expense-workflow.ts')).toContain('nativePpGuard(PP_GUARD_EXPENSE_CANCEL_VERSION');
-    expect(src('pp-read-tail-r46-sources.ts')).not.toContain('export const ppRd46OwnerFileProbe');
+    // r46 and r48 TS builder files are both retired; Rust registries own the literals.
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts', import.meta.url))).toBe(false);
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r48-sources.ts', import.meta.url))).toBe(false);
     for (const name of ['expense-workflow.ts', 'expense-payments.ts', 'payroll-statutory.ts', 'expenses.ts']) {
       expect(src(name), name + ' has no r48 symbol').not.toMatch(/ppRd48/);
     }
@@ -101,6 +103,6 @@ describe('People Payroll read-tail r48 three-family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1245);
-    expect(total).toBe(137);
+    expect(total).toBe(66);
   });
 });

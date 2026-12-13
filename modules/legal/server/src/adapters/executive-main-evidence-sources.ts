@@ -12,11 +12,6 @@ import { nativeLegalReadAll, nativeLegalReadFirst } from './native-legal-read';
 /** Native-owned evidence projections shared by the search and point reads.
  * Frozen shapes dispatch to the native Legal read contract. Native-only:
  * every unmatched shape fails closed; no TS SQL remains. */
-function activeSchedulePredicate() {
-    return `i.kind IN ('contract','obligation','license','ip','matter')
-    AND i.state NOT IN ('archived','closed','cancelled','terminated','expired','completed')
-    AND s.state NOT IN ('completed','waived','cancelled','closed','acknowledged','accepted','billed')`;
-}
 const SEARCH_KINDS = {
     obligation: {
         n: {
@@ -113,20 +108,9 @@ export function executiveMainEvidenceSources(db: SqlDatabase) {
             rows: LegalEvidenceRow[] | LegalHoldEvidenceRow[];
         }> {
             const visibility = legalVisibility(actor),purchase=await legalMetricReadScope(db,actor,isObligation?"active-legal-obligations":"active-legal-holds");
-            const conditions = [visibility.sql,purchase.where, isObligation
-                    ? activeSchedulePredicate()
-                    : "h.state IN ('active','release_requested')"];
             const values: unknown[] = [...visibility.values];
-            if (input.query) {
-                conditions.push(isObligation
-                    ? "(position(lower(?) in lower(s.title||' '||s.category||' '||i.title))>0)"
-                    : "(position(lower(?) in lower(i.title||' '||i.kind||' '||h.state))>0)");
-                values.push(input.query);
-            }
-            if (cursor) {
-                conditions.push(`${isObligation ? "s" : "h"}.id>?`);
-                values.push(cursor.id);
-            }
+            if (input.query) values.push(input.query);
+            if (cursor) values.push(cursor.id);
             const mode = evidencePurchaseMode(actor, purchase);
             const prodMode = mode ? null : evidenceProdMode(actor, purchase);
             const eng = mode || prodMode ? null : evidenceEngMode(actor, purchase);
