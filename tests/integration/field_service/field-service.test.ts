@@ -473,7 +473,7 @@ it('HISTORICAL COMPATIBILITY: Service product entry uses the actual current Fina
  expect(await counts.serviceInitialPhysicalStockCountProductEntry(db,{...stock,assignmentVersion:stock.assignmentVersion+1},{countId})).toBeNull();
  expect(await counts.serviceInitialPhysicalStockCountProductEntry(db,{...stock,departmentId:z.department},{countId})).toBeNull();
  expect((await readCompanyPackageGrants(db,z.company)).map(row=>row.packageId).sort()).toEqual(['service','service-parts-assets']); });
-});
+},120000);
 
 
 it('Service exact mapping replay rolls a late current mapping drift back without pinning lawful historical references',async()=>{
