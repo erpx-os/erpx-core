@@ -460,6 +460,14 @@ pub const ORG_READ_BRANCH_NODES_OPTIONAL: &str = "org_read_branch_nodes_optional
 /// Native-owned active branch list retired from the collaboration home read.
 /// SELECT-only and Company keyed with the caller's optional branch window.
 pub const ORG_READ_ACTIVE_BRANCHES: &str = "org_read_active_branches";
+/// Native-owned PMS hospitality branch list retired from
+/// `pms-hospitality-setup-facts.ts`. SELECT-only and Company keyed with the
+/// caller's optional branch window; projects `display_name name` ordered by
+/// display name, unlike `org_read_branch_nodes_optional`.
+pub const ORG_READ_PMS_HOSPITALITY_BRANCHES: &str = "org_read_pms_hospitality_branches";
+/// Native-owned branch-by-id-and-Company read retired from `pos-daily-facts.ts`.
+/// SELECT-only; carries no status predicate, unlike `org_read_branch_active`.
+pub const ORG_READ_BRANCH_BY_ID_COMPANY: &str = "org_read_branch_by_id_company";
 /// Native-owned HR transition deadline read. SELECT-only and Company keyed over
 /// the org-owned `authority_seats` table; the policy caller keeps its authority.
 pub const ORG_READ_HR_TRANSITION_DEADLINE: &str = "org_read_hr_transition_deadline";
@@ -851,6 +859,8 @@ pub const KINDS: &[&str] = &[
     ORG_GUARD_NODE_ACTIVE_SCOPE,
     ORG_READ_BRANCH_NODES_OPTIONAL,
     ORG_READ_ACTIVE_BRANCHES,
+    ORG_READ_PMS_HOSPITALITY_BRANCHES,
+    ORG_READ_BRANCH_BY_ID_COMPANY,
     ORG_READ_HR_TRANSITION_DEADLINE,
     ORG_READ_COMPANY_EXISTS,
     ORG_READ_ACTIVE_COMPANY_BY_ID,
@@ -1633,6 +1643,12 @@ fn sql(kind: &str) -> Option<&'static str> {
         }
         ORG_READ_ACTIVE_BRANCHES => {
             "SELECT id,display_name FROM organization_nodes WHERE kind='branch' AND company_id=? AND status='active' AND (?::text IS NULL OR id=?)"
+        }
+        ORG_READ_PMS_HOSPITALITY_BRANCHES => {
+            "SELECT id,display_name name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?) ORDER BY display_name"
+        }
+        ORG_READ_BRANCH_BY_ID_COMPANY => {
+            "SELECT id FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch'"
         }
         ORG_READ_HR_TRANSITION_DEADLINE => {
             "SELECT min(effective_at) AS deadline FROM authority_seats WHERE company_id=? AND kind='hr' AND scope_id=? AND effective_at>?"
@@ -4157,6 +4173,16 @@ mod tests {
                 3,
             ),
             (
+                ORG_READ_PMS_HOSPITALITY_BRANCHES,
+                "SELECT id,display_name name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?) ORDER BY display_name",
+                3,
+            ),
+            (
+                ORG_READ_BRANCH_BY_ID_COMPANY,
+                "SELECT id FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch'",
+                2,
+            ),
+            (
                 ORG_READ_HR_TRANSITION_DEADLINE,
                 "SELECT min(effective_at) AS deadline FROM authority_seats WHERE company_id=? AND kind='hr' AND scope_id=? AND effective_at>?",
                 3,
@@ -4212,7 +4238,7 @@ mod tests {
                 2,
             ),
         ];
-        assert_eq!(KINDS.len(), 16);
+        assert_eq!(KINDS.len(), 18);
         for (kind, expected, binds) in KINDS {
             assert!(supported(kind), "kind must be allow listed: {kind}");
             let statement = sql(kind).unwrap_or_else(|| panic!("missing SQL for {kind}"));

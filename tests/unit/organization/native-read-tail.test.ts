@@ -919,3 +919,60 @@ describe('Organization draft request list native cutover', () => {
     expect(arm).not.toMatch(/INSERT|UPDATE|DELETE|FOR UPDATE|FOR SHARE|LOCK TABLE/);
   });
 });
+
+describe('Organization POS facts native cutover — PMS hospitality branches and POS daily branch', () => {
+  const srcRoot = resolve(__dirname, '../../../modules/organization/server/src');
+  const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+  const HOSP_KIND = 'org_read_pms_hospitality_branches';
+  const HOSP_SQL = "SELECT id,display_name name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?) ORDER BY display_name";
+  const POS_KIND = 'org_read_branch_by_id_company';
+  const POS_SQL = "SELECT id FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch'";
+
+  it('routes PMS hospitality branches through one native owner kind', async () => {
+    const {pmsHospitalitySetupOrganizationFacts} = await import('@erpx/organization-server/adapters/pms-hospitality-setup-facts');
+    const source = read('pms-hospitality-setup-facts.ts');
+    expect(source).not.toContain(HOSP_SQL);
+    expect(source).not.toContain('branchOptionalId');
+    expect(source).toContain(`'${HOSP_KIND}'`);
+    all.mockClear();
+    const handle = db();
+    const rows = [{id: 'branch-a', name: 'Alpha'}, {id: 'branch-b', name: 'Beta'}] as never[];
+    all.mockResolvedValueOnce(rows);
+    await expect(pmsHospitalitySetupOrganizationFacts(handle).branches({company: 'company', branchId: null, branchId2: null})).resolves.toBe(rows);
+    expect(all).toHaveBeenCalledWith(handle, 'company', HOSP_KIND, ['company', null, null]);
+    expect(handle.prepare).not.toHaveBeenCalled();
+  });
+
+  it('routes the POS daily branch read through one native owner kind', async () => {
+    const {PosDayOrganizationFacts} = await import('@erpx/organization-server/adapters/pos-daily-facts');
+    const source = read('pos-daily-facts.ts');
+    expect(source).not.toContain(POS_SQL);
+    expect(source).not.toContain('nodeKindByIdCompany');
+    expect(source).toContain(`'${POS_KIND}'`);
+    one.mockClear();
+    const handle = db();
+    const row = {id: 'branch-1'} as never;
+    one.mockResolvedValueOnce(row);
+    await expect(PosDayOrganizationFacts(handle).readOrganizationNodes1({branch: 'branch-1', companyId: 'company'})).resolves.toBe(row);
+    one.mockResolvedValueOnce(null as never);
+    await expect(PosDayOrganizationFacts(handle).readOrganizationNodes1({branch: 'branch-1', companyId: 'company'})).resolves.toBeNull();
+    expect(one.mock.calls).toEqual([
+      [handle, 'company', POS_KIND, ['branch-1', 'company']],
+      [handle, 'company', POS_KIND, ['branch-1', 'company']],
+    ]);
+    expect(handle.prepare).not.toHaveBeenCalled();
+  });
+
+  it('pins the byte-identical SQL now owned by the Rust registry', () => {
+    expect(sha(HOSP_SQL)).toBe('f936546bdb5d2577cb2337b537819fce96ff27046406efc221d41648449e992f');
+    expect(sha(POS_SQL)).toBe('3d8a8b9f088187dc22d4dcd84d7787181be1e747c0ad49b7b0e0e107eb196986');
+    const registry = read('organization_owner_write.rs');
+    expect(registry).toContain(`pub const ORG_READ_PMS_HOSPITALITY_BRANCHES: &str = "${HOSP_KIND}";`);
+    expect(registry).toContain(`    ORG_READ_PMS_HOSPITALITY_BRANCHES,\n`);
+    expect(registry).toContain(`        ORG_READ_PMS_HOSPITALITY_BRANCHES => {\n            "${HOSP_SQL}"\n        }`);
+    expect(registry).toContain(`pub const ORG_READ_BRANCH_BY_ID_COMPANY: &str = "${POS_KIND}";`);
+    expect(registry).toContain(`    ORG_READ_BRANCH_BY_ID_COMPANY,\n`);
+    expect(registry).toContain(`        ORG_READ_BRANCH_BY_ID_COMPANY => {\n            "${POS_SQL}"\n        }`);
+  });
+});
