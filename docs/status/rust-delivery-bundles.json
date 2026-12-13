@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40439,
+    "revision": 40452,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -120926,22 +120926,61 @@
           "owner:brand",
           "resource:composition"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:14:15.403Z",
-          "heartbeatAt": "2026-12-13T22:26:11.053Z",
-          "expiresAt": "2026-12-13T22:56:11.054Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+        "lastPushedSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/brand/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+            "residual": [],
+            "note": "R8W340 packet; see .scratch/dev/lanes/R8W340/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+            "note": "R8W340 packet; see .scratch/dev/lanes/R8W340/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/brand/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+            "residual": [],
+            "note": "R8W340 packet; see .scratch/dev/lanes/R8W340/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+            "note": "R8W340 packet; see .scratch/dev/lanes/R8W340/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/brand/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+            "residual": [],
+            "note": "R8W340 packet; see .scratch/dev/lanes/R8W340/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "17f2e3156c3a96bbff56891902eec0fff68edc7e",
+            "note": "R8W340 packet; see .scratch/dev/lanes/R8W340/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Lead: add this bounded task, attach worker-brand-checks.json, record retirement:ts-writes before=4 after=0 and retirement:ts-statements before=40 after=29, then mark retire.brand.presentation-cutover migrated and restore migrate.brand to migrated with the same receipts.",
+        "nextAction": "Checkpointed Train R8-129.",
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "handoff": {
@@ -289338,22 +289377,82 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:14:20.599Z",
-          "heartbeatAt": "2026-12-13T22:26:11.053Z",
-          "expiresAt": "2026-12-13T22:56:11.054Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+        "lastPushedSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.next-read-family-9",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W341 packet; see .scratch/dev/lanes/R8W341/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+            "note": "R8W341 packet; see .scratch/dev/lanes/R8W341/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.next-read-family-9",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W341 packet; see .scratch/dev/lanes/R8W341/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+            "note": "R8W341 packet; see .scratch/dev/lanes/R8W341/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.next-read-family-9",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W341 packet; see .scratch/dev/lanes/R8W341/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "200b984f4a60cede04301efcd1d0ec3af4f19100",
+            "note": "R8W341 packet; see .scratch/dev/lanes/R8W341/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -289375,7 +289474,7 @@
         "resources": [
           "owner:crm"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: r39 clocked CTE 32->31; next r37 option projection"
+        "nextAction": "Checkpointed Train R8-129."
       },
       {
         "goalId": "G4",
@@ -295731,31 +295830,61 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+        "lastPushedSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+        "checks": [
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "note": "R8W339 packet; unit 55 files/393 tests, cargo org lib 229."
+          },
+          {
+            "command": "retirement:ts-entrypoints",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "removedEntrypoints": [
+              "modules/organization/ui/src/adapters/server/native-organization.ts#getOrganizationDraft"
+            ],
+            "residual": [],
+            "note": "R8W339 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "note": "R8W339 packet; unit 55 files/393 tests, cargo org lib 229."
+          },
+          {
+            "command": "retirement:ts-entrypoints",
+            "result": "passed",
+            "before": 1,
+            "after": 0,
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "removedEntrypoints": [
+              "modules/organization/ui/src/adapters/server/native-organization.ts#getOrganizationDraft"
+            ],
+            "residual": [],
+            "note": "R8W339 packet."
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": "handoff",
+        "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:13:01.692Z",
-          "heartbeatAt": "2026-12-13T22:26:11.053Z",
-          "expiresAt": "2026-12-13T22:56:11.054Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
-        "retainedLegacy": [],
-        "blocker": null,
-        "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-organization",
-          "at": "2026-11-26T04:52:12.207Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: Operator stopped all subagents at 2026-11-26 11:48 +07; stale generation-177 claims reviewed, WIP preserved on disk and committed through 0fea582cd; lead resumes with Rust-execution route-retirement plan.",
-          "nextAction": "Cut the draft request list read (179->lower); locks/cross-owner excluded; tests"
+          "at": "2026-12-13T22:28:08.300Z",
+          "previousStatus": "integrating",
+          "reason": "handoff",
+          "nextAction": "Lane evidence stands; gate rejected migrated (entrypoint form; see R8W339 packet) — see lane packet."
         },
         "scopeRefinementRequired": false,
         "id": "retire.organization.next-read-family-8",
@@ -295768,7 +295897,7 @@
         "resources": [
           "owner:organization"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Cut the draft request list read (179->lower); locks/cross-owner excluded; tests"
+        "nextAction": "Lane evidence stands; gate rejected migrated (entrypoint form; see R8W339 packet) — see lane packet."
       },
       {
         "goalId": "G4",
@@ -414136,7 +414265,7 @@
         "owner": "sales",
         "title": "sales followup metric fragment plan-only to gate transport",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -414151,7 +414280,14 @@
         "resources": [
           "owner:sales"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:26:46.263Z",
+          "heartbeatAt": "2026-12-13T22:26:46.263Z",
+          "expiresAt": "2026-12-13T22:56:46.264Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -414335,22 +414471,82 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:10:23.103Z",
-          "heartbeatAt": "2026-12-13T22:26:11.053Z",
-          "expiresAt": "2026-12-13T22:56:11.054Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+        "lastPushedSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/platform-administration/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 5,
+            "after": 3,
+            "sourceSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+            "residual": [
+              {
+                "path": "modules/platform-administration/server/src/adapters/release-predicate.ts",
+                "writes": 3,
+                "removalTaskId": "retire.platform_administration.engineering-verification-residual",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W335 packet; see .scratch/dev/lanes/R8W335/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+            "note": "R8W335 packet; see .scratch/dev/lanes/R8W335/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/platform-administration/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 5,
+            "after": 3,
+            "sourceSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+            "residual": [
+              {
+                "path": "modules/platform-administration/server/src/adapters/release-predicate.ts",
+                "writes": 3,
+                "removalTaskId": "retire.platform_administration.engineering-verification-residual",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W335 packet; see .scratch/dev/lanes/R8W335/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+            "note": "R8W335 packet; see .scratch/dev/lanes/R8W335/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/platform-administration/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 5,
+            "after": 3,
+            "sourceSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+            "residual": [
+              {
+                "path": "modules/platform-administration/server/src/adapters/release-predicate.ts",
+                "writes": 3,
+                "removalTaskId": "retire.platform_administration.engineering-verification-residual",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W335 packet; see .scratch/dev/lanes/R8W335/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "58fcfa9a77d9d80612a4be35e034def5e360ca36",
+            "note": "R8W335 packet; see .scratch/dev/lanes/R8W335/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -414371,7 +414567,7 @@
         "resources": [
           "retire.platform_administration.engineering-verification-residual"
         ],
-        "nextAction": "Restored to blocked (bulk-scan reclaim in error; prior blocked handoff/proof stands — see lane REPORT.md in nextAction history). Do not re-claim until lead patch/blocker resolves."
+        "nextAction": "Checkpointed Train R8-129."
       }
     ],
     "migrationProgress": {
@@ -414381,20 +414577,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3204,
+      "migratedPackets": 3207,
       "statusCounts": {
-        "pending": 11,
-        "in_progress": 18,
+        "pending": 10,
+        "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3204,
-        "blocked": 157,
+        "migrated": 3207,
+        "blocked": 158,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:26:39.034Z",
+    "updatedAt": "2026-12-13T22:28:15.268Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
