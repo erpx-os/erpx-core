@@ -68,7 +68,7 @@ describe('Finance read-tail r52 protected families and retirement', () => {
     expect(read('finance-assets.ts')).toContain('finance_lock_assets_rowu');
     expect(read('finance-withholding-remittance.ts')).toContain("'finance_lock_advisory_xact_hashed'");
     expect(read('finance-tax-register.ts')).toContain('nativeFinanceTaxRegister');
-    expect(read('finance-read-tail-r51-sql.ts')).toContain('export const activeAccountListSql =');
+    expect(() => read('finance-read-tail-r51-sql.ts')).toThrow();
     expect(read('finance-business-contracts.ts')).toContain("'finance_guard_business_contract_status_version'");
   });
 
@@ -88,7 +88,7 @@ describe('Finance read-tail r52 protected families and retirement', () => {
     // r55 folds 18 company count literals into two helpers (-18 literals, +2 declarations: 1742 -> 1726).
     // r56 folds 11 head literals into three helpers (-11 literals, +3 declarations: 1726 -> 1718).
     expect(CASES).toHaveLength(5);
-    expect(total).toBe(111);
+    expect(total).toBe(106);
     expect(total).toBeLessThan(1783);
   });
 });

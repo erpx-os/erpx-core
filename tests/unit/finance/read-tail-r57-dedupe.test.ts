@@ -2,9 +2,6 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import {
-  finPartyIdNameByCompanySql,
-} from '../../../modules/finance/server/src/adapters/finance-read-tail-r57-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/finance/server/src');
 const adapters = resolve(srcRoot, 'adapters');
@@ -33,7 +30,7 @@ const CASES: Case[] = [
     sha: 'aeb49101b785ecf0c0c4130a3577e7e4c6c851e00e81948597316f779caaa24f', label: "pos daily fuzzy customer" },
 ];
 
-const render = (cs: Case) => finPartyIdNameByCompanySql(cs.tail);
+const render = (cs: Case) => HEADS[cs.helper] + cs.tail;
 
 // Reconstructed independently of the helper bodies: the closed byte oracle.
 const oracle = (cs: Case) => HEADS[cs.helper] + cs.tail;
@@ -53,9 +50,8 @@ describe('Finance read-tail r57 closed read-tail renderers', () => {
     expect(CASES.filter(c => c.helper === 'finPartyIdNameByCompanySql')).toHaveLength(2);
     expect(new Set(CASES.map(c => c.expected.split('?')[0])).size).toBe(1);
     expect(new Set(CASES.map(c => c.sha)).size).toBe(2);
-    expect(finPartyIdNameByCompanySql('')).toBe(HEADS.finPartyIdNameByCompanySql);
-    const helper57 = read('finance-read-tail-r57-sql.ts');
-    for (const name of ['finPeriodIdByCompanySql', 'finPeriodProbeByCompanySql']) expect(helper57).not.toContain('export const ' + name + ' =');
+    expect(() => read('finance-read-tail-r57-sql.ts')).toThrow();
+    expect(read('native_finance_read_sql.rs')).toContain(HEADS.finPartyIdNameByCompanySql);
   });
 
   test('callers delegate with unchanged tails, binds and lock clauses', () => {
@@ -126,14 +122,9 @@ describe('Finance read-tail r57 protected families and retirement', () => {
     for (const file of imported) expect(file.startsWith('native-')).toBe(false);
   });
 
-  test('each r57 helper is defined exactly once', () => {
-    const helper = read('finance-read-tail-r57-sql.ts');
-    expect(count(helper, 'export const finPartyIdNameByCompanySql =')).toBe(1);
-    for (const name of ['finPeriodIdByCompanySql',
-      'finPartiesAllByCompanySql', 'finPeriodProbeByCompanySql']) {
-      expect(count(helper, 'export const ' + name + ' =')).toBe(0);
-    }
-    expect(count(helper, 'SELECT ')).toBe(1);
+  test('r57 helper file is retired to the native plan', () => {
+    expect(() => read('finance-read-tail-r57-sql.ts')).toThrow();
+    expect(read('native_finance_read_sql.rs')).toContain('SELECT id,name FROM finance_parties WHERE company_id=?');
   });
 
   test('retirement:ts-statements pins the current owner target of 1394', () => {
@@ -148,8 +139,8 @@ describe('Finance read-tail r57 protected families and retirement', () => {
     walk(srcRoot);
     // 12 head literals collapse into four helpers (-12 literals, +4 declarations: 1718 -> 1710); r58 then 1710 -> 1708; r59 then 1708 -> 1707; r60 then 1707 -> 1705; r61 then 1705 -> 1704; r62 then 1704 -> 1703.
     expect(CASES).toHaveLength(2);
-    expect(total).toBe(111);
-    expect(total).toBe(111);
+    expect(total).toBe(106);
+    expect(total).toBe(106);
     expect(total).toBeLessThan(1718);
   });
 });

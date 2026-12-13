@@ -9,7 +9,3 @@ export const bankCashLinesSql = (cashSource: string) => `SELECT l.id,l.account_i
     JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id
     WHERE j.company_id=? AND j.status='posted' AND a.control_kind='bank' AND j.is_opening=0
     AND (?='' OR j.chart_id=?) AND ${cashSource}`;
-
-export const posDailyAccountNetSql = (account: string, settings: string) => `SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0) n FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id
-  ${settings} WHERE j.company_id=? AND j.entry_date=? AND j.status='posted' AND j.source_type='pos'
-  AND l.dimension_json::jsonb->>'branchId'=? AND l.account_id=c.accounts_json::jsonb->>'${account}'`;

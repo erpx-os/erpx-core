@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { OPEN_PERIOD_IDS_SQL } from '../../../modules/finance/server/src/adapters/finance-read-tail-r16-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/finance/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -28,9 +27,10 @@ describe('Finance read-tail r45 Rank2 period guards', () => {
     expect(finance).not.toContain(OPEN_END);
   });
 
-  test('reuses OPEN_PERIOD_IDS_SQL at the payroll remittance site', () => {
+  test('retires OPEN_PERIOD_IDS_SQL at the payroll remittance site to the native kind', () => {
     const payroll = read('payroll-remittance-sources.ts');
-    expect(OPEN_PERIOD_IDS_SQL).toBe("SELECT id FROM finance_periods WHERE company_id=? AND state='open' AND start_date<=? AND end_date>=?");
+    expect(() => read('finance-read-tail-r16-sql.ts')).toThrow();
+    expect(read('native_finance_read_sql.rs')).toContain("SELECT id FROM finance_periods WHERE company_id=? AND state='open' AND start_date<=? AND end_date>=?");
     expect(payroll).not.toContain("import { OPEN_PERIOD_IDS_SQL } from './finance-read-tail-r16-sql';");
     expect(payroll).toContain("'finance_rd_open_period_ids'");
     expect(payroll).not.toContain('FINANCE_RD_OPEN_PERIOD_IDS');
@@ -66,7 +66,7 @@ describe('Finance read-tail r45 protected families and retirement', () => {
     };
     walk(srcRoot);
     // 13 inline SELECTs collapse into five r45 helpers: -8 (1868 -> 1860); r46 removes nine more (-> 1851); r48 removes seven more (-> 1844); r49 removes 32 more (-> 1812); r50 removes seven more (-> 1805).
-    expect(total).toBe(111);
+    expect(total).toBe(106);
     expect(total).toBeLessThanOrEqual(1860);
     expect(total).toBeLessThan(1868);
   });

@@ -11,8 +11,8 @@ const ENV = 'ERPX_NATIVE_FINANCE_LANE4_CONFIG';
 const original = process.env[ENV];
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
-/** Retired TS renderings, pinned as the SQL oracle. The third is produced by
- * `finPartyIdNameByCompanySql` in `finance-read-tail-r57-sql.ts`. */
+/** Retired TS renderings, pinned as the SQL oracle. The third now lives in
+ * the native finance read plan. */
 const SQL_ORACLE = {
   accounts: "SELECT id,name,code,chart_id,category FROM finance_accounts WHERE company_id=? AND status='active' AND currency='THB' ORDER BY code",
   charts: "SELECT id,name FROM finance_charts WHERE company_id=? AND base_currency='THB' AND status='active'",
@@ -20,8 +20,7 @@ const SQL_ORACLE = {
 } as const;
 
 /** Lock-free posting guard renderings retired from `pms-command-facts.ts`.
- * The liability one is rendered by `ACCOUNT_SELECT_PREFIX` in the shared
- * `finance-read-tail-r30-sql.ts` module. */
+ * The liability one now lives in the native finance guard plan. */
 const GUARD_SQL_ORACLE = {
   chart_active: "SELECT id FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency=?",
   account_liability: "SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND currency=? AND category='liability' AND status='active'",

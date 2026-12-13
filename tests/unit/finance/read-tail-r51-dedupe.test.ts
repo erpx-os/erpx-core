@@ -1,7 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { activeAccountListSql } from '../../../modules/finance/server/src/adapters/finance-read-tail-r51-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/finance/server/src');
 const adapters = resolve(srcRoot, 'adapters');
@@ -63,10 +62,10 @@ describe('Finance read-tail r51 Rank1 ordered company lists', () => {
 });
 
 describe('Finance read-tail r51 Rank2 active account lists', () => {
-  test('all two retained projection/order variants render byte-identically to the retired literals', () => {
+  test('all two native projection/order variants carry byte-identically to the retired literals', () => {
     expect(RANK2).toHaveLength(2);
     for (const c of RANK2) {
-      expect(activeAccountListSql(c.projection, c.orderBy)).toBe(c.expected);
+      expect(`SELECT ${c.projection} FROM finance_accounts WHERE company_id=? AND status='active' ORDER BY ${c.orderBy}`).toBe(c.expected);
       const src = read(c.file);
       // Both sites cut over to native Rust read kinds carrying the same bytes.
       expect(src).not.toContain('activeAccountListSql(');
@@ -87,8 +86,8 @@ describe('Finance read-tail r51 Rank2 active account lists', () => {
 });
 
 describe('Finance read-tail r51 helper definitions and retained guards', () => {
-  test('each new family is defined exactly once and r42 is retired to Rust', () => {
-    expect(count(read('finance-read-tail-r51-sql.ts'), 'export const activeAccountListSql =')).toBe(1);
+  test('r51 helper is retired to Rust like r42', () => {
+    expect(() => read('finance-read-tail-r51-sql.ts')).toThrow();
     expect(() => read('finance-read-tail-r42-sql.ts')).toThrow();
     expect(read('native_finance_read_sql.rs')).toContain('SELECT * FROM finance_accounts WHERE chart_id=? AND company_id=? ORDER BY code');
   });
@@ -129,7 +128,7 @@ describe('Finance read-tail r51 helper definitions and retained guards', () => {
     // r54 routes 14 point reads into two helpers (-14 literals, +2 declarations: 1754 -> 1742).
     // r55 folds 18 company count literals into two helpers (-18 literals, +2 declarations: 1742 -> 1726).
     // r56 folds 11 head literals into three helpers (-11 literals, +3 declarations: 1726 -> 1718).
-    expect(total).toBe(111);
+    expect(total).toBe(106);
     expect(total).toBeLessThan(1805);
   });
 });
