@@ -2697,7 +2697,6 @@
 @source "../../../../modules/pms/ui/src/lib/workspace-command-rejections.ts";
 @source "../../../../modules/pms/ui/src/lib/workspace-command.ts";
 @source "../../../../modules/pms/ui/src/public/native-pms.ts";
-@source "../../../../modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/[action]/route.ts";
 @source "../../../../modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts";
 @source "../../../../modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/imports/route.ts";
 @source "../../../../modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/stripe-refunds/route.ts";

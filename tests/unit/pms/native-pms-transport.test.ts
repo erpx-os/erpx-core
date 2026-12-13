@@ -405,7 +405,7 @@ describe('native PMS staff booking search route pins',()=>{
   expect(backend).toContain('staff_booking_search_on_postgres');
   expect(read('platform/composition/src/private_development_api.rs')).toContain('pms_http_router(');
   const paths=read('scripts/local/native-api-paths.json');
-  expect(paths).not.toContain('pms/availability');
+  expect(paths).toContain('pms/availability');
   expect(paths).toContain('pms/quote');
  });
 });

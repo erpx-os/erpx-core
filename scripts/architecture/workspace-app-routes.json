@@ -307,7 +307,6 @@
         "src/app/api/v1/holdings/[holdingSlug]/pms/imports/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/pms/route.ts",
-        "src/app/api/v1/holdings/[holdingSlug]/pms/[action]/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/pms/stripe-refunds/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/pms/booking-refunds/route.ts",
         "src/app/api/v1/holdings/[holdingSlug]/pms/reports/route.ts",

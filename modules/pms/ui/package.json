@@ -206,7 +206,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/pms/stripe-payments/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/stripe-payments/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/imports/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/imports/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/pms/[action]/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/[action]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/stripe-refunds/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/stripe-refunds/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pms/booking-refunds/route": "./src/routes/api/v1/holdings/[holdingSlug]/pms/booking-refunds/route.ts",
     "./adapters/server/native-pms-owner-write": "./src/adapters/server/native-pms-owner-write.ts",

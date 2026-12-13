@@ -57,6 +57,16 @@ async function jsonRequest(
   if (!response.ok) throw new Error(data.error?.message ?? "Request failed. Please try again");
   return data.data;
 }
+// Staff search rides the gateway-native Holding paths (Rust pms_http
+// `{action}` ingress), not the workspace-scoped base: front and
+// branch/department bases carry extra segments the native route and
+// gateway template do not match. The holding slug is segment 1 of
+// both `/holdings/{slug}/…` and `/front/{slug}/{company}` bases;
+// composition re-derives actor, permission and Company/branch scope.
+function staffApiBase(base: string) {
+  const slug = base.split("/").filter(Boolean)[1];
+  return slug ? `/api/v1/holdings/${encodeURIComponent(slug)}/pms` : `/api/v1${base}/pms`;
+}
 export function QuoteDetails({
   quote,
   confirmed = false,
@@ -190,7 +200,7 @@ export function BookingFlow({
   async function review() {
     if (staff) {
       const q = await jsonRequest(
-        `/api/v1${staff.base}/pms/quote`,
+        `${staffApiBase(staff.base)}/quote`,
         { propertyId: staff.propertyId, input: { rooms, blockId } },
         true,
       );
@@ -300,7 +310,7 @@ export function BookingFlow({
                         staff?.propertyId ?? String(form.get("hotel") ?? propertyId ?? "");
                       if (staff) {
                         const offers = await jsonRequest(
-                          `/api/v1${staff.base}/pms/availability`,
+                          `${staffApiBase(staff.base)}/availability`,
                           { propertyId: staff.propertyId, input: search },
                           true,
                         );

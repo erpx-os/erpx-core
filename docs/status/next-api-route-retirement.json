@@ -6,8 +6,8 @@
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 97,
-  "remaining": 151,
+  "retired": 98,
+  "remaining": 150,
   "deleteReady": 0,
   "catchAlls": 37,
   "R3-ts-read": 133,
@@ -7349,22 +7349,35 @@
    ],
    "class": "R2-native-exec",
    "catchAll": false,
-   "deleteReady": false,
-   "rust": [],
-   "consumers": [
-    "apps/pms/src/app/api/v1/holdings/[holdingSlug]/pms/[action]/route.ts"
+   "deleteReady": true,
+   "rust": [
+    {
+     "path": "/api/v1/holdings/{holding_slug}/pms/{action}",
+     "methods": [
+      "POST"
+     ],
+     "executesSql": true,
+     "planOnly": false,
+     "handler": "modules/pms/server/src/adapters/pms_http.rs:2232 staff_booking_search_command"
+    }
    ],
-   "blockers": [
-    "R2: staff availability/quote reads bind and execute Rust-owned SQL in TS via nativePmsReadAll",
-    "No Rust route for /pms/{action} staff search and no gateway entry/retirement test"
+   "consumers": [],
+   "blockers": [],
+   "gatewayEntries": [
+    {
+     "method": "POST",
+     "path": "pms/quote"
+    },
+    {
+     "method": "POST",
+     "path": "pms/availability"
+    }
    ],
-   "gatewayEntries": [],
    "deletionPlan": [
-    "Port staffBookingSearch to a Rust owner read route executing SQL itself",
-    "Rewire browser clients, then delete handler and both app re-exports"
+    "Retired: booking-flow staff search rewired to gateway-native Holding paths; TS [action] route + apps/pms re-export deleted (v6 lane N02 + lead follow-up)."
    ],
    "estimatedEffort": "medium",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L10",
