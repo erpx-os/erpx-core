@@ -708,6 +708,10 @@
       "path": "production/posting-setup"
     },
     {
+      "method": "GET",
+      "path": "production/posting-setup/prerequisites"
+    },
+    {
       "method": "POST",
       "path": "commerce/posting-setup/charts"
     },
@@ -726,6 +730,14 @@
     {
       "method": "GET",
       "path": "commerce/posting-setup/prerequisites"
+    },
+    {
+      "method": "GET",
+      "path": "plugins"
+    },
+    {
+      "method": "POST",
+      "path": "plugins"
     },
     {
       "method": "GET",
@@ -762,6 +774,10 @@
     {
       "method": "GET",
       "path": "commerce/editor-options"
+    },
+    {
+      "method": "GET",
+      "path": "commerce/quality-receipt-origin"
     },
     {
       "method": "GET",
