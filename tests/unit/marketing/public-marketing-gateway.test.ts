@@ -157,7 +157,7 @@ describe("proxyNativeMarketingPublic", () => {
 
   it("fails closed for an unknown slug and an absent native base", async () => {
     const base = await fakeNative();
-    const unknown = await gateway(base, undefined);
+    const unknown = await gateway(base, "");
     const res = await call(unknown, "/api/public/marketing/acme/form-1", { method: "POST", headers: postHeaders(), body: validBody });
     expect([res.status, res.text]).toEqual([404, expect.stringContaining('"NOT_FOUND"')]);
     const down = await gateway(undefined);
