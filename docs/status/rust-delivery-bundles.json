@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38921,
+    "revision": 38923,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -366016,15 +366016,43 @@
         "resources": [
           "owner:finance-posfacts"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "70c57061c22322167951095ed8115b178b6db84e",
-        "lastPushedSha": "70c57061c22322167951095ed8115b178b6db84e",
-        "checks": [],
+        "implementedCommit": "bb7c15d33a1202c95bf04ed595478e98b9281ea9",
+        "lastPushedSha": "bb7c15d33a1202c95bf04ed595478e98b9281ea9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/finance/server/src/adapters/pos-core-facts.ts modules/finance/server/src/adapters/pos-daily-facts.ts modules/finance/server/src/adapters/pos-facts.ts modules/finance/server/src/adapters/pms-hospitality-setup-facts.ts modules/finance/server/src/adapters/finance-engines.ts",
+            "result": "passed",
+            "sourceSha": "bb7c15d33a1202c95bf04ed595478e98b9281ea9",
+            "before": 17,
+            "after": 0,
+            "residual": [],
+            "note": "DRAFT ONLY — lead must stamp sourceSha==implementedCommit==verification HEAD (full SHA) before use; recorded checks=[] so no recorded pair exists to reproduce. Recorded implementedCommit 70c57061c22322167951095ed8115b178b6db84e is non-null but STALE (ancestor of HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0, 325 commits behind; lead deletion 63788a711e landed after it). Before=17 is RECONSTRUCTED SELECT-space count (git grep -o -F 'SELECT ' over the 5 files): parent 5f8f2cb823ee8bbd1df9b591ea8da259d4b0957a =17 (pos-core 3, pos-daily 5, pos-facts 4, pms-hospitality-setup 1, finance-engines 4); impl 70c57061=0; HEAD 7c2c7125=0 (5 files byte-identical impl..HEAD). Commit message claims 22 sites to 23 native kinds — NOT reproduced: bare-SELECT lines at parent=21, manual in-file executable sites=19 (incl. 3 ACCOUNT_SELECT_PREFIX uses whose literal lived in finance-read-tail-r30-sql.ts). Lead must confirm the before ruler (17 SELECT-space vs 22 claimed sites) before stamping. Residual [] sums to after=0. Dead-helper follow-up already done at HEAD by 63788a711e (r30/r51/r16/r57-sql files deleted, posDailyAccountNetSql + dailySettings removed; live bankCashLinesSql in finance-read-tail-r39-sql.ts kept, out of this packet scope). Lead stamp: derived pair 17->0 SELECT-space over the 5 allowed adapter files (parent 5f8f2cb8=17, impl 70c57061=0, HEAD=0; no pair was recorded in ledger, flagged not fabricated). Claimed 22-site ruler does not reproduce and is not used."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=finance.native-finance-read-plan.unit",
+            "result": "passed",
+            "sourceSha": "bb7c15d33a1202c95bf04ed595478e98b9281ea9",
+            "note": "222/222 this-lane re-run at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 (Test Files 1 passed, Tests 222 passed); lead re-runs at stamp HEAD"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=finance.read-tail-r51-dedupe.unit --suite=finance.read-tail-r57-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "bb7c15d33a1202c95bf04ed595478e98b9281ea9",
+            "note": "13/13 this-lane re-run at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 (r51 7 + r57 6; matches impl commit message TS r51/r57 13 pass); lead re-runs at stamp HEAD"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "bb7c15d33a1202c95bf04ed595478e98b9281ea9",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 (separate ruler, recorded honestly)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "22 sites native; dead helper exports deletion is lead follow-up (r30/r51/r16/r39/r57-sql + dailySettings)",
+        "blocker": null,
+        "nextAction": "Migrated: derived pair 17->0 reproduced at parent/impl (SELECT-space, 5 allowed files); HEAD census 0, files byte-identical impl..HEAD; suites 222/222 + 13/13, audit 0. No recorded pair existed — stamp flagged derived, claimed 22 ruler not used.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -367511,20 +367539,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3391,
-      "migratedPackets": 2964,
+      "migratedPackets": 2965,
       "statusCounts": {
         "pending": 19,
         "in_progress": 5,
-        "ready_for_integration": 61,
+        "ready_for_integration": 60,
         "integrating": 16,
-        "migrated": 2964,
+        "migrated": 2965,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:48:22.112Z",
+    "updatedAt": "2026-12-13T19:48:38.291Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
