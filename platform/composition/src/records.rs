@@ -36,8 +36,8 @@ use erpx_records_server::public::record_registry::{
     record_registry_page,
 };
 use erpx_records_server::public::record_registry_http::{
-    RecordsRegistryHttpBackend, RecordsRegistryHttpCommand, RecordsRegistryHttpFuture,
-    RecordsRegistryHttpRequest, RecordsRegistryHttpResponse,
+    RecordPointActor, RecordPointGatePort, RecordsRegistryHttpBackend, RecordsRegistryHttpCommand,
+    RecordsRegistryHttpFuture, RecordsRegistryHttpRequest, RecordsRegistryHttpResponse,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_field_service_server::public::record_purchases::{
@@ -55,6 +55,7 @@ use erpx_commercial_server::public::{
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -3623,6 +3624,81 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
+        })
+    }
+}
+
+/// Point-read gate port for the Records command-plan row kinds: resolves
+/// the holding pool/clock by slug from the same per-Holding pools mounted
+/// for `records_registry_targets`, then delegates to
+/// [`RecordsContextGuardImpl::authorize_source`]. An unknown slug fails
+/// closed. All probes stay read-only, so running the gate after the
+/// retained TypeScript chain is idempotent-safe (double-gate slice).
+pub(crate) struct RecordsPointGateImpl {
+    holdings: BTreeMap<
+        String,
+        (String, Option<DatabasePool>, Option<Arc<dyn Clock + Send + Sync>>),
+    >,
+}
+
+impl RecordsPointGateImpl {
+    pub(crate) fn new(
+        holdings: Vec<(String, String, DatabasePool, Arc<dyn Clock + Send + Sync>)>,
+    ) -> Self {
+        Self {
+            holdings: holdings
+                .into_iter()
+                .map(|(slug, holding_id, pool, clock)| {
+                    (slug, (holding_id, Some(pool), Some(clock)))
+                })
+                .collect(),
+        }
+    }
+}
+
+impl RecordPointGatePort for RecordsPointGateImpl {
+    fn authorize_point<'a>(
+        &'a self,
+        slug: &'a str,
+        actor: RecordPointActor,
+        module_id: &'a str,
+        id: &'a str,
+    ) -> RecordsRegistryHttpFuture<'a, ()> {
+        Box::pin(async move {
+            let (holding_id, pool, clock) =
+                self.holdings.get(slug).ok_or_else(unavailable)?;
+            // `scope_kind`/`expires_at` arrive only when the bridge sends
+            // them; otherwise derive the scope from the selected
+            // branch/department (the records_actor mapping) and use the
+            // far-future expiry the guard tests use. Neither fact is read
+            // by authorize_source; the owner gates decide on
+            // modules/permissions/company/assignment facts.
+            let scope_kind = actor.scope_kind.clone().unwrap_or_else(|| {
+                if actor.department_id.is_some() {
+                    "department".to_owned()
+                } else if actor.branch_id.is_some() {
+                    "branch".to_owned()
+                } else {
+                    "holding".to_owned()
+                }
+            });
+            let context_actor = RecordContextActor {
+                user_id: actor.user_id,
+                holding_id: holding_id.clone(),
+                company_id: actor.company_id,
+                branch_id: actor.branch_id,
+                department_id: actor.department_id,
+                assignment_id: actor.assignment_id,
+                assignment_version: actor.assignment_version,
+                authority_revision: actor.authority_revision,
+                role: actor.role,
+                scope_kind,
+                modules: actor.modules,
+                permissions: actor.permissions,
+                expires_at: actor.expires_at.unwrap_or(9_007_199_254_740_991),
+            };
+            let mut guard = RecordsContextGuardImpl::new(pool.clone(), clock.clone());
+            guard.authorize_source(&context_actor, module_id, id).await
         })
     }
 }

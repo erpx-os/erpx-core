@@ -32,6 +32,22 @@ type Holding = Readonly<{
 
 type NativeRecordsReadPlan = Readonly<{ sql: string; values: unknown[] }>;
 
+/** Actor facts for a point-gated row read, sent as a sibling `actorContext`
+ * field (never a bind) so the Rust command-plan handler can run the
+ * composition point gate before returning the planned statement. */
+export type NativeRecordsReadActorContext = Readonly<{
+  userId: string;
+  assignmentId: string;
+  assignmentVersion: number | null;
+  authorityRevision: number | null;
+  role: string;
+  companyId: string;
+  branchId: string | null;
+  departmentId: string | null;
+  modules: string[];
+  permissions: string[];
+}>;
+
 const reserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200;
@@ -163,6 +179,31 @@ async function boundedJson(response: Response): Promise<unknown> {
   }
 }
 
+/** Parse a structured `{error:{code,message}}` plan-route failure for
+ * passthrough when an actor context was provided; anything else is not a
+ * structured error and the caller fails closed as unavailable. */
+async function structuredError(response: Response): Promise<ApiError | undefined> {
+  if (response.redirected) return undefined;
+  const contentType = response.headers.get('content-type')?.split(';')[0]?.trim();
+  if (contentType !== 'application/json') {
+    void response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  let value: unknown;
+  try {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 64 * 1024) return undefined;
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return undefined;
+  }
+  if (!record(value) || !record(value.error)) return undefined;
+  const { code, message } = value.error;
+  if (typeof code !== 'string' || !code || typeof message !== 'string' || !message)
+    return undefined;
+  return new ApiError(response.status, code, message);
+}
+
 /** Plan one read from an explicit configuration; production callers use
  * [`nativeRecordsReadStatement`]. */
 async function nativeRecordsReadPlan(
@@ -173,6 +214,7 @@ async function nativeRecordsReadPlan(
   transport: NativeRecordsReadTransport = directHttp,
   runtimePredicate?: string,
   moduleCount?: number,
+  actorContext?: NativeRecordsReadActorContext,
 ): Promise<NativeRecordsReadPlan> {
   if (runtimePredicate !== undefined && !validFragment(runtimePredicate)) return unavailable();
   if (
@@ -197,25 +239,30 @@ async function nativeRecordsReadPlan(
   });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeout);
+  const body: {
+    kind: string;
+    values: readonly unknown[];
+    runtimePredicate?: string;
+    moduleCount?: number;
+    actorContext?: NativeRecordsReadActorContext;
+  } = { kind, values };
+  if (runtimePredicate !== undefined) body.runtimePredicate = runtimePredicate;
+  if (moduleCount !== undefined) body.moduleCount = moduleCount;
+  if (actorContext !== undefined) body.actorContext = actorContext;
   let response: Response;
   try {
-    response = await transport(
-      'POST',
-      url,
-      headers,
-      JSON.stringify(
-        runtimePredicate === undefined
-          ? { kind, values }
-          : moduleCount === undefined
-            ? { kind, values, runtimePredicate }
-            : { kind, values, runtimePredicate, moduleCount },
-      ),
-      controller.signal,
-    );
+    response = await transport('POST', url, headers, JSON.stringify(body), controller.signal);
   } catch {
     return unavailable();
   } finally {
     clearTimeout(timer);
+  }
+  if (response.status !== 200) {
+    if (actorContext !== undefined) {
+      const error = await structuredError(response);
+      if (error) throw error;
+    }
+    return unavailable();
   }
   const payload = await boundedJson(response);
   const data = record(payload) && record(payload.data) ? payload.data : undefined;
@@ -294,10 +341,11 @@ function nativeRecordsReadStatement(
   kind: string,
   values: readonly unknown[],
   companyId: string,
+  actorContext?: NativeRecordsReadActorContext,
 ): Promise<NativeRecordsReadPlan> {
   const raw = process.env.ERPX_NATIVE_RECORDS_CONFIG;
   if (raw === undefined) return Promise.reject(unavailable());
-  return nativeRecordsReadPlan(raw, kind, values, companyId);
+  return nativeRecordsReadPlan(raw, kind, values, companyId, directHttp, undefined, undefined, actorContext);
 }
 
 /** Prepare one planned read on the caller's already-open owner unit. */
@@ -306,8 +354,9 @@ async function nativeRecordsPrepared(
   values: readonly unknown[],
   companyId: string,
   database: SqlDatabase,
+  actorContext?: NativeRecordsReadActorContext,
 ): Promise<SqlStatement> {
-  const plan = await nativeRecordsReadStatement(kind, values, companyId);
+  const plan = await nativeRecordsReadStatement(kind, values, companyId, actorContext);
   return nativeStatement(database, plan);
 }
 
@@ -318,8 +367,9 @@ export async function nativeRecordsReadFirst<T>(
   companyId: string,
   database: SqlDatabase,
   column?: string,
+  actorContext?: NativeRecordsReadActorContext,
 ): Promise<T | null> {
-  return (await nativeRecordsPrepared(kind, values, companyId, database)).first<T>(column);
+  return (await nativeRecordsPrepared(kind, values, companyId, database, actorContext)).first<T>(column);
 }
 
 /** Execute one planned multi-row read on the caller's already-open unit. */

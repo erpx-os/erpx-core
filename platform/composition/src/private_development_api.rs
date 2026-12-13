@@ -5733,6 +5733,12 @@ async fn assemble_checked(
         let mut records_details_targets = Vec::new();
         let mut records_details_query_targets = Vec::new();
         let mut records_registry_targets = Vec::new();
+        let mut records_point_gate_holdings: Vec<(
+            String,
+            String,
+            DatabasePool,
+            Arc<dyn Clock + Send + Sync>,
+        )> = Vec::new();
         let mut records_requests_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut legal_targets = Vec::new();
@@ -9361,6 +9367,12 @@ async fn assemble_checked(
                         backend: records_backend.clone(),
                     },
                 );
+                records_point_gate_holdings.push((
+                    holding.registration.slug.clone(),
+                    holding.registration.holding_id.as_str().to_owned(),
+                    pools[i + 1].clone(),
+                    clock.clone(),
+                ));
                 records_requests_targets.push(
                     crate::records_requests_http::RecordsRequestsTarget {
                         host: holding.host.clone(),
@@ -12701,9 +12713,15 @@ async fn assemble_checked(
             );
         }
         if !records_registry_targets.is_empty() {
+            let point_gate: Option<
+                Arc<dyn erpx_records_server::public::record_registry_http::RecordPointGatePort>,
+            > = Some(Arc::new(crate::records::RecordsPointGateImpl::new(
+                records_point_gate_holdings,
+            )));
             router = router.merge(
-                erpx_records_server::public::record_registry_http::records_registry_http_router(
+                erpx_records_server::public::record_registry_http::records_registry_http_router_with_point_gate(
                     records_registry_targets,
+                    point_gate,
                 )
                 .map_err(|_| "PRIVATE_API_RECORDS_CONFIGURATION_INVALID")?,
             );

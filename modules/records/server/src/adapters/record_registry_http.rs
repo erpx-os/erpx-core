@@ -123,6 +123,44 @@ pub trait RecordsRegistryHttpBackend: Send + Sync {
     ) -> RecordsRegistryHttpFuture<'a, RecordsRegistryHttpResponse>;
 }
 
+/// Actor facts for a single-record row read, carried by the TypeScript
+/// bridge as a sibling `actorContext` field (never a bind). These are
+/// claims to be rechecked by the composition gate, never a grant by
+/// themselves. `scope_kind`/`expires_at` are optional on the wire; the
+/// composition port derives its defaults when they are absent.
+#[derive(Clone, Debug)]
+pub struct RecordPointActor {
+    pub user_id: String,
+    pub assignment_id: String,
+    pub assignment_version: Option<i64>,
+    pub authority_revision: Option<i64>,
+    pub role: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub modules: Vec<String>,
+    pub permissions: Vec<String>,
+    pub scope_kind: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+/// Composition-owned point-read gate for the single-record row kinds
+/// (`records_rd_workspace_record_company`/`_branch`/`_department`).
+/// The handler invokes it before returning the planned statement; a
+/// denial or probe failure propagates with its kind/code/message intact
+/// through [`error_response`]. When no port is mounted, row kinds fail
+/// closed. Implementations must stay read-only and idempotent-safe:
+/// the TypeScript gate chain may already have run the same probes.
+pub trait RecordPointGatePort: Send + Sync {
+    fn authorize_point<'a>(
+        &'a self,
+        slug: &'a str,
+        actor: RecordPointActor,
+        module_id: &'a str,
+        id: &'a str,
+    ) -> RecordsRegistryHttpFuture<'a, ()>;
+}
+
 pub struct RecordsRegistryHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -134,6 +172,7 @@ pub struct RecordsRegistryHttpTarget {
 
 struct RecordsRegistryHttpState {
     targets: BTreeMap<(String, String), RecordsRegistryHttpTarget>,
+    point_gate: Option<Arc<dyn RecordPointGatePort>>,
 }
 
 const QUERY_LIMIT: usize = 4_096;
@@ -152,6 +191,98 @@ fn configuration_invalid() -> BusinessError {
         "RECORDS_REGISTRY_CONFIGURATION_INVALID",
         "Use exact distinct registered Holding targets.",
     )
+}
+fn point_gate_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "RECORDS_POINT_GATE_UNAVAILABLE",
+        "The Records point gate is unavailable.",
+    )
+}
+
+/// The single-record row kinds gated by [`RecordPointGatePort`].
+fn row_kind(kind: &str) -> bool {
+    use crate::adapters::native_records_read_sql::{
+        RD_WORKSPACE_RECORD_BRANCH, RD_WORKSPACE_RECORD_COMPANY, RD_WORKSPACE_RECORD_DEPARTMENT,
+    };
+    matches!(
+        kind,
+        RD_WORKSPACE_RECORD_COMPANY | RD_WORKSPACE_RECORD_BRANCH | RD_WORKSPACE_RECORD_DEPARTMENT
+    )
+}
+
+fn point_actor_required<'v>(
+    object: &'v serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<&'v str, BusinessError> {
+    object
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)
+}
+fn point_actor_optional_text(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, BusinessError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .map(Some)
+            .ok_or_else(malformed),
+    }
+}
+fn point_actor_optional_int(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<i64>, BusinessError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or_else(malformed),
+    }
+}
+fn point_actor_list(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Vec<String>, BusinessError> {
+    let values = object
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(malformed)
+        })
+        .collect()
+}
+
+/// Strictly validate the sibling `actorContext` object. Missing or
+/// mistyped required facts fail closed as malformed; the two version
+/// facts and the scope/expiry facts may be null or absent.
+fn point_actor(value: &Value) -> Result<RecordPointActor, BusinessError> {
+    let object = value.as_object().ok_or_else(malformed)?;
+    Ok(RecordPointActor {
+        user_id: point_actor_required(object, "userId")?.to_owned(),
+        assignment_id: point_actor_required(object, "assignmentId")?.to_owned(),
+        assignment_version: point_actor_optional_int(object, "assignmentVersion")?,
+        authority_revision: point_actor_optional_int(object, "authorityRevision")?,
+        role: point_actor_required(object, "role")?.to_owned(),
+        company_id: point_actor_required(object, "companyId")?.to_owned(),
+        branch_id: point_actor_optional_text(object, "branchId")?,
+        department_id: point_actor_optional_text(object, "departmentId")?,
+        modules: point_actor_list(object, "modules")?,
+        permissions: point_actor_list(object, "permissions")?,
+        scope_kind: point_actor_optional_text(object, "scopeKind")?,
+        expires_at: point_actor_optional_int(object, "expiresAt")?,
+    })
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
@@ -480,6 +611,10 @@ async fn plan_read(
                     .ok_or_else(malformed)?,
             ),
         };
+        let actor_context = match object.get("actorContext") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(point_actor(value)?),
+        };
         let (sql, bind_count) = match runtime_predicate {
             Some(fragment) => {
                 let statement =
@@ -547,6 +682,27 @@ async fn plan_read(
         };
         if values.len() != bind_count {
             return Err(malformed());
+        }
+        if row_kind(kind) {
+            // Single-record row kinds are point-gated: an actor context is
+            // required, and the composition gate must authorize
+            // (moduleId, id) before the planned statement is returned.
+            // A missing port fails closed; a gate error propagates with
+            // its kind/code/message intact via error_response.
+            if values.len() < 2 {
+                return Err(malformed());
+            }
+            let module_id = values[0]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?;
+            let id = values[1]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?;
+            let actor = actor_context.clone().ok_or_else(malformed)?;
+            let gate = state.point_gate.as_ref().ok_or_else(point_gate_unavailable)?;
+            gate.authorize_point(&slug, actor, module_id, id).await?;
         }
         Ok(serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
@@ -722,6 +878,16 @@ fn options_response(allow: &'static str) -> Response {
 pub fn records_registry_http_router(
     targets: Vec<RecordsRegistryHttpTarget>,
 ) -> Result<Router, BusinessError> {
+    records_registry_http_router_with_point_gate(targets, None)
+}
+
+/// Mount with a composition point gate for the single-record row kinds.
+/// Without a gate, row-kind plans fail closed (503); all other kinds are
+/// unaffected.
+pub fn records_registry_http_router_with_point_gate(
+    targets: Vec<RecordsRegistryHttpTarget>,
+    point_gate: Option<Arc<dyn RecordPointGatePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -779,6 +945,7 @@ pub fn records_registry_http_router(
         )
         .with_state(Arc::new(RecordsRegistryHttpState {
             targets: configured,
+            point_gate,
         })))
 }
 
