@@ -28,6 +28,18 @@ pub trait QualityHoldFactsPort: Sync {
         target_id: &'a str,
         company_id: &'a str,
     ) -> PgWorkFuture<'a, Option<QualityHoldFacts>, BusinessError>;
+
+    /// Acquire the Quality owner source fence on the caller's unit
+    /// before the descriptor row is read. The default is a no-op so
+    /// existing facts ports keep their current behavior; the staff
+    /// composition port overrides it with the Quality owner's SHARE
+    /// table lock. Errors propagate fail-closed.
+    fn lock_quality_hold_sources<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
 }
 
 /// Authorize one Quality-hold attachment target, mirroring the
@@ -55,6 +67,7 @@ where
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
+    facts.lock_quality_hold_sources(c).await?;
     let row = facts
         .read_quality_hold(c, target_id, &actor.company_id)
         .await?;
