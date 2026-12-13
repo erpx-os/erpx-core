@@ -167,6 +167,11 @@ async fn read_origin(
                 .await?
                 .map(Origin::Pms)
         }
+        // Ticket origins are typed POS, PMS or Asset only. A Staff Task
+        // source never mints a Ticket origin image here; Staff Task
+        // linked Social post authority is composed separately in
+        // `staff_task_social_post_authority`.
+        Some("staff_task") => None,
         _ => None,
     };
     Ok(origin)
