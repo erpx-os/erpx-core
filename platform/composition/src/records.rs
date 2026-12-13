@@ -2748,6 +2748,109 @@ async fn legal_point_gate(
     }
 }
 
+/// Work point-read gate (NV014 A21 / NV028 slice-1c-16): mirrors TS
+/// `requireWorkWorkspaceRecordRead` — apps-disabled admits; shadow
+/// observes `work.actions` and admits; project tasks and non-work
+/// misses admit; otherwise the no-task base probe (guard actor binds
+/// the no-authority base shape, B19/B20 precedent) miss denies 404
+/// `WORK_SOURCE_NOT_FOUND`. Deviation: the collaboration handbook
+/// sub-branch (`handbookArticle` via the native handbook client) has
+/// no composition port here, so collaboration records fall through
+/// to the task probe. Probe-less guards admit.
+async fn work_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_operations_server::public::native_operations_read as operations_read;
+    let mode = package_mode("ERPX_APPS_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let task_statement =
+        operations_read::read_statement(operations_read::RD_RECORD_TASK_PROJECT)
+            .ok_or_else(record_probe_unavailable)?;
+    let task_sql = renumber(task_statement.sql);
+    let task_row = sqlx::query(sqlx::AssertSqlSafe(task_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let project_id: Option<String> = match &task_row {
+        Some(row) => Some(
+            row.try_get("project_id")
+                .map_err(|_| record_probe_unavailable())?,
+        ),
+        None => None,
+    };
+    if project_id.as_deref().is_some_and(|value| !value.is_empty())
+        || (task_row.is_none() && module_id != "operations")
+    {
+        return Ok(PointGate::Admit);
+    }
+    if mode == PackageEnforcementMode::Shadow {
+        let _ = capability_history(&mut connection, &company, "work.actions", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+        return Ok(PointGate::Admit);
+    }
+    let probe_statement =
+        operations_read::read_statement("operations_rd_record_work_probe_notask_base")
+            .ok_or_else(record_probe_unavailable)?;
+    let probe_sql = renumber(probe_statement.sql);
+    let allowed = sqlx::query(sqlx::AssertSqlSafe(probe_sql.as_str()))
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(Option::<String>::None)
+        .bind(Option::<String>::None)
+        .bind(Option::<String>::None)
+        .bind(Option::<String>::None)
+        .bind(Option::<String>::None)
+        .bind(actor.company_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(Option::<String>::None)
+        .bind(actor.company_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(Option::<String>::None)
+        .bind(Option::<String>::None)
+        .bind(Option::<String>::None)
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "WORK_SOURCE_NOT_FOUND",
+            "The original Work source is unavailable to this current assignment.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -2848,6 +2951,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match legal_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match work_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -2924,6 +3031,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match legal_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match work_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -3062,6 +3173,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match legal_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match work_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
