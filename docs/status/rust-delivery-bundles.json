@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40492,
+    "revision": 40495,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:32:12.609Z",
-      "expiresAt": "2026-12-13T23:02:12.609Z",
+      "heartbeatAt": "2026-12-13T22:33:36.050Z",
+      "expiresAt": "2026-12-13T23:03:36.050Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -37427,8 +37427,15 @@
           "owner:collaboration",
           "owner:support"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:33:13.790Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -37475,7 +37482,7 @@
             "removalCondition": "Classify remaining TS-seeded notification assertions, replace writer-oracle cases with independent native-seeded recipient, payload and error tests; retain unrelated read coverage under its own task."
           }
         ],
-        "blocker": "Recovery: Operator authorized takeover. Prior OpenCode session ended idle/interrupted; reviewed checkout and preserved all WIP for task-by-task reconciliation.",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5. Named writers were retired historically at 0435266f1341a90605c4b514cb1aab67e371ff3d (Collaboration 216 to 205). Preserve uncommitted orphan Support session/SLA notification source and package-export deletions; Support typecheck, structure and diff checks pass. BLOCKERS generated coverage still references deletions because full regeneration captures unrelated WIP; regenerate after integration. Native recipient/message/id/error parity for all 11 effects and native-seeded replacement for TS session/SLA notification assertions unproved; retained paths have removalTaskId migrate.collaboration.support-notifications. Verify six criteria before closing; no current KPI delta, total 1961.",
         "handoff": {
           "runId": "run-20261123-e",
@@ -52000,8 +52007,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -229406,8 +229413,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:30:49.058Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -243863,8 +243870,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:10.898Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258114,8 +258121,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288371,8 +288378,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290734,8 +290741,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:15.449Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -332077,8 +332084,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:30:01.617Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": "5afda2bcb27f768095b81604eca66edf2e857b3d",
@@ -352301,8 +352308,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:54.812Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -402932,7 +402939,7 @@
         "owner": "commerce",
         "title": "Commerce posting built-eng and recent-customer planner",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -402947,13 +402954,20 @@
         "resources": [
           "owner:commerce"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:33:09.011Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Mirrored COMERCE scheduled-fragment contract; exact validation helpers replace loose includes() gates; read_statement falls back to SOURCE_FRAGMENTS (zero binds); STATEMENTS stays 237. Vitest 5/5 + 207 passed, cargo check passed. Blockers pre-existing: order_flow.rs test compile display_name, r25 census pins. Lead: fix those, run Rust sql tests, review/commit, optionally cut TS embedders over to nativeCommerceReadPlan(fragmentKind, []).",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
@@ -415608,8 +415622,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
+          "heartbeatAt": "2026-12-13T22:33:36.050Z",
+          "expiresAt": "2026-12-13T23:03:36.050Z",
           "generation": 356
         },
         "baseSha": null,
@@ -415740,17 +415754,17 @@
       "migratedPackets": 3213,
       "statusCounts": {
         "pending": 10,
-        "in_progress": 8,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3213,
-        "blocked": 159,
+        "blocked": 157,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:32:59.719Z",
+    "updatedAt": "2026-12-13T22:33:36.070Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
