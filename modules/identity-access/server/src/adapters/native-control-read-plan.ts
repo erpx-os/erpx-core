@@ -430,6 +430,8 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_people_access_parent_assignment']: ['text', 'text'],
   ['pc_people_access_roles']: ['text'],
   ['pc_staff_task_configure_guard']: ['text', 'text', 'text', 'text'],
+  ['pc_account_directory_gate']: ['text', 'text', 'text', 'text', 'text', 'int'],
+  ['pc_directory_refresh_member']: ['text', 'text', 'int'],
 };
 /** Byte-oracle SHA-256 of each owner statement: a plan with unexpected bytes is rejected. */
 const PLAN_SHAS: Readonly<Record<string, string>> = {
@@ -807,6 +809,8 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_people_access_parent_assignment']: '247bf0768ba7249df91a7b1abaae53d1e59e93bc659d8d617ccf466bd15541e2',
   ['pc_people_access_roles']: '8e565a0b73ba07a17f7b9ff793c42a0f6df7d029eed05fac5f1c02ca14ec9d39',
   ['pc_staff_task_configure_guard']: '447d43c6ba8e5558744217c297bfcf8585e43a5dec38e1d6ff9e0646c779f0e1',
+  ['pc_account_directory_gate']: '4d7414ed15c1ba34632ea60a611e59f697737c9361cd4502723ca30223e715ac',
+  ['pc_directory_refresh_member']: 'dd2aeb8ecfe6edf36c5c692b239f6f0176e498019752fa5de424440234c37280',
 };
 
 const unavailable = (code = 'IDENTITY_CONTROL_READ_UNAVAILABLE', status = 503): never => {
