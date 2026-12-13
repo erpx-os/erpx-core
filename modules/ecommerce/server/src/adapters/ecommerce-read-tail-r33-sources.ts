@@ -20,6 +20,8 @@ type EcommerceR33Source = keyof PlanSource;
 export const RD_FILE_ALLOWED = "ecommerce_rd_file_allowed" as const;
 export const RD_FILE_REVIEWER = "ecommerce_rd_file_reviewer" as const;
 export const RD_PURCHASE_RELEASE = "ecommerce_rd_purchase_release" as const;
+export const RD_PURCHASE_MODULE_ASSIGNMENT = "ecommerce_rd_purchase_module_assignment" as const;
+export const RD_PURCHASE_RECEIPT = "ecommerce_rd_purchase_receipt" as const;
 export const RD_PACKAGE_OBLIGATIONS = "ecommerce_rd_package_obligations" as const;
 export const GD_FILE_AUTHORITY = "ecommerce_guard_file_authority" as const;
 export const GD_FILE_REVIEW = "ecommerce_guard_file_review" as const;
@@ -29,6 +31,8 @@ type EcommerceR33PlanId =
   | typeof RD_FILE_ALLOWED
   | typeof RD_FILE_REVIEWER
   | typeof RD_PURCHASE_RELEASE
+  | typeof RD_PURCHASE_MODULE_ASSIGNMENT
+  | typeof RD_PURCHASE_RECEIPT
   | typeof RD_PACKAGE_OBLIGATIONS
   | typeof GD_FILE_AUTHORITY
   | typeof GD_FILE_REVIEW
@@ -38,6 +42,8 @@ const sources: Record<EcommerceR33PlanId, { source: EcommerceR33Source; guard: b
   [RD_FILE_ALLOWED]: { source: "ecommerceFileAllowedRead", guard: false, tokens: ["{featurePredicate}"], binds: 3 },
   [RD_FILE_REVIEWER]: { source: "ecommerceFileReviewerRead", guard: false, tokens: ["{assignmentRecordsReview}", "{assignmentCommerceApprove}"], binds: 9 },
   [RD_PURCHASE_RELEASE]: { source: "ecommercePurchaseReleaseRead", guard: false, tokens: ["{featurePredicate}"], binds: 1 },
+  [RD_PURCHASE_MODULE_ASSIGNMENT]: { source: "ecommercePurchaseModuleAssignmentRead", guard: false, tokens: [], binds: 2 },
+  [RD_PURCHASE_RECEIPT]: { source: "ecommercePurchaseReceiptRead", guard: false, tokens: [], binds: 5 },
   [RD_PACKAGE_OBLIGATIONS]: { source: "ecommercePackageObligationsRead", guard: false, tokens: ["{commerceProducts}", "{financeParties}", "{commerceWarehouses}", "{commerceOrders}", "{commerceDeliveries}", "{commerceReturns}"], binds: 1 },
   [GD_FILE_AUTHORITY]: { source: "ecommerceFileAuthorityGuard", guard: true, tokens: ["{assignmentCommerceSales}"], binds: 6 },
   [GD_FILE_REVIEW]: { source: "ecommerceFileReviewGuard", guard: true, tokens: ["{assignmentRecordsReview}", "{assignmentCommerceApprove}"], binds: 9 },

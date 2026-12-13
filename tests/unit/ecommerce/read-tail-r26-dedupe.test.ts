@@ -91,10 +91,12 @@ describe('Ecommerce read-tail r26 three-rank dedupe', () => {
 
   test('F4: locks, native bridge and r1-r25 frame sites stay intact', () => {
     // r16: exists/listing TS frames retired to native kinds.
+    expect(shared).toContain('export const ecommerceScalar =');
+    // r33 purchase-boundary: both helpers retired to native r33 kinds.
     for (const token of [
-      'ecommerceScalar', 'ecommerceModuleAssignment', 'ecommerceRowProbe',
+      'ecommerceModuleAssignment', 'ecommerceRowProbe',
     ]) {
-      expect(shared).toContain(`export const ${token} =`);
+      expect(shared).not.toContain(`export const ${token} =`);
     }
     for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
       expect(shared).not.toContain(`export const ${token} =`);

@@ -2,7 +2,6 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceRowProbe } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -10,6 +9,8 @@ const shared = read('adapters/read-tail-sql.ts');
 const ar = read('adapters/attachment-read.ts');
 const pb = read('adapters/purchase-boundary.ts');
 const src = read('adapters/ecommerce.ts');
+// r33 purchase-boundary: the receipt probe is the native contract statement.
+const r33 = JSON.parse(read('adapters/ecommerce-read-tail-r33-sources.json')) as Record<string, string>;
 
 // Pre-r23 SQL copied verbatim from HEAD (r22), kept only as byte-identity oracles.
 const scopeRow = '(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope';
@@ -19,16 +20,18 @@ const receiptProbe = `SELECT 1 FROM command_receipts WHERE ${receiptWhere}`;
 
 describe('Ecommerce read-tail r23 bare one-row probe dedupe', () => {
   test('F1: one parameterized probe frame rebuilds both pre-r23 literals byte-identically', () => {
-    expect(ecommerceRowProbe(scopeRow, '<where>', '')).toBe(assignmentProbe('<where>'));
-    expect(ecommerceRowProbe('command_receipts', receiptWhere)).toBe(receiptProbe);
+    // The workforce splice survives only as this oracle record; its caller is
+    // the identity-owner native whole. The receipt probe is the r33 kind.
+    expect(assignmentProbe('<where>')).toBe(`SELECT 1 FROM${scopeRow} WHERE <where>`);
+    expect(r33.ecommercePurchaseReceiptRead).toBe(receiptProbe);
     expect(receiptProbe).toBe("SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?");
   });
 
   test('F2: family is defined once and composed once at each of the two call sites', () => {
-    expect((shared.match(/export const ecommerceRowProbe = /g) ?? []).length).toBe(1);
+    expect((shared.match(/export const ecommerceRowProbe = /g) ?? []).length).toBe(0);
     expect((ar.match(/ecommerceRowProbe\(/g) ?? []).length).toBe(0);
-    expect((pb.match(/ecommerceRowProbe\(/g) ?? []).length).toBe(1);
-    expect((ar.match(/ecommerceRowProbe\(/g) ?? []).length + (pb.match(/ecommerceRowProbe\(/g) ?? []).length).toBe(1);
+    expect((pb.match(/ecommerceRowProbe\(/g) ?? []).length).toBe(0);
+    expect((ar.match(/ecommerceRowProbe\(/g) ?? []).length + (pb.match(/ecommerceRowProbe\(/g) ?? []).length).toBe(0);
     expect(ar).not.toContain('SELECT 1 FROM${ecommerceScopeRow(');
     expect(pb).not.toContain('"SELECT 1 FROM command_receipts WHERE command_id=?');
     expect(shared).not.toContain('command_receipts WHERE command_id=?');
@@ -37,7 +40,8 @@ describe('Ecommerce read-tail r23 bare one-row probe dedupe', () => {
     expect(ar).not.toContain("ecommerceRowProbe(ecommerceScopeRow('workforce_actor_scope', true, ''),current.where,'')");
     expect(ar).not.toContain('currentAssignmentReadScope(');
     expect(ar).toContain('identityAccessWorkforceActorScope(database,actor)');
-    expect(pb).toContain("ecommerceRowProbe('command_receipts',\"command_id=?");
+    expect(pb).toContain('RD_PURCHASE_RECEIPT');
+    expect(pb).not.toContain('ecommerceRowProbe');
   });
 
   test('F3: binds stay unchanged and composed probes stay read-only', () => {
@@ -52,7 +56,7 @@ describe('Ecommerce read-tail r23 bare one-row probe dedupe', () => {
     expect(ar).toContain('await (await identityAccessWorkforceActorScope(database,actor)).first()');
     // The retired splice head is byte-identical to the identity kind head.
     expect(assignmentProbe('<where>')).toBe('SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE <where>');
-    expect(pb).toContain('.bind(command.key,command.operation,command.id,actor.userId,actor.companyId)');
+    expect(pb).toContain('[command.key,command.operation,command.id,actor.userId,actor.companyId]');
   });
 
   test('F4: native, locks and r1-r22 frame sites stay intact', () => {
@@ -60,7 +64,7 @@ describe('Ecommerce read-tail r23 bare one-row probe dedupe', () => {
     for (const token of [
       'ecommerceModuleAssignment',
     ]) {
-      expect(shared).toContain(`export const ${token} =`);
+      expect(shared).not.toContain(`export const ${token} =`);
     }
     for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
       expect(shared).not.toContain(`export const ${token} =`);

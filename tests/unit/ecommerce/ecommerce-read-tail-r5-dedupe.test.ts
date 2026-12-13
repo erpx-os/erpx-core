@@ -2,13 +2,14 @@ import { describe, expect, test, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { ecommerceModuleAssignment } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const adapters = resolve(srcRoot, 'adapters');
 const shared = readFileSync(resolve(adapters, 'read-tail-sql.ts'), 'utf8');
 const pb = readFileSync(resolve(adapters, 'purchase-boundary.ts'), 'utf8');
 const ap = readFileSync(resolve(adapters, 'attachment-purchases.ts'), 'utf8');
+// r33 purchase-boundary: the bare module assignment is the native contract statement.
+const r33 = JSON.parse(readFileSync(resolve(adapters, 'ecommerce-read-tail-r33-sources.json'), 'utf8')) as Record<string, string>;
 
 // Pre-dedupe literals copied from HEAD, kept only as byte-identity oracles.
 const head = {
@@ -17,28 +18,29 @@ const head = {
 };
 
 describe('Ecommerce read-tail r5 parameterized families', () => {
-  test('assignment module-check is byte-identical with and without alias', () => {
-    expect(ecommerceModuleAssignment()).toBe(head.moduleBare);
-    expect(ecommerceModuleAssignment('assignment')).toBe(head.moduleAlias);
+  test('assignment module-check is byte-identical to the retired bare frame', () => {
+    // The alias variant was only an oracle for the retired helper; the native
+    // kind carries the bare frame the purchase-boundary caller used.
+    expect(r33.ecommercePurchaseModuleAssignmentRead).toBe(head.moduleBare);
+    expect(head.moduleAlias).toContain('assignments assignment');
   });
 
   test('families are defined once and both callers compose from them', () => {
-    expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(1);
-    expect(pb.match(/ecommerceModuleAssignment\(/g) ?? []).toHaveLength(1);
+    expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(0);
+    expect(pb.match(/ecommerceModuleAssignment\(/g) ?? []).toHaveLength(0);
+    expect(pb).toContain('RD_PURCHASE_MODULE_ASSIGNMENT');
     expect(pb).not.toContain('SELECT 1 FROM assignments WHERE');
     expect(ap).not.toContain('SELECT 1 FROM assignments WHERE');
   });
 
   test('composed fragments stay read-only and keep every bind token', () => {
     for (const sql of [
-      ecommerceModuleAssignment(),
-      ecommerceModuleAssignment('assignment'),
+      r33.ecommercePurchaseModuleAssignmentRead,
     ]) {
       expect(sql).toMatch(/SELECT/);
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    expect((ecommerceModuleAssignment().match(/\?/g) ?? []).length).toBe(2);
-    expect((ecommerceModuleAssignment('assignment').match(/\?/g) ?? []).length).toBe(2);
+    expect((r33.ecommercePurchaseModuleAssignmentRead.match(/\?/g) ?? []).length).toBe(2);
   });
 });
 

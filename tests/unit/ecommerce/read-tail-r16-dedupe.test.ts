@@ -61,9 +61,9 @@ describe('Ecommerce read-tail r16 listing-evidence native cutover', () => {
     for (const helper of ['ecommerceListingEvidence', 'ecommerceListingChannelRow', 'ecommerceExistsGuard', 'ecommerceListingFrame']) {
       expect(shared).not.toContain(helper);
     }
-    // Retained purchase-boundary fragments stay in the shared helper.
-    expect(shared).toContain('ecommerceModuleAssignment');
-    expect(shared).toContain('ecommerceRowProbe');
+    // r33 purchase-boundary: both fragments retired to native r33 kinds.
+    expect(shared).not.toContain('ecommerceModuleAssignment');
+    expect(shared).not.toContain('ecommerceRowProbe');
     expect(shared).toContain('ecommerceScalar');
   });
 

@@ -3,7 +3,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import {
-  ecommerceModuleAssignment,
   ecommerceScalar,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
 // The retired select-one frame survives only as this local byte oracle.
@@ -12,6 +11,7 @@ import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-r
 import { ecommerceNativeOrderRoots } from '../../../modules/ecommerce/server/src/adapters/package-sources';
 import { ecommerceAttachmentVersionStep } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources';
 import r32 from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r32-sources.json' with { type: 'json' };
+import r33contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources.json' with { type: 'json' };
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -24,8 +24,6 @@ const ps = read('adapters/package-sources.ts');
 const emp = read('adapters/executive-metric-projections.ts');
 const client = read('adapters/native-exec-metric/client.ts');
 
-const defSlice = (name: string, next: string) =>
-  shared.slice(shared.indexOf(`export const ${name} = `), shared.indexOf(`export const ${next} = `));
 const binds = (sql: string) => (sql.match(/\?/g) ?? []).length;
 
 const image = "jsonb_build_object('listing',to_jsonb(l),'channel',to_jsonb(c),'product',to_jsonb(p))::text image\n";
@@ -53,7 +51,7 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
     expect(shared).toContain("const QUERY_HEAD = String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ';");
     expect(shared).toContain('export const ecommerceScalar = (body: string) => `${QUERY_HEAD}${body}`;');
     expect(shared.match(/SELECT/g) ?? []).toHaveLength(0);
-    expect(defSlice('ecommerceScalar', 'ecommerceModuleAssignment').match(/SELECT/g) ?? []).toHaveLength(0);
+    expect(shared).not.toContain('export const ecommerceModuleAssignment = ');
     expect(String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ').toBe('SELECT ');
   });
 
@@ -72,7 +70,8 @@ describe('Ecommerce read-tail r31 head-token retirement', () => {
     expect(shared).not.toContain('ecommerceSourceIdentity');
     expect(shared).not.toContain('ecommerceListingFrame');
     expect(ecommerceNativeOrderRoots).toBe(preR31.nativeOrderRoots);
-    expect(ecommerceModuleAssignment()).toBe(preR31.moduleAssignment_bare);
+    // r33 purchase-boundary: the bare module assignment is the native contract statement.
+    expect(r33contract.ecommercePurchaseModuleAssignmentRead).toBe(preR31.moduleAssignment_bare);
     expect(contract.ecommerceListingVersionGuard).toBe('EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND c.company_id=? AND l.version=?)');
     expect(`EXISTS(SELECT 1 FROM t WHERE x=?)`).toBe('EXISTS(SELECT 1 FROM t WHERE x=?)');
     for (const sql of [preR31.selectOne_bare]) {

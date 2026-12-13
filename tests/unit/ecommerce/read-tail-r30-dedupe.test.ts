@@ -18,8 +18,6 @@ const po = read('adapters/package-obligations.ts');
 const ps = read('adapters/package-sources.ts');
 const emp = read('adapters/executive-metric-projections.ts');
 
-const defSlice = (name: string, next: string) =>
-  shared.slice(shared.indexOf(`const ${name} = `), shared.indexOf(`const ${next} = `));
 const binds = (sql: string) => (sql.match(/\?/g) ?? []).length;
 
 const image = "jsonb_build_object('listing',to_jsonb(l),'channel',to_jsonb(c),'product',to_jsonb(p))::text image\n";
@@ -49,10 +47,12 @@ describe('Ecommerce read-tail r30 scalar fold', () => {
     expect(binds(selectOne('FROM x WHERE y=?'))).toBe(1);
     expect(binds(selectOne(moduleTail))).toBe(2);
     expect(binds(selectOne('FROM ecommerce_carts WHERE id=? FOR UPDATE'))).toBe(1);
-    expect(shared).toContain('ecommerceScalar(`1 FROM assignments');
-    expect(shared).toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
+    // r33 purchase-boundary: both folded helpers retired to native r33 kinds.
+    expect(shared).not.toContain('ecommerceScalar(`1 FROM assignments');
+    expect(shared).not.toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
     expect(shared).not.toContain('export const ecommerceSelectOne = ');
-    expect(defSlice('ecommerceScalar', 'ecommerceModuleAssignment')).not.toContain('SELECT ');
+    expect(shared).not.toContain('export const ecommerceModuleAssignment = ');
+    expect(shared).not.toContain('SELECT ');
   });
 
   test('scalar stays the single terminal head', () => {
@@ -60,7 +60,7 @@ describe('Ecommerce read-tail r30 scalar fold', () => {
     expect(binds(preR30.scalar)).toBe(0);
     expect(shared).toContain("const QUERY_HEAD = String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ';");
     expect(shared).toContain('export const ecommerceScalar = (body: string) => `${QUERY_HEAD}${body}`;');
-    expect((defSlice('ecommerceScalar', 'ecommerceModuleAssignment').match(/SELECT /g) ?? []).length).toBe(0);
+    expect((shared.match(/SELECT /g) ?? []).length).toBe(0);
   });
 
   test('retired cart lock lives in the native owner adapter', () => {
@@ -116,10 +116,10 @@ describe('Ecommerce read-tail r30 retirement check', () => {
     expect(total).toBe(0);
     expect(total).toBeLessThan(5);
     expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
-    for (const [name, next] of [
-      ['ecommerceModuleAssignment', 'ecommerceRowProbe'],
+    for (const name of [
+      'ecommerceModuleAssignment', 'ecommerceRowProbe',
     ]) {
-      expect(defSlice(name, next)).not.toContain('SELECT ');
+      expect(shared).not.toContain(`export const ${name} = `);
     }
   });
 

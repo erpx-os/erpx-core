@@ -26,6 +26,10 @@ pub struct EcommerceReadTailR33Sources {
     pub ecommerce_file_reviewer_read: String,
     #[serde(rename = "ecommercePurchaseReleaseRead")]
     pub ecommerce_purchase_release_read: String,
+    #[serde(rename = "ecommercePurchaseModuleAssignmentRead")]
+    pub ecommerce_purchase_module_assignment_read: String,
+    #[serde(rename = "ecommercePurchaseReceiptRead")]
+    pub ecommerce_purchase_receipt_read: String,
     #[serde(rename = "ecommercePackageObligationsRead")]
     pub ecommerce_package_obligations_read: String,
     #[serde(rename = "ecommerceFileAuthorityGuard")]
@@ -78,6 +82,8 @@ pub struct NativePlanStatement {
 pub const RD_FILE_ALLOWED: &str = "ecommerce_rd_file_allowed";
 pub const RD_FILE_REVIEWER: &str = "ecommerce_rd_file_reviewer";
 pub const RD_PURCHASE_RELEASE: &str = "ecommerce_rd_purchase_release";
+pub const RD_PURCHASE_MODULE_ASSIGNMENT: &str = "ecommerce_rd_purchase_module_assignment";
+pub const RD_PURCHASE_RECEIPT: &str = "ecommerce_rd_purchase_receipt";
 pub const RD_PACKAGE_OBLIGATIONS: &str = "ecommerce_rd_package_obligations";
 pub const GD_FILE_AUTHORITY: &str = "ecommerce_guard_file_authority";
 pub const GD_FILE_REVIEW: &str = "ecommerce_guard_file_review";
@@ -108,6 +114,20 @@ pub fn plan(kind: &str) -> Option<NativePlanStatement> {
             bind_count: 1,
             category: PlanCategory::Read,
             tokens: &[TOKEN_FEATURE_PREDICATE],
+        },
+        RD_PURCHASE_MODULE_ASSIGNMENT => NativePlanStatement {
+            kind: RD_PURCHASE_MODULE_ASSIGNMENT,
+            sql: &sources.ecommerce_purchase_module_assignment_read,
+            bind_count: 2,
+            category: PlanCategory::Read,
+            tokens: &[],
+        },
+        RD_PURCHASE_RECEIPT => NativePlanStatement {
+            kind: RD_PURCHASE_RECEIPT,
+            sql: &sources.ecommerce_purchase_receipt_read,
+            bind_count: 5,
+            category: PlanCategory::Read,
+            tokens: &[],
         },
         RD_PACKAGE_OBLIGATIONS => NativePlanStatement {
             kind: RD_PACKAGE_OBLIGATIONS,
@@ -151,7 +171,12 @@ pub fn plan(kind: &str) -> Option<NativePlanStatement> {
 pub fn is_read(kind: &str) -> bool {
     matches!(
         kind,
-        RD_FILE_ALLOWED | RD_FILE_REVIEWER | RD_PURCHASE_RELEASE | RD_PACKAGE_OBLIGATIONS
+        RD_FILE_ALLOWED
+            | RD_FILE_REVIEWER
+            | RD_PURCHASE_RELEASE
+            | RD_PURCHASE_MODULE_ASSIGNMENT
+            | RD_PURCHASE_RECEIPT
+            | RD_PACKAGE_OBLIGATIONS
     )
 }
 
@@ -186,6 +211,14 @@ mod tests {
             "SELECT {featurePredicate} allowed FROM (SELECT ?::text company_id) ecommerce_release"
         );
         assert_eq!(
+            fixed(RD_PURCHASE_MODULE_ASSIGNMENT),
+            "SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '[\"ecommerce\"]'::jsonb)"
+        );
+        assert_eq!(
+            fixed(RD_PURCHASE_RECEIPT),
+            "SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?"
+        );
+        assert_eq!(
             fixed(GD_FILE_AUTHORITY),
             "(SELECT {assignmentCommerceSales} FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) ecommerce_file_scope)"
         );
@@ -209,6 +242,8 @@ mod tests {
             (RD_FILE_ALLOWED, 3),
             (RD_FILE_REVIEWER, 3),
             (RD_PURCHASE_RELEASE, 1),
+            (RD_PURCHASE_MODULE_ASSIGNMENT, 2),
+            (RD_PURCHASE_RECEIPT, 5),
             (RD_PACKAGE_OBLIGATIONS, 1),
             (GD_FILE_AUTHORITY, 3),
             (GD_FILE_REVIEW, 3),
@@ -226,6 +261,8 @@ mod tests {
             (RD_FILE_ALLOWED, 3, PlanCategory::Read),
             (RD_FILE_REVIEWER, 9, PlanCategory::Read),
             (RD_PURCHASE_RELEASE, 1, PlanCategory::Read),
+            (RD_PURCHASE_MODULE_ASSIGNMENT, 2, PlanCategory::Read),
+            (RD_PURCHASE_RECEIPT, 5, PlanCategory::Read),
             (RD_PACKAGE_OBLIGATIONS, 1, PlanCategory::Read),
             (GD_FILE_AUTHORITY, 6, PlanCategory::Guard),
             (GD_FILE_REVIEW, 9, PlanCategory::Guard),
@@ -267,6 +304,8 @@ mod tests {
             RD_FILE_ALLOWED,
             RD_FILE_REVIEWER,
             RD_PURCHASE_RELEASE,
+            RD_PURCHASE_MODULE_ASSIGNMENT,
+            RD_PURCHASE_RECEIPT,
             RD_PACKAGE_OBLIGATIONS,
             GD_FILE_AUTHORITY,
             GD_FILE_REVIEW,
@@ -279,6 +318,8 @@ mod tests {
             "ecommerceFileAllowedRead",
             "ecommerceFileReviewerRead",
             "ecommercePurchaseReleaseRead",
+            "ecommercePurchaseModuleAssignmentRead",
+            "ecommercePurchaseReceiptRead",
             "ecommercePackageObligationsRead",
             "ecommerceFileAuthorityGuard",
             "ecommerceFileReviewGuard",

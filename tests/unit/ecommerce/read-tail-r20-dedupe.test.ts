@@ -77,7 +77,9 @@ describe('Ecommerce read-tail r20 C5-C9 dedupe', () => {
     expect((pb.match(/SELECT 1 FROM command_receipts WHERE command_id=\?/g) ?? []).length).toBe(0);
     expect(po).not.toContain(head.receiptProbe);
     expect(ar).not.toContain(head.receiptProbe);
-    expect(pb).toContain("ecommerceRowProbe('command_receipts',");
+    // r33 purchase-boundary: the receipt probe is the RD_PURCHASE_RECEIPT native plan.
+    expect(pb).toContain('RD_PURCHASE_RECEIPT');
+    expect(pb).not.toContain('ecommerceRowProbe');
     expect(ar).not.toContain("ecommerceRowProbe(ecommerceScopeRow('workforce_actor_scope', true, ''),current.where,'')");
     expect(ar).toContain('identityAccessWorkforceActorScope(database,actor)');
     expect(pb).not.toContain('ecommerceExistsGuard');
@@ -89,7 +91,7 @@ describe('Ecommerce read-tail r20 C5-C9 dedupe', () => {
     for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
       expect(shared).not.toContain(`export const ${token} =`);
     }
-    expect(shared).toContain('export const ecommerceModuleAssignment =');
+    expect(shared).not.toContain('export const ecommerceModuleAssignment =');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     const plans = read('adapters/ecommerce-read-tail-r3-sources.json');
     expect(read('adapters/attachment-purchases.ts')).toContain('LOCK_COMMERCE_PRODUCTS');

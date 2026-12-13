@@ -3,7 +3,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import {
-  ecommerceRowProbe,
   ecommerceScalar,
 } from '../../../modules/ecommerce/server/src/adapters/read-tail-sql';
 // The retired select-one frame survives only as this local byte oracle.
@@ -14,6 +13,8 @@ const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
 const shared = read('adapters/read-tail-sql.ts');
 const po = read('adapters/package-obligations.ts');
 const src = read('adapters/ecommerce.ts');
+// r33 purchase-boundary: the receipt probe is the native contract statement.
+const r33 = JSON.parse(read('adapters/ecommerce-read-tail-r33-sources.json')) as Record<string, string>;
 
 const cartScope = 'c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND (?::text IS NULL OR c.department_id=?)';
 const products = '<products>';
@@ -52,10 +53,12 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
 
   test('F3: the row probe composes from ecommerceScalar byte-identically', () => {
     expect(selectOne('FROM x WHERE y=?')).toBe('SELECT 1 FROM x WHERE y=?');
-    expect(ecommerceRowProbe(head.scopeRow, 'current.where', '')).toBe(head.assignmentProbe);
-    expect(ecommerceRowProbe('command_receipts', "command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?")).toBe(head.receiptProbe);
-    expect(ecommerceRowProbe('x', 'y=?')).toBe(selectOne('FROM x WHERE y=?'));
-    expect(shared).toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
+    // The workforce splice survives only as this oracle record; the receipt
+    // probe is the r33 native kind and the generic frame is retired.
+    expect(`SELECT 1 FROM${head.scopeRow} WHERE current.where`).toBe(head.assignmentProbe);
+    expect(r33.ecommercePurchaseReceiptRead).toBe(head.receiptProbe);
+    expect(shared).not.toContain('ecommerceRowProbe');
+    expect(shared).not.toContain('ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`)');
     expect((shared.match(/export const ecommerceSelectOne = /g) ?? []).length).toBe(0);
     expect((shared.match(/ecommerceSelectOne\(/g) ?? []).length).toBe(0);
   });
@@ -72,15 +75,16 @@ describe('Ecommerce read-tail r24 three-family dedupe', () => {
     for (const sql of Object.values(head)) {
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    expect(read('adapters/purchase-boundary.ts')).toContain('.bind(command.key,command.operation,command.id,actor.userId,actor.companyId)');
+    expect(read('adapters/purchase-boundary.ts')).toContain('[command.key,command.operation,command.id,actor.userId,actor.companyId]');
   });
 
   test('F5: locks, native bridge and r1-r23 frame sites stay intact', () => {
     // r16: exists/listing TS frames retired to native kinds.
+    // r33 purchase-boundary: both helpers retired to native r33 kinds.
     for (const token of [
       'ecommerceModuleAssignment', 'ecommerceRowProbe',
     ]) {
-      expect(shared).toContain(`export const ${token} =`);
+      expect(shared).not.toContain(`export const ${token} =`);
     }
     for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
       expect(shared).not.toContain(`export const ${token} =`);

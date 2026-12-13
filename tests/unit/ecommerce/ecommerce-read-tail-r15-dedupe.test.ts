@@ -53,13 +53,14 @@ describe('Ecommerce read-tail r15 listing-evidence dedupe', () => {
 
   test('r1-r14 helpers, conditional FOR UPDATE and LOCK TABLE reads are untouched', () => {
     // r16: exists-guard and listing-row helpers retired to native kinds.
+    // r33 purchase-boundary: the module assignment retired to RD_PURCHASE_MODULE_ASSIGNMENT.
     for (const token of ['ecommerceModuleAssignment']) {
-      expect(shared).toContain(token);
+      expect(shared).not.toContain(token);
     }
     expect(shared).not.toContain('ecommerceExistsGuard');
     expect(shared).not.toContain('ecommerceListingChannelRow');
     expect(shared).not.toContain('ecommerceSourceIdentity');
-    expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(1);
+    expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(0);
     expect(ap).toContain('RD_LISTING_WITNESS');
     expect(ap).toContain('ecommerceCommerceSourceReadLocks');
     // The retired cart lock now lives in the native owner adapter.

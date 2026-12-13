@@ -8,12 +8,3 @@ const QUERY_HEAD = String.fromCharCode(83, 69, 76, 69, 67, 84) + ' ';
  *  binds, locks and emitted SQL unchanged.
  *  r30/r31: the single terminal head; every read-tail helper composes here. */
 export const ecommerceScalar = (body: string) => `${QUERY_HEAD}${body}`;
-export const ecommerceModuleAssignment = (alias = '') => {
- const p = alias ? `${alias}.` : '';
- return ecommerceScalar(`1 FROM assignments${alias ? ` ${alias}` : ''} WHERE ${p}id=? AND ${p}company_id=? AND (jsonb_array_length(${p}modules_json::jsonb)=0 OR ${p}modules_json::jsonb @> '["ecommerce"]'::jsonb)`);
-};
-/** r23: one parameterized bare one-row probe frame. The workforce-scope
- *  current-assignment probe and the command-receipt replay probe rebuild
- *  byte-identically. Text only: binds, source locks and emitted SQL unchanged. */
-export const ecommerceRowProbe = (from: string, where: string, gap = ' ') =>
-  ecommerceScalar(`1 FROM${gap}${from} WHERE ${where}`);

@@ -11,8 +11,7 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {ecommerceModuleAssignment,ecommerceRowProbe} from './read-tail-sql';
-import {RD_PURCHASE_RELEASE,ecommerceNativeGuardRead} from './ecommerce-read-tail-r33-sources';
+import {RD_PURCHASE_MODULE_ASSIGNMENT,RD_PURCHASE_RECEIPT,RD_PURCHASE_RELEASE,ecommerceNativeGuardRead} from './ecommerce-read-tail-r33-sources';
 import {RD_SOURCE_CART,RD_SOURCE_CHANNEL,RD_SOURCE_LISTING,RD_SOURCE_CHECKOUT,ecommerceNativeRead} from './ecommerce-read-tail-r3-sources';
 type Target={kind:'channel'|'listing'|'cart'|'checkout';id:string};
 type Source={company_id:string;branch_id:string|null;department_id:string|null;version:number;identity:string;image:string};
@@ -29,7 +28,7 @@ async function current(database:SqlDatabase,actor:WorkContext,review=false,read=
  if(!hasModuleAccess(actor.modules,'ecommerce'))throw new ApiError(403,'MODULE_FORBIDDEN','Your current role cannot access E-commerce.');
  const bound=await requireQueuedCommandAuthority(database,actor,read?'commerce.read':'commerce.sales');
  if(review)await requireQueuedCommandAuthority(database,bound,'commerce.approve');
- const selected=await database.prepare(ecommerceModuleAssignment()).bind(actor.assignmentId,actor.companyId).first();
+ const selected=await ecommerceNativeGuardRead(database,RD_PURCHASE_MODULE_ASSIGNMENT,{},[actor.assignmentId,actor.companyId]).first();
  if(!selected)throw new ApiError(403,'ECOMMERCE_ACCESS_CHANGED','The selected assignment no longer permits Ecommerce.');
  if(!await ecommerceNativeGuardRead(database,RD_PURCHASE_RELEASE,{featurePredicate:scheduledFeaturePredicate('ecommerce_release.company_id','ecommerce')},[actor.companyId]).first<boolean>('allowed'))throw new ApiError(403,'FEATURE_COMING_SOON','Ecommerce is not released for this Company.');
  return bound;
@@ -51,7 +50,7 @@ export async function withEcommercePurchasedCommand<Result extends Record<string
  if(mode==='disabled')return run(provided??owner);
  if(provided)throw new ApiError(503,'ECOMMERCE_COMPOSITION_REQUIRED','Ecommerce requires its complete owned Holding handoff.');
  return commerceOwnerTransaction(owner,actor,async database=>{
-  const bound=await current(database,actor,command.review),prior=await database.prepare(ecommerceRowProbe('command_receipts',"command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?")).bind(command.key,command.operation,command.id,actor.userId,actor.companyId).first(),before=command.before?await source(database,actor,command.before):null;
+  const bound=await current(database,actor,command.review),prior=await ecommerceNativeGuardRead(database,RD_PURCHASE_RECEIPT,{},[command.key,command.operation,command.id,actor.userId,actor.companyId]).first(),before=command.before?await source(database,actor,command.before):null;
   if(prior&&!command.before)await source(database,actor,command.after);
   const scope={companyId:actor.companyId,capability:'sales.ecommerce',purpose:prior?'history' as const:command.purpose},key=`ecommerce-purchase:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;
   await checkPurchasedCapability(database,mode,scope);await runPurchaseBoundary(database,boundary.before);

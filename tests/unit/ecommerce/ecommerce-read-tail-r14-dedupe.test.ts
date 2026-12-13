@@ -124,7 +124,8 @@ describe('Ecommerce read-tail r14 four-family dedupe', () => {
     expect(native).toContain("ch.status='active'");
     expect(native).toContain("AND l.currency=(SELECT currency FROM ecommerce_carts WHERE id=$2)");
     expect(native).toContain('UPDATE ecommerce_carts SET version=version+1');
-    expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(1);
+    // r33 purchase-boundary: the module assignment retired to RD_PURCHASE_MODULE_ASSIGNMENT.
+    expect(shared.match(/export const ecommerceModuleAssignment =/g) ?? []).toHaveLength(0);
     expect(ao.match(/ecommerceNativeListingGuard\(/g) ?? []).toHaveLength(1);
     expect(ao).not.toContain('attachmentVersionGuardSql(table');
     expect(ao).not.toContain('versionOwners');

@@ -54,7 +54,7 @@ describe('Ecommerce read-tail r21 fact-arm dedupe', () => {
   });
 
   test('binds and locks stay unchanged; composed frames stay read-only', () => {
-    expect(pb).toContain('.bind(actor.assignmentId,actor.companyId)');
+    expect(pb).toContain('[actor.assignmentId,actor.companyId]');
     for (const sql of [...headArms]) {
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
@@ -72,7 +72,7 @@ describe('Ecommerce read-tail r21 fact-arm dedupe', () => {
     for (const token of ['ecommerceExistsGuard', 'ecommerceListingChannelRow', 'ecommerceListingEvidence']) {
       expect(shared).not.toContain(`export const ${token} =`);
     }
-    expect(shared).toContain('export const ecommerceModuleAssignment =');
+    expect(shared).not.toContain('export const ecommerceModuleAssignment =');
     expect(shared).not.toContain('ecommerceSourceIdentity');
     const src = read('adapters/ecommerce.ts');
     // The retired cart lock now lives in the native owner adapter.

@@ -21,6 +21,11 @@ import {
   ecommerceNativeLock,
   ecommerceNativeRead,
 } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r3-sources';
+import {
+  RD_PURCHASE_MODULE_ASSIGNMENT,
+  RD_PURCHASE_RECEIPT,
+  ecommerceNativeGuardRead,
+} from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r33-sources';
 import { ecommerceCommerceSourceReadLocks } from '../../../modules/ecommerce/server/src/adapters/commerce-source-locks';
 import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
 
@@ -149,6 +154,29 @@ describe('Ecommerce read-tail r3 native plan contract', () => {
     expect(src).toContain('ecommerceNativeRead(write, RD_CART_LINES, [id])');
     expect(src).toContain('kind === "channel" ? RD_CHANNEL_REVIEW : RD_LISTING_REVIEW');
     expect(src).toContain('ecommerceNativeRead(write, RD_CHECKOUT_DETAIL, [id, ...scopeValues(a)])');
+  });
+
+  test('the r33 purchase-boundary kinds prepare byte-identical statements with unchanged binds', () => {
+    expect(RD_PURCHASE_MODULE_ASSIGNMENT).toBe('ecommerce_rd_purchase_module_assignment');
+    expect(RD_PURCHASE_RECEIPT).toBe('ecommerce_rd_purchase_receipt');
+    const moduleRead = recorder();
+    ecommerceNativeGuardRead(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['assignment-1', 'company-1']);
+    expect(moduleRead.calls).toEqual([{
+      sql: `SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '["ecommerce"]'::jsonb)`,
+      values: ['assignment-1', 'company-1'],
+    }]);
+    const receiptRead = recorder();
+    ecommerceNativeGuardRead(receiptRead.db, RD_PURCHASE_RECEIPT, {}, ['key-1', 'ecommerce.cart.create', 'record-1', 'user-1', 'company-1']);
+    expect(receiptRead.calls).toEqual([{
+      sql: `SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?`,
+      values: ['key-1', 'ecommerce.cart.create', 'record-1', 'user-1', 'company-1'],
+    }]);
+    const boundary = read('adapters/purchase-boundary.ts');
+    expect(boundary).toContain('ecommerceNativeGuardRead(database,RD_PURCHASE_MODULE_ASSIGNMENT,{},[actor.assignmentId,actor.companyId])');
+    expect(boundary).toContain('ecommerceNativeGuardRead(database,RD_PURCHASE_RECEIPT,{},[command.key,command.operation,command.id,actor.userId,actor.companyId])');
+    expect(boundary).not.toContain('read-tail-sql');
+    expect(() => ecommerceNativeGuardRead(moduleRead.db, RD_PURCHASE_MODULE_ASSIGNMENT, {}, ['only-one'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    expect(() => ecommerceNativeGuardRead(receiptRead.db, RD_PURCHASE_RECEIPT, {}, ['key', 'op'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
   });
 
   test('kind categories and bind arity fail closed', () => {

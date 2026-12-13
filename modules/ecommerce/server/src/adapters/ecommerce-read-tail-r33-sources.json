@@ -2,6 +2,8 @@
   "ecommerceFileAllowedRead": "SELECT EXISTS(SELECT 1 FROM assignments assignment WHERE assignment.id=? AND assignment.company_id=? AND (jsonb_array_length(assignment.modules_json::jsonb)=0 OR assignment.modules_json::jsonb @> '[\"ecommerce\"]'::jsonb)) AND {featurePredicate} allowed FROM (SELECT ?::text company_id) ecommerce_file",
   "ecommerceFileReviewerRead": "SELECT ({assignmentRecordsReview} OR {assignmentCommerceApprove}) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) ecommerce_file_review",
   "ecommercePurchaseReleaseRead": "SELECT {featurePredicate} allowed FROM (SELECT ?::text company_id) ecommerce_release",
+  "ecommercePurchaseModuleAssignmentRead": "SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '[\"ecommerce\"]'::jsonb)",
+  "ecommercePurchaseReceiptRead": "SELECT 1 FROM command_receipts WHERE command_id=? AND operation=? AND record_id=? AND actor_id=? AND authority_json::jsonb->>'companyId'=?",
   "ecommerceFileAuthorityGuard": "(SELECT {assignmentCommerceSales} FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) ecommerce_file_scope)",
   "ecommerceFileReviewGuard": "(SELECT ({assignmentRecordsReview} OR {assignmentCommerceApprove}) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) ecommerce_file_review)",
   "ecommerceFileModuleGuard": "EXISTS(SELECT 1 FROM assignments WHERE id=? AND company_id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> '[\"ecommerce\"]'::jsonb)) AND (SELECT {featurePredicate} FROM (SELECT ?::text company_id) ecommerce_file_release)",
