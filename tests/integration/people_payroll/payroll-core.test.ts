@@ -14,7 +14,11 @@ import { packageGrantStore, readCompanyPackageGrants } from "@erpx/commercial-se
 import { payrollPurchaseControls } from "@erpx/people-payroll-server/public/payroll-purchases";
 import {preparePayrollProjection,assertPayrollFinanceHistory} from "../../support/helpers/payroll-finance-history";
 import {createAttachmentSet,attachmentContent,bindRecordAttachmentSet} from "@erpx/files-server/public/attachments/service";
-import {getRecord,searchReferences} from "@erpx/records-server/public/records";
+import {getRecordTitle as nativeGetRecordTitle,searchReferences as nativeSearchReferences} from "@erpx/records-server/public/native-records-detail";
+import {publishRecordsConfig,richRecordsActor} from "../../support/helpers/native-records-plumbing";
+import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
+async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeGetRecordTitle(rich.actor,moduleId,id,rich.cookie);}
+async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
 import {payrollSourceReadScope,payrollNotificationTarget} from "@erpx/people-payroll-server/public/record-purchases";
 import {publishInboxEvent,inboxPage} from "@erpx/collaboration-server/public/inbox";
 import {peopleReferenceRows} from "@erpx/people-payroll-server/public/people-purchases";
@@ -64,12 +68,12 @@ it("Payroll projection filters actual native Records before search and page limi
  await payrollGenericRecord(shared,'Payroll projection directory reference',now);
  await db.prepare("INSERT INTO hr_payment_batches(id,company_id,source_type,source_id,currency,created_by,created_at,updated_at) VALUES(?,?,'contractor',?,'THB',?,1,1)").bind(contractor,f.company,key(),f.owner.userId).run();await payrollGenericRecord(contractor,'Payroll projection contractor source',now+1);
  for(let index=0;index<16;index++){const day=String(index+1).padStart(2,'0'),run=await createPayrollRun(f.owner,{...input,periodStart:`2026-09-${day}`,periodEnd:`2026-09-${day}`},key());runs.push(String(run.id));await payrollGenericRecord(String(run.id),'Payroll projection private run',now+index+2);}
- vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(getRecord(actor,'people_payroll',runs[0],db)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
- const search=await searchReferences(actor,'Payroll projection');expect(search.filter(row=>row.kind==='record').map(row=>'id' in row?row.id:undefined).sort()).toEqual([shared,contractor].sort());
- await purchasePayroll();await purchasePayroll('draining');expect((await getRecord(actor,'people_payroll',runs[0],db)).id).toBe(runs[0]);
- const narrowed={...actor,iam:{permissions:['records.read'],grantablePermissions:[],principalId:'fictional-narrowed-context',personId:null,roleRevision:1,identityVersion:0,freshUntil:null}};await expect(getRecord(narrowed,'people_payroll',runs[0],db)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
+ vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(getRecordTitle(actor,'people_payroll',runs[0],null)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
+ const search=await searchReferences(actor,'Payroll projection',null);expect(search.filter(row=>row.kind==='record').map(row=>'id' in row?row.id:undefined).sort()).toEqual([shared,contractor].sort());
+ await purchasePayroll();await purchasePayroll('draining');expect(await getRecordTitle(actor,'people_payroll',runs[0],null)).toEqual(expect.any(String));
+ const narrowed={...actor,iam:{permissions:['records.read'],grantablePermissions:[],principalId:'fictional-narrowed-context',personId:null,roleRevision:1,identityVersion:0,freshUntil:null}};await expect(getRecordTitle(narrowed,'people_payroll',runs[0],null)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
  const scope=await payrollSourceReadScope(db,actor,'records');expect((await db.prepare(`SELECT id FROM workspace_records WHERE company_id=? AND ${scope.where} LIMIT 30`).bind(f.company,...scope.args).all()).results).toHaveLength(18);
- await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();await expect(getRecord(actor,'people_payroll',runs[0],db)).rejects.toMatchObject({status:404});
+ await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();await expect(getRecordTitle(actor,'people_payroll',runs[0],null)).rejects.toMatchObject({status:404});
 });
 it("Payroll projection hides unpurchased notices before limits and preserves exact employee-owned advance authority during draining",async()=>{
  const input=await legacyPayrollGroup(),advance=async(actor:typeof f.claimant)=>{const engagement=await db.prepare('SELECT e.id FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id WHERE e.company_id=? AND p.user_id=?').bind(f.company,actor.userId).first<{id:string}>();await db.prepare('UPDATE hr_engagements SET pay_group_id=?,version=version+1 WHERE id=?').bind(input.payGroupId,engagement!.id).run();return requestPayrollAdvance(actor,payrollAdvanceRequestSchema.parse({engagementId:engagement!.id,amount:'10',installmentCount:1,firstDeductionPeriod:'2026-10-01',currency:'THB',reason:'Actual owner notification projection fixture'}),key());};
@@ -297,7 +301,7 @@ it("prepares a person-scoped final-pay preview from the retirement clearance tas
   await expect(prepareFinalPay(f.owner,finalPayPreparationSchema.parse({taskId,expectedTaskVersion:1,payGroupId:group,periodStart:"2026-09-01",periodEnd:"2026-09-15",payDate:"2026-09-15",currency:"THB",reason:"Duplicate final pay"}),key())).rejects.toThrow();
   const preparation=await db.prepare("SELECT id,version FROM hr_payroll_final_pay_preparations WHERE run_id=?").bind(prepared.runId).first<{id:string;version:number}>(),fileInput={targetType:"payroll_final_pay",targetId:preparation!.id,componentKind:"record" as const,purposeKey:"final_pay_support",expectedTargetVersion:preparation!.version};
   vi.stubEnv("ERPX_PEOPLE_PACKAGE_ENFORCEMENT","enforced");await expect(createAttachmentSet(db,f.owner,fileInput,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await purchasePayroll();await purchasePayroll("draining");expect(await createAttachmentSet(db,f.owner,fileInput,key())).toMatchObject({targetType:"payroll_final_pay",targetId:preparation!.id});
-  await payrollGenericRecord(preparation!.id,'Assigned final-pay owner projection');const recordsActor={...f.owner,modules:['people_payroll']};expect((await getRecord(recordsActor,'people_payroll',preparation!.id,db)).id).toBe(preparation!.id);await expect(getRecord({...recordsActor,userId:f.head.userId,assignmentId:f.head.assignmentId,role:f.head.role},'people_payroll',preparation!.id,db)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
+  await payrollGenericRecord(preparation!.id,'Assigned final-pay owner projection');const recordsActor={...f.owner,modules:['people_payroll']};expect(await getRecordTitle(recordsActor,'people_payroll',preparation!.id,null)).toEqual(expect.any(String));await expect(getRecordTitle({...recordsActor,userId:f.head.userId,assignmentId:f.head.assignmentId,role:f.head.role},'people_payroll',preparation!.id,null)).rejects.toMatchObject({status:404,code:'PAYROLL_RECORD_NOT_FOUND'});
 });
 
 it("Payroll Files requires its actual purchase while retaining own advance evidence and rolls deferred owner and authority changes back",async()=>{

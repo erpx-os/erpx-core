@@ -1,4 +1,7 @@
 import { afterEach,beforeAll, expect, it, vi } from "vitest";
+import {publishRecordsConfig,richRecordsActor} from "../../support/helpers/native-records-plumbing";
+async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);const native=(await import("@erpx/records-server/public/native-records-detail")).getRecordTitle;return native(rich.actor,moduleId,id,rich.cookie);}
+async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return (await import("@erpx/records-server/public/native-records-detail")).searchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);const native=(await import("@erpx/records-server/public/native-records-detail")).searchReferences;return native(rich.actor,query,rich.cookie);}
 import { env, applyMigrations } from "../../support/runtime-env";
 import {
   expenseFixture,
@@ -1620,9 +1623,9 @@ it.each(['hr_person','people_lifecycle_case'] as const)('People base Files keeps
  const command=key(),bound=await bindRecordAttachmentSet(raw,f.hr,files.setId,version,command);expect(await bindRecordAttachmentSet(raw,f.hr,files.setId,version,command)).toEqual(bound);expect(await (await attachmentContent(raw,env.H001_FILES,f.hr,files.linkId,'original')).object.text()).toBe(bytes);await raw.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(f.hr.assignmentId).run();await expect(attachmentContent(raw,env.H001_FILES,f.hr,files.linkId,'original')).rejects.toBeInstanceOf(Error);expect(await raw.prepare('SELECT legal_hold,revoked_at FROM attachments WHERE id=?').bind(files.sourceId).first()).toEqual({legal_hold:1,revoked_at:null});expect(await (await env.H001_FILES.get(objectKey))!.text()).toBe(bytes);
 });
 it('People base projections gate actual private Records before limits and preserve unknown foundation references',async()=>{
- const {getRecord,searchReferences}=await import('@erpx/records-server/public/records'),f=await fixture(),actor={...f.hr,modules:['people_payroll']},shared=key(),now=Date.now(),ids=[f.person,f.engagement];
+ const f=await fixture(),actor={...f.hr,modules:['people_payroll']},shared=key(),now=Date.now(),ids=[f.person,f.engagement];
  for(const [index,id]of [shared,...ids].entries())await raw.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at) VALUES('people_payroll',?,'payroll-summaries',?,'','draft','[]',?,?,?,?,?)").bind(id,`People source projection ${index}`,f.company,f.hr.userId,f.hr.userId,now+index,now+index).run();
- vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(getRecord(actor,'people_payroll',f.person,raw)).rejects.toMatchObject({code:'PEOPLE_RECORD_NOT_FOUND'});expect((await searchReferences(actor,'People source projection')).filter(row=>row.kind==='record').map(row=>'id'in row?row.id:null)).toEqual([shared]);
+ vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(getRecordTitle(actor,'people_payroll',f.person,null)).rejects.toMatchObject({code:'PEOPLE_RECORD_NOT_FOUND'});expect((await searchReferences(actor,'People source projection',null)).filter(row=>row.kind==='record').map(row=>'id'in row?row.id:null)).toEqual([shared]);
  await purchaseCorePeople(f.company);await purchaseCorePeople(f.company,'draining');const narrowed={...actor,iam:{...actor.iam!,permissions:['records.read']}};await raw.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();
 });
 it('People base Work keeps actual foundation preparation and prevents incoming draining actions after Flow enrichment',async()=>{

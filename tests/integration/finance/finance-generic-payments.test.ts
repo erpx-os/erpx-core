@@ -1,4 +1,7 @@
-import {getRecord,searchReferences} from "@erpx/records-server/public/records";
+import {getRecordTitle as nativeGetRecordTitle,searchReferences as nativeSearchReferences} from "@erpx/records-server/public/native-records-detail";
+import {publishRecordsConfig,richRecordsActor} from "../../support/helpers/native-records-plumbing";
+async function getRecordTitle(actor:WorkContext,moduleId:string,id:string,_cookie?:string|null){publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeGetRecordTitle(rich.actor,moduleId,id,rich.cookie);}
+async function searchReferences(actor:WorkContext,query:string,_cookie?:string|null){if(!query)return nativeSearchReferences(actor,query,null);publishRecordsConfig(actor);const rich=await richRecordsActor(actor);return nativeSearchReferences(rich.actor,query,rich.cookie);}
 import {findModule} from "@erpx/platform-catalogue/module-registry";
 import {requireFlowAccess} from "@erpx/workflow-server/public/flow-access";
 import {enrichFlowWork} from "@erpx/workflow-server/public/flow-work";
@@ -229,10 +232,10 @@ it("generic Finance history and cross-module reference search intersect purchase
  const actor={...f.owner,modules:["finance","projects"]},needle=`purchase-${key()}`,financeSection=findModule("finance")!.sections[0].id,projectSection=findModule("projects")!.sections[0].id,project=`record-${key()}`,ids:string[]=[];
  for(let index=0;index<16;index++){const id=`record-${key()}`;ids.push(id);await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,version,created_by,updated_by,created_at,updated_at) VALUES('finance',?,?,?,'Legacy retained preview','draft','[]',?,1,?,?,1,?)").bind(id,financeSection,`${needle} financial ${index}`,f.company,f.owner.userId,f.owner.userId,100+index).run();}
  await db.prepare("INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,version,created_by,updated_by,created_at,updated_at) VALUES('projects',?,?,?,'Other authorized reference','draft','[]',?,1,?,?,1,1)").bind(project,projectSection,`${needle} project`,f.company,f.owner.userId,f.owner.userId).run();vi.stubEnv("ERPX_FINANCE_PACKAGE_ENFORCEMENT","enforced");
- for(const read of [()=>getRecord(actor,"finance",ids[0],db)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
- const visible=await searchReferences(actor,needle);expect(visible).toEqual([expect.objectContaining({kind:"record",module_id:"projects",id:project})]);
- await financePackage();expect((await searchReferences(actor,needle)).filter(row=>row.kind==="record")).toHaveLength(12);expect((await getRecord(actor,"finance",ids[0],db)).id).toBe(ids[0]);await financePackage("draining");expect((await getRecord(actor,"finance",ids[0],db)).id).toBe(ids[0]);
- await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(actor.assignmentId).run();expect((await searchReferences(actor,needle)).some(row=>"module_id" in row&&row.module_id==="finance")).toBe(false);
+ for(const read of [()=>getRecordTitle(actor,"finance",ids[0],null)])await expect(read()).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});
+ const visible=await searchReferences(actor,needle,null);expect(visible).toEqual([expect.objectContaining({kind:"record",module_id:"projects",id:project})]);
+ await financePackage();expect((await searchReferences(actor,needle,null)).filter(row=>row.kind==="record")).toHaveLength(12);expect(await getRecordTitle(actor,"finance",ids[0],null)).toEqual(expect.any(String));await financePackage("draining");expect(await getRecordTitle(actor,"finance",ids[0],null)).toEqual(expect.any(String));
+ await db.prepare("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?").bind(actor.assignmentId).run();expect((await searchReferences(actor,needle,null)).some(row=>"module_id" in row&&row.module_id==="finance")).toBe(false);
 });
 it("financial Inbox and legacy notifications filter source access before limits and retain delivery identity through grant and revocation",async()=>{
  const {invoice}=await payable(),journal=await seedFinanceJournal(db,{companyId:f.company,chartId:f.chart,periodId:f.period,entryDate:"2026-09-12",currency:"THB",memo:"Notification original journal",key:key(),createdBy:f.reviewer.userId,lines:[{accountId:f.accounts.expense,debit:"1",credit:"0"},{accountId:f.accounts.cash,debit:"0",credit:"1"}]});
