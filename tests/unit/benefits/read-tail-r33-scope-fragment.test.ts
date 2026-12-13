@@ -167,16 +167,30 @@ describe('benefits r33 scope-fragment native kinds', () => {
     }
   });
 
-  test('record-purchases.ts composes no SQL and plans scope fragments natively', () => {
+  test('TS scope endpoint is retired; fragments plan through the native sourceScope branch', () => {
     const record = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/adapters/record-purchases.ts'), 'utf8');
     expect(record.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(record).not.toContain('function visible(');
     expect(record).not.toContain('nativeSourceArm');
     expect(record).not.toContain('workspaceRecordKind');
-    expect(record).toContain('nativeBenefitReadPlan');
-    expect(record).toContain('nativeBenefitEngReadPlan');
-    expect(record).toContain("benefits_rd_scope_fragment_${surface}_");
+    expect(record).not.toContain('benefitSourceReadScope');
+    expect(record).not.toContain('nativeBenefitReadPlan');
+    expect(record).not.toContain('nativeBenefitEngReadPlan');
+    expect(record).not.toContain("benefits_rd_scope_fragment_${surface}_");
     expect(record).not.toContain('purchasedCapabilityPredicate');
+    expect(record).toContain('filterBenefitWork');
+    expect(record).toContain('benefitMetricHistoryAccess');
+    const pub = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/public/record-purchases.ts'), 'utf8');
+    expect(pub).not.toContain('benefitSourceReadScope');
+    expect(pub).toContain('filterBenefitWork');
+    expect(pub).toContain('benefitMetricHistoryAccess');
+    const bridge = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/adapters/native-benefit-read.ts'), 'utf8');
+    expect(bridge).toContain('nativeBenefitSourceScopeFragment');
+    expect(bridge).toContain('sourceScope');
+    const route = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/adapters/command_http.rs'), 'utf8');
+    expect(route).toContain('plan_source_scope');
+    expect(route).toContain('benefit_source_read_scope_staff');
+    expect(route).toContain('benefit_source_read_scope_inbox');
   });
 
   test('native Rust scope fn dispatches records/staff/inbox surfaces', () => {

@@ -1,13 +1,14 @@
 import { nativeInboxStatements, SYSTEM_COMPANY } from './native-inbox-statements';
 import {nativeFieldInboxCandidates,nativeFieldInboxState} from './native-field-inbox';
 import {workSourceReadScope} from "@erpx/operations-server/public/record-purchases";
-import {benefitSourceReadScope} from "@erpx/benefits-server/public/record-purchases";
+import {nativeBenefitSourceScopeFragment} from "@erpx/benefits-server/adapters/native-benefit-read";
+import {scheduledFeaturePredicate} from "@erpx/pms-server/public/feature-availability";
 import {workforceSourceReadScope} from "@erpx/people-payroll-server/public/workforce-record-purchases";
 import {followupSourceReadScope} from "@erpx/sales-server/public/followup-purchases";
 import {crmSourceReadScope} from "@erpx/crm-server/public/record-purchases";
 import {marketingSourceReadScope} from "@erpx/marketing-server/public/record-purchases";
 import {legalSourceReadScope} from "@erpx/legal-server/public/record-purchases";
-import {talentPackageEnforcementMode,readPurchasedAccesses,manufacturingPackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {talentPackageEnforcementMode,readPurchasedAccesses,manufacturingPackageEnforcementMode,readPurchasedAccess,peoplePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {nativeRecordsTalentSourceFragment,nativeRecordsManufacturingSourceFragment} from "@erpx/records-server/public/native-records-read";
 import { hasModuleAccess } from "@erpx/platform-catalogue/module-access";
 import { hasPermission } from "@erpx/platform-contracts/permissions";
@@ -57,6 +58,32 @@ async function manufacturingScope(database: SqlDatabase, actor: WorkContext) {
     const mode = await manufacturingPackageEnforcementMode();
     if (mode !== "enforced") { if (mode === "shadow") await readPurchasedAccess(database, mode, { companyId: actor.companyId, capability: "manufacturing.execution" }); return { where: "TRUE", args: [] as (string | number | null)[] }; }
     return nativeRecordsManufacturingSourceFragment('records_frag_manufacturing_source_inbox', [actor.departmentId, actor.branchId, actor.branchId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, JSON.stringify(actor.modules)], actor.companyId);
+}
+
+/** Mode-preserving inbox-surface Benefits scope: disabled/shadow answers
+ * stay caller-side (shadow keeps the purchased-access telemetry read);
+ * enforced delegates the fragment to the Rust owner, which recomputes the
+ * current-assignment binds. `permissions` carries the effective
+ * records.read / benefits.review facts resolved through the TS catalog
+ * checks above, preserving the retired TS scope dispatch. */
+async function benefitsScope(database: SqlDatabase, actor: WorkContext) {
+    const mode = await peoplePackageEnforcementMode();
+    if (mode !== "enforced") { if (mode === "shadow") await readPurchasedAccess(database, mode, { companyId: actor.companyId, capability: "people.benefits" }); return { where: "TRUE", args: [] as (string | number | null)[] }; }
+    const permitted = hasModuleAccess(actor.modules, "benefits") && hasPermission(actor, "records.read");
+    const review = hasPermission(actor, "benefits.review");
+    return nativeBenefitSourceScopeFragment("inbox", {
+        companyId: actor.companyId, branchId: actor.branchId, departmentId: actor.departmentId,
+        assignmentId: actor.assignmentId, userId: actor.userId, role: actor.role,
+        permissions: [...(permitted ? ["records.read"] : []), ...(review ? ["benefits.review"] : [])],
+        modules: actor.modules,
+        authority: actor.authority ? { sessionId: actor.authority.sessionId, revision: actor.authority.revision, assignmentVersion: actor.authority.assignmentVersion } : null,
+        queuedAssignmentVersion: actor.iam?.queuedAssignmentVersion ?? null,
+        roleRevision: actor.iam?.roleRevision ?? null,
+        identityVersion: actor.iam?.identityVersion ?? null,
+        emergencyUntil: actor.iam?.emergencyUntil ?? null,
+        hrAppointmentVersion: actor.iam?.hrAppointmentVersion ?? null,
+        scheduled: scheduledFeaturePredicate('benefit_source.company_id', 'benefits'),
+    });
 }
 async function inward<T>(action: () => Promise<T>) {
     try {
@@ -137,7 +164,7 @@ function application(db: SqlDatabase, failedScope?: InboxFailedScope) {
             // Keep the validated native projection outside the SQL adapter, whose JSONB
             // compatibility contract returns JSON text. PostgreSQL owns ordering only.
             const nativeItems=new Map(native.map(row=>[row.id,row.native_field_item]));
-            const scope=await financeNotificationReadScope(db,actor,"inbox"),basePeople=await peopleSourceReadScope(db,actor,"inbox"),commerce=await commerceSourceReadScope(db,actor,"inbox"),payroll=await payrollSourceReadScope(db,actor,"inbox"),count=await countSourceReadScope(db,actor,"inbox"),procurement=await procurementSourceReadScope(db,actor,"inbox"),transfer=await transferSourceReadScope(db,actor,"inbox"),projects=await projectSourceReadScope(db,actor,"inbox"),quality=await qualitySourceReadScope(db,actor,"inbox"),learning=await learningSourceReadScope(db,actor,"inbox"),assets=await assetSourceReadScope(db,actor,"inbox"),landedCost=await landedCostSourceReadScope(db,actor,"inbox"),manufacturing=await manufacturingScope(db,actor),talent=await talentScope(db,actor),legal=await legalSourceReadScope(db,actor,"inbox"),crm=await crmSourceReadScope(db,actor,"inbox"),marketing=await marketingSourceReadScope(db,actor,"inbox"),followups=await followupSourceReadScope(db,actor,"inbox"),workforce=await workforceSourceReadScope(db,actor,"inbox"),benefits=await benefitSourceReadScope(db,actor,"inbox"),work=await workSourceReadScope(db,actor,"inbox");
+            const scope=await financeNotificationReadScope(db,actor,"inbox"),basePeople=await peopleSourceReadScope(db,actor,"inbox"),commerce=await commerceSourceReadScope(db,actor,"inbox"),payroll=await payrollSourceReadScope(db,actor,"inbox"),count=await countSourceReadScope(db,actor,"inbox"),procurement=await procurementSourceReadScope(db,actor,"inbox"),transfer=await transferSourceReadScope(db,actor,"inbox"),projects=await projectSourceReadScope(db,actor,"inbox"),quality=await qualitySourceReadScope(db,actor,"inbox"),learning=await learningSourceReadScope(db,actor,"inbox"),assets=await assetSourceReadScope(db,actor,"inbox"),landedCost=await landedCostSourceReadScope(db,actor,"inbox"),manufacturing=await manufacturingScope(db,actor),talent=await talentScope(db,actor),legal=await legalSourceReadScope(db,actor,"inbox"),crm=await crmSourceReadScope(db,actor,"inbox"),marketing=await marketingSourceReadScope(db,actor,"inbox"),followups=await followupSourceReadScope(db,actor,"inbox"),workforce=await workforceSourceReadScope(db,actor,"inbox"),benefits=await benefitsScope(db,actor),work=await workSourceReadScope(db,actor,"inbox");
             // The inbox candidates CTE/union/tail is rendered by the native
             // Collaboration owner (inbox_candidates_* kinds); this adapter
             // passes only the finance clock and ordered scope predicates

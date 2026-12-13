@@ -436,4 +436,66 @@ export async function nativeBenefitEngReadPlan(
   return createBenefitOwnerReadClient(cfg, httpPost)(kind, [...values, scheduled]);
 }
 
+/** Flattened actor facts for the structured source-scope fragment plan.
+ * The Rust owner recomputes the current-assignment binds and renders the
+ * registered fragment; this bridge accepts no SQL from a caller. Integer
+ * pins travel as numbers or null; the owner renders decimal text. */
+export type BenefitSourceScopeFacts = Readonly<{
+  companyId: string;
+  branchId: string | null;
+  departmentId: string | null;
+  assignmentId: string;
+  userId: string;
+  role: string;
+  permissions: readonly string[];
+  modules: readonly string[];
+  authority: Readonly<{ sessionId: string; revision: number; assignmentVersion: number }> | null;
+  queuedAssignmentVersion: number | null;
+  roleRevision: number | null;
+  identityVersion: number | null;
+  emergencyUntil: number | null;
+  hrAppointmentVersion: number | null;
+  scheduled: string;
+}>;
 
+/** Plan one enforced Benefits source-scope fragment (staff/inbox/records
+ * surface) without executing it, through the structured `sourceScope`
+ * branch of the same command-plan route. Mode gating and the shadow-mode
+ * purchased-access telemetry read stay with the caller, exactly as the
+ * retired TS scope-endpoint caller contract required. */
+export async function nativeBenefitSourceScopeFragment(
+  surface: 'records' | 'staff' | 'inbox',
+  facts: BenefitSourceScopeFacts,
+): Promise<Readonly<{ where: string; args: (string | number | null)[] }>> {
+  const cfg = benefitOwnerReadConfiguration(process.env[NATIVE_BENEFITS_OWNER_READ_CONFIG]);
+  let response: { status: number; value: unknown };
+  try {
+    response = await httpPost(
+      new URL(`/api/v1/holdings/${encodeURIComponent(cfg.holdingSlug)}/benefits/command-plan`, cfg.base),
+      {
+        host: cfg.host,
+        origin: cfg.origin,
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'cache-control': 'no-cache',
+      },
+      JSON.stringify({ sourceScope: { surface, actor: facts, scheduled: facts.scheduled } }),
+      cfg.timeoutMs,
+    );
+  } catch {
+    return unavailable('BENEFIT_OWNER_READ_UNAVAILABLE', 'The native Benefits read service is unavailable.');
+  }
+  if (response.status !== 200)
+    return unavailable('BENEFIT_OWNER_READ_UNAVAILABLE', 'The native Benefits read service is unavailable.');
+  const value = response.value;
+  if (!record(value) || !record(value.data) || !Array.isArray(value.data.statements) || value.data.statements.length !== 1)
+    return unavailable('BENEFIT_OWNER_READ_RESPONSE_INVALID', 'The native Benefits read reply was invalid.');
+  const entry = value.data.statements[0];
+  if (
+    !record(entry) || typeof entry.sql !== 'string' || entry.sql.length > 64_000 ||
+    !Array.isArray(entry.values) || entry.values.length > 72 ||
+    !entry.values.every(item => item === null || typeof item === 'string')
+  )
+    return unavailable('BENEFIT_OWNER_READ_RESPONSE_INVALID', 'The native Benefits read reply was invalid.');
+  return { where: entry.sql, args: entry.values as (string | number | null)[] };
+}

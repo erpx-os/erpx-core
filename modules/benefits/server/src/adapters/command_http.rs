@@ -10,6 +10,10 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use crate::adapters::native_benefit_lock_sql::lock_statement;
+use crate::adapters::benefit_source_read_scope::{
+    BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
+    benefit_source_read_scope_records, benefit_source_read_scope_staff,
+};
 use crate::adapters::native_owner_read_sql::{is_eng, plan_eng_statement, read_statement, write_statement};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
@@ -199,8 +203,85 @@ pub fn benefits_command_http_router(
 /// Resolve one allow-listed read, lock, write or engineering-template
 /// kind. Only the typed kind and its positional values cross the wire; the
 /// caller executes the planned statement on its own open unit.
+
+fn scope_text(value: &serde_json::Value, key: &str) -> Result<Option<String>, BusinessError> {
+    match value.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) if text.len() <= 512 => Ok(Some(text.clone())),
+        _ => Err(malformed()),
+    }
+}
+fn scope_required(value: &serde_json::Value, key: &str) -> Result<String, BusinessError> {
+    scope_text(value, key)?.filter(|text| !text.is_empty() && text.len() <= 256).ok_or_else(malformed)
+}
+fn scope_int(value: &serde_json::Value, key: &str) -> Result<Option<i64>, BusinessError> {
+    match value.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(number)) => number.as_i64().map(Some).ok_or_else(malformed),
+        _ => Err(malformed()),
+    }
+}
+fn scope_strings(value: &serde_json::Value, key: &str) -> Result<Vec<String>, BusinessError> {
+    let items = value.get(key).and_then(serde_json::Value::as_array).filter(|items| items.len() <= 256).ok_or_else(malformed)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str().filter(|text| text.len() <= 256).ok_or_else(malformed)?;
+        out.push(text.to_owned());
+    }
+    Ok(out)
+}
+/// Structured actor-facts scope-fragment plan: the Rust owner renders the
+/// registered `benefits_rd_scope_fragment_<surface>_*` fragment (or its ENG
+/// template with `scheduled` spliced) and binds, exactly as the in-process
+/// `benefit_source_read_scope_*` fns do for records search. Only bounded
+/// actor facts and the scheduled string cross the wire; no SQL does.
+fn plan_source_scope(scope: &serde_json::Value) -> Result<serde_json::Value, BusinessError> {
+    let surface = scope_required(scope, "surface")?;
+    let scheduled = scope.get("scheduled").and_then(serde_json::Value::as_str).filter(|text| text.len() <= 32768).ok_or_else(malformed)?.to_owned();
+    let actor = scope.get("actor").filter(|value| value.is_object()).ok_or_else(malformed)?;
+    let authority = match actor.get("authority") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) if value.is_object() => Some(BenefitSourceReadScopeAuthority {
+            session_id: scope_required(value, "sessionId")?,
+            revision: scope_int(value, "revision")?.ok_or_else(malformed)?,
+            assignment_version: scope_int(value, "assignmentVersion")?.ok_or_else(malformed)?,
+        }),
+        _ => return Err(malformed()),
+    };
+    let facts = BenefitSourceReadScopeActor {
+        company_id: scope_required(actor, "companyId")?,
+        branch_id: scope_text(actor, "branchId")?,
+        department_id: scope_text(actor, "departmentId")?,
+        assignment_id: scope_required(actor, "assignmentId")?,
+        user_id: scope_required(actor, "userId")?,
+        role: scope_required(actor, "role")?,
+        permissions: scope_strings(actor, "permissions")?,
+        modules: scope_strings(actor, "modules")?,
+        authority,
+        queued_assignment_version: scope_int(actor, "queuedAssignmentVersion")?,
+        role_revision: scope_int(actor, "roleRevision")?,
+        identity_version: scope_int(actor, "identityVersion")?,
+        emergency_until: scope_int(actor, "emergencyUntil")?,
+        hr_appointment_version: scope_int(actor, "hrAppointmentVersion")?,
+    };
+    let (sql, binds) = match surface.as_str() {
+        "records" => benefit_source_read_scope_records(&facts, &scheduled)?,
+        "staff" => benefit_source_read_scope_staff(&facts, &scheduled)?,
+        "inbox" => benefit_source_read_scope_inbox(&facts, &scheduled)?,
+        _ => return Err(malformed()),
+    };
+    let values: Vec<serde_json::Value> = binds.iter().map(|bind| match bind {
+        Some(text) => serde_json::json!(text),
+        None => serde_json::Value::Null,
+    }).collect();
+    Ok(serde_json::json!({"statements": [{"sql": sql, "values": values}]}))
+}
+
 fn plan_read_body(body: &[u8]) -> Result<serde_json::Value, BusinessError> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| malformed())?;
+    if let Some(scope) = value.get("sourceScope") {
+        return plan_source_scope(scope);
+    }
     let kind = value
         .get("kind")
         .and_then(serde_json::Value::as_str)
@@ -452,5 +533,120 @@ mod tests {
         ))
         .is_err());
         assert!(plan_read_body(b"{not-json").is_err());
+    }
+
+    fn scope_body(surface: &str, scheduled: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "sourceScope": {
+                "surface": surface,
+                "scheduled": scheduled,
+                "actor": {
+                    "companyId": "company-1",
+                    "branchId": "branch-1",
+                    "departmentId": "department-1",
+                    "assignmentId": "assignment-1",
+                    "userId": "user-1",
+                    "role": "benefits_role",
+                    "permissions": ["records.read"],
+                    "modules": ["benefits"],
+                    "authority": null,
+                    "queuedAssignmentVersion": null,
+                    "roleRevision": null,
+                    "identityVersion": null,
+                    "emergencyUntil": null,
+                    "hrAppointmentVersion": null,
+                },
+            },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn plans_source_scope_per_surface_with_ts_bind_order() {
+        use crate::adapters::benefit_source_read_scope::{
+            BenefitSourceReadScopeActor, benefit_source_read_scope_inbox,
+            benefit_source_read_scope_records, benefit_source_read_scope_staff,
+        };
+        let actor = BenefitSourceReadScopeActor {
+            company_id: "company-1".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: Some("department-1".into()),
+            assignment_id: "assignment-1".into(),
+            user_id: "user-1".into(),
+            role: "benefits_role".into(),
+            permissions: vec!["records.read".into()],
+            modules: vec!["benefits".into()],
+            authority: None,
+            queued_assignment_version: None,
+            role_revision: None,
+            identity_version: None,
+            emergency_until: None,
+            hr_appointment_version: None,
+        };
+        for (surface, direct) in [
+            ("records", benefit_source_read_scope_records(&actor, "TRUE")),
+            ("staff", benefit_source_read_scope_staff(&actor, "TRUE")),
+            ("inbox", benefit_source_read_scope_inbox(&actor, "TRUE")),
+        ] {
+            let (sql, binds) = direct.expect("registered surface kind");
+            let reply = plan_read_body(&scope_body(surface, "TRUE")).expect("source scope plan");
+            let statements = reply["statements"].as_array().expect("one statement");
+            assert_eq!(statements.len(), 1, "{surface}");
+            assert_eq!(statements[0]["sql"], sql, "{surface}");
+            let expected: Vec<serde_json::Value> = binds
+                .iter()
+                .map(|bind| match bind {
+                    Some(text) => serde_json::json!(text),
+                    None => serde_json::Value::Null,
+                })
+                .collect();
+            assert_eq!(statements[0]["values"], serde_json::json!(expected), "{surface}");
+            assert_eq!(expected.len(), 22, "{surface} base bind census");
+        }
+        // Retired TS scopeFacts bind order for this actor (branch,
+        // department, current-assignment args, role/company, assignment,
+        // user; integer pins were numbers there, decimal text here).
+        let reply = plan_read_body(&scope_body("records", "TRUE")).expect("source scope plan");
+        assert_eq!(
+            reply["statements"][0]["values"],
+            serde_json::json!([
+                "branch-1", "department-1", "assignment-1", "user-1", "benefits_role",
+                null, null, null, null, null, "company-1", "user-1", null, "company-1",
+                "user-1", null, null, null, "benefits_role", "company-1", "assignment-1",
+                "user-1",
+            ])
+        );
+    }
+
+    #[test]
+    fn plans_source_scope_eng_scheduled_through_template() {
+        let reply = plan_read_body(&scope_body("inbox", "FALSE")).expect("eng source scope plan");
+        let sql = reply["statements"][0]["sql"].as_str().expect("sql");
+        assert!(!sql.contains("__ENG_SCHEDULED__"));
+        let values = reply["statements"][0]["values"].as_array().expect("binds");
+        assert_eq!(values.len(), 22);
+        assert!(plan_read_body(&scope_body("inbox", "true")).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_source_scope_facts() {
+        assert!(plan_read_body(&scope_body("unknown", "TRUE")).is_err());
+        let mut missing_company: serde_json::Value =
+            serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
+        missing_company["sourceScope"]["actor"].as_object_mut().unwrap().remove("companyId");
+        assert!(plan_read_body(&serde_json::to_vec(&missing_company).unwrap()).is_err());
+        let mut float_pin: serde_json::Value =
+            serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
+        float_pin["sourceScope"]["actor"]["roleRevision"] = serde_json::json!(1.5);
+        assert!(plan_read_body(&serde_json::to_vec(&float_pin).unwrap()).is_err());
+        let mut bad_authority: serde_json::Value =
+            serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
+        bad_authority["sourceScope"]["actor"]["authority"] =
+            serde_json::json!({"sessionId": "session-1", "assignmentVersion": 7});
+        assert!(plan_read_body(&serde_json::to_vec(&bad_authority).unwrap()).is_err());
+        let mut bad_permissions: serde_json::Value =
+            serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
+        bad_permissions["sourceScope"]["actor"]["permissions"] = serde_json::json!([1]);
+        assert!(plan_read_body(&serde_json::to_vec(&bad_permissions).unwrap()).is_err());
     }
 }

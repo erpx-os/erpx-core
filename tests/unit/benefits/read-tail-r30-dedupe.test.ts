@@ -225,20 +225,31 @@ const oracleKinds = [
 ] as const;
 
 describe('benefits read-tail r32 workspace-record dispatch dedupe', () => {
-  test('one facts census serves the scope arm and the record dispatch is gone', () => {
+  test('facts census retired to Rust; TS scope arm and record dispatch are gone', () => {
     // r33: dispatch classifies from actor facts (records.read / benefits.review
     // permissions + current-scope census) instead of inspecting rendered SQL;
-    // kind equivalence is proven against the retired classifier in r33.
+    // kind equivalence is proven against the retired classifier in r33. The
+    // census itself (scopeFacts/scopeSuffix/shape map) retired with the TS
+    // scope endpoint: the Rust owner recomputes it in `scope_facts` behind
+    // the structured `sourceScope` route branch, reached through
+    // `nativeBenefitSourceScopeFragment`.
     const record = src('record-purchases.ts');
-    expect(record).toContain('const scopeFacts=(actor:WorkContext)=>{');
-    expect(record).toContain("const scopeSuffix=(facts:ReturnType<typeof scopeFacts>)=>`${facts.perm?'perm':'noperm'}_${facts.rev?'rev':'norev'}_${facts.shape}`;");
-    expect(record).toContain("({16:'noauth_nohr',20:'noauth_hr',22:'auth_nohr',26:'auth_hr'} as Record<number,string>)[current.args.length]");
+    expect(record).not.toContain('const scopeFacts=(actor:WorkContext)=>{');
+    expect(record).not.toContain('scopeSuffix');
+    expect(record).not.toContain("({16:'noauth_nohr',20:'noauth_hr',22:'auth_nohr',26:'auth_hr'} as Record<number,string>)[current.args.length]");
+    expect(record).not.toContain('benefitSourceReadScope');
     expect(record).not.toContain('`benefits_rd_workspace_record_read_${scopeSuffix(facts)}`');
     expect(record).not.toContain('`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`');
     expect(record).not.toContain('workspaceRecordKind');
     expect(record).not.toContain('workspaceRecordEngKind');
     expect(record.match(/benefits_rd_workspace_record_read_/g) ?? []).toHaveLength(0);
     expect(record.match(/benefits_rd_workspace_record_eng_/g) ?? []).toHaveLength(0);
+    const scope = src('benefit_source_read_scope.rs');
+    expect(scope).toContain('fn scope_facts(');
+    expect(scope).toContain('"noauth_nohr"');
+    expect(scope).toContain('"auth_hr"');
+    expect(src('native-benefit-read.ts')).toContain('nativeBenefitSourceScopeFragment');
+    expect(src('command_http.rs')).toContain('plan_source_scope');
   });
 
   test('the generated 32 kinds are exactly the pre-fold oracle and Rust-registered', () => {
