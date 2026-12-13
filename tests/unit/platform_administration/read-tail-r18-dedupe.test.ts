@@ -87,7 +87,7 @@ describe('Platform Administration read-tail r18 row-head fold', () => {
     expect(predicate).not.toContain('lockPlanSql(');
     expect(source('public/release-predicate.ts')).not.toContain('releaseRevisionShareLockSql');
     expect(predicate).not.toMatch(/SELECT revision FROM \$\{releaseRevisionTable\(scope\)\}/);
-    expect(predicate.split('SELECT ').length - 1).toBe(4);
+    expect(predicate.split('SELECT ').length - 1).toBe(0);
   });
 
   test('callers and their bind arrays are unchanged', () => {
@@ -111,7 +111,8 @@ describe('Platform Administration read-tail r18 row-head fold', () => {
     expect(source('adapters/engineering-verification.ts')).toContain('pg_catalog.pg_database');
     expect(source('adapters/native-owner-write.ts')).toContain('const NATIVE_OWNER_WRITE_NOOP_SQL = selectOneSql();');
     expect(source('adapters/native-owner-write.ts')).not.toContain('export const NATIVE_OWNER_WRITE_NOOP_SQL');
-    expect(source('adapters/release-predicate.ts')).toContain('iam_assignment_active(reviewer.id');
+    // r23: the required-gate bytes moved to the Rust-owned template contract.
+    expect(source('adapters/release-predicate-sources.json')).toContain('iam_assignment_active(reviewer.id');
     expect(source('adapters/release-predicate.ts')).toContain('organizationPlatformSources.company_business_acceptance');
     expect(source('adapters/release-predicate.ts')).toContain('identity_accessPlatformSources.assignments');
   });
@@ -128,7 +129,7 @@ describe('Platform Administration r18 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(28);
   });
 });

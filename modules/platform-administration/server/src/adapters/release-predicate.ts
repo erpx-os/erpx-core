@@ -9,6 +9,21 @@ import "server-only";
 import artifact from "@erpx/platform-catalogue/release-artifact.json";
 import {productionScope,legalProductionScope,criteriaForScope,type ReleaseScopeVersion} from "@erpx/platform-catalogue/production-scope";
 import {fillReadHead,platformReadHeads} from "./platform-read-heads";
+import predicateContract from "./release-predicate-sources.json" with { type: "json" };
+
+/** r23: the currency wrapper, accepted-release predicate and required-gate
+ * templates are the last static statement bytes that lived inline here.
+ * They now live once in the Rust-owned contract
+ * `release-predicate-sources.json` (bound into Rust by
+ * `release_predicate.rs`, which renders the same templates); this retained
+ * TypeScript generator only fills owner-controlled fragments into them.
+ * The pg_catalog engineering fence stays inline in
+ * `engineering-verification.ts` by design. */
+const predicateTemplates = predicateContract as {
+  readonly currencyPredicate: string;
+  readonly acceptedPredicate: string;
+  readonly requiredGate: string;
+};
 
 export function releaseRevisionTable(scope: ReleaseScopeVersion) {
   return scope === legalProductionScope.version ? 'company_legal_release_revisions' : 'company_release_revisions';
@@ -112,33 +127,31 @@ function thbCurrencyProbeSql(source: string, condition: string) {
 
 export function releaseCurrencyPredicate(companyExpression: string) {
   // The scalar wrapper uses a parameter expression exactly once.
-  return `(SELECT NOT EXISTS(${thbCurrencyProbeSql(financePlatformSources.finance_charts, "c.base_currency<>'THB'")})
-    AND NOT EXISTS(${thbCurrencyProbeSql(commercePlatformSources.commerce_settings, "c.currency<>'THB'")})
-    AND NOT EXISTS(${thbCurrencyProbeSql(posPlatformSources.pos_settings, "c.currency<>'THB'")})
-    AND NOT EXISTS(${thbCurrencyProbeSql(pmsPlatformSources.pms_properties, "c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB'")})
-    AND NOT EXISTS(${thbCurrencyProbeSql(people_payrollPlatformSources.hr_pay_groups, "c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB')")})
-    FROM (SELECT ${companyExpression}::text AS id) scope_company)`;
+  return fillReadHead(predicateTemplates.currencyPredicate, {
+    financeProbe: thbCurrencyProbeSql(financePlatformSources.finance_charts, "c.base_currency<>'THB'"),
+    commerceProbe: thbCurrencyProbeSql(commercePlatformSources.commerce_settings, "c.currency<>'THB'"),
+    posProbe: thbCurrencyProbeSql(posPlatformSources.pos_settings, "c.currency<>'THB'"),
+    pmsProbe: thbCurrencyProbeSql(pmsPlatformSources.pms_properties, "c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB'"),
+    peopleProbe: thbCurrencyProbeSql(people_payrollPlatformSources.hr_pay_groups, "c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB')"),
+    companyExpression,
+  });
 }
 
 export function acceptedReleasePredicate(companyExpression: string, scope: ReleaseScopeVersion = productionScope.version) {
   if (artifact.softwareVersion === 'unbuilt') return 'FALSE';
   const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
   const criteria = criteriaForScope(scope).map(row => `(${literal(row.id)},${literal(row.permission)})`).join(',');
-  return `EXISTS(SELECT 1 FROM company_release_acceptances release
-    JOIN ${releaseRevisionTable(scope)} revision ON revision.company_id=release.company_id
-    JOIN (${organizationPlatformSources.company_business_acceptance}) setup ON setup.company_id=release.company_id
-    WHERE release.company_id=${companyExpression} AND release.revoked_at IS NULL
-    AND release.scope_version=${literal(scope)} AND release.software_version=${literal(artifact.softwareVersion)}
-    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version
-    AND release.id=${latestReleaseIdSql('release.company_id', 'release.scope_version')}
-    ${scope === productionScope.version ? `AND (${activeBranchCountSql('release.company_id', { qualifier: 'branch' })})=1 AND ${releaseCurrencyPredicate('release.company_id')}` : ''}
-    AND NOT EXISTS(${derivedSourceExistsSql(`VALUES ${criteria}`,'AS required(id,permission)',`NOT EXISTS(
-      SELECT 1 FROM company_release_gate_reviews gate JOIN (${identity_accessPlatformSources.assignments}) reviewer ON reviewer.id=gate.assignment_id
-      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id
-      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id
-      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'
-      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)
-      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id))`)}))`;
+  const requiredGate = fillReadHead(predicateTemplates.requiredGate, {
+    assignmentsProjection: identity_accessPlatformSources.assignments,
+  });
+  return fillReadHead(predicateTemplates.acceptedPredicate, {
+    revisionTable: releaseRevisionTable(scope),
+    setupProjection: organizationPlatformSources.company_business_acceptance,
+    companyExpression,
+    scopeLiteral: literal(scope),
+    softwareLiteral: literal(artifact.softwareVersion),
+    latestReleaseId: latestReleaseIdSql('release.company_id', 'release.scope_version'),
+    branchCurrency: scope === productionScope.version ? `AND (${activeBranchCountSql('release.company_id', { qualifier: 'branch' })})=1 AND ${releaseCurrencyPredicate('release.company_id')}` : '',
+    requiredGate: derivedSourceExistsSql(`VALUES ${criteria}`,'AS required(id,permission)', requiredGate),
+  });
 }

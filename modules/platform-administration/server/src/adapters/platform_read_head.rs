@@ -120,7 +120,7 @@ mod tests {
     fn contract_is_byte_exact_to_the_retired_typescript_literals() {
         assert_eq!(
             sha(PLATFORM_READ_HEAD_SOURCES_JSON),
-            "f87d53d53108140606ff23ed019c3b6944a1213d89a35a5956422f03ba7010aa"
+            "56d4a223460335e9e612137e3cb0dca8950904c5dd259bc455b867f5cc1923ee"
         );
         for (sql, hash, len, selects) in [
             (
@@ -221,7 +221,10 @@ mod tests {
         assert!(!owner_write.contains("SELECT 1"));
 
         let attachment = include_str!("company-release-attachment-read.ts");
-        assert!(attachment.contains("platformReadHeads.workforceScopeProbe"));
+        // Lane874: byte-identical identity-owner whole statement, planned
+        // natively (mirrors the r22 vitest expectations).
+        assert!(attachment.contains("identityAccessWorkforceActorScope(database,actor)"));
+        assert!(!attachment.contains("platformReadHeads.workforceScopeProbe"));
         assert!(!attachment.contains("SELECT 1 FROM(SELECT ?::text"));
 
         let engineering = include_str!("engineering-verification.ts");
@@ -237,7 +240,7 @@ mod tests {
         assert!(!predicate.contains("`SELECT 1 FROM ${from}${gap}WHERE ${where}`"));
         assert!(!predicate.contains("`SELECT ${columns} FROM (${projection}) ${alias} WHERE ${predicate}`"));
         assert!(!predicate.contains("`SELECT ${columns} FROM ${table} WHERE ${predicate}${suffix}`"));
-        assert_eq!(predicate.matches("SELECT ").count(), 4);
+        assert_eq!(predicate.matches("SELECT ").count(), 0);
     }
 
     #[test]

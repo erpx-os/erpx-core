@@ -116,7 +116,7 @@ describe('Platform Administration r16 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(31);
   });
 });

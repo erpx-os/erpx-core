@@ -187,7 +187,7 @@ describe('Platform Administration native engineering read binding', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(21);
   });
 

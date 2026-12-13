@@ -77,6 +77,6 @@ describe('Platform Administration release-table EXISTS SELECT-head family dedupe
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(2);
   });
 });

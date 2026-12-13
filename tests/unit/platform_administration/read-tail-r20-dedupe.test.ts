@@ -79,7 +79,8 @@ describe('Platform Administration r20 derived-source EXISTS head fold', () => {
     expect(predicate).toContain('platformReadHeads.selectOneFromWhere');
     expect(predicate.split('`SELECT 1 FROM ${from}${gap}WHERE ${where}`').length - 1).toBe(0);
     expect(predicate).toContain('return selectOneFromWhereSql(`(${source}) ${alias}`, predicate);');
-    expect(predicate).toContain('derivedSourceExistsSql(`VALUES ${criteria}`,\'AS required(id,permission)\',`NOT EXISTS(');
+    expect(predicate).toContain('derivedSourceExistsSql(`VALUES ${criteria}`,\'AS required(id,permission)\', requiredGate)');
+    expect(predicate).toContain('fillReadHead(predicateTemplates.requiredGate');
     expect(acceptance).toContain('nativeReleaseAcceptanceReviews(companyId,row.id,row.requested_by)');
     expect(acceptance).not.toContain('derivedSourceExistsSql(identity_accessPlatformSources');
     expect(predicate).not.toContain('NOT EXISTS(SELECT 1 FROM (VALUES ${criteria})');
@@ -96,7 +97,8 @@ describe('Platform Administration r20 derived-source EXISTS head fold', () => {
     expect(source('adapters/native-owner-write.ts')).toContain('const NATIVE_OWNER_WRITE_NOOP_SQL = selectOneSql();');
     expect(source('adapters/native-owner-write.ts')).not.toContain('export const NATIVE_OWNER_WRITE_NOOP_SQL');
     expect(source('adapters/native-owner-write.ts')).toContain('export function selectOneSql');
-    expect(source('adapters/release-predicate.ts')).toContain('iam_assignment_active(reviewer.id');
+    // r23: the required-gate bytes moved to the Rust-owned template contract.
+    expect(source('adapters/release-predicate-sources.json')).toContain('iam_assignment_active(reviewer.id');
     expect(source('adapters/release-predicate.ts')).toContain('organizationPlatformSources.company_business_acceptance');
     expect(source('adapters/release-predicate.ts')).toContain('export function releaseTableExistsSql');
     expect(source('adapters/release-predicate.ts')).toContain('function projectionSourceHeadSql');
@@ -117,7 +119,7 @@ describe('Platform Administration r20 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(26);
   });
 });

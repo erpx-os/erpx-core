@@ -122,7 +122,7 @@ describe('Platform Administration native read-head contract family (r22)', () =>
     expect(source('public/release-acceptance.ts')).not.toContain('releaseSubmitSchema');
   });
 
-  test('retirement:ts-statements drops from the 18-token owner tail to 10', () => {
+  test('retirement:ts-statements drops from the 18-token owner tail to 2 (r23)', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -132,7 +132,7 @@ describe('Platform Administration native read-head contract family (r22)', () =>
       }
     };
     walk(srcRoot);
-    expect(total).toBe(6);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(18);
   });
 });

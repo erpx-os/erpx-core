@@ -9,7 +9,11 @@
 //! scope intentionally does not. SQL heads are rendered through the
 //! owner read-head contract (`platform_read_head`), and every owner
 //! projection below is copied byte-exact from the owning module's
-//! TypeScript platform-owner-projection source.
+//! TypeScript platform-owner-projection source. The currency wrapper,
+//! accepted predicate and required-gate templates (r23) live once in
+//! the Rust-owned `release-predicate-sources.json` contract bound
+//! below; the retained TypeScript generator fills the same templates,
+//! so the byte-carrying template text has a single owner.
 //!
 //! This module only renders strings. It executes nothing and grants
 //! nothing; callers keep their own binds, locks and transactions.
@@ -18,6 +22,63 @@ use crate::adapters::platform_read_head::{
     render_projection_from_head, render_row_head, render_select_one_from_where,
 };
 use std::sync::OnceLock;
+
+/// Native-owned release-predicate template contract (r23): the currency
+/// wrapper, accepted-release predicate and required-gate templates formerly
+/// inlined in the TypeScript generator.
+pub const RELEASE_PREDICATE_SOURCES_JSON: &str = include_str!("release-predicate-sources.json");
+
+/// Parsed r23 template contract.
+#[derive(serde::Deserialize)]
+pub struct ReleasePredicateTemplates {
+    #[serde(rename = "currencyPredicate")]
+    pub currency_predicate: String,
+    #[serde(rename = "acceptedPredicate")]
+    pub accepted_predicate: String,
+    #[serde(rename = "requiredGate")]
+    pub required_gate: String,
+}
+
+static RELEASE_PREDICATE_TEMPLATES: OnceLock<ReleasePredicateTemplates> = OnceLock::new();
+
+/// The frozen r23 template contract, parsed once.
+pub fn release_predicate_templates() -> &'static ReleasePredicateTemplates {
+    RELEASE_PREDICATE_TEMPLATES.get_or_init(|| {
+        serde_json::from_str(RELEASE_PREDICATE_SOURCES_JSON).expect(
+            "platform administration release predicate template contract must be valid JSON",
+        )
+    })
+}
+
+/// Frozen THB-currency wrapper template.
+pub fn currency_predicate_template() -> &'static str {
+    &release_predicate_templates().currency_predicate
+}
+
+/// Frozen accepted-release predicate template.
+pub fn accepted_predicate_template() -> &'static str {
+    &release_predicate_templates().accepted_predicate
+}
+
+/// Frozen required-gate predicate template.
+pub fn required_gate_template() -> &'static str {
+    &release_predicate_templates().required_gate
+}
+
+/// Substitute owner-controlled fragments into one frozen r23 template.
+/// Every token must be present; fragments are inserted literally.
+fn fill_template(template: &str, replacements: &[(&str, &str)]) -> String {
+    let mut rendered = template.to_owned();
+    for (name, value) in replacements {
+        let token = format!("{{{name}}}");
+        assert!(
+            rendered.contains(&token),
+            "release predicate template missing {token}"
+        );
+        rendered = rendered.replace(&token, value);
+    }
+    rendered
+}
 
 /// Release scope versions from `platform/catalogue/src/production-scope.ts`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,23 +214,30 @@ pub fn accepted_release_predicate_with_artifact(
     } else {
         String::new()
     };
-    format!(
-        "EXISTS(SELECT 1 FROM company_release_acceptances release\n    JOIN {table} revision ON revision.company_id=release.company_id\n    JOIN ({setup}) setup ON setup.company_id=release.company_id\n    WHERE release.company_id={company} AND release.revoked_at IS NULL\n    AND release.scope_version={scope} AND release.software_version={artifact}\n    AND release.configuration_revision=revision.revision AND setup.status='accepted' AND setup.version=release.setup_version\n    AND release.id={latest}\n    {branch_currency}\n    AND NOT EXISTS({derived}))",
-        table = release_revision_table(scope),
-        setup = COMPANY_BUSINESS_ACCEPTANCE,
-        company = company_expression,
-        scope = literal(scope.version()),
-        artifact = literal(artifact),
-        latest = latest_release_id_sql("release.company_id", "release.scope_version"),
-        branch_currency = branch_currency,
-        derived = derived_source_exists_sql(
-            &format!("VALUES {criteria}"),
-            "AS required(id,permission)",
-            &format!(
-                "NOT EXISTS(\n      SELECT 1 FROM company_release_gate_reviews gate JOIN ({assignments}) reviewer ON reviewer.id=gate.assignment_id\n      WHERE gate.company_id=release.company_id AND gate.release_id=release.id AND gate.criterion_id=required.id\n      AND gate.state='passed' AND gate.permission=required.permission AND reviewer.user_id=gate.reviewer_id\n      AND reviewer.company_id=release.company_id AND reviewer.scope_kind='holding'\n      AND iam_assignment_active(reviewer.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n      AND iam_principal_active(reviewer.user_id,reviewer.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n      AND iam_role_allows(reviewer.role,reviewer.company_id,required.permission)\n      AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id))",
-                assignments = ASSIGNMENTS_COMPACT,
-            ),
-        ),
+    let scope_literal = literal(scope.version());
+    let software_literal = literal(artifact);
+    let latest = latest_release_id_sql("release.company_id", "release.scope_version");
+    let required_gate = fill_template(
+        required_gate_template(),
+        &[("assignmentsProjection", ASSIGNMENTS_COMPACT)],
+    );
+    let derived = derived_source_exists_sql(
+        &format!("VALUES {criteria}"),
+        "AS required(id,permission)",
+        &required_gate,
+    );
+    fill_template(
+        accepted_predicate_template(),
+        &[
+            ("revisionTable", release_revision_table(scope)),
+            ("setupProjection", COMPANY_BUSINESS_ACCEPTANCE),
+            ("companyExpression", company_expression),
+            ("scopeLiteral", scope_literal.as_str()),
+            ("softwareLiteral", software_literal.as_str()),
+            ("latestReleaseId", latest.as_str()),
+            ("branchCurrency", branch_currency.as_str()),
+            ("requiredGate", derived.as_str()),
+        ],
     )
 }
 
@@ -329,19 +397,27 @@ fn thb_currency_probe_sql(source: &str, condition: &str) -> String {
 
 /// `releaseCurrencyPredicate(companyExpression)`.
 pub fn release_currency_predicate(company_expression: &str) -> String {
-    format!(
-        "(SELECT NOT EXISTS({})\n    AND NOT EXISTS({})\n    AND NOT EXISTS({})\n    AND NOT EXISTS({})\n    AND NOT EXISTS({})\n    FROM (SELECT {company_expression}::text AS id) scope_company)",
-        thb_currency_probe_sql(FINANCE_CHARTS, "c.base_currency<>'THB'"),
-        thb_currency_probe_sql(COMMERCE_SETTINGS, "c.currency<>'THB'"),
-        thb_currency_probe_sql(POS_SETTINGS, "c.currency<>'THB'"),
-        thb_currency_probe_sql(
-            PMS_PROPERTIES,
-            "c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB'",
-        ),
-        thb_currency_probe_sql(
-            HR_PAY_GROUPS,
-            "c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB')",
-        ),
+    let finance_probe = thb_currency_probe_sql(FINANCE_CHARTS, "c.base_currency<>'THB'");
+    let commerce_probe = thb_currency_probe_sql(COMMERCE_SETTINGS, "c.currency<>'THB'");
+    let pos_probe = thb_currency_probe_sql(POS_SETTINGS, "c.currency<>'THB'");
+    let pms_probe = thb_currency_probe_sql(
+        PMS_PROPERTIES,
+        "c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB'",
+    );
+    let people_probe = thb_currency_probe_sql(
+        HR_PAY_GROUPS,
+        "c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB')",
+    );
+    fill_template(
+        currency_predicate_template(),
+        &[
+            ("financeProbe", finance_probe.as_str()),
+            ("commerceProbe", commerce_probe.as_str()),
+            ("posProbe", pos_probe.as_str()),
+            ("pmsProbe", pms_probe.as_str()),
+            ("peopleProbe", people_probe.as_str()),
+            ("companyExpression", company_expression),
+        ],
     )
 }
 
@@ -581,5 +657,58 @@ mod tests {
             "EXISTS(SELECT 1 FROM t\n  WHERE x=?)"
         );
         assert!(release_currency_predicate("release.company_id").contains("scope_company"));
+    }
+
+    #[test]
+    fn r23_templates_are_the_single_owner_and_typescript_carries_none() {
+        assert_eq!(
+            sha(RELEASE_PREDICATE_SOURCES_JSON),
+            "543299dcaba06988e4c13c09e51fe93dd5fe432a526939b701589fd6047b2195"
+        );
+        assert_eq!(currency_predicate_template().len(), 231);
+        assert_eq!(currency_predicate_template().matches("SELECT ").count(), 2);
+        assert_eq!(accepted_predicate_template().len(), 597);
+        assert_eq!(accepted_predicate_template().matches("SELECT ").count(), 1);
+        assert_eq!(required_gate_template().len(), 842);
+        assert_eq!(required_gate_template().matches("SELECT ").count(), 1);
+        for token in [
+            "{financeProbe}",
+            "{commerceProbe}",
+            "{posProbe}",
+            "{pmsProbe}",
+            "{peopleProbe}",
+            "{companyExpression}",
+        ] {
+            assert!(currency_predicate_template().contains(token), "{token}");
+        }
+        for token in [
+            "{revisionTable}",
+            "{setupProjection}",
+            "{scopeLiteral}",
+            "{softwareLiteral}",
+            "{latestReleaseId}",
+            "{branchCurrency}",
+            "{requiredGate}",
+        ] {
+            assert!(accepted_predicate_template().contains(token), "{token}");
+        }
+        assert!(required_gate_template().contains("{assignmentsProjection}"));
+        for template in [
+            currency_predicate_template(),
+            accepted_predicate_template(),
+            required_gate_template(),
+        ] {
+            assert!(!template.contains("INSERT INTO"), "{template}");
+            assert!(!template.contains("DELETE FROM"), "{template}");
+            assert!(!template.contains("LOCK TABLE"), "{template}");
+            assert!(!template.contains("FOR UPDATE"), "{template}");
+            assert!(!template.contains("FOR SHARE"), "{template}");
+        }
+        let typescript = include_str!("release-predicate.ts");
+        assert!(!typescript.contains("SELECT "));
+        assert!(typescript.contains("release-predicate-sources.json"));
+        assert!(typescript.contains("predicateTemplates.currencyPredicate"));
+        assert!(typescript.contains("predicateTemplates.acceptedPredicate"));
+        assert!(typescript.contains("predicateTemplates.requiredGate"));
     }
 }
