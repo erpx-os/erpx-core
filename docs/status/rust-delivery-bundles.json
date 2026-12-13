@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38055,
+    "revision": 38059,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -364649,6 +364649,103 @@
         "blocker": null,
         "nextAction": "Claim, fix import to public surface, verify architecture:check violation gone, freeze for lead.",
         "handoff": null
+      },
+      {
+        "id": "retire.operations.staff-policy-route-check",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "operations staff-policy typed route-check descriptor",
+        "scope": "Producer at modules/operations/server/src/adapters/staff-policy.ts:56 emits {query,args} workflow checks. Convert to typed descriptor via workflow public routeCheckAssertion (kind wf_native_route_check_assertion, closed ROUTE_CHECK_CONDITIONS in modules/workflow/server/src/domain/workflow_wave3.rs) when the condition matches a closed-set entry byte-for-byte; otherwise keep shape and report the missing condition for a workflow follow-up. Byte parity required.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/operations/server/src/adapters/staff-policy.ts",
+          "tests/unit/operations/**"
+        ],
+        "resources": [
+          "owner:operations-staff-policy-check"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, convert producer to typed route-check descriptor (wf_native_route_check_assertion kind via workflow routeCheckAssertion public helper) where condition is in closed set; keep {query,args} only where condition not in closed set and report; run owner suites; freeze for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.organization.department-authority-route-check",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "organization department-authority typed route-check descriptor",
+        "scope": "Producer at modules/organization/server/src/adapters/department-authority-reads.ts:24 emits {query,args} workflow checks. Convert to typed descriptor via workflow public routeCheckAssertion (closed-set kind) when condition matches byte-for-byte; otherwise keep shape and report missing condition. Byte parity required.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/organization/server/src/adapters/department-authority-reads.ts",
+          "tests/unit/organization/**"
+        ],
+        "resources": [
+          "owner:organization-dept-authority-check"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, convert producer to typed route-check descriptor (wf_native_route_check_assertion kind via workflow routeCheckAssertion public helper) where condition is in closed set; keep {query,args} only where condition not in closed set and report; run owner suites; freeze for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.people_payroll.expense-routing-route-check",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "people-payroll expense-routing typed route-check descriptor",
+        "scope": "Producer at modules/people-payroll/server/src/adapters/expense-routing.ts:56 emits {query,args} workflow checks, and :72 maps an authority-snapshot guard into checks WITHOUT a query (fails closed accidentally). Convert matching conditions to typed routeCheckAssertion descriptors; stop mapping the query-less guard into checks (report semantics + test). Byte parity for converted conditions.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/expense-routing.ts",
+          "tests/unit/people_payroll/**"
+        ],
+        "resources": [
+          "owner:peoplepayroll-expense-check"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T09:02:05.026Z",
+          "heartbeatAt": "2026-12-13T09:02:05.026Z",
+          "expiresAt": "2026-12-13T09:32:05.026Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, convert producer to typed route-check descriptor (wf_native_route_check_assertion kind via workflow routeCheckAssertion public helper) where condition is in closed set; keep {query,args} only where condition not in closed set and report; run owner suites; freeze for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -364657,11 +364754,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3370,
+      "totalPackets": 3373,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 4,
-        "in_progress": 38,
+        "pending": 6,
+        "in_progress": 39,
         "ready_for_integration": 129,
         "integrating": 0,
         "migrated": 2869,
@@ -364671,7 +364768,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T09:01:15.099Z",
+    "updatedAt": "2026-12-13T09:02:05.168Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
