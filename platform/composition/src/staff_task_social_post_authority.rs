@@ -44,8 +44,10 @@ pub const PMS_LOCK: &str = "LOCK TABLE pms_records,pms_properties,pms_transfer_r
 const LOCKS: &[&str] = &[SOCIAL_SOURCE_LOCK, AUDIENCE_LOCK, PROJECT_LOCK, PMS_LOCK];
 
 /// Lease the social/project/PMS sources before the first Holding snapshot.
-/// NOWAIT lets the transaction runner release earlier locks and retry the
-/// complete unit on contention.
+/// The TS-exact statements are executed with a NOWAIT suffix (the
+/// `supplier_bill_attachment_leases` pattern) so contention surfaces as
+/// 55P03, which `pre_snapshot_lock_conflict` maps to the retryable
+/// `PRE_SNAPSHOT_LOCK_CONTENDED` code instead of blocking.
 pub async fn lock_staff_task_social_post_sources(
     connection: &mut PgConnection,
 ) -> Result<(), Error> {
@@ -53,7 +55,8 @@ pub async fn lock_staff_task_social_post_sources(
         return Err(PersistenceError::new("STAFF_TASK_SOCIAL_POST_TRANSACTION_REQUIRED").into());
     }
     for statement in LOCKS {
-        sqlx::query(sqlx::AssertSqlSafe(*statement))
+        let nonblocking = format!("{statement} NOWAIT");
+        sqlx::query(sqlx::AssertSqlSafe(nonblocking.as_str()))
             .execute(&mut *connection)
             .await
             .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
@@ -88,10 +91,13 @@ pub async fn staff_task_social_post_assignments(
         return Ok(Vec::new());
     }
     let pms_sources: Vec<String> = sqlx::query_scalar(
-        "SELECT source_id FROM social_post_sources \
-         WHERE post_id=$1 AND source_kind='pms_record' ORDER BY ordinal",
+        "SELECT s.source_id FROM social_post_sources s \
+         JOIN social_posts p ON p.id=s.post_id \
+         WHERE s.post_id=$1 AND p.company_id=$2 AND s.source_kind='pms_record' \
+         ORDER BY s.ordinal",
     )
     .bind(post.as_str())
+    .bind(company.as_str())
     .fetch_all(&mut *connection)
     .await?;
     let mut eligible = Vec::with_capacity(candidates.len());
