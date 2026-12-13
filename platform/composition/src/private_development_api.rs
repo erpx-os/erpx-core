@@ -12950,9 +12950,17 @@ async fn assemble_checked(
         }
         // The cust360 attachment router owns POST .../attachment-links/{link_id}/withdraw
         // when mounted; merging the files withdraw router too would panic on the
-        // overlapping method route.
+        // overlapping method route. The sanitized preview GET has no cust360
+        // owner, so it mounts in both cases via the preview-only router.
         #[cfg(feature = "existing-business")]
-        if !portal_attachment_targets.is_empty() && !cust360_attachments_mounted {
+        if !portal_attachment_targets.is_empty() && cust360_attachments_mounted {
+            router = router.merge(
+                erpx_files_server::public::portal_attachment_http::portal_attachment_preview_http_router(
+                    portal_attachment_targets,
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+            );
+        } else if !portal_attachment_targets.is_empty() {
             router = router.merge(
                 erpx_files_server::public::portal_attachment_http::portal_attachment_http_router(
                     portal_attachment_targets,
