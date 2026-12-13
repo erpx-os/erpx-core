@@ -23,6 +23,7 @@ fn unavailable() -> BusinessError {
 pub struct CompanyMoneyBackend {
     holding: DatabasePool,
     companies: BTreeMap<String, DatabasePool>,
+    search: Vec<DatabasePool>,
 }
 
 impl CompanyMoneyBackend {
@@ -30,6 +31,7 @@ impl CompanyMoneyBackend {
         Self {
             holding,
             companies: BTreeMap::new(),
+            search: Vec::new(),
         }
     }
 
@@ -40,15 +42,43 @@ impl CompanyMoneyBackend {
         self
     }
 
-    fn pool(&self, company: &str) -> &DatabasePool {
-        self.companies.get(company).unwrap_or(&self.holding)
+    /// Test-profile only: Holding write pools probed for a Company that is
+    /// not in the configured owner map (ephemeral fixture Companies live in
+    /// exactly one Holding database; the first-Holding fallback would read
+    /// the wrong database and return an empty rate list).
+    pub fn with_search_pools(mut self, search: Vec<DatabasePool>) -> Self {
+        self.search = search;
+        self
+    }
+
+    async fn pool_for(&self, company: &str) -> DatabasePool {
+        if let Some(pool) = self.companies.get(company) {
+            return pool.clone();
+        }
+        for pool in &self.search {
+            let Ok(mut connection) = pool.raw().acquire().await else {
+                continue;
+            };
+            let owned = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id=$1 AND kind='company')",
+            )
+            .bind(company)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap_or(false);
+            if owned {
+                return pool.clone();
+            }
+        }
+        self.holding.clone()
     }
 }
 
 impl CompanyMoneyHttpBackend for CompanyMoneyBackend {
     fn rates<'a>(&'a self, company_id: &'a str) -> CompanyMoneyRatesFuture<'a> {
         Box::pin(async move {
-            let mut connection = self.pool(company_id).raw().acquire().await.map_err(|_| unavailable())?;
+            let pool = self.pool_for(company_id).await;
+            let mut connection = pool.raw().acquire().await.map_err(|_| unavailable())?;
             read_company_fx_rates(&mut connection, company_id).await
         })
     }
@@ -59,7 +89,8 @@ impl CompanyMoneyHttpBackend for CompanyMoneyBackend {
         currency: &'a str,
     ) -> CompanyMoneyScaleFuture<'a> {
         Box::pin(async move {
-            let mut connection = self.pool(company_id).raw().acquire().await.map_err(|_| unavailable())?;
+            let pool = self.pool_for(company_id).await;
+            let mut connection = pool.raw().acquire().await.map_err(|_| unavailable())?;
             read_company_currency_scale(&mut connection, company_id, currency).await
         })
     }
@@ -69,8 +100,18 @@ pub fn company_money_reads(
     holding: DatabasePool,
     companies: BTreeMap<String, DatabasePool>,
 ) -> Result<Router, BusinessError> {
+    company_money_reads_with_search(holding, companies, Vec::new())
+}
+
+pub fn company_money_reads_with_search(
+    holding: DatabasePool,
+    companies: BTreeMap<String, DatabasePool>,
+    search: Vec<DatabasePool>,
+) -> Result<Router, BusinessError> {
     Ok(company_money_read_router(Arc::new(
-        CompanyMoneyBackend::new(holding).with_companies(companies),
+        CompanyMoneyBackend::new(holding)
+            .with_companies(companies)
+            .with_search_pools(search),
     )))
 }
 

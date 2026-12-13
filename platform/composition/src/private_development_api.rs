@@ -11701,10 +11701,24 @@ async fn assemble_checked(
         }
         }
         if !company_money_pools.is_empty() {
+            // Test profile only: ephemeral fixture Companies are absent from
+            // the configured owner map, so resolve them by probing each
+            // Holding write pool instead of the first-Holding fallback.
+            let search_pools = if matches!(config.profile, Profile::Test) {
+                pools
+                    .iter()
+                    .skip(1)
+                    .take(config.holdings.len())
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             router = router.merge(
-                crate::company_money::company_money_reads(
+                crate::company_money::company_money_reads_with_search(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     company_money_pools.clone(),
+                    search_pools,
                 )
                 .map_err(|_| "PRIVATE_API_COMPANY_MONEY_CONFIGURATION_INVALID")?,
             );
