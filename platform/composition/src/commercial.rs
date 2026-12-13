@@ -536,12 +536,21 @@ impl<'a> PlatformPackageGrantPolicy<'a> {
 impl PgPackageGrantPolicy for PlatformPackageGrantPolicy<'_> {
     async fn prepare_sources(
         &mut self,
-        _: &mut PgConnection,
-        _: &GrantChange,
+        connection: &mut PgConnection,
+        input: &GrantChange,
     ) -> Result<(), PgTransactionError<BusinessError>> {
         // The enclosing owner unit already leases the Commercial authority
-        // sources. Owner settlement sources are supplied by the dedicated
-        // entitlement port; until then `obligations` stays closed.
+        // sources. Legal v1 settlement sources are fenced by the Legal owner
+        // on this same unit; every other package keeps today's behaviour.
+        if matches!(
+            (input.grant.package_id.as_str(), input.grant.package_version),
+            ("legal", 1)
+        ) {
+            erpx_legal_server::public::package_obligations::lock_legal_package_obligation_sources(
+                connection,
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -582,12 +591,23 @@ impl PgPackageGrantPolicy for PlatformPackageGrantPolicy<'_> {
 
     async fn obligations(
         &mut self,
-        _: &mut PgConnection,
-        _: &CompanyId,
-        _: &str,
+        connection: &mut PgConnection,
+        company: &CompanyId,
+        package: &str,
     ) -> Result<i64, PgTransactionError<BusinessError>> {
-        // Owner settlement evidence is not ported in this packet. Fail closed
-        // instead of inventing a zero backlog.
+        if package == "legal" && company == &self.company {
+            return erpx_legal_server::public::package_obligations::legal_package_obligation_outstanding(
+                connection,
+                company.as_str(),
+                "legal",
+                1,
+                "legal",
+                self.clock.now().get(),
+            )
+            .await;
+        }
+        // Owner settlement evidence is not ported in this packet for other
+        // packages. Fail closed instead of inventing a zero backlog.
         Err(BusinessError::new(
             FailureKind::Conflict,
             "PACKAGE_OBLIGATION_SOURCES_REQUIRED",
