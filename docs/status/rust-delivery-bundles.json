@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38012,
+    "revision": 38015,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T08:42:52.667Z",
-      "expiresAt": "2026-12-13T09:12:52.667Z",
+      "heartbeatAt": "2026-12-13T08:46:57.133Z",
+      "expiresAt": "2026-12-13T09:16:57.133Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T08:42:52.667Z",
-          "expiresAt": "2026-12-13T09:12:52.667Z",
+          "heartbeatAt": "2026-12-13T08:46:57.133Z",
+          "expiresAt": "2026-12-13T09:16:57.133Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364333,23 +364333,23 @@
         "resources": [
           "owner:learning-metric-import"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T08:43:20.968Z",
-          "heartbeatAt": "2026-12-13T08:43:20.968Z",
-          "expiresAt": "2026-12-13T09:13:20.968Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "1482fe298ba192123d48a4e2c0bf5585d96ec732",
+        "lastPushedSha": "1482fe298ba192123d48a4e2c0bf5585d96ec732",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Claim, fix import to public surface, verify architecture:check violation gone, freeze for lead.",
-        "handoff": null
+        "blocker": "released with work preserved",
+        "nextAction": "2 learning arch violations gone; account pair remains (132)",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T08:47:20.618Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "2 learning arch violations gone; account pair remains (132)"
+        }
       },
       {
         "id": "repair.account.quick-access-public-import",
@@ -364378,8 +364378,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T08:43:22.123Z",
-          "heartbeatAt": "2026-12-13T08:43:22.123Z",
-          "expiresAt": "2026-12-13T09:13:22.123Z",
+          "heartbeatAt": "2026-12-13T08:46:57.133Z",
+          "expiresAt": "2026-12-13T09:16:57.133Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364402,8 +364402,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 3,
-        "ready_for_integration": 128,
+        "in_progress": 2,
+        "ready_for_integration": 129,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 366,
@@ -364412,7 +364412,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T08:43:22.130Z",
+    "updatedAt": "2026-12-13T08:47:20.625Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
