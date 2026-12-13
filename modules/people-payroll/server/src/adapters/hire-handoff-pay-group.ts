@@ -1,5 +1,3 @@
-import {ppRd32TwoColProjection} from './pp-read-tail-r32-sources';
-import {ppRd36SinglePred} from './pp-read-tail-r36-sources';
 import 'server-only';
 import {randomUUID} from 'node:crypto';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';

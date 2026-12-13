@@ -312,6 +312,7 @@ describe('runPpEffects descriptor flush (workforce lock sites)', () => {
     expect(handoff).toContain('runPpEffects(database,{companyId},purchase.slice(1))');
     expect(handoff).not.toContain('database.batch([nativePpLock');
     expect(handoff).not.toContain('database.batch(purchase.slice(1))');
+    expect(handoff).not.toContain('database.batch(');
     const order = [
       'await lockPackageSettlementSources(database);',
       'runPpEffects(database,{companyId},[nativePpLock(PP_LOCK_HIRE_COMMAND_RECEIPTS_SRE,[]),nativeTalentStatement(database,"talent_rd_owner_source_locks",[]),...talentHirePeopleSourceReadLocks(database)])',
