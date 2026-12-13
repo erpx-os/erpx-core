@@ -189395,6 +189395,34 @@
     "tests/unit/pms/read-tail-r60-dedupe.test.ts"
    ],
    "framework": "vitest"
+  },
+  {
+   "lane": "unit",
+   "owner": "customer_authority",
+   "modules": [
+    "customer_authority"
+   ],
+   "fixture": "none",
+   "requires": {
+    "jobs": false,
+    "scanner": false
+   },
+   "ci": {
+    "critical": true,
+    "reason": "Customer authority existence probes must stay one helper."
+   },
+   "apps": [
+    "sales",
+    "portal"
+   ],
+   "packages": [
+    "@erpx/customer-authority-server"
+   ],
+   "id": "customer_360.read-tail-r4-dedupe.unit",
+   "files": [
+    "tests/unit/customer_360/read-tail-r4-dedupe.test.ts"
+   ],
+   "framework": "vitest"
   }
  ]
 }

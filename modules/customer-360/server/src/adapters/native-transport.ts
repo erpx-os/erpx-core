@@ -1,7 +1,7 @@
 import 'server-only';
 
 /** Shared strict transport plumbing for the native Customer 360 HTTP bridges
- * (notes + executive activity). Each bridge keeps its own error class/codes;
+ * (notes + executive activity + read-plan). Each bridge keeps its own error class/codes;
  * only the byte-identical config parsing, host resolution and bounded JSON
  * read live here. No caller-supplied SQL, URL or authority is accepted. */
 

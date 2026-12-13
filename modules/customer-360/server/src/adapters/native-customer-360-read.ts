@@ -3,6 +3,7 @@ import { LK_PORTAL_ACTIONS_SOURCE } from './native-customer-360-lock';
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { timelinePurchasedSupport, timelineScope, timelineSupportVisible } from './customer-read-sources';
+import { isObject as object, isText as text, nativeTransportConfiguration } from './native-transport';
 
 /**
  * Strict transport for the native Customer 360 read-plan route.
@@ -53,10 +54,6 @@ type Settings = Readonly<{
 type OwnerReadStatement = { sql: string; values: unknown[] };
 type Send = (url: URL, init: RequestInit, signal: AbortSignal) => Promise<Response>;
 
-const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-const text = (value: unknown, maximum = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= maximum;
 const bind = (value: unknown): boolean =>
   value === null || ['string', 'number', 'boolean'].includes(typeof value);
 
@@ -69,62 +66,29 @@ function invalid(): never {
 
 function nativeC360ReadConfiguration(raw: string | undefined): Settings | undefined {
   if (raw === undefined) return undefined;
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return invalid();
-  }
-  if (
-    !object(value) ||
-    !text(value.privateBaseUrl) ||
-    !Number.isSafeInteger(value.timeoutMs) ||
-    Number(value.timeoutMs) < 250 ||
-    Number(value.timeoutMs) > 30000 ||
-    !Array.isArray(value.holdings) ||
-    value.holdings.length < 1 ||
-    value.holdings.length > 64
-  )
-    return invalid();
-  const base = new URL(value.privateBaseUrl);
-  const port = Number(base.port);
-  if (
-    base.protocol !== 'http:' ||
-    !['127.0.0.1', '[::1]'].includes(base.hostname) ||
-    !base.port ||
-    [3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080].includes(port) ||
-    (port >= 3200 && port <= 3299) ||
-    value.privateBaseUrl !== base.origin
-  )
-    return invalid();
-  const hosts = new Set<string>();
+  // Canonical strict config parsing lives in native-transport (shared with
+  // the notes/activity bridges); every failure maps to this bridge's
+  // fail-closed error. The read bridge then applies its two stricter
+  // per-holding bounds (200-byte holdingId/companyId), slug uniqueness and
+  // the optional portal holding selection, which the shared shape omits.
+  const shared = nativeTransportConfiguration(raw, () => invalid(), 'CUSTOMER_360_NATIVE_READ_INVALID');
+  const value = JSON.parse(raw) as Record<string, unknown>;
   const slugs = new Set<string>();
   const holdings: Holding[] = [];
-  for (const holding of value.holdings) {
+  for (const holding of value.holdings as Record<string, unknown>[]) {
     if (
       !object(holding) ||
-      !text(holding.origin) ||
-      !text(holding.holdingSlug, 128) ||
-      !/^[a-z0-9_-]{1,128}$/.test(holding.holdingSlug) ||
       !text(holding.holdingId, 200) ||
-      !text(holding.companyId, 200)
+      !text(holding.companyId, 200) ||
+      slugs.has(holding.holdingSlug as string)
     )
       return invalid();
-    const origin = new URL(holding.origin);
-    if (
-      origin.protocol !== 'https:' ||
-      holding.origin !== origin.origin ||
-      hosts.has(origin.host) ||
-      slugs.has(holding.holdingSlug)
-    )
-      return invalid();
-    hosts.add(origin.host);
-    slugs.add(holding.holdingSlug);
+    slugs.add(holding.holdingSlug as string);
     holdings.push({
-      origin: holding.origin,
-      holdingSlug: holding.holdingSlug,
-      holdingId: holding.holdingId,
-      companyId: holding.companyId,
+      origin: holding.origin as string,
+      holdingSlug: holding.holdingSlug as string,
+      holdingId: holding.holdingId as string,
+      companyId: holding.companyId as string,
     });
   }
   if (
@@ -134,10 +98,10 @@ function nativeC360ReadConfiguration(raw: string | undefined): Settings | undefi
   )
     return invalid();
   return {
-    privateBaseUrl: base.origin,
-    timeoutMs: Number(value.timeoutMs),
+    privateBaseUrl: shared.privateBaseUrl,
+    timeoutMs: shared.timeoutMs,
     holdings,
-    ...(value.portalHoldingSlug === undefined ? {} : { portalHoldingSlug: value.portalHoldingSlug }),
+    ...(value.portalHoldingSlug === undefined ? {} : { portalHoldingSlug: value.portalHoldingSlug as string }),
   };
 }
 
