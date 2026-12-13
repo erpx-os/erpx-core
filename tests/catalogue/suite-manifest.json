@@ -189423,6 +189423,33 @@
     "tests/unit/customer_360/read-tail-r4-dedupe.test.ts"
    ],
    "framework": "vitest"
+  },
+  {
+   "lane": "unit",
+   "owner": "platform_administration",
+   "modules": [
+    "platform_administration"
+   ],
+   "fixture": "none",
+   "requires": {
+    "jobs": false,
+    "scanner": false
+   },
+   "ci": {
+    "critical": true,
+    "reason": "Platform administration r23 release-predicate sources must exist once in Rust and stay byte-identical."
+   },
+   "apps": [
+    "admin"
+   ],
+   "packages": [
+    "@erpx/platform-administration-server"
+   ],
+   "id": "platform_administration.read-tail-r17-dedupe.unit",
+   "files": [
+    "tests/unit/platform_administration/read-tail-r17-dedupe.test.ts"
+   ],
+   "framework": "vitest"
   }
  ]
 }
