@@ -22,10 +22,14 @@ const BEFORE = {
   workspaceRecordProbe: `SELECT 1 FROM (${IDS}) native_field_record WHERE id=?`,
 } as const;
 
-// Post-deletion truth (w345/w351): the TS adapter and every other .ts file
-// under field-service/server/src are deleted. The probe JSON + Rust binding
-// remain the owner contract; records.ts owns the successor guard/scope.
-const RECORDS = 'modules/records/server/src/adapters/records.ts';
+// Post-deletion truth (w345/w351, r6 re-pin): the TS adapter and every
+// other .ts file under field-service/server/src are deleted. The probe
+// JSON + Rust binding remain the owner contract; the Records successor
+// guard/scope now live in native-records-operation.ts (records.ts is a
+// 2-line shim re-exporting it) delegating to the Rust fragment/probe kinds
+// in field_service_record_scope.rs, byte-identical to the probe JSON.
+const RECORDS = 'modules/records/server/src/adapters/native-records-operation.ts';
+const RECORDS_SHIM = 'modules/records/server/src/adapters/records.ts';
 const METRICS = 'platform/runtime/server/src/adapters/executive/metrics.ts';
 
 describe('field_service read-tail r3 native record probe', () => {
@@ -46,15 +50,24 @@ describe('field_service read-tail r3 native record probe', () => {
     expect(exists('adapters/record-purchases.ts')).toBe(false);
     expect(exists('public/record-purchases.ts')).toBe(false);
     const records = readRepo(RECORDS);
+    const shim = readRepo(RECORDS_SHIM);
+    expect(shim).toContain("export { getRecord, searchReferences } from './native-records-operation';");
+    expect(shim).not.toContain('function fieldServiceSourceReadScope(');
     expect(records).toContain('function fieldServiceSourceReadScope(');
     expect(records).toContain('function requireFieldServiceWorkspaceRecordRead(');
-    expect(records).toContain('RECORDS_FRAG_FIELD_SERVICE_SOURCE_RECORDS');
+    expect(records).toContain("nativeRecordsFieldServiceSourceFragment('records_frag_field_service_source_records', [], actor.companyId)");
+    expect(records).toContain("'records_rd_field_workspace_record_probe'");
     expect(records).not.toContain(`"(workspace_records.module_id<>'field_service')"`);
     const scope = readRepo('modules/records/server/src/adapters/field_service_record_scope.rs');
+    expect(scope).toContain('pub const FRAG_FIELD_SERVICE_SOURCE_RECORDS: &str = "records_frag_field_service_source_records";');
+    expect(scope).toContain('pub const RD_FIELD_WORKSPACE_RECORD_PROBE: &str = "records_rd_field_workspace_record_probe";');
     expect(scope).toContain('FIELD_SERVICE_SOURCE_FRAGMENT_SQL');
     expect(scope).toContain("(workspace_records.module_id<>'field_service' AND NOT EXISTS(SELECT 1 FROM (SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders) native_field_record WHERE native_field_record.id=workspace_records.id))");
+    // Byte parity: Records Rust scope carries both owner probe statements verbatim.
+    for (const sql of Object.values(probes)) expect(scope).toContain(sql);
     expect(records).toContain('FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED');
-    expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(3);
+    // One search-references call site in the native operation (r6 truth; was 3 in records.ts).
+    expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(1);
   });
 
   test('metric history access delegates to the relocated native report reader', () => {

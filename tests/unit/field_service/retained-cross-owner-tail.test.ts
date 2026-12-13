@@ -44,11 +44,16 @@ describe('field_service retained cross-owner records/finance tail', () => {
   });
 
   test('records registry fallback uses the records-owned field partition successors', () => {
-    const records = read('modules/records/server/src/adapters/records.ts');
+    // r6 re-pin: records.ts is now a shim; the successor guard/scope live in
+    // native-records-operation.ts delegating to Rust kinds (see r3/r5 probes).
+    const shim = read('modules/records/server/src/adapters/records.ts');
+    expect(shim).not.toContain(RECORDS_PORT);
+    expect(shim).toContain("export { getRecord, searchReferences } from './native-records-operation';");
+    const records = read('modules/records/server/src/adapters/native-records-operation.ts');
     expect(records).not.toContain(RECORDS_PORT);
     expect(records).toContain('function fieldServiceSourceReadScope(');
     expect(records).toContain('function requireFieldServiceWorkspaceRecordRead(');
-    expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(3);
+    expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(1);
     expect(records).toContain('requireFieldServiceWorkspaceRecordRead(database,actor,moduleId,id,provided)');
     expect(records).toContain('nativeFieldSourceRecord(actor, id)');
     expect(records).toContain('FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE');
@@ -115,9 +120,10 @@ describe('field_service retained cross-owner records/finance tail', () => {
     // the Finance owner (Rust-backed); TS notification scope fails closed for
     // Field lineage behind the initial-stock predicate only.
     const document = read('modules/finance/server/src/adapters/document-purchases.ts');
-    expect(document).toContain('FINANCE_RD_DOCUMENT_HISTORY_INVOICE_SERVICE');
+    // r6 re-pin: uppercase TS constants replaced by lowercase native read kinds.
+    expect(document).toContain("'finance_rd_document_history_invoice_service'");
     expect(document).toContain("'finance_rd_document_owner_guard_journal_service'");
-    expect(document).toContain('FINANCE_RD_DOCUMENT_PRODUCT_PAYMENT_SERVICE');
+    expect(document).toContain("'finance_rd_document_product_payment_service'");
     expect(document).toContain('if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";');
     // The Field lineage SQL contract itself is Rust/JSON-owned now
     // (field_finance_source / field_finance_source_read_locks). The PG oracle
@@ -139,8 +145,10 @@ describe('field_service retained cross-owner records/finance tail', () => {
       'modules/field-service/server/src/public/record-purchases.ts',
       'modules/field-service/server/src/public/finance-record-sources.ts',
     ]) expect(existsSync(resolve(repo, gone)), gone).toBe(false);
-    const records = read('modules/records/server/src/adapters/records.ts');
+    const records = read('modules/records/server/src/adapters/native-records-operation.ts');
     for (const name of ['fieldServiceSourceReadScope', 'requireFieldServiceWorkspaceRecordRead']) expect(records).toContain(name);
+    const recordsScope = read('modules/records/server/src/adapters/field_service_record_scope.rs');
+    for (const name of ['FRAG_FIELD_SERVICE_SOURCE_RECORDS', 'RD_FIELD_WORKSPACE_RECORD_PROBE', 'FIELD_SERVICE_SOURCE_FRAGMENT_SQL']) expect(recordsScope).toContain(name);
     const financeRust = read('modules/field-service/server/src/public/finance_lineage.rs');
     for (const name of ['field_finance_source', 'field_finance_source_read_locks']) expect(financeRust).toContain(name);
   });

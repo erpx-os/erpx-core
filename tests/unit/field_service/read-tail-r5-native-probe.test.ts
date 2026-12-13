@@ -18,12 +18,13 @@ const probes = JSON.parse(read('adapters/record-probe-sources.json')) as {
 const IDS = 'SELECT id FROM field_service_agreements UNION SELECT id FROM field_service_orders';
 const GUARD = `SELECT 1 FROM (${IDS}) native_field_record WHERE id=?`;
 
-// Post-deletion truth (w345/w351): adapters/record-purchases.ts is deleted
-// with every .ts under field-service/server/src. The JSON probe contract and
-// its Rust binding remain; the records-owned successor guard/scope execute
-// no generic-image probe (partition identity only, fail-closed for
-// field_service), pinned by successor text below.
-const RECORDS = 'modules/records/server/src/adapters/records.ts';
+// Post-deletion truth (w345/w351, r6 re-pin): adapters/record-purchases.ts
+// is deleted with every .ts under field-service/server/src. The JSON probe
+// contract and its Rust binding remain; the records-owned successor
+// guard/scope now live in native-records-operation.ts (records.ts shim)
+// delegating to Rust fragment/probe kinds, pinned by successor text below.
+const RECORDS = 'modules/records/server/src/adapters/native-records-operation.ts';
+const RECORDS_SHIM = 'modules/records/server/src/adapters/records.ts';
 
 describe('field_service read-tail r5 native guard cutover', () => {
   test('retired TS adapter stays deleted; no owner TS execution site remains', () => {
@@ -43,8 +44,9 @@ describe('field_service read-tail r5 native guard cutover', () => {
 
   test('records successor scope builder resolves the probe-backed native fragment', () => {
     const records = readRepo(RECORDS);
+    expect(readRepo(RECORDS_SHIM)).toContain("export { getRecord, searchReferences } from './native-records-operation';");
     expect(records).toContain('function fieldServiceSourceReadScope(');
-    expect(records).toContain('nativeRecordsFieldServiceSourceFragment(RECORDS_FRAG_FIELD_SERVICE_SOURCE_RECORDS, [], actor.companyId)');
+    expect(records).toContain("nativeRecordsFieldServiceSourceFragment('records_frag_field_service_source_records', [], actor.companyId)");
     expect(records).not.toContain(`"(workspace_records.module_id<>'field_service')"`);
     expect(records).not.toContain('NOT EXISTS(SELECT 1 FROM (SELECT id FROM field_service_agreements');
     const scope = readRepo('modules/records/server/src/adapters/field_service_record_scope.rs');
