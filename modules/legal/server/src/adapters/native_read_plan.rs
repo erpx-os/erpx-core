@@ -2124,6 +2124,54 @@ fn valid_fragment_scheduled(scheduled: &str, artifact: &str) -> bool {
         || validate_eng_scheduled(scheduled, artifact, "i.company_id")
 }
 
+/// Runtime-capability fragment kinds (retire.legal.next-read-family-11): the
+/// settings probe splices one validated scheduled segment scoped to
+/// `runtime_legal_settings.company_id`. The retired TS adapter rendered
+/// `scheduledFeaturePredicate('runtime_legal_settings.company_id','legal')`
+/// into this slot via the runtime-gate contract; the fixed kinds that
+/// replaced it hardcoded `TRUE`, dropping the rollout segment in production.
+const RUNTIME_CAPABILITY_KINDS: [&str; 2] =
+    [LEGAL_RD_RUNTIME_CAPABILITY, LEGAL_RD_RUNTIME_CAPABILITY_AI];
+
+/// Unbuilt prod scheduled segment for the runtime-settings subject (the
+/// `METRIC_PROD_SCHEDULED_I` const with its subject substituted).
+const RUNTIME_PROD_SCHEDULED: &str = r#"EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))"#;
+
+fn valid_runtime_scheduled(scheduled: &str, artifact: &str) -> bool {
+    scheduled == "TRUE"
+        || scheduled == RUNTIME_PROD_SCHEDULED
+        || validate_built_scheduled(scheduled, artifact, "runtime_legal_settings.company_id")
+        || validate_eng_scheduled(scheduled, artifact, "runtime_legal_settings.company_id")
+}
+
+/// Plan one runtime-capability probe. Trailing value is the scheduled
+/// segment; it is validated against the closed scheduled forms and stripped,
+/// so returned binds are the template bind (Company id) unchanged.
+fn plan_runtime_capability(
+    kind: &str,
+    values: &[Value],
+    artifact: &str,
+) -> Result<LegalReadStatement, BusinessError> {
+    let template = legal_read_plan_sql(kind).ok_or_else(invalid)?;
+    if template.matches("__SCHED__").count() != 1 {
+        return Err(invalid());
+    }
+    let binds = template.matches('?').count();
+    if values.len() != binds + 1 {
+        return Err(invalid());
+    }
+    let scheduled = values[binds].as_str().ok_or_else(invalid)?;
+    if !valid_runtime_scheduled(scheduled, artifact)
+        || !values[..binds].iter().all(valid_read_value)
+    {
+        return Err(invalid());
+    }
+    Ok(LegalReadStatement {
+        sql: template.replace("__SCHED__", scheduled),
+        values: values[..binds].to_vec(),
+    })
+}
+
 /// Plan one operations registerRows fragment template. Trailing values are
 /// `[tableFragment, visFragment]` (open) or
 /// `[tableFragment, visFragment, dim, scheduled]` (enf); they are validated
@@ -2324,6 +2372,9 @@ pub fn plan_legal_read(kind: &str, values: &[Value]) -> Result<LegalReadStatemen
         }
         kind if OPS_FRAGMENT_KINDS.contains(&kind) => {
             plan_ops_fragment(kind, values, artifact_version())
+        }
+        kind if RUNTIME_CAPABILITY_KINDS.contains(&kind) => {
+            plan_runtime_capability(kind, values, artifact_version())
         }
         kind if ENG_KINDS.contains(&kind) => plan_eng(kind, values, artifact_version()),
         kind if WORK_KINDS.contains(&kind) => {
@@ -2539,7 +2590,7 @@ mod tests {
     fn fixed_read_contract_is_complete_bounded_and_read_only() {
         assert_eq!(
             digest(LEGAL_READ_PLAN_SOURCES_JSON),
-            "466502dfbd5919a7c90dfe478915c0d3486c123fb7ec0d6bdd7015c5c43d6c18"
+            "8681b43a0a0d2fd5d5df6fa5372fed127acf41da35c07e10d3c8f5f75251e7c6"
         );
         let reads = legal_reads();
         assert_eq!(reads.len(), LEGAL_RD_KINDS.len());
@@ -3372,7 +3423,11 @@ mod tests {
         for n in [1usize, 2, 50, 51, 500] {
             for kind in WORK_KINDS {
                 let planned = plan_legal_read(kind, &binds(kind, &ids(n))).unwrap();
-                assert_eq!(planned.sql, legal_read_plan_sql(kind).unwrap(), "{kind} n={n}");
+                assert_eq!(
+                    planned.sql,
+                    legal_read_plan_sql(kind).unwrap(),
+                    "{kind} n={n}"
+                );
                 assert_eq!(planned.values.len(), width(kind), "{kind} n={n}");
                 assert_eq!(planned.values[1], json!(ids(n)), "{kind} n={n}");
             }
@@ -3390,7 +3445,12 @@ mod tests {
                 let planned = plan_built(kind, &v, &stamp).unwrap();
                 assert_eq!(planned.values.len(), width(kind), "{kind} n={n}");
                 assert_eq!(planned.values[1], json!(ids(n)), "{kind} n={n}");
-                assert!(planned.sql.contains("source.work_id = ANY(string_to_array(?::text,','))"), "{kind}");
+                assert!(
+                    planned
+                        .sql
+                        .contains("source.work_id = ANY(string_to_array(?::text,','))"),
+                    "{kind}"
+                );
                 assert!(!planned.sql.contains("__BUILT_SCHEDULED__"), "{kind}");
             }
         }
@@ -3410,7 +3470,12 @@ mod tests {
                 let planned = plan_eng(kind, &v, &artifact).unwrap();
                 assert_eq!(planned.values.len(), width(kind), "{kind} n={n}");
                 assert_eq!(planned.values[1], json!(ids(n)), "{kind} n={n}");
-                assert!(planned.sql.contains("source.work_id = ANY(string_to_array(?::text,','))"), "{kind}");
+                assert!(
+                    planned
+                        .sql
+                        .contains("source.work_id = ANY(string_to_array(?::text,','))"),
+                    "{kind}"
+                );
                 assert!(!planned.sql.contains("__ENG_SCHEDULED__"), "{kind}");
             }
         }
@@ -3419,16 +3484,28 @@ mod tests {
         let oversized_total = vec!["x".repeat(200); 6000].join(",");
         for bad in ["", "a,,b", "a,", ",a"] {
             let mut v = binds(LEGAL_RD_WORK_ROWS_N_ENF, bad);
-            assert!(plan_legal_read(LEGAL_RD_WORK_ROWS_N_ENF, &v).is_err(), "{bad:?}");
+            assert!(
+                plan_legal_read(LEGAL_RD_WORK_ROWS_N_ENF, &v).is_err(),
+                "{bad:?}"
+            );
             v = binds(LEGAL_RD_WORK_ROWS_R_ENF_PROD, bad);
-            assert!(plan_legal_read(LEGAL_RD_WORK_ROWS_R_ENF_PROD, &v).is_err(), "{bad:?}");
+            assert!(
+                plan_legal_read(LEGAL_RD_WORK_ROWS_R_ENF_PROD, &v).is_err(),
+                "{bad:?}"
+            );
             v = binds(LEGAL_RD_WORK_ROWS_N_ENF_BUILT, bad);
             v.push(json!(scheduled_i));
-            assert!(plan_built(LEGAL_RD_WORK_ROWS_N_ENF_BUILT, &v, &stamp).is_err(), "{bad:?}");
+            assert!(
+                plan_built(LEGAL_RD_WORK_ROWS_N_ENF_BUILT, &v, &stamp).is_err(),
+                "{bad:?}"
+            );
             v = binds(LEGAL_RD_WORK_ROWS_R_ENG, bad);
             v.push(json!("enf"));
             v.push(json!(scheduled_eng));
-            assert!(plan_eng(LEGAL_RD_WORK_ROWS_R_ENG, &v, &artifact).is_err(), "{bad:?}");
+            assert!(
+                plan_eng(LEGAL_RD_WORK_ROWS_R_ENG, &v, &artifact).is_err(),
+                "{bad:?}"
+            );
         }
         let mut v = binds(LEGAL_RD_WORK_ROWS_N_ENF, &"x".repeat(201));
         assert!(plan_legal_read(LEGAL_RD_WORK_ROWS_N_ENF, &v).is_err());
@@ -3574,7 +3651,12 @@ mod tests {
             let planned = plan_eng(kind, &enf, &artifact).unwrap();
             assert_eq!(planned.values, base, "{kind}");
             assert!(planned.sql.contains(&scheduled_record), "{kind} enf slot");
-            assert!(!planned.sql.contains("legal_native.kind IN ('rule','template')"), "{kind} enf");
+            assert!(
+                !planned
+                    .sql
+                    .contains("legal_native.kind IN ('rule','template')"),
+                "{kind} enf"
+            );
             assert!(!planned.sql.contains("__ENG_SCHEDULED__"), "{kind}");
             let mut mgr = base.clone();
             mgr.push(json!("mgr"));
@@ -4213,7 +4295,9 @@ mod tests {
                     for dim in ["enf", "mgr"] {
                         for (sched, artifact, caller) in &sched_cases {
                             let purchase = if dim == "mgr" {
-                                format!("{METRIC_PROC} AND ({sched} OR i.kind IN ('rule','template'))")
+                                format!(
+                                    "{METRIC_PROC} AND ({sched} OR i.kind IN ('rule','template'))"
+                                )
                             } else {
                                 format!("{METRIC_PROC} AND {sched}")
                             };
@@ -4224,10 +4308,8 @@ mod tests {
                             if let Some(label) = label {
                                 v.push(json!(label));
                             }
-                            let planned =
-                                plan_fragment(kind, &v, artifact).unwrap_or_else(|_| {
-                                    panic!("{kind} {dim} {sched:.20}")
-                                });
+                            let planned = plan_fragment(kind, &v, artifact)
+                                .unwrap_or_else(|_| panic!("{kind} {dim} {sched:.20}"));
                             assert_eq!(planned.sql, splice(&purchase), "{kind} {dim}");
                             assert_eq!(planned.values, original, "{kind} {dim} binds");
                             total_checks += 1;
@@ -4321,9 +4403,9 @@ mod tests {
                 assert!(!planned.sql.contains("__ENG_SCHEDULED__"), "{kind} {dim}");
                 if dim == "mgr" {
                     assert!(
-                        planned.sql.contains(&format!(
-                            "({scheduled_i} OR i.kind IN ('rule','template'))"
-                        )),
+                        planned
+                            .sql
+                            .contains(&format!("({scheduled_i} OR i.kind IN ('rule','template'))")),
                         "{kind} mgr slot"
                     );
                 } else {
@@ -4338,6 +4420,146 @@ mod tests {
             wrong.push(json!("enf"));
             wrong.push(json!(scheduled_wrong));
             assert!(plan_eng(kind, &wrong, &artifact).is_err(), "{kind} scope");
+        }
+    }
+
+    #[test]
+    fn runtime_capability_fragment_plans_the_scheduled_forms_and_fails_closed() {
+        // retire.legal.next-read-family-11: the settings probe restores the
+        // scheduled segment the retired TS adapter rendered through
+        // `legalRuntimePredicate('?',capability)` (scheduledFeaturePredicate
+        // scoped to `runtime_legal_settings.company_id`). TRUE keeps the
+        // dev byte shape the fixed kinds carried; every other reachable
+        // producer form splices byte-exactly, and all else fails closed.
+        let stamp = format!("release-{}", "f".repeat(64));
+        let built = format!(
+            "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND {})",
+            BUILT_ROLLOUT_ACTIVE_TEMPLATE.replace("__LEGAL_RELEASE__", &stamp)
+        );
+        const ACCEPTED: &str = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+        let fp = "a".repeat(64);
+        let mf = "b".repeat(64);
+        let artifact = format!("release-{fp}");
+        let eng = format!(
+            "(SELECT ({ACCEPTED} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='{fp}' AND engineering.software_version='release-{fp}' AND engineering.release_manifest_sha256='{mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT runtime_legal_settings.company_id::text company_id) engineering_subject)"
+        );
+        let eng_wrong_subject = eng.replace(
+            "SELECT runtime_legal_settings.company_id::text company_id",
+            "SELECT i.company_id::text company_id",
+        );
+        for kind in RUNTIME_CAPABILITY_KINDS {
+            let template = legal_read_plan_sql(kind).unwrap();
+            assert_eq!(template.matches("__SCHED__").count(), 1, "{kind}");
+            assert_eq!(template.matches('?').count(), 1, "{kind}");
+            // TRUE: byte-identical to the retired fixed template.
+            let dev =
+                plan_runtime_capability(kind, &values(json!(["company-1", "TRUE"])), "unbuilt")
+                    .unwrap();
+            assert_eq!(
+                dev.values,
+                values(json!(["company-1"])),
+                "{kind} TRUE binds"
+            );
+            assert_eq!(
+                dev.sql,
+                template.replace("__SCHED__", "TRUE"),
+                "{kind} TRUE sql"
+            );
+            assert!(
+                dev.sql.ends_with("AND TRUE)"),
+                "{kind} TRUE tail: {}",
+                dev.sql
+            );
+            if kind == LEGAL_RD_RUNTIME_CAPABILITY_AI {
+                assert!(
+                    dev.sql
+                        .contains("runtime_legal_settings.ai_enabled AND TRUE"),
+                    "{kind} ai segment"
+                );
+            }
+            // Unbuilt prod segment for the runtime subject splices exactly.
+            let prod = plan_runtime_capability(
+                kind,
+                &values(json!(["company-1", RUNTIME_PROD_SCHEDULED])),
+                "unbuilt",
+            )
+            .unwrap();
+            assert_eq!(
+                prod.sql,
+                template.replace("__SCHED__", RUNTIME_PROD_SCHEDULED),
+                "{kind} prod sql"
+            );
+            assert_eq!(
+                prod.values,
+                values(json!(["company-1"])),
+                "{kind} prod binds"
+            );
+            // Built segment validates only against its own artifact stamp.
+            let built_planned =
+                plan_runtime_capability(kind, &values(json!(["company-1", &built])), &stamp)
+                    .unwrap();
+            assert_eq!(
+                built_planned.sql,
+                template.replace("__SCHED__", &built),
+                "{kind} built sql"
+            );
+            assert!(
+                plan_runtime_capability(kind, &values(json!(["company-1", &built])), "unbuilt")
+                    .is_err(),
+                "{kind} built must fail closed under the unbuilt artifact"
+            );
+            // Eng segment validates against the engineering artifact.
+            let eng_planned =
+                plan_runtime_capability(kind, &values(json!(["company-1", &eng])), &artifact)
+                    .unwrap();
+            assert_eq!(
+                eng_planned.sql,
+                template.replace("__SCHED__", &eng),
+                "{kind} eng sql"
+            );
+            // Fail-closed rejections: unreachable/false forms, wrong scopes,
+            // separator smuggling, missing trailing segment, extra binds.
+            for bad in [
+                "FALSE".to_owned(),
+                "TRUE; DROP TABLE legal_settings".to_owned(),
+                METRIC_PROD_SCHEDULED_I.to_owned(),
+                eng_wrong_subject.clone(),
+                String::new(),
+            ] {
+                assert!(
+                    plan_runtime_capability(kind, &values(json!(["company-1", &bad])), &artifact)
+                        .is_err(),
+                    "{kind} must reject scheduled {bad}"
+                );
+            }
+            assert!(
+                plan_runtime_capability(kind, &values(json!(["company-1"])), "unbuilt").is_err(),
+                "{kind} missing scheduled"
+            );
+            assert!(
+                plan_runtime_capability(
+                    kind,
+                    &values(json!(["company-1", "TRUE", "extra"])),
+                    "unbuilt"
+                )
+                .is_err(),
+                "{kind} extra bind"
+            );
+            assert!(
+                plan_runtime_capability(kind, &values(json!(["", "TRUE"])), "unbuilt").is_err(),
+                "{kind} empty company bind"
+            );
+            // The public entry point (compiled artifact = unbuilt) accepts
+            // the TRUE and unbuilt-prod forms the TS producer emits in dev.
+            assert!(plan_legal_read(kind, &values(json!(["company-1", "TRUE"]))).is_ok());
+            assert!(
+                plan_legal_read(kind, &values(json!(["company-1", RUNTIME_PROD_SCHEDULED])))
+                    .is_ok()
+            );
+            assert!(
+                plan_legal_read(kind, &values(json!(["company-1", &built]))).is_err(),
+                "{kind} built must fail closed in the unbuilt artifact"
+            );
         }
     }
 
@@ -4365,6 +4587,12 @@ mod tests {
             if METRIC_FRAGMENT_KINDS.contains(&kind) || OPS_FRAGMENT_KINDS.contains(&kind) {
                 // Fragment kinds additionally require trailing fragment
                 // values; covered by the dedicated planner test.
+                assert!(plan_legal_read(kind, &planned).is_err(), "{kind}");
+                continue;
+            }
+            if RUNTIME_CAPABILITY_KINDS.contains(&kind) {
+                // Runtime-capability kinds additionally require the trailing
+                // scheduled segment; covered by the dedicated planner test.
                 assert!(plan_legal_read(kind, &planned).is_err(), "{kind}");
                 continue;
             }

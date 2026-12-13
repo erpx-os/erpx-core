@@ -151,6 +151,6 @@ describe('legal read-tail r46 destruction-guard and executive-spine head family'
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(95);
-    expect(total).toBe(15);
+    expect(total).toBe(14);
   });
 });

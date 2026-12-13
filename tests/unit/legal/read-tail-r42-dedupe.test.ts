@@ -113,6 +113,6 @@ describe('legal read-tail r42 parameterized feature-search head family', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(101);
-    expect(total).toBe(15);
+    expect(total).toBe(14);
   });
 });

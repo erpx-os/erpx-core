@@ -1740,6 +1740,42 @@ describe('native Legal fixed read cutover', () => {
     }
   });
 
+  it('plans runtime-capability scheduled forms exactly and fails closed (retire.legal.next-read-family-11)', async () => {
+    const rust = await readFile(new URL('../../../modules/legal/server/src/adapters/native_read_plan.rs', import.meta.url), 'utf8');
+    const prodSched = rust.match(/const RUNTIME_PROD_SCHEDULED: &str = r#"([\s\S]*?)"#;/)![1];
+    const wrongProdSched = rust.match(/const METRIC_PROD_SCHEDULED_I: &str = r#"([\s\S]*?)"#;/)![1];
+    const pmsRs = await readFile(new URL('../../../modules/pms/server/src/adapters/native_read_dynamic_sql.rs', import.meta.url), 'utf8');
+    const caseTpl = pmsRs.match(/pub const ROLLOUT_ACTIVE: &str = r#"([\s\S]*?)"#;\n/)![1];
+    const stamp = `release-${'f'.repeat(64)}`;
+    const builtSched = `EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND ${caseTpl.split('__PMS_RELEASE__').join(stamp)})`;
+    const accepted = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+    const fp = 'a'.repeat(64), mf = 'b'.repeat(64);
+    const engSched = `(SELECT (${accepted} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT runtime_legal_settings.company_id::text company_id) engineering_subject)`;
+    const wrongEng = engSched.replace('SELECT runtime_legal_settings.company_id::text company_id', 'SELECT i.company_id::text company_id');
+    const code = (run: () => unknown): string | null => {
+      try { run(); return null; } catch (error) { return (error as { code?: string }).code ?? null; }
+    };
+    for (const kind of ['legal_rd_runtime_capability', 'legal_rd_runtime_capability_ai']) {
+      expect((reads[kind as keyof typeof reads].match(/__SCHED__/g) ?? []).length).toBe(1);
+      expect((reads[kind as keyof typeof reads].match(/\?/g) ?? []).length).toBe(1);
+      for (const sched of ['TRUE', prodSched, builtSched, engSched]) {
+        const planned = nativeLegalPlannedStatement(kind, ['company-1', sched]);
+        expect(planned.values).toEqual(['company-1']);
+        expect(planned.sql).toBe(reads[kind as keyof typeof reads].split('__SCHED__').join(sched));
+        expect(planned.sql).not.toContain('__SCHED__');
+      }
+      // Dev byte parity with the retired fixed template tail.
+      expect(nativeLegalPlannedStatement(kind, ['company-1', 'TRUE']).sql).toContain('AND TRUE)');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['company-1']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['company-1', 'TRUE', 'extra']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['company-1', 'FALSE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['company-1', 'TRUE; DROP TABLE legal_settings']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['company-1', wrongProdSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['company-1', wrongEng]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['', 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    }
+  });
+
   it('executes the owner statement on the caller unit with the original binds', async () => {
     const rows = [{ id: 'row-one' }];
     const { database, calls } = fake(rows);

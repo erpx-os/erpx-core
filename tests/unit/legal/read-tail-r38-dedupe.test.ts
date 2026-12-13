@@ -102,6 +102,6 @@ describe('legal read-tail r38 fragment families', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(105);
-    expect(total).toBe(15);
+    expect(total).toBe(14);
   });
 });

@@ -29,7 +29,11 @@ export function legalRuntimePredicate(companyExpression: string, capability: Leg
 }
 
 export async function legalCompanyCapabilityReady(db: SqlDatabase, companyId: string, capability: LegalCapability = 'operations') {
-  return !!await nativeLegalReadFirst(capability === 'ai' ? 'legal_rd_runtime_capability_ai' : 'legal_rd_runtime_capability', [companyId], db);
+  // retire.legal.next-read-family-11: the scheduled segment is a trailing
+  // validated+stripped bind (TRUE in development; the rollout/acceptance or
+  // engineering segment in production), restoring the retired adapter's
+  // scheduledFeaturePredicate('runtime_legal_settings.company_id','legal').
+  return !!await nativeLegalReadFirst(capability === 'ai' ? 'legal_rd_runtime_capability_ai' : 'legal_rd_runtime_capability', [companyId, scheduledFeaturePredicate('runtime_legal_settings.company_id','legal')], db);
 }
 
 export function legalRuntimeHealth(db:SqlDatabase,actor:WorkContext){return createLegalRuntimeApplication({require:()=>requirePermission(actor,'legal.manage'),tasks:async()=>(await nativeLegalReadAll<LegalRuntimeTask>('legal_rd_runtime_health',[],db)).results,ready:capability=>legalCompanyCapabilityReady(db,actor.companyId,capability),clock:{now:()=>Date.now()}}).legalRuntimeHealth();}

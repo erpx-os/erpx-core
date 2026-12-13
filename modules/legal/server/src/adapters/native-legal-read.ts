@@ -325,6 +325,17 @@ const METRIC_PROC = "EXISTS(WITH legal_purchase_clock AS MATERIALIZED (SELECT fl
 const METRIC_VIS_N = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?))";
 const METRIC_VIS_R = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?)) AND i.kind='request' AND i.created_by=?";
 const METRIC_PROD_SCHEDULED_I = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+/** Runtime-capability fragment templates (retire.legal.next-read-family-11):
+ * the settings probe splices one validated scheduled segment scoped to
+ * `runtime_legal_settings.company_id` (the segment the retired TS adapter
+ * rendered into this slot; the fixed kinds had hardcoded TRUE). The prod
+ * const is byte-derived from METRIC_PROD_SCHEDULED_I by subject
+ * substitution, so no new statement literal enters this bridge. */
+const RUNTIME_CAPABILITY_KINDS = new Set([
+  'legal_rd_runtime_capability',
+  'legal_rd_runtime_capability_ai',
+]);
+const RUNTIME_PROD_SCHEDULED_RUNTIME = METRIC_PROD_SCHEDULED_I.split('i.company_id').join('runtime_legal_settings.company_id');
 const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
 const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
 
@@ -443,6 +454,24 @@ function plannedStatement(
       } else if (!Number.isSafeInteger(value) || value < 0) invalid();
     }
     return { sql, values };
+  }
+  if (RUNTIME_CAPABILITY_KINDS.has(kind)) {
+    const template = statement(KINDS, kind);
+    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
+    const placeholders = (template.match(/\?/g) ?? []).length;
+    if (values.length !== placeholders + 1) invalid();
+    const scheduled = values[placeholders];
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === RUNTIME_PROD_SCHEDULED_RUNTIME || validateBuiltScheduled(scheduled, 'runtime_legal_settings.company_id') || validateEngScheduled(scheduled, 'runtime_legal_settings.company_id'))) invalid();
+    const binds = values.slice(0, placeholders);
+    for (const value of binds) {
+      if (value === null) continue;
+      if (typeof value === 'string') {
+        if (!value.length || value.length > MAX_VALUE) invalid();
+      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
+    }
+    const sql = template.split('__SCHED__').join(scheduled);
+    if (sql.length > MAX_SQL) invalid();
+    return { sql, values: binds };
   }
   if (!ENG_KINDS.has(kind)) return { sql: planned(KINDS, kind, values), values };
   const template = statement(KINDS, kind);

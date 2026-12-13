@@ -603,14 +603,15 @@ it("keeps the approval reviewer-membership and current-route guards in the nativ
   };
   await walk(resolve(__dirname, "../../../modules/legal/server/src"));
   expect(total).toBeLessThan(41);
-  expect(total).toBe(15);
+  expect(total).toBe(14);
 });
 
 
 it("keeps the runtime-gate settings predicate, capability probe and health read in the native contract", async () => {
-  const [shared, rust] = await Promise.all([
+  const [shared, rust, planSources] = await Promise.all([
     readFile(new URL("../../../modules/legal/server/src/adapters/legal/runtime-gate.ts", import.meta.url), "utf8"),
     readFile(new URL("../../../modules/legal/server/src/adapters/legal_runtime_gate_sources.rs", import.meta.url), "utf8"),
+    readFile(new URL("../../../modules/legal/server/src/adapters/legal-read-plan-sources.json", import.meta.url), "utf8"),
   ]);
   expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
   expect(shared).toContain("legal-runtime-gate-sources.json");
@@ -623,6 +624,20 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
   expect(rust).toContain('render_legal_runtime_predicate');
   expect(rust).toContain('render_legal_capability_probe');
   expect(rust).toContain('5364f62235b3dd24ee136f4f62c903101acb29845924cf3ac74ad301fcb51c9e');
+  // retire.legal.next-read-family-11: the capability kinds splice one
+  // validated scheduled segment instead of the hardcoded TRUE tail.
+  const reads = JSON.parse(planSources) as Record<string, string>;
+  for (const kind of ["legal_rd_runtime_capability", "legal_rd_runtime_capability_ai"]) {
+    expect(reads[kind].match(/__SCHED__/g) ?? []).toHaveLength(1);
+    expect(reads[kind].match(/\?/g) ?? []).toHaveLength(1);
+    expect(reads[kind]).not.toContain("AND TRUE");
+  }
+  expect(shared).toContain("scheduledFeaturePredicate('runtime_legal_settings.company_id','legal')");
+  expect(shared).toContain("'legal_rd_runtime_capability_ai' : 'legal_rd_runtime_capability'");
+  const planRust = await readFile(new URL("../../../modules/legal/server/src/adapters/native_read_plan.rs", import.meta.url), "utf8");
+  expect(planRust).toContain("plan_runtime_capability");
+  expect(planRust).toContain("RUNTIME_PROD_SCHEDULED");
+  expect(planRust).toContain("8681b43a0a0d2fd5d5df6fa5372fed127acf41da35c07e10d3c8f5f75251e7c6");
 });
 
 
