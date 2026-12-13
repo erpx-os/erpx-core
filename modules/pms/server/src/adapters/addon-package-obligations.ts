@@ -6,6 +6,7 @@ import { assertPmsPackageObligationSources } from "@erpx/pms-server/adapters/pac
 import { assertPosAddonPackageObligationSources, posAddonPackageSettlementSources as pos } from "@erpx/pos-server/public/addon-package-obligations";
 import { pmsSettlementSourceKeySql } from "./pms-read-tail-r49-sql";
 import { pmsSettledProjectionHeadSql } from "./pms-read-tail-r50-sql";
+import { pmsPropertyJoinFromSql } from "./pms-read-tail-r59-sql";
 import { nativePmsReadAll } from "./native-pms-read";
 
 type Input = { companyId:string;packageId:string;packageVersion:number;moduleId:string;now:number };
@@ -14,7 +15,7 @@ type Input = { companyId:string;packageId:string;packageVersion:number;moduleId:
  * selected merely because it shares a property or a configured GL account. */
 function sourceSql(packageId:string) {
  if(!['pos-hotel-charge','pms-minibar-linen'].includes(packageId))throw new Error('PMS_ADDON_PACKAGE_OBLIGATION_SCOPE_REQUIRED');
- const origins=packageId==='pos-hotel-charge'?`SELECT 'pos-hotel-charge'::text package_id,p.company_id,s.property_id,s.source_key,s.record_id entry_id,sale.total_minor expected_total FROM pms_sources s JOIN pms_properties p ON p.id=s.property_id
+ const origins=packageId==='pos-hotel-charge'?`SELECT 'pos-hotel-charge'::text package_id,p.company_id,s.property_id,s.source_key,s.record_id entry_id,sale.total_minor expected_total ${pmsPropertyJoinFromSql('sources')}
       JOIN (${pos('pos-hotel-charge').sales}) sale ON sale.company_id=p.company_id AND s.source_key='pos:'||sale.id||':'||sale.id`:
     `SELECT 'pms-minibar-linen'::text package_id,m.company_id,m.property_id,'minibar:'||m.id source_key,s.record_id entry_id,NULL::bigint expected_total FROM records m LEFT JOIN pms_sources s ON s.property_id=m.property_id AND s.source_key='minibar:'||m.id
       WHERE m.kind='movement' AND m.data->>'kind'='minibar.charge'`;
@@ -41,7 +42,7 @@ export function pmsAddonPackageSettlementSources(packageId:string) {
  const sources=sourceSql(packageId);
  return {
   accounts: `${sources} SELECT a.package_id,a.company_id,a.property_id,a.id,a.track_due,r.version,r.data FROM accounts a LEFT JOIN records r ON r.id=a.id AND r.property_id=a.property_id AND r.kind='guest_account'`,
-  postings: `${sources} SELECT DISTINCT source.package_id,p.company_id,pp.property_id,pp.source_key,pp.journal_id,p.id expected_source_id,p.config_json::jsonb->>'currency' expected_currency FROM pms_postings pp JOIN pms_properties p ON p.id=pp.property_id JOIN (
+  postings: `${sources} SELECT DISTINCT source.package_id,p.company_id,pp.property_id,pp.source_key,pp.journal_id,p.id expected_source_id,p.config_json::jsonb->>'currency' expected_currency ${pmsPropertyJoinFromSql('postings')} JOIN (
     SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive')) source
     ON source.company_id=p.company_id AND source.property_id=pp.property_id AND source.id=pp.record_id`,
   requiredPostings: `${sources} ${pmsSettlementSourceKeySql('charge')} FROM financial_entries e JOIN records r ON r.id=e.id AND r.property_id=e.property_id WHERE r.data->>'kind'='charge' AND r.data->>'method' IS DISTINCT FROM 'opening' AND (r.data->>'total')::bigint>0
