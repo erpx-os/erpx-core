@@ -900,9 +900,17 @@ pub const LEGAL_RD_INTEGRATIONS_CALENDAR_R_ENF_PROD: &str =
     "legal_rd_integrations_calendar_r_enf_prod";
 pub const LEGAL_RD_INTEGRATIONS_CALENDAR_R_MGR_PROD: &str =
     "legal_rd_integrations_calendar_r_mgr_prod";
+pub const LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_DOCUMENTS: &str =
+    "legal_rd_hospitality_projection_legal_documents";
+pub const LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_FILE_PRESERVATIONS: &str =
+    "legal_rd_hospitality_projection_legal_file_preservations";
+pub const LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_HOLD_TARGETS: &str =
+    "legal_rd_hospitality_projection_legal_hold_targets";
+pub const LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_HOLDS: &str =
+    "legal_rd_hospitality_projection_legal_holds";
 
 /// Every fixed read kind in contract order.
-pub const LEGAL_RD_KINDS: [&str; 571] = [
+pub const LEGAL_RD_KINDS: [&str; 575] = [
     LEGAL_RD_PORTAL_DOCUMENT_SUMMARY,
     LEGAL_RD_PORTAL_COMMENTS,
     LEGAL_RD_PORTAL_ENVELOPES,
@@ -1474,6 +1482,10 @@ pub const LEGAL_RD_KINDS: [&str; 571] = [
     LEGAL_RD_KNOWLEDGE_DOCUMENT_AVAILABLE_R_ENF,
     LEGAL_RD_KNOWLEDGE_DOCUMENT_AVAILABLE_R_MGR,
     LEGAL_RD_KNOWLEDGE_DOCUMENT_AVAILABLE_R_FALSE,
+    LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_DOCUMENTS,
+    LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_FILE_PRESERVATIONS,
+    LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_HOLD_TARGETS,
+    LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_HOLDS,
 ];
 
 static LEGAL_READS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
@@ -2527,7 +2539,7 @@ mod tests {
     fn fixed_read_contract_is_complete_bounded_and_read_only() {
         assert_eq!(
             digest(LEGAL_READ_PLAN_SOURCES_JSON),
-            "6ccc93e6233957e7a79485e541323c22316f52204b538cea3e1f87b24aad10e7"
+            "466502dfbd5919a7c90dfe478915c0d3486c123fb7ec0d6bdd7015c5c43d6c18"
         );
         let reads = legal_reads();
         assert_eq!(reads.len(), LEGAL_RD_KINDS.len());
@@ -2558,6 +2570,10 @@ mod tests {
                 LEGAL_RD_BACKFILL_ATTACHMENT_DOCUMENTS,
                 LEGAL_RD_BACKFILL_ATTACHMENT_EXTERNAL,
                 LEGAL_RD_RUNTIME_HEALTH,
+                LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_DOCUMENTS,
+                LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_FILE_PRESERVATIONS,
+                LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_HOLD_TARGETS,
+                LEGAL_RD_HOSPITALITY_PROJECTION_LEGAL_HOLDS,
             ]
             .contains(&kind)
             {

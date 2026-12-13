@@ -10,8 +10,9 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const srcRoot = resolve(__dirname, '../../../modules/legal/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/legal/server/src/${name}`, import.meta.url), 'utf8');
 
-/** Independent byte + SHA oracles for the hospitality projection literals that
- * remain in the live closed renderer. The legal final-root, collaboration and
+/** Independent byte + SHA oracles for the hospitality projection literals,
+ * now the four fixed native read kinds in the owner JSON contract
+ * (retire.legal.package-obligations). The legal final-root, collaboration and
  * identity snapshot copies had zero prod consumers (lane 209 census) and are
  * retired to emptied stubs; only the hospitality family stays live. */
 const ORIGINALS = [
@@ -38,33 +39,31 @@ describe('legal read-tail r55 closed projection dedupe', () => {
   });
 
   it('retires the legal final-root, collaboration, identity and members copies with zero prod consumers', async () => {
-    expect(existsSync(resolve(srcRoot, 'adapters/legal-members-read-sources.ts'))).toBe(false);
-    const [fr, frPub, cn, cnPub, identity, identityPub] = await Promise.all([
-      src('adapters/final-root-owner-projection-sources.ts'),
-      src('public/final-root-owner-projection-sources.ts'),
-      src('adapters/collaboration-notification-snapshot-sources.ts'),
-      src('public/collaboration-notification-snapshot-sources.ts'),
-      src('adapters/identity-snapshot-sources.ts'),
-      src('public/identity-snapshot-sources.ts'),
-    ]);
-    for (const stub of [fr, frPub, cn, cnPub, identity, identityPub]) {
-      expect(stub).toBe('export {};\n');
-    }
-    expect(fr).not.toContain('finalRootOwnerProjectionSources');
-    expect(cn).not.toContain('collaborationNotificationSnapshotSources');
-    expect(identity).not.toContain('identitySnapshotSources');
-    expect(identity).not.toContain('legalMembersSnapshotSource');
+    // The emptied stubs were deleted outright after the r55 census; the
+    // modules and their public re-exports must stay absent.
+    for (const gone of [
+      'adapters/legal-members-read-sources.ts',
+      'adapters/final-root-owner-projection-sources.ts',
+      'public/final-root-owner-projection-sources.ts',
+      'adapters/collaboration-notification-snapshot-sources.ts',
+      'public/collaboration-notification-snapshot-sources.ts',
+      'adapters/identity-snapshot-sources.ts',
+      'public/identity-snapshot-sources.ts',
+    ]) expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
   });
 
-  it('routes the live hospitality projections through one closed renderer with no inline literal left', async () => {
-    const [renderer, hospitality] = await Promise.all([
-      src('adapters/closed-projection-source.ts'),
-      src('adapters/hospitality-owner-projection-sources.ts'),
-    ]);
-    expect(renderer.match(/SELECT /g) ?? []).toHaveLength(1);
-    expect(renderer).toContain('cols.map((c) => `"${c}"`).join(sep)');
-    expect(hospitality).toContain("from './closed-projection-source'");
-    expect(hospitality).not.toContain('SELECT \\"');
+  it('retires the closed renderer; hospitality projections are native read kinds', async () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/closed-projection-source.ts'))).toBe(false);
+    const hospitality = await src('adapters/hospitality-owner-projection-sources.ts');
+    expect(hospitality).toContain("from './legal-read-plan-sources.json'");
+    for (const kind of [
+      'legal_rd_hospitality_projection_legal_documents',
+      'legal_rd_hospitality_projection_legal_file_preservations',
+      'legal_rd_hospitality_projection_legal_hold_targets',
+      'legal_rd_hospitality_projection_legal_holds',
+    ]) expect(hospitality).toContain(`'${kind}'`);
+    expect(hospitality.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(hospitality).not.toContain('closedProjection');
   });
 
   it('keeps the live hospitality public re-export unchanged', async () => {

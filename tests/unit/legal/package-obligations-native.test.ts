@@ -247,7 +247,9 @@ describe('native Legal package-obligation cutover', () => {
     };
     await walk(resolve(__dirname, '../../../modules/legal/server/src'));
     expect(total).toBeLessThan(41);
-    expect(total).toBe(15);
+    // Remaining 14 are the censused metric-fragment planner consts in
+    // native-legal-read.ts (retained-by-design; see below).
+    expect(total).toBe(14);
   });
 });
 
@@ -823,6 +825,10 @@ const fixedKinds = [
   'legal_rd_knowledge_document_available_r_enf',
   'legal_rd_knowledge_document_available_r_mgr',
   'legal_rd_knowledge_document_available_r_false',
+  'legal_rd_hospitality_projection_legal_documents',
+  'legal_rd_hospitality_projection_legal_file_preservations',
+  'legal_rd_hospitality_projection_legal_hold_targets',
+  'legal_rd_hospitality_projection_legal_holds',
 ];
 
 describe('native Legal fixed read cutover', () => {
@@ -835,7 +841,7 @@ describe('native Legal fixed read cutover', () => {
         /INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK TABLE|FOR\s+(?:UPDATE|SHARE)|pg_advisory/i,
       );
       const binds = (sql.match(/\?/g) ?? []).length;
-      if (kind === 'legal_rd_destruction_drain' || kind === 'legal_rd_backfill_attachment_documents' || kind === 'legal_rd_backfill_attachment_external' || kind === 'legal_rd_runtime_health' || kind === 'legal_rd_metric_obligations' || kind === 'legal_rd_metric_holds') expect(binds).toBe(0);
+      if (kind === 'legal_rd_destruction_drain' || kind === 'legal_rd_backfill_attachment_documents' || kind === 'legal_rd_backfill_attachment_external' || kind === 'legal_rd_runtime_health' || kind === 'legal_rd_metric_obligations' || kind === 'legal_rd_metric_holds' || kind.startsWith('legal_rd_hospitality_projection_')) expect(binds).toBe(0);
       else expect(binds).toBeGreaterThanOrEqual(1);
       if (
         kind === 'legal_rd_portal_snapshot_image_open' ||
@@ -1967,7 +1973,7 @@ describe('native Legal fixed read cutover', () => {
     expect(plan).toContain('include_str!("legal-read-plan-sources.json")');
     expect(plan).toContain('include_str!("legal-write-plan-sources.json")');
     expect(plan).toContain('pub fn plan_legal_write');
-    expect(plan).toContain('pub const LEGAL_RD_KINDS: [&str; 571]');
+    expect(plan).toContain('pub const LEGAL_RD_KINDS: [&str; 575]');
     expect(plan).toContain('pub fn legal_read_plan_sql');
     expect(publicRead).toContain('LEGAL_RD_PORTAL_DOCUMENT_SUMMARY');
     expect(publicRead).toContain('legal_read_plan_sql');

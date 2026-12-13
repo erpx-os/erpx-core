@@ -97,22 +97,25 @@ describe('legal read-tail r56 law point-guard and counsel-entry dedupe', () => {
     // Left intact on purpose: the r25 jsonb-agg head renders a closed subquery
     // and cannot carry this site's extra `AND entry.created_by=?` without
     // rewriting a shared head, so it stays inside the native image contract.
-    expect(portal).toContain('contract.portalImageFields');
+    expect(portal).toContain('legal_rd_portal_snapshot_image_enforced');
+    expect(portal).toContain('legal_rd_portal_snapshot_image_open');
     expect(contract).toContain("'billing',(SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.id) FROM legal_counsel_entries entry WHERE entry.item_id=i.id AND entry.created_by=?)");
   });
 
   it('leaves advisory, FOR UPDATE OF, LOCK TABLE, native command_receipts and quoted projections intact', async () => {
-    const [retention, purchases, closedProjection, readPlan] = await Promise.all([
-      src('retention-execution.ts'), src('purchases.ts'), src('closed-projection-source.ts'),
+    const [retention, purchases, hospitality, readPlan] = await Promise.all([
+      src('retention-execution.ts'), src('purchases.ts'), src('hospitality-owner-projection-sources.ts'),
       src('legal-read-plan-sources.json'),
     ]);
     expect(existsSync(resolve(srcRoot, 'adapters/legal/destruction-worker.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/closed-projection-source.ts'))).toBe(false);
     const nativeDestruction = await readFile(new URL('../../../tests/integration/legal/rust-auxiliary-postgres.test.rs', import.meta.url), 'utf8');
     expect(nativeDestruction).toContain('mod destruction');
     expect(retention).not.toContain('nativeLegalLock(database, LEGAL_LOCK_RETENTION_EXECUTION)');
     expect(readPlan).toContain('command_receipts');
+    expect(readPlan).toContain('legal_rd_hospitality_projection_legal_documents');
     expect(purchases).toContain('legal_rd_command_receipt');
-    expect(closedProjection).toContain('cols.map((c) => `"${c}"`).join(sep)');
+    expect(hospitality).not.toContain('closedProjection');
   });
 
   it('retirement:ts-statements is BEFORE=153 / AFTER=145 (r57 lowers to 142)', async () => {

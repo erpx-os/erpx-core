@@ -570,5 +570,9 @@
   "legal_rd_metric_obligations": "SELECT __LABEL__ label,count(DISTINCT s.id)::text value\n      FROM legal_obligation_schedule s JOIN legal_items i ON i.id=s.item_id\n      WHERE __VISIBILITY__ AND __SCHED__ AND i.kind IN ('contract','obligation','license','ip','matter')\n        AND i.state NOT IN ('archived','closed','cancelled','terminated','expired','completed')\n        AND s.state NOT IN ('completed','waived','cancelled','closed','acknowledged','accepted','billed')\n      GROUP BY 1 ORDER BY 1",
   "legal_rd_metric_holds": "SELECT __LABEL__ label,count(DISTINCT h.id)::text value\n      FROM legal_holds h JOIN legal_items i ON i.id=h.item_id\n      WHERE __VISIBILITY__ AND __SCHED__ AND h.state IN ('active','release_requested')\n      GROUP BY 1 ORDER BY 1",
   "legal_rd_ops_register_rows_open": "SELECT i.*,t.data FROM legal_items i JOIN __TABLE__ t ON t.item_id=i.id WHERE __VISIBILITY__ AND TRUE AND i.kind=? ORDER BY i.id LIMIT 10001",
-  "legal_rd_ops_register_rows_enf": "SELECT i.*,t.data FROM legal_items i JOIN __TABLE__ t ON t.item_id=i.id WHERE __VISIBILITY__ AND __SCHED__ AND i.kind=? ORDER BY i.id LIMIT 10001"
+  "legal_rd_ops_register_rows_enf": "SELECT i.*,t.data FROM legal_items i JOIN __TABLE__ t ON t.item_id=i.id WHERE __VISIBILITY__ AND __SCHED__ AND i.kind=? ORDER BY i.id LIMIT 10001",
+ "legal_rd_hospitality_projection_legal_documents": "SELECT \"id\",\"item_id\",\"version\",\"name\",\"media_type\",\"checksum\",\"bytes\",\"body\",\"object_key\",\"locked\",\"created_by\",\"created_at\",\"attachment_link_id\",\"attachment_source_id\" FROM legal_documents",
+ "legal_rd_hospitality_projection_legal_file_preservations": "SELECT \"object_key\",\"item_id\",\"source_type\",\"source_id\",\"checksum\",\"created_by\",\"created_at\" FROM legal_file_preservations",
+ "legal_rd_hospitality_projection_legal_hold_targets": "SELECT \"hold_id\",\"item_id\" FROM legal_hold_targets",
+ "legal_rd_hospitality_projection_legal_holds": "SELECT \"id\",\"item_id\",\"reason\",\"state\",\"created_by\",\"release_requested_by\",\"released_by\",\"created_at\",\"released_at\" FROM legal_holds"
 }
