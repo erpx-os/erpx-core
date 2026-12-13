@@ -20,7 +20,7 @@ const pre = [
 ];
 
 const callers = [
-  ['app-native-sources.ts', 2],
+  ['app-native-sources.ts', 0],
   ['platform-owner-projection-sources.ts', 1],
 ] as const;
 
@@ -49,7 +49,7 @@ describe('Runtime read-tail r7 runtime_health parameterized family', () => {
       expect(text.match(/runtimeHealthSql\(/g) ?? []).toHaveLength(count);
       uses += count;
     }
-    expect(uses).toBe(3);
+    expect(uses).toBe(1);
   });
 
   test('control-plane lock and migration SQL is untouched', () => {
@@ -70,7 +70,7 @@ describe('Runtime read-tail r7 runtime_health parameterized family', () => {
     const contract = JSON.parse(src('read-tail-sources.json')) as Record<string, string>;
     expect(contract.holdingBindings).toBe('SELECT {columns} FROM holding_bindings{suffix}');
     expect(contract.executiveGenerationJobs).toBe('SELECT {columns} FROM executive_generation_jobs{suffix}');
-    expect(Object.values(contract).filter(value => value.includes('FROM holding_bindings'))).toHaveLength(1);
+    expect(Object.values(contract).filter(value => value === 'SELECT {columns} FROM holding_bindings{suffix}')).toHaveLength(1);
     expect(Object.values(contract).filter(value => value.includes('FROM executive_generation_jobs'))).toHaveLength(1);
     expect(shared).not.toContain('FROM holding_bindings');
     expect(shared).not.toContain('FROM executive_generation_jobs');

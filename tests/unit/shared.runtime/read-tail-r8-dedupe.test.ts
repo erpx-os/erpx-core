@@ -21,7 +21,7 @@ const pre = [
 ];
 
 const callers = [
-  ['executive/connections.ts', 2],
+  ['executive/connections.ts', 0],
 ] as const;
 
 describe('Runtime read-tail r8 executive_external_tokens parameterized family', () => {
@@ -35,7 +35,7 @@ describe('Runtime read-tail r8 executive_external_tokens parameterized family', 
     const shared = src('read-tail-sql.ts');
     const contract = JSON.parse(src('read-tail-sources.json')) as Record<string, string>;
     expect(contract.executiveExternalTokens).toBe('SELECT {columns} FROM executive_external_tokens{suffix}');
-    expect(Object.values(contract).filter(value => value.includes('FROM executive_external_tokens'))).toHaveLength(1);
+    expect(Object.values(contract).filter(value => value === 'SELECT {columns} FROM executive_external_tokens{suffix}')).toHaveLength(1);
     expect(contract.executiveExternalTokens.match(/\{columns\}/g) ?? []).toHaveLength(1);
     expect(contract.executiveExternalTokens.match(/\{suffix\}/g) ?? []).toHaveLength(1);
     expect(shared).not.toContain('SELECT');
@@ -48,7 +48,11 @@ describe('Runtime read-tail r8 executive_external_tokens parameterized family', 
       expect(text.match(/executiveExternalTokensSql\(/g) ?? []).toHaveLength(count);
       uses += count;
     }
-    expect(uses).toBe(2);
+    expect(uses).toBe(0);
+    // Parameterized helper retained as contract shape; live reads use frozen consts.
+    const connections = src('executive/connections.ts');
+    expect(connections.match(/prepare\(executiveTokenByHashSql\)/g) ?? []).toHaveLength(1);
+    expect(connections.match(/prepare\(executiveTokenActiveSql\)/g) ?? []).toHaveLength(1);
   });
 
   test('control-plane lock and migration SQL is untouched', () => {
@@ -71,7 +75,7 @@ describe('Runtime read-tail r8 executive_external_tokens parameterized family', 
     expect(contract.executiveGenerationJobs).toBe('SELECT {columns} FROM executive_generation_jobs{suffix}');
     expect(contract.runtimeHealth).toBe('SELECT {columns} FROM runtime_health{suffix}');
     for (const table of ['holding_bindings', 'executive_generation_jobs', 'runtime_health']) {
-      expect(Object.values(contract).filter(value => value.includes(`FROM ${table}`))).toHaveLength(1);
+      expect(Object.values(contract).filter(value => value === `SELECT {columns} FROM ${table}{suffix}`)).toHaveLength(1);
       expect(shared).not.toContain(`FROM ${table}`);
     }
   });

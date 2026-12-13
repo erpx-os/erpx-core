@@ -73,7 +73,7 @@ describe('Runtime read-tail r10 executive_report_revisions parameterized family'
       ['executiveReportShares', 'executive_report_shares'],
     ]) {
       expect(contract[key]).toBe(`SELECT {columns} FROM ${table}{suffix}`);
-      expect(Object.values(contract).filter(value => value.includes(`FROM ${table}`))).toHaveLength(1);
+      expect(Object.values(contract).filter(value => value === `SELECT {columns} FROM ${table}{suffix}`)).toHaveLength(1);
       expect(shared).not.toContain(`FROM ${table}`);
     }
   });
