@@ -5,6 +5,12 @@ This slice is a test-oracle relocation only — it does not change a production 
 a native route or a presenter. The gate cannot close until the owner's TypeScript
 writes are retired by `retire.manufacturing`.
 
+> OCW770 re-scope at `a9c56a619ea31648a31c0693429ea46194a2d223` (2026-12-13): the
+> `18.6` client assertion below is fixed in `production.test.ts` (now accepts any
+> `18.x`, matching `tests/support/postgres-templates.ts:61-64`). The remaining
+> native issue/pass-QC rewrite is **re-scoped, not done**: it needs paths outside
+> this claim (see the OCW770 section at the end of this file).
+
 ## Identity and source
 
 - Task: `migrate.manufacturing.production-oracles`, goal `G3`, owner `manufacturing`,
@@ -130,3 +136,101 @@ or missing lane environment, not to this slice):
    workers' unregistered test files, restore the native Commerce lane env, and
    align the `18.6` client-version assertion; then re-confirm 40/40 and 164/164.
 4. Full acceptance stays deferred to `A1` after `G5`.
+
+## OCW770 re-scope at `a9c56a619` (2026-12-13) — native issue/pass-QC not driven yet
+
+Outcome for this bounded lane (`migrate.manufacturing.production-oracles`, allowlist
+`tests/integration/manufacturing/**`, `tests/unit/planning/**`, `tests/support/**`,
+`modules/manufacturing/ui/**`, `modules/manufacturing/server/src/**`):
+**re-scoped, not completed.** No ledger, Git, composition, gateway or catalogue file
+was touched.
+
+What changed in this lane:
+
+- `tests/integration/manufacturing/production.test.ts:1264` — `pg_dump`/`pg_restore
+  --version` now asserts `/\(PostgreSQL\) 18\.\d+/` instead of the literal `18.6`;
+  installed client is 18.7 (`/opt/homebrew/opt/postgresql@18/bin/pg_dump --version`).
+  This is the latent drift flagged above; the template gate already accepts any
+  `18.x` (`tests/support/postgres-templates.ts:61-64`).
+- This spec — re-scope record only. Purchase/supply coverage is unchanged: the
+  suite still imports `tests/support/manufacturing/legacy-count/**` (14 imports).
+- `tests/support/manufacturing/legacy-count/inventory-counts.ts` — the `can*Counts`
+  helpers were re-exported but never imported locally (`TS2304` at `:106,149,152,213`);
+  they are now imported from `@erpx/inventory-server/domain/counts` and re-exported
+  as local bindings.
+- `tests/support/manufacturing/legacy-count/manufacturing-initial-physical-stock-count.ts`
+  — `manufacturingInitialPhysicalStockCountImage` is no longer exported by the
+  inventory adapter (privatized in `44da979706`); the support copy now defines the
+  same helper locally via `nativeInventoryReadFirst` (relative-import precedent:
+  `tests/support/inventory/legacy-transit-writer.ts:2`).
+
+Why the remaining cases cannot be rewritten to native inside this claim:
+
+- At `a9c56a619` the suite has 38 `it(` cases. Native-owned action literals are
+  used throughout (`issue` ×16, `pass-qc` ×14, `cancel` ×7, `scrap` ×2), alongside
+  retained TS actions (`reserve` ×18, `report` ×16, `fail-qc` ×4, `rework` ×2,
+  `complete-operation` ×3). The retained application fails closed for the native
+  four: `modules/manufacturing/server/src/application/production.ts:89-98` throws
+  `503 NATIVE_MANUFACTURING_REQUIRED`; the unit oracle asserts the same at
+  `tests/unit/planning/production-services.test.ts:504-506` and `:337-340`.
+- The live route dispatches those four over HTTP:
+  `modules/manufacturing/ui/src/routes/api/v1/holdings/[holdingSlug]/production/route.ts:79-95`
+  via `nativePlanningCommand`, whose client requires `ERPX_NATIVE_PLANNING_CONFIG`
+  (`modules/manufacturing/ui/src/public/native-planning-workspace-page.ts:64-68`)
+  and an actor with `authority` + `iam` (`:45-55`, `:82-102`). The test proxy in
+  `tests/support/native-account-sso.ts` publishes many native configs but **not**
+  `ERPX_NATIVE_PLANNING_CONFIG` (only `ERPX_NATIVE_MANUFACTURING_*` at `:378`,
+  `:425-439`), and fixture actors from `expenseFixture` carry no such session
+  authority (the suite already fabricates one only for the wave-3 profile call at
+  `production.test.ts:19-25`).
+- The native HTTP command is composition-owned and company-pinned:
+  `platform/composition/src/manufacturing_order_commands.rs:2004-2011` rejects any
+  session company != the registered target company `MANUFACTURING_SCOPE_REQUIRED`;
+  targets are mounted from the static `financeJournalReads` config
+  (`platform/composition/src/private_development_api.rs:12463-12472`), which the
+  test proxy registers as `acme-co` (`tests/support/native-account-sso.ts:171`),
+  while suite fixtures use ephemeral companies. Fixing that (disposable-company
+  target, suite in `COMPOSITION_SUITES`, planning-config publication, real fixture
+  sessions) needs `platform/composition/**` and `scripts/testing/**` — outside
+  this allowlist, so per the lane rules this lane STOPs there.
+- The registered suite cannot run at `a9c56a619` regardless:
+  `bun run test:integration -- --suite=manufacturing.production.integration` fails
+  in catalogue validation (`TEST_INVENTORY_MISMATCH`,
+  `scripts/testing/catalogue.ts:239`) because the dirty tree carries another
+  worker's uncommitted POS suite in `tests/catalogue/suite-manifest.json`
+  (+98 lines) whose file `tests/unit/pos/native-pos-work-reads-transport.test.rs`
+  is untracked and filtered out of discovery (`catalogue.ts:86-88`). Direct-vitest
+  bypass also fails at startup (`No test files found` + vite
+  `code.charCodeAt is not a function` masking the underlying startup error) for
+  both `production.test.ts` and `business-scheduled-production.test.ts`.
+- `COMPOSITION_SUITES` in `scripts/testing/test.ts:110` excludes this suite, so
+  `ERPX_TEST_NATIVE_COMPOSITION=1` fails closed unsupported (`test.ts:197`);
+  the suite only gets the account-proxy cohort (`test.ts:244`).
+
+Checks run in this lane (see the lane `REPORT.md` for exact output):
+
+- `bun scripts/testing/rust-migration-work.ts validate` — `{"valid":true}`.
+- `bun run test:integration -- --suite=manufacturing.production.integration` —
+  blocked before execution by the catalogue mismatch above (outside allowlist).
+- Direct integration vitest bypass — blocked at startup as above.
+- `tests/unit/planning/production-services.test.ts` via the unit config —
+  **148/149 passed**; the one failure is pre-existing and unrelated
+  (`production-services.test.ts:180`, "`headers` was called outside a request
+  scope" instead of the expected native-unavailable 503; the same 148/149 is
+  recorded in commit `795cf2e273`).
+
+Next action for the lead (all outside this lane's allowlist):
+
+1. Reconcile the POS catalogue WIP, then re-run the registered suite and fix the
+   integration startup masking error in the harness.
+2. Decide the native-drive mechanism for disposable fixture companies: either
+   teach the composition manufacturing-order target to accept the session company
+   (instead of the static `acme-co` pin), or register this suite in
+   `COMPOSITION_SUITES` with a per-suite binary/config. Then publish
+   `ERPX_NATIVE_PLANNING_CONFIG` in the test proxy, mint real fixture sessions
+   (precedent `fixtureNativeSession`, `tests/support/helpers/expense-fixture.ts:207-221`),
+   and rewrite only the `issue`/`pass-qc`/`cancel`/`scrap` calls in
+   `production.test.ts` to that transport, keeping the legacy-count
+   purchase/supply cases unchanged.
+3. Keep `acceptance:false`; do not transition this packet to `migrated` until
+   `retire.manufacturing` lands a strictly lower retirement check (above).

@@ -21,7 +21,9 @@ import {resolveFlow,assignFlowPrimary} from '@erpx/workflow-server/public/flow-r
 import {requireFlowAccess} from '@erpx/workflow-server/public/flow-access';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {inventoryCountApplication} from './inventory-counts';
-import {manufacturingInitialPhysicalStockCapabilities,manufacturingInitialPhysicalStockCountSource,manufacturingInitialPhysicalStockCountImage,withManufacturingInitialPhysicalStockCountUnit,type ManufacturingInitialPhysicalStockProof} from '@erpx/inventory-server/adapters/manufacturing-initial-physical-stock-count-source';
+import {manufacturingInitialPhysicalStockCapabilities,manufacturingInitialPhysicalStockCountSource,withManufacturingInitialPhysicalStockCountUnit,type ManufacturingInitialPhysicalStockProof} from '@erpx/inventory-server/adapters/manufacturing-initial-physical-stock-count-source';
+import {nativeInventoryReadFirst} from '../../../../modules/inventory/server/src/adapters/native-inventory-read';
+async function manufacturingInitialPhysicalStockCountImage(database:SqlDatabase,scope:{companyId:string;branchId:string|null},id:string){const row=await nativeInventoryReadFirst<{image:string}>('inventory_rd_manufacturing_count_source_image',[id,scope.companyId,scope.branchId,scope.branchId],database);return row?.image??null;}
 import {canPrepareCounts,canEditCount,canReviewCount} from '@erpx/inventory-server/domain/counts';
 import {manufacturingInitialPhysicalStockCountSchema,manufacturingInitialPhysicalStockCountActionSchema,manufacturingInitialPhysicalStockCountSelectionSchema,manufacturingInitialPhysicalStockCountFlowSchema,type ManufacturingInitialPhysicalStockCountView,type ManufacturingInitialPhysicalStockCountRecord} from '@erpx/inventory-server/domain/manufacturing-initial-physical-stock-count';
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
