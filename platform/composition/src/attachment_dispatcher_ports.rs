@@ -84,6 +84,10 @@ use erpx_files_server::public::pos_product_image_policy::{
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::product_policy::{ProductFacts, ProductFactsPort};
 #[cfg(feature = "existing-business")]
+use erpx_files_server::public::quality_hold_policy::{QualityHoldFacts, QualityHoldFactsPort};
+#[cfg(feature = "existing-business")]
+use erpx_quality_server::public::attachment_descriptor::read_quality_attachment_descriptor;
+#[cfg(feature = "existing-business")]
 use erpx_files_server::public::remaining_operational_policy::{
     EcommerceListingFactsPort, MarketingAssetFacts, MarketingAssetFactsPort,
     OperationalTargetFacts,
@@ -514,6 +518,35 @@ impl PmsOwnerFactsPort for StaffFinancePmsFacts {
     }
 }
 
+/// Staff Quality-hold facts: delegates to the Quality owner's fenced
+/// descriptor read on the caller's connection. Row presence is data,
+/// not a grant; `department_id` is always `None` by construction and
+/// is dropped here.
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StaffQualityHoldFacts;
+
+#[cfg(feature = "existing-business")]
+impl QualityHoldFactsPort for StaffQualityHoldFacts {
+    fn read_quality_hold<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        target_id: &'a str,
+        company_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<QualityHoldFacts>, BusinessError> {
+        Box::pin(async move {
+            let company = CompanyId::new(company_id)
+                .map_err(|_| PgTransactionError::Business(facts_unavailable()))?;
+            let row = read_quality_attachment_descriptor(c, &company, "quality_hold", target_id).await?;
+            Ok(row.map(|r| QualityHoldFacts {
+                company_id: r.company_id,
+                branch_id: r.branch_id,
+                version: r.version,
+            }))
+        })
+    }
+}
+
 /// Staff dispatcher aggregate for media publications: real
 /// current-assignment, portal-binding and publish-family reads,
 /// fail-closed stubs for every other family (see module docs).
@@ -529,6 +562,7 @@ pub struct StaffAttachmentDispatcherPorts {
     remaining_ecommerce: StaffRemainingEcommerceFacts,
     remaining_marketing: StaffRemainingMarketingFacts,
     finance_pms: StaffFinancePmsFacts,
+    quality: StaffQualityHoldFacts,
     staff_task: StaffTaskFilesOwnerBind,
 }
 
@@ -545,6 +579,7 @@ impl StaffAttachmentDispatcherPorts {
             remaining_ecommerce: StaffRemainingEcommerceFacts,
             remaining_marketing: StaffRemainingMarketingFacts,
             finance_pms: StaffFinancePmsFacts,
+            quality: StaffQualityHoldFacts,
             staff_task: StaffTaskFilesOwnerBind,
         }
     }
@@ -622,7 +657,10 @@ impl AttachmentDispatcherPorts for StaffAttachmentDispatcherPorts {
     unavailable_port!(PurchaseReceipt, purchase_receipt);
     unavailable_port!(Fulfillment, fulfillment);
     unavailable_port!(PurchaseOrderReceipt, purchase_order_receipt);
-    unavailable_port!(Quality, quality);
+    type Quality = StaffQualityHoldFacts;
+    fn quality(&self) -> &Self::Quality {
+        &self.quality
+    }
     unavailable_port!(Transit, transit);
     type Product = StaffProductFacts;
     fn product(&self) -> &Self::Product {

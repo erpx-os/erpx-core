@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -257,6 +257,46 @@ describe('portable Rust migration work coordination', () => {
     await expect(f.store.update('one', { ...base, checks: [passed, { command: 'retirement:ts-statements', before: 12, after: 9, result: 'passed', sourceSha: candidate }] })).rejects.toThrow('RETIRE_TASK_REQUIRED');
     await f.store.update('one', { ...base, checks: [passed, { command: 'retirement:ts-statements', before: 12, after: 0, result: 'passed', sourceSha: candidate }] });
     expect(f.store.read().executionPlan.tasks[0].status).toBe('migrated');
+  });
+
+  it('accepts a canonical zero census only when the owner glob is empty at the source commit', async () => {
+    const f = fixture([task('fix.docs.x', { owner: 'docs' })]);
+    const git = (...args: string[]) => execFileSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+    git('init', '-q');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'empty');
+    const emptySha = git('rev-parse', 'HEAD').trim();
+    await begin(f.store); await claim(f.store, 'fix.docs.x');
+    await f.store.update('fix.docs.x', { runId: 'lead-1', status: 'ready_for_integration', nextAction: 'Integrate' });
+    await f.store.handoff('fix.docs.x', { runId: 'lead-1', nextAction: 'Integrate' });
+    await claim(f.store, 'fix.docs.x');
+    const canonical = { command: "retirement:ts-statements -- ':(glob)modules/docs/server/src/**/*.ts'", before: 0, after: 0, result: 'passed', sourceSha: emptySha, residual: [] };
+    await f.store.update('fix.docs.x', { runId: 'lead-1', status: 'migrated', nextAction: 'Next', implementedCommit: emptySha, pushedSha: pushed, checks: [{ ...passed, sourceSha: emptySha }, canonical] });
+    expect(f.store.read().executionPlan.tasks[0].status).toBe('migrated');
+  });
+
+  it('rejects a canonical zero claim when owner files exist at the source commit or the root is not a git checkout', async () => {
+    const withFile = fixture([task('fix.docs.x', { owner: 'docs' })]);
+    const git = (...args: string[]) => execFileSync('git', ['-C', withFile.root, ...args], { encoding: 'utf8' });
+    git('init', '-q');
+    mkdirSync(join(withFile.root, 'modules/docs/server/src'), { recursive: true });
+    writeFileSync(join(withFile.root, 'modules/docs/server/src/a.ts'), 'export const x = 1;\n');
+    git('add', '-A');
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'add owner file');
+    const sha = git('rev-parse', 'HEAD').trim();
+    await begin(withFile.store); await claim(withFile.store, 'fix.docs.x');
+    await withFile.store.update('fix.docs.x', { runId: 'lead-1', status: 'ready_for_integration', nextAction: 'Integrate' });
+    await withFile.store.handoff('fix.docs.x', { runId: 'lead-1', nextAction: 'Integrate' });
+    await claim(withFile.store, 'fix.docs.x');
+    const canonical = { command: "retirement:ts-statements -- ':(glob)modules/docs/server/src/**/*.ts'", before: 0, after: 0, result: 'passed', sourceSha: sha, residual: [] };
+    await expect(withFile.store.update('fix.docs.x', { runId: 'lead-1', status: 'migrated', nextAction: 'Next', implementedCommit: sha, pushedSha: pushed, checks: [{ ...passed, sourceSha: sha }, canonical] })).rejects.toThrow('RETIREMENT_KPI_REQUIRED');
+    expect(withFile.store.read().executionPlan.tasks[0].checks).toEqual([]);
+
+    const plain = fixture([task('fix.docs.x', { owner: 'docs' })]); // non-git temp root: fail closed
+    await begin(plain.store); await claim(plain.store, 'fix.docs.x');
+    await plain.store.update('fix.docs.x', { runId: 'lead-1', status: 'ready_for_integration', nextAction: 'Integrate' });
+    await plain.store.handoff('fix.docs.x', { runId: 'lead-1', nextAction: 'Integrate' });
+    await claim(plain.store, 'fix.docs.x');
+    await expect(plain.store.update('fix.docs.x', { runId: 'lead-1', status: 'migrated', nextAction: 'Next', implementedCommit: candidate, pushedSha: pushed, checks: [passed, { ...canonical, sourceSha: candidate }] })).rejects.toThrow('RETIREMENT_KPI_REQUIRED');
   });
 
   it('accepts a route retirement delta only for a cutover packet', async () => {
