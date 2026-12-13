@@ -400,13 +400,42 @@ async fn support_session_request_approve_capability_revoke_and_replay() {
         .await
         .unwrap();
         assert_eq!(outbox, 7);
-        let notices: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM staff_notifications WHERE record_type='support_session' AND record_id='support-session-session-request-1'",
+        let notices: Vec<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT id,user_id,record_version,message FROM staff_notifications WHERE record_type='support_session' AND record_id='support-session-session-request-1' ORDER BY user_id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        // SessionReviewers rows carry the review message at version 1
+        // with command-key-prefixed ids; later SessionUpdated notices
+        // for the same record carry the changed-grants message.
+        let reviewers: Vec<&(String, String, i64, String)> = notices
+            .iter()
+            .filter(|(_, _, _, message)| message == "Review a temporary customer support session")
+            .collect();
+        assert!(!reviewers.is_empty());
+        for (id, user_id, version, _) in &reviewers {
+            assert_eq!(
+                *id,
+                format!("support-session-review-session-request-1-{user_id}")
+            );
+            assert_eq!(*version, 1);
+        }
+        let updated_notice: (String, String, i64, String) = sqlx::query_as(
+            "SELECT user_id,record_type,record_version,message FROM staff_notifications WHERE id='support-session-notice-session-approve-1'",
         )
         .fetch_one(pool.raw())
         .await
         .unwrap();
-        assert!(notices >= 2);
+        assert_eq!(
+            updated_notice,
+            (
+                "fixture-a".to_owned(),
+                "support_session".to_owned(),
+                2,
+                "Temporary support access changed: review current grants".to_owned()
+            )
+        );
     })
     .await;
 }

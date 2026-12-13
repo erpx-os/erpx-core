@@ -385,13 +385,29 @@ async fn support_sla_policy_attach_drain_acknowledge_and_ticket_clock() {
         assert_eq!(alert.1, 2);
         assert_eq!(alert.2, due_at);
         assert_eq!(alert.3, 1);
-        let notices: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM staff_notifications WHERE record_type='support_sla_alert' AND record_id='support-breach-sla-ticket'",
+        let notices: Vec<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT id,user_id,record_version,message FROM staff_notifications WHERE record_type='support_sla_alert' AND record_id='support-breach-sla-ticket' ORDER BY user_id",
         )
-        .fetch_one(pool.raw())
+        .fetch_all(pool.raw())
         .await
         .unwrap();
-        assert!(notices >= 1);
+        assert_eq!(
+            notices,
+            vec![
+                (
+                    "support-breach-sla-ticket:fixture-a".to_owned(),
+                    "fixture-a".to_owned(),
+                    1,
+                    "Resolution target breached: take responsibility for follow-up".to_owned()
+                ),
+                (
+                    "support-breach-sla-ticket:fixture-b".to_owned(),
+                    "fixture-b".to_owned(),
+                    1,
+                    "Resolution target breached: take responsibility for follow-up".to_owned()
+                ),
+            ]
+        );
 
         sla.acknowledge_alert(
             "acme.example.test",
@@ -738,6 +754,29 @@ async fn scheduled_native_sla_drain_recovers_after_rollback_and_rechecks_purchas
         .await
         .unwrap();
         assert_eq!(notices, 2);
+        let notice_rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+            "SELECT id,user_id,record_version,message FROM staff_notifications WHERE record_type='support_sla_alert' AND record_id='support-breach-sla-scheduled-ticket' ORDER BY user_id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            notice_rows,
+            vec![
+                (
+                    "support-breach-sla-scheduled-ticket:fixture-a".to_owned(),
+                    "fixture-a".to_owned(),
+                    1,
+                    "Resolution target breached: take responsibility for follow-up".to_owned()
+                ),
+                (
+                    "support-breach-sla-scheduled-ticket:fixture-b".to_owned(),
+                    "fixture-b".to_owned(),
+                    1,
+                    "Resolution target breached: take responsibility for follow-up".to_owned()
+                ),
+            ]
+        );
 
         // A repeated sweep at the same instant is a no-op and cannot duplicate
         // the immutable alert or its manager notices.
