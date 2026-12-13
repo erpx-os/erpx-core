@@ -95,6 +95,17 @@ fn unavailable() -> BusinessError {
     )
 }
 
+/// TS threw 500 `NATIVE_LEGAL_READ_PLAN_INVALID` for unmatched
+/// scheduled shapes and planner rejections. No 500 FailureKind exists
+/// (calendar precedent), so the code/message ride on Unavailable 503.
+fn legal_plan_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_LEGAL_READ_PLAN_INVALID",
+        "The native Legal read plan was invalid.",
+    )
+}
+
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -2718,8 +2729,9 @@ async fn count_point_gate(
 /// guard kind (base/prod/eng/built by scheduled render, planner
 /// spliced) miss denies 404 `LEGAL_SOURCE_NOT_FOUND`; then the
 /// kind capability's `history` purchase. Unmatched scheduled shapes
-/// and planner rejections surface as 503 here (TS throws 500
-/// `NATIVE_LEGAL_READ_PLAN_INVALID`). Probe-less guards admit.
+/// and planner rejections surface the TS code/message on 503
+/// (`NATIVE_LEGAL_READ_PLAN_INVALID`; TS status was 500, no 500
+/// FailureKind exists). Probe-less guards admit.
 async fn legal_point_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
@@ -2772,7 +2784,7 @@ async fn legal_point_gate(
         Ok(query)
     };
     let planned_kind = plan_legal_read(LEGAL_RD_ITEM_KIND, &[text(id)])
-        .map_err(|_| record_probe_unavailable())?;
+        .map_err(|_| legal_plan_invalid())?;
     let kind_sql = renumber(&planned_kind.sql);
     let kind_row = run_planned(&kind_sql, &planned_kind.values)?
         .fetch_optional(&mut *connection)
@@ -2867,10 +2879,10 @@ async fn legal_point_gate(
         scope_values.push(text(&scheduled));
         format!("legal_rd_record_workspace_guard_{vis}_{perm}_{mgr}_built")
     } else {
-        return Err(record_probe_unavailable());
+        return Err(legal_plan_invalid());
     };
     let planned_guard =
-        plan_legal_read(&guard_kind, &scope_values).map_err(|_| record_probe_unavailable())?;
+        plan_legal_read(&guard_kind, &scope_values).map_err(|_| legal_plan_invalid())?;
     let guard_sql = renumber(&planned_guard.sql);
     let visible = run_planned(&guard_sql, &planned_guard.values)?
         .fetch_optional(&mut *connection)
@@ -2901,13 +2913,14 @@ async fn legal_point_gate(
 /// Work point-read gate (NV014 A21 / NV028 slice-1c-16): mirrors TS
 /// `requireWorkWorkspaceRecordRead` — apps-disabled admits; shadow
 /// observes `work.actions` and admits; project tasks and non-work
-/// misses admit; otherwise the no-task base probe (guard actor binds
-/// the no-authority base shape, B19/B20 precedent) miss denies 404
+/// misses admit; otherwise the no-task probe in the TS
+/// `currentAssignmentReadScope` shape (base/auth/hr/auth_hr by the
+/// actor's captured session+IAM facts) miss denies 404
 /// `WORK_SOURCE_NOT_FOUND`. The collaboration handbook sub-branch
 /// calls the collaboration owner's public `read_article_detail`
 /// directly (NV065): Forbidden/NotFound map to the TS catch's 404
-/// `ARTICLE_NOT_FOUND`, other business errors propagate. Probe-less
-/// guards admit.
+/// `ARTICLE_NOT_FOUND`; other business/persistence errors fail
+/// closed as 503 probe failures. Probe-less guards admit.
 async fn work_point_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
@@ -2959,7 +2972,9 @@ async fn work_point_gate(
                     "This original handbook source is unavailable.",
                 )));
             }
-            Err(PgTransactionError::Business(error)) => return Err(error),
+            Err(PgTransactionError::Business(_)) => {
+                return Err(record_probe_unavailable());
+            }
             Err(PgTransactionError::Persistence(_)) => {
                 return Err(record_probe_unavailable());
             }
@@ -2993,30 +3008,56 @@ async fn work_point_gate(
             .map_err(|_| record_probe_unavailable())?;
         return Ok(PointGate::Admit);
     }
+    let has_auth = actor.session_id.is_some()
+        && actor.authority_revision.is_some()
+        && actor.assignment_version.is_some();
+    let has_hr = actor.hr_appointment_version.is_some();
+    let probe_kind = match (has_auth, has_hr) {
+        (true, true) => "operations_rd_record_work_probe_notask_auth_hr",
+        (true, false) => "operations_rd_record_work_probe_notask_auth",
+        (false, true) => "operations_rd_record_work_probe_notask_hr",
+        (false, false) => "operations_rd_record_work_probe_notask_base",
+    };
     let probe_statement =
-        operations_read::read_statement("operations_rd_record_work_probe_notask_base")
-            .ok_or_else(record_probe_unavailable)?;
+        operations_read::read_statement(probe_kind).ok_or_else(record_probe_unavailable)?;
     let probe_sql = renumber(probe_statement.sql);
-    let allowed = sqlx::query(sqlx::AssertSqlSafe(probe_sql.as_str()))
+    let mut probe_query = sqlx::query(sqlx::AssertSqlSafe(probe_sql.as_str()))
         .bind(actor.company_id.as_str())
         .bind(actor.branch_id.as_deref())
         .bind(actor.department_id.as_deref())
         .bind(actor.assignment_id.as_str())
         .bind(actor.user_id.as_str())
         .bind(actor.role.as_str())
-        .bind(Option::<String>::None)
-        .bind(Option::<String>::None)
-        .bind(Option::<String>::None)
-        .bind(Option::<String>::None)
-        .bind(Option::<String>::None)
+        .bind(actor.assignment_version)
+        .bind(actor.assignment_version)
+        .bind(actor.role_revision)
+        .bind(actor.role_revision)
+        .bind(actor.session_id.as_deref())
         .bind(actor.company_id.as_str())
         .bind(actor.user_id.as_str())
-        .bind(Option::<String>::None)
+        .bind(actor.identity_version)
         .bind(actor.company_id.as_str())
         .bind(actor.user_id.as_str())
-        .bind(Option::<String>::None)
-        .bind(Option::<String>::None)
-        .bind(Option::<String>::None)
+        .bind(actor.identity_version)
+        .bind(actor.emergency_until.flatten())
+        .bind(actor.emergency_until.flatten());
+    if has_auth {
+        probe_query = probe_query
+            .bind(actor.session_id.as_deref())
+            .bind(actor.company_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.authority_revision)
+            .bind(actor.assignment_version);
+    }
+    if has_hr {
+        probe_query = probe_query
+            .bind(actor.company_id.as_str())
+            .bind(actor.company_id.as_str())
+            .bind(actor.hr_appointment_version)
+            .bind(actor.user_id.as_str());
+    }
+    let allowed = probe_query
         .bind(id)
         .bind(actor.company_id.as_str())
         .fetch_optional(&mut *connection)
@@ -3043,9 +3084,9 @@ async fn work_point_gate(
 /// observes `people.benefits` and admits; enforced history denial
 /// fails closed with the decision code; the workspace record read
 /// (perm/rev dimensions, eng template spliced by the owner planner)
-/// miss denies 404 `BENEFIT_SOURCE_NOT_FOUND`. Deviation: the guard
-/// actor binds the no-authority base scope shape (B19/B20 precedent).
-/// Probe-less guards admit.
+/// miss denies 404 `BENEFIT_SOURCE_NOT_FOUND`. The scope binds the
+/// TS `currentAssignmentReadScope` shape (noauth/auth × hr variants
+/// by the actor's captured session+IAM facts). Probe-less guards admit.
 async fn benefit_point_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
@@ -3110,8 +3151,18 @@ async fn benefit_point_gate(
         .permissions
         .iter()
         .any(|permission| permission == "benefits.review");
+    let has_auth = actor.session_id.is_some()
+        && actor.authority_revision.is_some()
+        && actor.assignment_version.is_some();
+    let has_hr = actor.hr_appointment_version.is_some();
+    let shape = match (has_auth, has_hr) {
+        (true, true) => "auth_hr",
+        (true, false) => "auth",
+        (false, true) => "noauth_hr",
+        (false, false) => "noauth_nohr",
+    };
     let suffix = format!(
-        "{}_{}_noauth_nohr",
+        "{}_{}_{shape}",
         if perm { "perm" } else { "noperm" },
         if rev { "rev" } else { "norev" }
     );
@@ -3120,30 +3171,48 @@ async fn benefit_point_gate(
         Some(value) => serde_json::Value::String(value.clone()),
         None => serde_json::Value::Null,
     };
+    let opt_int = |value: Option<i64>| match value {
+        Some(value) => serde_json::json!(value),
+        None => serde_json::Value::Null,
+    };
     let mut facts: Vec<serde_json::Value> = vec![
         opt_text(&actor.branch_id),
         opt_text(&actor.department_id),
         text(actor.assignment_id.as_str()),
         text(actor.user_id.as_str()),
         text(actor.role.as_str()),
-        serde_json::Value::Null,
-        serde_json::Value::Null,
-        serde_json::Value::Null,
-        serde_json::Value::Null,
-        serde_json::Value::Null,
+        opt_int(actor.assignment_version),
+        opt_int(actor.assignment_version),
+        opt_int(actor.role_revision),
+        opt_int(actor.role_revision),
+        opt_text(&actor.session_id),
         text(actor.company_id.as_str()),
         text(actor.user_id.as_str()),
-        serde_json::Value::Null,
+        opt_int(actor.identity_version),
         text(actor.company_id.as_str()),
         text(actor.user_id.as_str()),
-        serde_json::Value::Null,
-        serde_json::Value::Null,
-        serde_json::Value::Null,
-        text(actor.role.as_str()),
-        text(actor.company_id.as_str()),
-        text(actor.assignment_id.as_str()),
-        text(actor.user_id.as_str()),
+        opt_int(actor.identity_version),
+        opt_int(actor.emergency_until.flatten()),
+        opt_int(actor.emergency_until.flatten()),
     ];
+    if has_auth {
+        facts.push(opt_text(&actor.session_id));
+        facts.push(text(actor.company_id.as_str()));
+        facts.push(text(actor.user_id.as_str()));
+        facts.push(text(actor.assignment_id.as_str()));
+        facts.push(opt_int(actor.authority_revision));
+        facts.push(opt_int(actor.assignment_version));
+    }
+    if has_hr {
+        facts.push(text(actor.company_id.as_str()));
+        facts.push(text(actor.company_id.as_str()));
+        facts.push(opt_int(actor.hr_appointment_version));
+        facts.push(text(actor.user_id.as_str()));
+    }
+    facts.push(text(actor.role.as_str()));
+    facts.push(text(actor.company_id.as_str()));
+    facts.push(text(actor.assignment_id.as_str()));
+    facts.push(text(actor.user_id.as_str()));
     if rev {
         facts.push(text(actor.role.as_str()));
         facts.push(text(actor.company_id.as_str()));
@@ -3484,7 +3553,7 @@ async fn workforce_point_gate(
 ) -> Result<PointGate, BusinessError> {
     use erpx_people_payroll_server::public::native_read_sql as people_read;
     use erpx_people_payroll_server::public::workforce_record_scope::{
-        WorkforceRecordScopeActor, workforce_record_read_frag,
+        WorkforceRecordScopeActor, WorkforceRecordScopeAuthority, workforce_record_read_frag,
         workforce_record_unpurchased_frag_kind,
     };
     if module_id != "people_payroll" {
@@ -3531,12 +3600,25 @@ async fn workforce_point_gate(
         user_id: actor.user_id.clone(),
         role: actor.role.clone(),
         permissions: actor.permissions.clone(),
-        authority: None,
-        queued_assignment_version: None,
-        role_revision: None,
-        identity_version: None,
-        emergency_until: None,
-        hr_appointment_version: None,
+        authority: match (
+            actor.session_id.as_ref(),
+            actor.authority_revision,
+            actor.assignment_version,
+        ) {
+            (Some(session_id), Some(revision), Some(assignment_version)) => {
+                Some(WorkforceRecordScopeAuthority {
+                    session_id: session_id.clone(),
+                    revision,
+                    assignment_version,
+                })
+            }
+            _ => None,
+        },
+        queued_assignment_version: actor.assignment_version,
+        role_revision: actor.role_revision,
+        identity_version: actor.identity_version,
+        emergency_until: actor.emergency_until.flatten(),
+        hr_appointment_version: actor.hr_appointment_version,
     };
     let (mut values, predicate) = workforce_record_read_frag(&scope_actor, &kind);
     let mut all_values: Vec<serde_json::Value> = vec![
