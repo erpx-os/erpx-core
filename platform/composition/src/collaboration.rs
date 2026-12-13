@@ -220,7 +220,7 @@ use erpx_collaboration_server::public::social_http::{
     SocialCommentsData, SocialFeedData, SocialHttpBackend, SocialHttpCommandRequest,
     SocialHttpCommentsRequest, SocialHttpFuture, SocialHttpPageRequest, SocialHttpSourceEntryRequest, SocialSourceEntryData, SocialHttpReadReply,
     SocialHttpReadRequest, SocialPageData,
-    SocialHttpRevisionsRequest, SocialHttpStoriesRequest, SocialHttpTarget, SocialReadKind,
+    SocialHttpPostDetailRequest, SocialHttpRevisionsRequest, SocialHttpStoriesRequest, SocialHttpTarget, SocialReadKind,
     SocialThreadData,
 };
 use erpx_commercial_server::public::capability_decision::{
@@ -1039,6 +1039,25 @@ impl<C: Clock + Send + Sync + 'static> SocialHttpBackend for SocialBackend<C> {
                 .stories(request.host, proof, selection)
                 .await
                 .map_err(business)
+        })
+    }
+
+    fn post_detail<'a>(
+        &'a self,
+        request: SocialHttpPostDetailRequest<'a>,
+    ) -> SocialHttpFuture<'a, serde_json::Value> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers, false)?;
+            // Direct-thread page read (records/pms/finance, module None):
+            // SocialPageData.post is the single Thread-selection card.
+            let page = self.service.page(request.host, proof, selection, social_home::PageInput {
+                post_id: Some(request.post_id.to_owned()),
+                tag: None,
+                skip_milestones: true,
+                source_only: false,
+                context: None,
+            }).await.map_err(business)?;
+            page.post.ok_or_else(erpx_collaboration_server::public::social::post_not_found)
         })
     }
 }

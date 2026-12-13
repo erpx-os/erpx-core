@@ -5814,6 +5814,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut social_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut beta_targets: Vec<erpx_collaboration_server::public::beta_http::BetaHttpTarget> = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut messaging_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_inbox_targets = Vec::new();
@@ -7654,6 +7656,14 @@ async fn assemble_checked(
                             )),
                         ).with_entry_inspector(entry_inspector)),
                     ));
+                    beta_targets.push(erpx_collaboration_server::public::beta_http::BetaHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(erpx_collaboration_server::public::beta_http::PgBetaBackend::new(
+                            pools[i + 1].clone(),
+                        )),
+                    });
                 }
                 #[cfg(feature = "existing-business")]
                 {
@@ -12022,6 +12032,13 @@ async fn assemble_checked(
         if !social_targets.is_empty() {
             router = router.merge(
                 erpx_collaboration_server::public::social_http::social_router(social_targets)
+                    .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !beta_targets.is_empty() {
+            router = router.merge(
+                erpx_collaboration_server::public::beta_http::beta_router(beta_targets)
                     .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
             );
         }
