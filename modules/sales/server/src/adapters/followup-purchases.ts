@@ -7,7 +7,7 @@ import type {FollowupPurchaseControls} from '@erpx/sales-ui/lib/followup-purchas
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
-import {nativeSalesPlan,nativeSalesReadAll,nativeSalesReadFirst,nativeSalesReadRows} from './native-sales-read';
+import {nativeSalesPlan,nativeSalesReadAll,nativeSalesReadRows} from './native-sales-read';
 type FollowupPurchaseTarget={kind:'followup'|'order';id:string};
 type Source={id:string;company_id:string;branch_id:string;department_id:string|null;order_kind:'quote'|'sales';witness:string;owner_id:string|null;due_date:string|null;status:string|null;version:number|null};
 const capability=(kind:Source['order_kind'])=>kind==='quote'?'sales.quotes':'sales.orders';
@@ -46,7 +46,6 @@ export async function followupSourceReadScope(database:SqlDatabase,actor:WorkCon
  const where=(await nativeSalesPlan(kind,[])).sql;
  return {where,args:projection.args};
 }
-export async function requireFollowupWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,_moduleId:string,id:string){if(await commercePackageEnforcementMode()==='disabled'||!await nativeSalesReadFirst<Record<string,unknown>>('sales_rd_followup_guard',[id],database))return;await requireFollowupPurchasedRead(database,actor,{kind:'followup',id});}
 export async function filterFollowupPurchasedWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
  const selected=items.filter(item=>item.type==='customer_followup');if(!selected.length||await commercePackageEnforcementMode()!=='enforced')return items;const ids=[...new Set(selected.map(item=>item.id))],projection=await followupProjectionScope(database,actor,'c'),access=await readPurchasedAccesses(database,'enforced',actor.companyId,['sales.quotes','sales.orders']);
  const sales=hasPermission(actor,'commerce.sales'),kind=hasPermission(actor,'commerce.read')?(sales?'sales_rd_followup_filter_purchase_read_sales':'sales_rd_followup_filter_purchase_read_nosales'):(sales?'sales_rd_followup_filter_purchase_deny_sales':'sales_rd_followup_filter_purchase_deny_nosales');

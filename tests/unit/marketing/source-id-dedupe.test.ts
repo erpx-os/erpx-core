@@ -30,7 +30,7 @@ describe('marketing source-id projection dedupe', () => {
   it('keeps downstream interpolation and binds unchanged', async () => {
     const record = await readFile(adapter('record-purchases.ts'), 'utf8');
     expect(record).toContain("marketingSourceRowGuardSql('('+nativeIds+') native_marketing','native_marketing.id='+id)");
-    expect(record).toContain("'marketing-source-exists'");
+    expect(record).not.toContain("'marketing-source-exists'");
     expect(record).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
   });
 });

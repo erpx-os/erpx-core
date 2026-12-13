@@ -34,7 +34,7 @@ describe('legal read-tail r36 arbitrary-key point-read family', () => {
     ]);
     expect(existsSync(resolve(srcRoot, 'adapters/legal-read-tail-r36-sources.ts'))).toBe(false);
     expect(approval).toContain('legalApprovalFacts');
-    expect(recordPurchases).toContain('legal_rd_item_kind');
+    expect(recordPurchases).not.toContain('legal_rd_item_kind');
     expect(recordPurchases).not.toContain('legalPointByKeySql');
     expect(approval).not.toContain('"SELECT 1 FROM legal_executed_copies WHERE document_id=?"');
     expect(recordPurchases).not.toContain("'SELECT kind FROM legal_items WHERE id=?'");

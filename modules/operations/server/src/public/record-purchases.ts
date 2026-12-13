@@ -1,1 +1,1 @@
-export {workSourceReadScope,requireWorkWorkspaceRecordRead,filterWorkTaskWork,workMetricHistoryAccess} from '@erpx/operations-server/adapters/record-purchases';
+export {workSourceReadScope,filterWorkTaskWork,workMetricHistoryAccess} from '@erpx/operations-server/adapters/record-purchases';

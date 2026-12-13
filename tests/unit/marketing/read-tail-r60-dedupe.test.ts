@@ -40,7 +40,7 @@ describe('marketing read-tail r60 purchase-union head cutover', () => {
     expect(await src('marketing-source-id-sql.ts')).toContain('marketingPurchaseUnionSql(sourceIdTables');
     const record = await src('record-purchases.ts');
     expect(record).toContain('const rows=marketingPurchaseUnionSql([');
-    expect(record).toContain("'marketing-record-point'");
+    expect(record).not.toContain("'marketing-record-point'");
   });
 
   it('retirement:ts-statements stays strictly below BEFORE=10 at 8 after r61', async () => {

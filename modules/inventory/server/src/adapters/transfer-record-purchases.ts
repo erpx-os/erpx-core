@@ -4,9 +4,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {commercePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {requireTransferPurchasedRead} from "@erpx/inventory-server/adapters/transfer-purchases";
 import {clockScopedPurchaseExistsSql,nativeRecordExistsSql,transferDetailHeadSql} from './read-tail-sql';
-import {inventoryRecordExists} from './native-scoped-field';
 
 /** Filter actual warehouse-transfer identities before the consumer limit. Other
  * Inventory records, shared Stock facts and durable deliveries retain owners. */
@@ -25,8 +23,4 @@ export async function transferSourceReadScope(database:SqlDatabase,actor:WorkCon
  const visible=clockScopedPurchaseExistsSql('transfer_source',sources,id,company,'inventory.read',purchasedCapabilityPredicate("transfer_source.company_id","supply.transfers","history","transfer_source_clock.now_ms"));
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]};
 }
-export async function requireTransferWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- if(moduleId!=="inventory"||await commercePackageEnforcementMode()==="disabled")return;
- if(await inventoryRecordExists(database,'transfer',id))await requireTransferPurchasedRead(database,actor,{kind:"transfer",id});
- else if(await inventoryRecordExists(database,'transit',id))await requireTransferPurchasedRead(database,actor,{kind:"transit",id});
-}
+

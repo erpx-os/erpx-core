@@ -15,7 +15,6 @@ import {workTaskPurchaseAccess,workTaskReadScope} from '@erpx/operations-server/
 import {projectTaskReadScope} from '@erpx/projects-server/public/task-purchases';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {workTaskSocialReadScope} from '@erpx/collaboration-server/public/work-task-read-policy';
-import {nativeHandbookReads} from '@erpx/collaboration-ui/lib/native-handbook-page';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {operationsTableExists} from './identity-policy-version-guard';
 
@@ -37,13 +36,6 @@ async function handbookSourceReadScope(actor:WorkContext,surface:'records'|'staf
  const type=surface==='staff'?'staff_notifications.record_type':'e.source_type';
  return {where:surface==='records'?`(NOT ${actual} OR ${visible})`:`(${type} NOT IN ('handbook','handbook_article') OR ${visible})`,args:[...scope.args,actor.role,actor.userId]};
 }
-/** Native handbook read guard for a single original source. */
-async function requireHandbookWorkspaceRead(actor:WorkContext,id:string){
- if(await appsPackageEnforcementMode()==='disabled')return;
- try{await (await nativeHandbookReads(actor,actor.holdingSlug)).handbookArticle(actor,id);}
- catch(error){if(error instanceof ApiError&&[403,404].includes(error.status))throw new ApiError(404,'ARTICLE_NOT_FOUND','This original handbook source is unavailable.');throw error;}
-}
-
 /** Fixed completed-task reference alias; actual Project tasks use their named
  * Project reader instead of acquiring ordinary Work purchases. */
 
@@ -82,25 +74,6 @@ function probeFragmentKind(where: string, args: readonly unknown[], kind: string
 }
 function probeFragmentUnavailable(): never {
  throw new ApiError(503, 'OPERATIONS_NATIVE_READ_UNAVAILABLE', 'The native Operations read service is unavailable.');
-}
-export async function requireWorkWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- const mode=await appsPackageEnforcementMode();if(mode==='disabled')return;
- if(moduleId==='collaboration')await requireHandbookWorkspaceRead(actor,id);
- const task=await nativeOperationsReadFirst<{project_id:string|null}>('operations_rd_record_task_project',[id,actor.companyId],database);
- if(task?.project_id||!task&&moduleId!=='operations')return;
- if(mode==='shadow'){await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'work.actions'});return;}
- const current=authority(actor);
- const where=operationsPurchasedActorScopeClockExists('?::text company_id','?::text branch_id','?::text department_id',current.where),args=[actor.companyId,actor.branchId,actor.departmentId,...current.args];
- /** Exact native dispatch for the Work record guard, no-task shapes only
-  * (args 19 base / 25 auth / 23 HR / 29 auth+HR). The TS task
-  * fragment and its task-branch dispatch are deleted: task visibility is
-  * Rust-owned. Every other shape takes the registered FRAG template; a
-  * gate-rejected fragment fails closed. Binds/order unchanged. */
- let workKind='';
- if(args.length===25)workKind='operations_rd_record_work_probe_notask_auth';else if(args.length===29)workKind='operations_rd_record_work_probe_notask_auth_hr';else if(args.length===19)workKind='operations_rd_record_work_probe_notask_base';else if(args.length===23)workKind='operations_rd_record_work_probe_notask_hr';
- if(workKind){const row=await nativeOperationsReadFirst<{allowed:unknown}>(workKind,[...args,id,actor.companyId],database);if(!row?.allowed)throw new ApiError(404,'WORK_SOURCE_NOT_FOUND','The original Work source is unavailable to this current assignment.');}
- else if(probeFragmentKind(where,args,'operations_rd_record_work_probe_frag')){const row=await nativeOperationsFragmentReadFirst<{allowed:unknown}>('operations_rd_record_work_probe_frag',[...args,id,actor.companyId],where,database);if(!row?.allowed)throw new ApiError(404,'WORK_SOURCE_NOT_FOUND','The original Work source is unavailable to this current assignment.');}
- else probeFragmentUnavailable();
 }
 export async function filterWorkTaskWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
  if(await appsPackageEnforcementMode()==='disabled'||!items.some(item=>item.type==='staff_task'))return items;

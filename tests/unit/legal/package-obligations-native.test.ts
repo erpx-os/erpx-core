@@ -2099,13 +2099,13 @@ describe('native Legal fixed read cutover', () => {
     expect(trust).toContain('legal_guard_trust_limit');
     expect(executed).toContain('legal_guard_member_present');
     expect(executed).toContain('legal_guard_executed_current');
-    expect(record).toContain('legal_rd_item_kind');
+    expect(record).not.toContain('legal_rd_item_kind');
     for (const kind of ['legal_rd_record_workspace_guard_n_true_enf_prod','legal_rd_record_workspace_guard_r_true_enf_prod','legal_rd_record_workspace_guard_n_true_mgr_prod','legal_rd_record_workspace_guard_r_true_mgr_prod','legal_rd_record_workspace_guard_n_false_enf_prod','legal_rd_record_workspace_guard_r_false_enf_prod','legal_rd_record_workspace_guard_n_false_mgr_prod','legal_rd_record_workspace_guard_r_false_mgr_prod'])
-      { expect(record).toContain(kind); expect(record).not.toContain(kind.toUpperCase()); }
+      { expect(record).not.toContain(kind); expect(record).not.toContain(kind.toUpperCase()); }
     for (const kind of ['legal_rd_record_workspace_guard_n_true_eng','legal_rd_record_workspace_guard_r_true_eng','legal_rd_record_workspace_guard_n_false_eng','legal_rd_record_workspace_guard_r_false_eng'])
-      { expect(record).toContain(kind); expect(record).not.toContain(kind.toUpperCase()); }
+      { expect(record).not.toContain(kind); expect(record).not.toContain(kind.toUpperCase()); }
     for (const kind of ['legal_rd_record_workspace_guard_n_true_enf_built','legal_rd_record_workspace_guard_n_true_mgr_built','legal_rd_record_workspace_guard_n_false_enf_built','legal_rd_record_workspace_guard_n_false_mgr_built','legal_rd_record_workspace_guard_r_true_enf_built','legal_rd_record_workspace_guard_r_true_mgr_built','legal_rd_record_workspace_guard_r_false_enf_built','legal_rd_record_workspace_guard_r_false_mgr_built'])
-      { expect(record).toContain(kind); expect(record).not.toContain(kind.toUpperCase()); }
+      { expect(record).not.toContain(kind); expect(record).not.toContain(kind.toUpperCase()); }
     expect(record).not.toContain('contract.workspaceGuard');
     const work = await readFile(new URL('../../../modules/legal/server/src/adapters/work-purchases.ts', import.meta.url), 'utf8');
     for (const kind of ['legal_rd_work_rows_n_enf','legal_rd_work_rows_n_mgr','legal_rd_work_rows_r_enf','legal_rd_work_rows_r_mgr','legal_rd_work_rows_n_enf_prod','legal_rd_work_rows_n_mgr_prod','legal_rd_work_rows_r_enf_prod','legal_rd_work_rows_r_mgr_prod','legal_rd_work_rows_n_enf_built','legal_rd_work_rows_n_mgr_built','legal_rd_work_rows_r_enf_built','legal_rd_work_rows_r_mgr_built','legal_rd_work_rows_n_eng','legal_rd_work_rows_r_eng'])

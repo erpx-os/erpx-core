@@ -70,8 +70,8 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   it('rewires callers and leaves no TypeScript SQL mirror helper', () => {
     expect(records.match(/qualitySourceArmHead\(/g)).toBeNull();
     expect(records).toContain('quality_rd_record_source_visible_records');
-    expect(records).toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
-    expect(records).toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
+    expect(records).not.toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
+    expect(records).not.toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
     expect(operational).toContain('quality_rd_attach_spec_cas');
     expect(operational.match(/nativeQualityGuardAssertion\(/g)).toHaveLength(1);
     expect(operational).toContain('nativeQualityWriteStatement(db,"quality_rd_attachment_spec_version_step",[now,targetId,expectedVersion])');

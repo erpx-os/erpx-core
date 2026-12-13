@@ -107,7 +107,7 @@ describe('marketing read-tail r44 dedupe', () => {
   });
 
   it('leaves the cross-owner-pinned guard, FOR SHARE, command_receipts settlement and native ports untouched', async () => {
-    expect(await src('record-purchases.ts')).toContain("'marketing-source-exists'");
+    expect(await src('record-purchases.ts')).not.toContain("'marketing-source-exists'");
     expect(await src('record-purchases.ts')).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");

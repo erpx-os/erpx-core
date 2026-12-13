@@ -1,1 +1,1 @@
-export {projectSourceReadScope,requireProjectWorkspaceRecordRead,filterProjectWork} from "@erpx/projects-server/adapters/record-purchases";
+export {projectSourceReadScope,filterProjectWork} from "@erpx/projects-server/adapters/record-purchases";

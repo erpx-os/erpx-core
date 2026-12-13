@@ -60,12 +60,6 @@ export async function workforceSourceReadScope(database:SqlDatabase,actor:WorkCo
  return {where:`(${type} NOT IN ('leave','leave_cancellation','overtime','time_entry') OR (${type} IN ('leave','leave_cancellation') AND EXISTS(${leave.sql})) OR (${type}='overtime' AND EXISTS(${overtime.sql})) OR (${type}='time_entry' AND EXISTS(${time.sql}))) AND ${roster.where}`,args:[...leave.args,...overtime.args,...time.args,...roster.args]};
 }
 async function read(database:SqlDatabase,actor:StaffActor,kind:Kind,id:string,purchased=true){const src=source(actor,kind,'workforce_input.id','workforce_input.company_id',purchased),readKind=kind==='time'?(purchased?'people_payroll_rd_workforce_record_time_purchased_frag':'people_payroll_rd_workforce_record_time_unpurchased_frag'):kind==='leave'?(purchased?'people_payroll_rd_workforce_record_leave_purchased_frag':'people_payroll_rd_workforce_record_leave_unpurchased_frag'):(purchased?'people_payroll_rd_workforce_record_overtime_purchased_frag':'people_payroll_rd_workforce_record_overtime_unpurchased_frag');return nativePeoplePayrollReadAll<{id:string;company_id:string;branch_id:string|null;department_id:string|null;state:string;can_act:boolean;image:string}>(readKind,[id,actor.companyId,...src.args],database,`${src.current.where}) AND (${src.policy.where}`).then(result=>result.results[0]??null);}
-export async function requireWorkforceWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- const mode=await peoplePackageEnforcementMode();if(mode==='disabled'||moduleId!=='people_payroll')return;
- const actualKind=await nativePeoplePayrollReadAll<{kind:Kind}>('people_payroll_rd_workforce_record_actual',[id,id,id],database).then(result=>result.results[0]?.kind??null);if(!actualKind)return;
- if(!await read(database,actor,actualKind,id,false))throw new ApiError(404,'WORKFORCE_SOURCE_NOT_FOUND','The actual Workforce source is unavailable in the current role.');
- await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'people.workforce',purpose:'history'});
-}
 /** Repeated after generic Flow enrichment so stale flags and private sources
  * cannot be resurrected by a later shared presentation pass. */
 export async function filterWorkforceWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){

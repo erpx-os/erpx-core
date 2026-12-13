@@ -1286,7 +1286,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     );
     const source = await readFile(adapters('record-purchases.ts'), 'utf8');
     expect(source).not.toContain('SELECT 1 FROM commerce_orders WHERE id=?');
-    expect(source).toContain("nativeCommerceReadFirst<{ '1': number }>('commerce_rd_workspace_order_exists',[id],database)");
+    expect(source).not.toContain("nativeCommerceReadFirst<{ '1': number }>('commerce_rd_workspace_order_exists',[id],database)");
     // Cross-owner predicate builders stay; they are not executable reads here.
     expect(source).toContain('assignmentReadSql');
     expect(source).toContain('purchasedCapabilityPredicate');

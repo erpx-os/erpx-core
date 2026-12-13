@@ -1,1 +1,1 @@
-export {learningSourceReadScope,requireLearningWorkspaceRecordRead,filterLearningWork} from "@erpx/learning-server/adapters/record-purchases";
+export {learningSourceReadScope,filterLearningWork} from "@erpx/learning-server/adapters/record-purchases";

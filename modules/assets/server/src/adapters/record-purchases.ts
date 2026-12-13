@@ -4,8 +4,8 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {assetsPackageEnforcementMode,checkPurchasedCapability,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
-import {nativeAssetsPredicate,nativeAssetsReadFirst} from "./native-assets-read";
+import {assetsPackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {nativeAssetsPredicate} from "./native-assets-read";
 
 type AssetSourceKind="asset"|"maintenance_work"|"maintenance_plan";
 const definitions={asset:{table:"operational_assets",module:"assets",capability:"assets.register",kind:"asset-source-exists",record:"asset-record-source-read"},maintenance_work:{table:"maintenance_work_orders",module:"maintenance",capability:"assets.maintenance",kind:"maintenance-work-source-exists",record:"maintenance-work-record-source-read"},maintenance_plan:{table:"maintenance_preventive_plans",module:"maintenance",capability:"assets.preventive",kind:"maintenance-plan-source-exists",record:"maintenance-plan-record-source-read"}} as const;
@@ -46,13 +46,4 @@ export async function assetSourceReadScope(database:SqlDatabase,actor:WorkContex
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type";
  return {where:`(${type} NOT IN ('asset','maintenance_work','maintenance_plan') OR ${sources.map(source=>`(${type}='${source.kind}' AND ${source.visible})`).join(" OR ")})`,args:sources.flatMap(source=>source.args)};
 }
-export async function requireAssetWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- const mode=await assetsPackageEnforcementMode();if(mode==="disabled"||!["assets","maintenance"].includes(moduleId))return;
- for(const [kind,definition] of Object.entries(definitions) as [AssetSourceKind,(typeof definitions)[AssetSourceKind]][]){
-  if(definition.module!==moduleId||!await nativeAssetsReadFirst(definition.kind,{targetId:id},database))continue;
-  const scope=await assetSourcePredicate(database,actor,"asset_record_source",kind,false);
-  if(scope.where==="FALSE")throw new ApiError(404,"ASSETS_SOURCE_NOT_FOUND","The actual Assets or Maintenance source is unavailable in this workspace.");
-  if(!await nativeAssetsReadFirst(definition.record,{targetId:id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role},database))throw new ApiError(404,"ASSETS_SOURCE_NOT_FOUND","The actual Assets or Maintenance source is unavailable in this workspace.");
-  await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:definition.capability,purpose:"history"});
- }
-}
+

@@ -28,9 +28,9 @@ describe('marketing read-tail r65 point-read head cutover', () => {
     expect(await rust()).toContain('WHERE id=? AND company_id=?');
   });
 
-  it('keeps the native record-point consumer wiring', async () => {
+  it('removes the native record-point consumer wiring', async () => {
     for (const name of ['record-purchases.ts'])
-      expect(await src(name)).toContain("'marketing-record-point'");
+      expect(await src(name)).not.toContain("'marketing-record-point'");
   });
 
   it('retirement:ts-statements stays strictly below BEFORE=5 at 3 after r66', async () => {

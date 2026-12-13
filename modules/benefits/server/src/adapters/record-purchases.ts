@@ -5,11 +5,11 @@ import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {currentAssignmentReadScope} from "@erpx/identity-access-server/public/record-source-authority";
-import {peoplePackageEnforcementMode,checkPurchasedCapability,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {benefitPurchaseControls} from "@erpx/benefits-server/adapters/purchases";
-import {nativeBenefitReadFirst,nativeBenefitEngReadFirst,nativeBenefitReadPlan,nativeBenefitEngReadPlan,validateEngScheduled} from "@erpx/benefits-server/adapters/native-benefit-read";
+import {nativeBenefitReadPlan,nativeBenefitEngReadPlan} from "@erpx/benefits-server/adapters/native-benefit-read";
 
 /** Actor-fact census shared by the scope-fragment and workspace-record
  * dispatches: the read permission, the review permission and the current
@@ -42,13 +42,6 @@ const planScopeFragment=async(surface:"records"|"staff"|"inbox",facts:ReturnType
 export async function benefitSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:"records"|"staff"|"inbox"){
  const mode=await peoplePackageEnforcementMode();if(mode!=="enforced"){if(mode==="shadow")await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"people.benefits"});return {where:"TRUE",args:[] as (string|number|null)[]};}
  return planScopeFragment(surface,scopeFacts(actor));
-}
-export async function requireBenefitWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- const mode=await peoplePackageEnforcementMode();if(mode==="disabled")return;
- const actual=await nativeBenefitReadFirst('benefits_rd_native_source_probe',[id],database);if(moduleId!=="benefits"&&!actual)return;
- if(mode==="shadow"){await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"people.benefits"});return;}
- await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:"people.benefits",purpose:"history"});
- if(actual){const facts=scopeFacts(actor);if(!facts.shape)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");const scheduled=scheduledFeaturePredicate('benefit_source.company_id','benefits');if(scheduled==='TRUE'){const row=await nativeBenefitReadFirst<{allowed:boolean}>(`benefits_rd_workspace_record_read_${scopeSuffix(facts)}`,[...facts.args,id,actor.companyId],database);if(!row?.allowed)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");}else{if(!validateEngScheduled(scheduled))throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");const row=await nativeBenefitEngReadFirst<{allowed:boolean}>(`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`,[...facts.args,id,actor.companyId],scheduled,database);if(!row?.allowed)throw new ApiError(404,"BENEFIT_SOURCE_NOT_FOUND","The actual Benefits source is unavailable in this current role.");}}
 }
 /** Repeat after generic Flow enrichment so stale private sources or action
  * flags cannot be reintroduced into a later shared Work presentation. */

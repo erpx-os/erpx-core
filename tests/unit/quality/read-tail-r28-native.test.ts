@@ -46,7 +46,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
 
   it('keeps the committed cross-owner record purchase reader', () => {
     expect(purchases).not.toContain('qualityAlertHoldId');
-    expect(records).toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
+    expect(records).not.toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
   });
 
   it('retires the old Quality command adapter and its replay read plan', () => {
@@ -70,7 +70,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
     expect(total).toBe(1);
   });
 
-  it('keeps record-purchases as the sole TypeScript producer of the unscoped kind', () => {
+  it('keeps the unscoped kind out of every TypeScript producer', () => {
     const src = resolve(root, 'modules/quality/server/src');
     const producers: string[] = [];
     const walk = (dir: string) => {
@@ -81,7 +81,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
       }
     };
     walk(src);
-    expect(producers).toEqual(['adapters/record-purchases.ts']);
+    expect(producers).toEqual([]);
   });
 
   it('never exposes the committed kind on the SQL-text plan route', () => {
@@ -158,10 +158,10 @@ describe('quality native committed read route', () => {
   });
 
   it('reads the committed kinds through the owner route on the actor Holding', () => {
-    expect(records).toContain('const holding={holdingId:actor.holdingId,holdingSlug:actor.holdingSlug};');
-    expect(records).toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
-    expect(records).toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
-    expect(records).toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
+    expect(records).not.toContain('const holding={holdingId:actor.holdingId,holdingSlug:actor.holdingSlug};');
+    expect(records).not.toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
+    expect(records).not.toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
+    expect(records).not.toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
     expect(records).not.toContain('SELECT hold_id FROM inventory_quality_alerts');
   });
 

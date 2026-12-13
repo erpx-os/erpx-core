@@ -115,7 +115,7 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
     expect(transport).toContain("'marketing-attachment-image-campaign'");
     const purchases = await src('record-purchases.ts');
     expect(purchases).not.toContain('SELECT kind FROM (${rows}) actual');
-    expect(purchases).toContain("'marketing-record-point'");
+    expect(purchases).not.toContain("'marketing-record-point'");
   });
 
   it('preserves every consumer call and its two binds', async () => {
@@ -143,7 +143,7 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
     expect(campaigns).toContain('`EXISTS(${exists.sql})`');
 
     const purchases = await src('record-purchases.ts');
-    expect(purchases).toContain("'marketing-record-point'");
+    expect(purchases).not.toContain("'marketing-record-point'");
   });
 
   it('leaves FOR SHARE, command_receipts settlement and native read ports untouched', async () => {

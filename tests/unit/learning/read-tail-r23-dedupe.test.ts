@@ -123,7 +123,7 @@ describe('Learning read-tail r23 scope-row frame fold', () => {
     expect(records.match(/scopeRow\(/g) ?? []).toHaveLength(0);
     expect(records).not.toContain('scopeRow');
     expect(records).not.toContain('(SELECT ?::text id,?::text company_id)');
-    expect(records).toContain('...scope.args,id,actor.companyId');
+    expect(records).not.toContain('...scope.args,id,actor.companyId');
     const obligations = src('package-obligations.ts');
     expect(obligations.match(/scopeRow\(/g) ?? []).toHaveLength(0);
     expect(obligations).toContain('learning_rd_package_obligations');

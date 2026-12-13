@@ -41,7 +41,7 @@ describe('marketing read-tail r66 point-existence head cutover', () => {
     expect(attachment).not.toContain('marketingPointExistsSql(');
     expect(attachment).toContain('(await identityAccessWorkforceActorScope(database,actor)).first()');
     expect(attachment).toContain('nativeMarketingReadFirst<{image:string}>(target===');
-    expect(await src('record-purchases.ts')).toContain("'marketing-source-exists'");
+    expect(await src('record-purchases.ts')).not.toContain("'marketing-source-exists'");
   });
 
   it('retirement:ts-statements is BEFORE=4 -> AFTER=3', async () => {

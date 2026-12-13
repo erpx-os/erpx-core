@@ -656,7 +656,7 @@ describe('Operations project-source history probe dedupe',()=>{
   expect(source).not.toContain('projectSourceProbe');
   expect(source).not.toContain('OPERATIONS_SELECT_1_FROM');
   expect(source).toContain('operations_rd_metric_routine_project_probe_true');
-  expect(source).toContain('operations_rd_record_work_probe_notask_base');
+  expect(source).not.toContain('operations_rd_record_work_probe_notask_base');
  });
  test('both metric gates keep no local literal',()=>{
   const source=readFileSync(new URL('../../../modules/operations/server/src/adapters/record-purchases.ts',import.meta.url),'utf8');
@@ -802,10 +802,10 @@ describe('Operations read-tail r39 retirement',()=>{
     expect(rendered).toContain('EXISTS(SELECT 1 FROM(SELECT');
     expect(rendered.match(/EXISTS\(SELECT 1 FROM\(SELECT/g)).toHaveLength(1);
   });
-  test('the two record-workspace guards compose the canonical probe and keep no local literal',()=>{
+  test('the record-workspace guard composes the canonical probe and keeps no local literal',()=>{
     const records=source('record-purchases.ts');
     expect(records).toContain("operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id',");
-    expect(records).toContain("operationsPurchasedActorScopeClockExists('?::text company_id'");
+    expect(records).not.toContain("operationsPurchasedActorScopeClockExists('?::text company_id'");
     expect(records).not.toContain('EXISTS(SELECT 1 FROM${operationsActorScopeInput(');
     expect(records).not.toContain('${packageClockSql} now_ms');
   });
@@ -996,7 +996,7 @@ describe('Operations read-tail r44 retirement',()=>{
     expect(records.match(/operationsStaffTaskExists\(/g) ?? []).toHaveLength(0);
     expect(records).not.toContain('EXISTS(SELECT 1 FROM staff_tasks work_record_project WHERE');
     expect(records).not.toContain('EXISTS(SELECT 1 FROM staff_tasks work_record_task WHERE');
-    expect(records).toContain('operations_rd_record_work_probe_notask_base');
+    expect(records).not.toContain('operations_rd_record_work_probe_notask_base');
     expect(()=>source('operations-staff-task-exists.ts')).toThrow();
     expect(()=>source('read-tail-r53-sources.ts')).toThrow();
   });

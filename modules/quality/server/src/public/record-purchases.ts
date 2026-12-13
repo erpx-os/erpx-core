@@ -1,1 +1,1 @@
-export {qualitySourceReadScope,requireQualityWorkspaceRecordRead} from "@erpx/quality-server/adapters/record-purchases";
+export {qualitySourceReadScope} from "@erpx/quality-server/adapters/record-purchases";

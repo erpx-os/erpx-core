@@ -4,9 +4,8 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {commercePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {landedCostPurchaseSourceRows,requireLandedCostPurchasedRead} from "@erpx/inventory-server/adapters/landed-cost-purchases";
+import {landedCostPurchaseSourceRows} from "@erpx/inventory-server/adapters/landed-cost-purchases";
 import {clockScopedPurchaseExistsSql,nativeRecordExistsSql,sourceScopeRowsSql} from './read-tail-sql';
-import {inventoryRecordExists} from './native-scoped-field';
 /** Actual source and purchase are checked before shared consumer limits. */
 export async function landedCostSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:"staff"|"inbox"|"records"){
  const mode=await commercePackageEnforcementMode();if(mode!=="enforced"){if(mode==="shadow")await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"supply.advanced-inventory"});return {where:"TRUE",args:[] as unknown[]};}
@@ -15,4 +14,4 @@ export async function landedCostSourceReadScope(database:SqlDatabase,actor:WorkC
  const visible=clockScopedPurchaseExistsSql('landed_source',sourceScopeRowsSql(landedCostPurchaseSourceRows,'s'),id,company,'finance.read',["supply.advanced-inventory","supply.receiving","supply.stock"].map(capability=>purchasedCapabilityPredicate("landed_source.company_id",capability,"history","landed_source_clock.now_ms")).join(" AND "));
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]};
 }
-export async function requireLandedCostWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,_moduleId:string,id:string){if(await commercePackageEnforcementMode()==="disabled")return;if(await inventoryRecordExists(database,"landed-cost",id))await requireLandedCostPurchasedRead(database,actor,id);}
+

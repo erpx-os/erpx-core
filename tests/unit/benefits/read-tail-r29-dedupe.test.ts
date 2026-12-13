@@ -351,7 +351,7 @@ describe('benefits read-tail r31 native read family', () => {
     expect(image).not.toContain('database.prepare');
 
     const record = src('record-purchases.ts');
-    expect(record).toContain("nativeBenefitReadFirst('benefits_rd_native_source_probe',[id],database)");
+    expect(record).not.toContain("nativeBenefitReadFirst('benefits_rd_native_source_probe',[id],database)");
     expect(record).not.toContain('RD_NATIVE_SOURCE_PROBE');
     expect(record).not.toContain('database.prepare(`${benefitActualProbe} id=?`)');
 

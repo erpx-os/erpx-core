@@ -75,7 +75,7 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
   test('purchase-authority family executes in Rust; guard stays caller-unit', () => {
     expect(followupPurchases).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_followup_authority'");
     expect(followupPurchases).not.toContain("nativeSalesReadFirst<{allowed:boolean}>('sales_rd_followup_authority'");
-    expect(followupPurchases).toContain("nativeSalesReadFirst<Record<string,unknown>>('sales_rd_followup_guard',[id],database)");
+    expect(followupPurchases).not.toContain("nativeSalesReadFirst<Record<string,unknown>>('sales_rd_followup_guard',[id],database)");
     expect(pricingPurchases).toContain("nativeSalesReadRows<{allowed:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.companyId])");
     expect(pricingPurchases).not.toContain('nativeSalesReadFirst');
     expect(metric).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");

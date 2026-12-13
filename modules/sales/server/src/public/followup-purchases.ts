@@ -1,1 +1,1 @@
-export {followupSourceReadScope,requireFollowupWorkspaceRecordRead,filterFollowupPurchasedWork} from '@erpx/sales-server/adapters/followup-purchases';
+export {followupSourceReadScope,filterFollowupPurchasedWork} from '@erpx/sales-server/adapters/followup-purchases';

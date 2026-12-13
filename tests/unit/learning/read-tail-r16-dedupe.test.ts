@@ -70,7 +70,7 @@ describe('Learning read-tail r16 scope row', () => {
     expect(records.match(/scopeRow\(/g) ?? []).toHaveLength(0);
     expect(records).not.toContain('scopeRow');
     expect(records).not.toContain(preRecordScope);
-    expect(records).toContain('...scope.args,id,actor.companyId');
+    expect(records).not.toContain('...scope.args,id,actor.companyId');
 
     const obligations = src('package-obligations.ts');
     expect(obligations.match(/scopeRow\(/g) ?? []).toHaveLength(0);

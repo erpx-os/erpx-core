@@ -19,7 +19,7 @@ describe('quality alert hold id lookup dedupe', () => {
     const record = readFileSync(src('modules/quality/server/src/adapters/record-purchases.ts'), 'utf8');
     expect(purchases).not.toContain('RD_ALERT_HOLD_ID');
     expect(purchases).not.toContain('qualityAlertHoldId');
-    expect(record).toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
+    expect(record).not.toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
     expect(record).not.toContain('qualityAlertHoldId(database,id)');
   });
 

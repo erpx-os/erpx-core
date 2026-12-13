@@ -1,1 +1,1 @@
-export {transferSourceReadScope,requireTransferWorkspaceRecordRead} from "@erpx/inventory-server/adapters/transfer-record-purchases";
+export {transferSourceReadScope} from "@erpx/inventory-server/adapters/transfer-record-purchases";

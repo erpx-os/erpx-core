@@ -14,9 +14,7 @@ import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {qualityDisposalCountRows} from "@erpx/inventory-server/adapters/quality-count-purchases";
-import {requireCountPurchasedRead} from "@erpx/inventory-server/adapters/count-purchases";
 import {allInitialPhysicalStockMarkedRowsSql,clockCteSql,countInitialMarkedExistsSql,sourceRowsExistsSql,nativeRecordExistsSql,branchScopeTupleSql,countAuthorityScopeSql} from './read-tail-sql';
-import {countRecordExists} from './native-scoped-field';
 import {nativeInventoryReadAll} from './native-inventory-read';
 
 /** Filter actual physical-count identities before the consumer limit. Other
@@ -66,11 +64,6 @@ export async function countSourceReadScope(database:SqlDatabase,actor:WorkContex
   : [{where:`NOT (${relevant})`,args:[] as unknown[]},{where:`(${relevant} AND NOT (${initialMarked}))`,args:[] as unknown[]},...branches.map((branch,index)=>({where:`(${relevant} AND ${initialMarked} AND ${guardFor(index)} AND ${visibleWith(branch.predicate)})`,args:visibleArgs}))];
  return {where:mode==='enforced'?`(NOT (${relevant}) OR ${visible})`:`(NOT (${relevant}) OR NOT (${initialMarked}) OR ${visible})`,args:visibleArgs,alternatives};
 }
-export async function requireCountWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- if(moduleId!=="inventory")return;
- if(await countRecordExists(database,id))await requireCountPurchasedRead(database,actor,id);
-}
-
 /** Resolve only native validated owner destinations after the shared reader's
  * before-limit visibility filter; callers never supply an arbitrary href. */
 export async function initialPhysicalStockCountDestinations(database:SqlDatabase,actor:WorkContext,ids:readonly string[]){

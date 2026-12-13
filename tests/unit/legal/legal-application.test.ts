@@ -637,7 +637,7 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
   const planRust = await readFile(new URL("../../../modules/legal/server/src/adapters/native_read_plan.rs", import.meta.url), "utf8");
   expect(planRust).toContain("plan_runtime_capability");
   expect(planRust).toContain("RUNTIME_PROD_SCHEDULED");
-  expect(planRust).toContain("bc75ba0d3be85c5f80e34f6ddf876f366bcb4e116f4aa07e169c630522d31d30");
+  expect(planRust).toContain("3ce351777b170dd6139632a7d58e493ba580abeb0bbae05ed028e8b45b0e2f8d");
   // retire.legal.next-read-family-12: invitation share kinds embed the same
   // runtime-settings predicate and splice the same scheduled slot.
   for (const kind of ["legal_rd_invitation_share", "legal_rd_invitation_share_enforced"]) {
@@ -659,6 +659,18 @@ it("keeps the runtime-gate settings predicate, capability probe and health read 
   }
   expect(planRust).toContain("PORTAL_ENFORCED_SCHED_KINDS");
   expect(planRust).toContain("plan_portal_enforced_scheduled");
+  // retire.legal.next-read-family-14: service register + ops hold-preview
+  // enforced kinds embed legalReadScope's release segment (scheduled, or
+  // the manager release) as a __SCHED__ slot with trailing [dim, scheduled].
+  for (const [kind, binds] of [["legal_rd_service_items_n_enf", 17], ["legal_rd_service_total_n_enf", 16], ["legal_rd_service_counts_n_enf", 6], ["legal_rd_service_items_r_enf", 18], ["legal_rd_service_total_r_enf", 17], ["legal_rd_service_counts_r_enf", 7], ["legal_rd_ops_hold_preview_n_enf", 7], ["legal_rd_ops_hold_preview_r_enf", 8]] as const) {
+    expect(reads[kind].match(/__SCHED__/g) ?? []).toHaveLength(1);
+    expect(reads[kind].match(/\?/g) ?? []).toHaveLength(binds);
+    expect(reads[kind]).toContain("AND __SCHED__");
+    expect(reads[kind]).toContain("legal_purchase_clock");
+    expect(reads[kind]).not.toContain("AND TRUE");
+  }
+  expect(planRust).toContain("READ_SCOPE_ENFORCED_SCHED_KINDS");
+  expect(planRust).toContain("plan_read_scope_enforced_scheduled");
 });
 
 
@@ -727,12 +739,12 @@ it("keeps the record-source guards in the native contract", async () => {
   expect(shared).toContain("fill(contract.nativeSource");
   expect(shared).toContain("fill(contract.actualSource");
   expect(shared).not.toContain("fill(contract.workspaceGuard"); // 28 native guard kinds; no fill fallback remains
-  expect(shared).toContain("'legal_rd_record_workspace_guard_n_true_enf'");
-  expect(shared).toContain("'legal_rd_record_workspace_guard_n_true_enf_prod'");
-  expect(shared).toContain("'legal_rd_record_workspace_guard_n_true_eng'");
-  expect(shared).toContain("'legal_rd_record_workspace_guard_n_true_enf_built'");
-  expect(shared).toContain("'legal_rd_record_workspace_guard_r_false_mgr_built'");
-  expect(shared).toContain("NATIVE_LEGAL_READ_PLAN_INVALID");
+  expect(shared).not.toContain("'legal_rd_record_workspace_guard_n_true_enf'");
+  expect(shared).not.toContain("'legal_rd_record_workspace_guard_n_true_enf_prod'");
+  expect(shared).not.toContain("'legal_rd_record_workspace_guard_n_true_eng'");
+  expect(shared).not.toContain("'legal_rd_record_workspace_guard_n_true_enf_built'");
+  expect(shared).not.toContain("'legal_rd_record_workspace_guard_r_false_mgr_built'");
+  expect(shared).not.toContain("NATIVE_LEGAL_READ_PLAN_INVALID");
   expect(recordContract.nativeSource).toContain("FROM legal_items legal_native");
   expect(recordContract.nativeSource).toContain("{scope}");
   expect(recordContract.nativeSource).toContain("{permission}");

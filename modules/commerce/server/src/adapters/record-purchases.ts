@@ -5,8 +5,8 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {commercePackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {commerceKindCapability,requireCommerceOrderRead,type CommercePurchaseActor} from "@erpx/commerce-server/adapters/purchase-boundary";
-import {nativeCommerceReadAll,nativeCommerceReadFirst} from './native-commerce-read';
+import {commerceKindCapability,type CommercePurchaseActor} from "@erpx/commerce-server/adapters/purchase-boundary";
+import {nativeCommerceReadAll} from './native-commerce-read';
 
 type Order={id:string;kind:"quote"|"sales"|"purchase";state:string};
 /** Work's flow enrichment must not restore actions removed by a purchase or
@@ -43,7 +43,4 @@ export async function commerceSourceReadScope(database:SqlDatabase,actor:WorkCon
  if(!hasPermission(actor,"commerce.read"))return {where:`NOT (${relevant})`,args:[]};
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.assignmentId,actor.userId,actor.role]};
 }
-export async function requireCommerceWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- if(!["sales","procurement"].includes(moduleId)||await commercePackageEnforcementMode()==="disabled")return;
- if(await nativeCommerceReadFirst<{ '1': number }>('commerce_rd_workspace_order_exists',[id],database))await requireCommerceOrderRead(database,actor,id);
-}
+

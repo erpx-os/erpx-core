@@ -99,7 +99,7 @@ describe('Sales read-tail r18 native cutover', () => {
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
     expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
     expect(purchases).toContain("'sales_rd_followup_authority'");
-    expect(purchases).toContain("'sales_rd_followup_guard'");
+    expect(purchases).not.toContain("'sales_rd_followup_guard'");
     expect(metric).toContain("'sales_rd_metric_authority'");
     expect(pricing).toContain('sales_rd_pricing_scope_read');
     expect(pricing).toContain('sales_rd_pricing_scope_sales');

@@ -3,11 +3,10 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {commercePackageEnforcementMode,readPurchasedAccess,checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {supplierBillOwnerPredicate} from "@erpx/procurement-server/adapters/bill-source-sql";
-import {nativeProcurementFragment,nativeProcurementReadFirst} from "./native-procurement-read";
+import {nativeProcurementFragment} from "./native-procurement-read";
 
 export async function procurementSourcePredicate(database:SqlDatabase,actor:WorkContext|undefined,alias:string,purchased=true){
  return sourcePredicate(database,actor,alias,"commerce.read",purchased);
@@ -41,12 +40,4 @@ export async function procurementSourceReadScope(database:SqlDatabase,actor:Work
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type",promise=await procurementSourcePredicate(database,actor,"procurement_promise_source");
  return {where:`(${type} NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (${type}='procurement_rfq' AND ${visible}) OR (${type}='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=${id} AND procurement_promise_source.company_id=${company} AND procurement_promise_source.kind='purchase' AND ${promise.where})) OR (${type}='supplier_bill' AND ${billVisible}))`,args:[...rfq.args,...promise.args,...bill.args]};
 }
-export async function requireProcurementWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- const mode=await commercePackageEnforcementMode();if(moduleId!=="procurement"||mode==="disabled")return;
- const bill=!!await nativeProcurementReadFirst('procurement_rd_record_bill_match_exists',[id],database);
- if(!bill&&!await nativeProcurementReadFirst('procurement_rd_record_rfq_exists',[id],database))return;
- const scope=await (bill?supplierBillSourcePredicate:procurementSourcePredicate)(database,actor,"r",false);
- const kind=bill?(scope.args.length?'procurement_rd_record_bill_scoped':'procurement_rd_record_bill_denied'):(scope.args.length?'procurement_rd_record_rfq_scoped':'procurement_rd_record_rfq_denied');
- if(!await nativeProcurementReadFirst(kind,[id,...scope.args],database))throw new ApiError(404,bill?"SUPPLIER_BILL_NOT_FOUND":"RFQ_NOT_FOUND","The actual Procurement source was not found in this workspace.");
- await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:"supply.purchasing",purpose:"history"});
-}
+

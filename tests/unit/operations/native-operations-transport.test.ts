@@ -235,7 +235,7 @@ describe('native Operations fixed task-source read plans',()=>{
   it('retires the record-purchases task-project TypeScript literal',()=>{
     const source=adapter('record-purchases.ts');
     expect(source).not.toContain('SELECT project_id FROM staff_tasks WHERE id=? AND company_id=?');
-    expect(source).toContain('operations_rd_record_task_project');
+    expect(source).not.toContain('operations_rd_record_task_project');
   });
   it('retires the work-task-purchases task-source TypeScript literal',()=>{
     const source=adapter('work-task-purchases.ts');
@@ -748,7 +748,7 @@ describe('native Operations caller-unit plans',()=>{
     expect(adapter('staff-tasks.ts')).toContain('nativeOperationsFragmentReadAll');
     expect(adapter('staff-tasks.ts')).not.toContain('taskSelect()');
     expect(adapter('staff-tasks.ts')).not.toContain('LIMIT 250`');
-    expect(recordPurchases).toContain('operations_rd_record_work_probe_notask_base');
+    expect(recordPurchases).not.toContain('operations_rd_record_work_probe_notask_base');
     expect(source).toContain('operations_rd_record_work_probe_task_hr_p1m1');
     expect(recordPurchases).toContain('operations_rd_metric_task_project_probe_wenf_p1_m1_base');
     expect(recordPurchases).not.toContain('projectSourceProbe');

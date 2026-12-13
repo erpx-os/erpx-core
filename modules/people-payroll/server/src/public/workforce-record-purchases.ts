@@ -1,1 +1,1 @@
-export {workforceSourceReadScope, requireWorkforceWorkspaceRecordRead, filterWorkforceWork, requireWorkforceFlowHistory, workforceDocumentFlow, withWorkforceFlowAssignment} from "@erpx/people-payroll-server/adapters/workforce-record-purchases";
+export {workforceSourceReadScope, filterWorkforceWork, requireWorkforceFlowHistory, workforceDocumentFlow, withWorkforceFlowAssignment} from "@erpx/people-payroll-server/adapters/workforce-record-purchases";

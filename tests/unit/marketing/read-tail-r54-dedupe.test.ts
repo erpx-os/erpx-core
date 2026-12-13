@@ -109,9 +109,9 @@ describe('marketing read-tail r54 dedupe', () => {
   it('routes the native-source point probe through the owner read kind', async () => {
     const record = await src('record-purchases.ts');
     expect(sha(record)).not.toBe(RECORD_SHA);
-    expect(record).toContain("'marketing-source-exists'");
+    expect(record).not.toContain("'marketing-source-exists'");
     expect(record).toContain("from './native-marketing-read'");
-    expect(record).toContain("'marketing-source-exists'");
+    expect(record).not.toContain("'marketing-source-exists'");
     expect(record).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
     // The five-word head now lives only in the one canonical renderer.
     expect(headTokens(await src('marketing-point-exists-sql.ts'))).toBe(0);

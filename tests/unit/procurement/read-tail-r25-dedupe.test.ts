@@ -37,8 +37,8 @@ describe('Procurement read-tail r25 retired to Rust fragment kinds (native-read-
     expect(record).toContain('AND procurement_bill_source.company_id=${company} AND ${bill.where})');
     expect(record).not.toContain('sourceVisible(');
     expect(record).not.toContain('sourceScopeExists');
-    expect(record).toContain('procurement_rd_record_rfq_scoped');
-    expect(record).toContain('procurement_rd_record_bill_denied');
+    expect(record).not.toContain('procurement_rd_record_rfq_scoped');
+    expect(record).not.toContain('procurement_rd_record_bill_denied');
     expect(src('attachment-purchases.ts')).toContain('procurement_rd_record_rfq_scoped');
     expect(src('bill-source-sql.ts')).not.toContain('foreignBillReceiptWitness');
     expect(src('bill-source-sql.ts')).not.toContain('NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN');

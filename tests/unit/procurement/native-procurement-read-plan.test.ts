@@ -416,16 +416,16 @@ describe('native Procurement caller-unit read plan', () => {
     // The two fixed existence literals are retired from the owner adapter.
     expect(source).not.toContain('SELECT 1 FROM procurement_bill_matches WHERE id=?');
     expect(source).not.toContain('SELECT 1 FROM procurement_rfqs WHERE id=?');
-    expect(source).toContain('procurement_rd_record_bill_match_exists');
-    expect(source).toContain('procurement_rd_record_rfq_exists');
+    expect(source).not.toContain('procurement_rd_record_bill_match_exists');
+    expect(source).not.toContain('procurement_rd_record_rfq_exists');
 
     // The scoped workspace authorization query is planned in Rust by the four
     // fixed record-scope kinds; the owner adapter no longer executes TS SQL.
     expect(source).not.toContain('sourceScopeExists(bill,scope.where)');
-    expect(source).toContain('procurement_rd_record_rfq_scoped');
-    expect(source).toContain('procurement_rd_record_rfq_denied');
-    expect(source).toContain('procurement_rd_record_bill_scoped');
-    expect(source).toContain('procurement_rd_record_bill_denied');
+    expect(source).not.toContain('procurement_rd_record_rfq_scoped');
+    expect(source).not.toContain('procurement_rd_record_rfq_denied');
+    expect(source).not.toContain('procurement_rd_record_bill_scoped');
+    expect(source).not.toContain('procurement_rd_record_bill_denied');
     // retire.procurement.native-read-r46: r25 retired; the visibility heads
     // plan as Rust fragments and record-purchases splices only id/company/where.
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false);

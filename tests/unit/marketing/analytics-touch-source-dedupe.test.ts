@@ -74,7 +74,7 @@ describe('marketing materialized clock body dedupe', () => {
     // r68 plans the record-read point probe on the owner read port; its bytes
     // are pinned by the Rust registry and read-tail-r40-dedupe.test.ts.
     expect(record).not.toContain("SELECT kind FROM (${rows}) actual");
-    expect(record).toContain("'marketing-record-point'");
+    expect(record).not.toContain("'marketing-record-point'");
     expect(record).not.toContain('marketingOwnerPointReadSql');
   });
 });

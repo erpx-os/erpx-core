@@ -76,9 +76,9 @@ describe('Assets read-tail r36 record-source predicate family',()=>{
   expect(record).toContain('asset-source-denied-${surface}-${kind}');
   expect(record).toContain('asset-source-actual-${kind}');
   expect(record).toContain('ASSETS_READ_PLAN_INVALID');
-  // The retained require/read gates and wrapper joins are unchanged.
-  expect(record).toContain('nativeAssetsReadFirst(definition.kind,{targetId:id},database)');
-  expect(record).toContain('nativeAssetsReadFirst(definition.record,{targetId:id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role},database)');
+  // The retired workspace-record gate is gone; scope/predicate joins stay.
+  expect(record).not.toContain('nativeAssetsReadFirst(definition.kind,{targetId:id},database)');
+  expect(record).not.toContain('nativeAssetsReadFirst(definition.record,{targetId:id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role},database)');
   expect(ownerSelectCount()).toBe(0);
  });
 

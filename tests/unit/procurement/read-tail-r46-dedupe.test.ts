@@ -69,8 +69,8 @@ describe('Procurement native-read r46 fragment retirement', () => {
     expect(record).not.toContain('actualSourceExists(');
     // Company/scope predicates and bind order stay at the caller.
     expect(record).toContain('AND procurement_source.company_id=${company} AND ${rfq.where})');
-    expect(record).toContain('procurement_rd_record_bill_scoped');
-    expect(record).toContain('procurement_rd_record_rfq_denied');
+    expect(record).not.toContain('procurement_rd_record_bill_scoped');
+    expect(record).not.toContain('procurement_rd_record_rfq_denied');
   });
 
   test('the fragment bridge is allow-listed and zero-bind', () => {

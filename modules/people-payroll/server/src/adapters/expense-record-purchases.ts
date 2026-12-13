@@ -7,7 +7,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {peoplePackageEnforcementMode,readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
-import {requireExpensePurchasedHistory,expenseCurrentAuthorityImage} from '@erpx/people-payroll-server/adapters/expense-purchases';
+import {expenseCurrentAuthorityImage} from '@erpx/people-payroll-server/adapters/expense-purchases';
 import {lockQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {companyPurchaseReadLocks,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
@@ -26,15 +26,6 @@ export async function expenseSourceReadScope(database:SqlDatabase,actor:WorkCont
  const current=currentAssignmentReadScope(actor,'workforce_actor_scope'),purchase=purchasedCapabilityPredicate('expense_source.company_id','people.expenses','history','expense_source_clock.now_ms');
  return {where:`(NOT EXISTS(${actual(id,company)}) OR EXISTS(WITH expense_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL} SELECT 1 FROM (${actual(id,company)}) expense_source CROSS JOIN expense_source_clock CROSS JOIN LATERAL(SELECT expense_source.company_id,expense_source.branch_id,expense_source.department_id) workforce_actor_scope WHERE ${purchase} AND ${current.where} AND ${recordScope.where}))`,args:[...current.args,...recordScope.args]};
 }
-export async function requireExpenseWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,_moduleId:string,id:string){
- if(await peoplePackageEnforcementMode()==='disabled')return;
- // Keep the input IDs bound, not interpolated into the source proof.
- const row=await nativePeoplePayrollReadAll<{id:string}>('people_payroll_rd_expense_record_claim_id',[id,actor.companyId],database).then(result=>result.results[0]?.id??null);
- if(!row)return;
- await requireExpensePurchasedHistory(database,actor);
- const {expenseFromDatabase}=await import('@erpx/people-payroll-server/public/expense-read');await expenseFromDatabase(database,actor,row);
-}
-
 /** The native current-reviewer policy is asynchronous. Its permitted IDs are
  * usable ONLY while this same owner unit still holds all native source leases;
  * the callback executes the before-limit SQL before those leases are released. */

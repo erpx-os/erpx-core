@@ -2,15 +2,14 @@ import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import { PP_RD21_CLOCK_NOW_MS_SQL } from './pp-read-tail-r21-sources';
 import { ppRd28SourceExistsByIdSql } from './pp-read-tail-r28-sources';
 import { PP_RD24_TARGET_ID_SQL } from './pp-read-tail-r24-sources';
-import {expenseSourceReadScope,requireExpenseWorkspaceRecordRead} from '@erpx/people-payroll-server/adapters/expense-record-purchases';
+import {expenseSourceReadScope} from '@erpx/people-payroll-server/adapters/expense-record-purchases';
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {peoplePackageEnforcementMode,checkPurchasedCapability,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {peoplePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
-import {ApiError} from "@erpx/platform-runtime-server/public/http";
 
 type SourceKind="run"|"correction"|"advance"|"final-pay"|"payment";
 const tables={run:"hr_payroll_runs",correction:"hr_payroll_corrections",advance:"hr_payroll_advances","final-pay":"hr_payroll_final_pay_preparations",payment:"hr_payment_batches"} as const;
@@ -71,15 +70,6 @@ export async function payrollNotificationTarget(database:SqlDatabase,actor:WorkC
  const query=visible(actor,[kind],"payroll_input.id","payroll_input.company_id",true),privileged=!actor.branchId&&!actor.departmentId&&hasPermission(actor,"payroll.read"),readKind=kind==="correction"?(privileged?'people_payroll_rd_payroll_notification_correction_authorized':'people_payroll_rd_payroll_notification_correction_denied'):(privileged?'people_payroll_rd_payroll_notification_advance_authorized':'people_payroll_rd_payroll_notification_advance_denied');
  return (await nativePeoplePayrollReadAll<{target:string}>(readKind,[id,actor.companyId,...query.args],database).then(result=>result.results[0]?.target??null))??null;
 }
-export async function requirePayrollWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- await requireExpenseWorkspaceRecordRead(database,actor,moduleId,id);
- const mode=await peoplePackageEnforcementMode();if(moduleId!=="people_payroll"||mode==="disabled")return;
- const actual=await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_payroll_record_actual',[id],database).then(result=>result.results[0]??null);if(!actual)return;
- const readAuth=!actor.branchId&&!actor.departmentId&&hasPermission(actor,"payroll.read"),runQ=sourceQuery(actor,"run","payroll_input.id","payroll_input.company_id",false),correctionQ=sourceQuery(actor,"correction","payroll_input.id","payroll_input.company_id",false),fragmentParts=(["advance","final-pay","payment"] as SourceKind[]).map(kind=>sourceQuery(actor,kind,"payroll_input.id","payroll_input.company_id",false));
- const allowed=await nativePeoplePayrollReadAll<Record<string,unknown>>(readAuth?'people_payroll_rd_payroll_record_allowed_read_auth_frag':'people_payroll_rd_payroll_record_allowed_read_denied_frag',[id,actor.companyId,...runQ.args,...correctionQ.args,...fragmentParts.flatMap(query=>query.args)],database,fragmentParts.map(query=>query.sql).join(" UNION ALL ")).then(result=>result.results[0]??null);
- if(!allowed)throw new ApiError(404,"PAYROLL_RECORD_NOT_FOUND","The Payroll source was not found in this workspace.");
- await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:"people.payroll",purpose:"history"});
-}
 
 type PeopleSourceKind="person"|"engagement"|"compensation"|"lifecycle"|"clearance";
 const peopleSourceTables={person:"hr_people",engagement:"hr_engagements",compensation:"hr_compensation_revisions",lifecycle:"people_lifecycle_cases",clearance:"people_preparation_tasks"} as const;
@@ -111,12 +101,6 @@ export async function peopleSourceReadScope(database:SqlDatabase,actor:WorkConte
  if(surface==="records"){const visible=baseVisible(actor,baseKinds,"workspace_records.id","workspace_records.company_id",true);return {where:`(NOT(module_id='people_payroll' AND (${baseActual("workspace_records.id")})) OR EXISTS(${visible.sql}))`,args:visible.args};}
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type",id=surface==="staff"?"staff_notifications.record_id":"e.source_id",company=surface==="staff"?"staff_notifications.company_id":"e.company_id",visible=baseVisible(actor,["clearance"],id,company,true);
  return {where:`(${type}<>'retirement_clearance' OR EXISTS(${visible.sql}))`,args:visible.args};
-}
-export async function requirePeopleWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- const mode=await peoplePackageEnforcementMode();if(moduleId!=="people_payroll"||mode==="disabled")return;
- const actual=await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_people_record_actual',[id],database).then(result=>result.results[0]??null);if(!actual)return;
- const purchasedPeople=mode==="enforced",managePeople=hasPermission(actor,"people.manage"),personQ=baseSourceQuery(actor,"person","people_input.id","people_input.company_id",purchasedPeople),engagementQ=baseSourceQuery(actor,"engagement","people_input.id","people_input.company_id",purchasedPeople),fragmentParts=(["compensation","lifecycle","clearance"] as PeopleSourceKind[]).map(kind=>baseSourceQuery(actor,kind,"people_input.id","people_input.company_id",purchasedPeople));
- if(!await nativePeoplePayrollReadAll<Record<string,unknown>>(managePeople?(purchasedPeople?'people_payroll_rd_people_record_allowed_manage_auth_enforced_frag':'people_payroll_rd_people_record_allowed_manage_auth_other_frag'):(purchasedPeople?'people_payroll_rd_people_record_allowed_manage_denied_enforced_frag':'people_payroll_rd_people_record_allowed_manage_denied_other_frag'),[id,actor.companyId,...personQ.args,...engagementQ.args,...fragmentParts.flatMap(query=>query.args)],database,fragmentParts.map(query=>query.sql).join(" UNION ALL ")).then(result=>result.results[0]??null))throw new ApiError(404,"PEOPLE_RECORD_NOT_FOUND","The actual People source was not found in this workspace.");
 }
 
 /** One actual-source query serves owner Work and the shared post-Flow pass.

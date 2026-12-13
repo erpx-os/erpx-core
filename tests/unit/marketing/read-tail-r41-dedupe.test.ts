@@ -134,7 +134,7 @@ describe('marketing purchase union arm dedupe (r41)', () => {
     const record = await src('record-purchases.ts');
     expect(record).not.toContain("const rows=`SELECT asset.id,'asset' kind");
     expect(record).toContain('const rows=marketingPurchaseUnionSql([');
-    expect(record).toContain("'marketing-record-point'");
+    expect(record).not.toContain("'marketing-record-point'");
   });
 });
 

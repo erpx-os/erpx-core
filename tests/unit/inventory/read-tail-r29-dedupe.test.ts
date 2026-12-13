@@ -25,23 +25,23 @@ describe('Inventory read-tail r29 record-id existence probes', () => {
     }
   });
 
-  test('workspace record reads use the native bridge with the unchanged one-bind shape', () => {
+  test('workspace record reads are retired and carry no native bridge probe', () => {
     const transfer = src('transfer-record-purchases.ts');
     expect(transfer).not.toContain('database.prepare');
     expect(transfer).not.toContain('recordIdExistsSql');
-    expect((transfer.match(/inventoryRecordExists\(/g) ?? []).length).toBe(2);
-    expect(transfer).toContain(`inventoryRecordExists(database,'transfer',id)`);
-    expect(transfer).toContain(`inventoryRecordExists(database,'transit',id)`);
+    expect((transfer.match(/inventoryRecordExists\(/g) ?? []).length).toBe(0);
+    expect(transfer).not.toContain(`inventoryRecordExists(database,'transfer',id)`);
+    expect(transfer).not.toContain(`inventoryRecordExists(database,'transit',id)`);
     expect(transfer).not.toMatch(lockRe);
 
     const landed = src('landed-cost-record-purchases.ts');
     expect(landed).not.toContain('recordIdExistsSql');
-    expect(landed).toContain('inventoryRecordExists(database,"landed-cost",id)');
+    expect(landed).not.toContain('inventoryRecordExists(database,"landed-cost",id)');
     expect(landed).not.toMatch(lockRe);
 
     const countRecord = src('count-record-purchases.ts');
     expect(countRecord).not.toContain('database.prepare(recordIdExistsSql("inventory_counts"))');
-    expect(countRecord).toContain('countRecordExists(database,id)');
+    expect(countRecord).not.toContain('countRecordExists(database,id)');
     expect(countRecord).not.toMatch(lockRe);
   });
 

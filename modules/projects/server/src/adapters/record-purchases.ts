@@ -11,7 +11,6 @@ import {projectsPackageEnforcementMode,readPurchasedAccess} from "@erpx/commerci
 
 import {projectPurchaseControls} from "@erpx/projects-server/adapters/purchases";
 import {projectTaskPurchaseAccess} from "@erpx/projects-server/adapters/task-purchases";
-import {nativeProjectReadFirst} from './native-projects-read';
 import heads from './canonical-read-heads.json' with {type:'json'};
 
 const sourceKinds="('project','staff_project','project_milestone','project_work_log','project_actual_time','project_cost_allocation','project_handoff')";
@@ -41,15 +40,6 @@ export async function projectSourceReadScope(database:SqlDatabase,actor:WorkCont
  const controls=surface==='records'?await projectPurchaseControls(database,actor):undefined;
  const generic=surface==='records'?` AND (module_id<>'projects' OR ${controls?.['projects.wbs'].history?'TRUE':'FALSE'})`:'';
  return {where:`(NOT (${relevant}) OR ${visible.sql})${generic}`,args:visible.args};
-}
-export async function requireProjectWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,moduleId:string,id:string){
- if(await projectsPackageEnforcementMode()==='disabled')return;
- if(moduleId==='projects'){const controls=await projectPurchaseControls(database,actor);if(controls&&!controls['projects.wbs'].history)throw new ApiError(403,'PACKAGE_REQUIRED','Projects history is unavailable.');}
- const exists=await nativeProjectReadFirst<Record<string,unknown>>('projects_rd_native_source_identity',[id],database);
- if(!exists)return;
- const mode=await projectsPackageEnforcementMode();if(mode==='shadow'){await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'projects.wbs'});return;}
- const allowed=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_record_source_visibility',[actor.userId,actor.assignmentId,actor.role,actor.branchId,actor.departmentId,id,actor.companyId],database);
- if(!allowed?.allowed)throw new ApiError(403,'PROJECT_SOURCE_FORBIDDEN','This Project source is unavailable in the current assignment.');
 }
 export async function filterProjectWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
  if(await projectsPackageEnforcementMode()==='disabled'||!items.some(item=>item.type==='staff_task'||item.type==='project_handoff'))return items;

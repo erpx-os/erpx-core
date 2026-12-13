@@ -40,16 +40,16 @@ describe('quality record source id-exists family retirement (r30)', () => {
     expect(plans).toContain('pub const RD_SPEC_EXISTS: &str = "quality_rd_spec_exists";');
   });
 
-  it('the adapter drops the deleted helper but keeps three arm heads and two native reads', () => {
+  it('the adapter drops the deleted helper but keeps three arm heads and no native point reads', () => {
     const adapter = read('modules/quality/server/src/adapters/record-purchases.ts');
     expect(adapter).not.toContain('quality-record-source-sql');
     expect(adapter).not.toContain('qualitySourceIdExistsSql');
     expect(adapter.match(/qualitySourceArmHead\(/g)).toBeNull();
     expect(adapter).toContain('quality_rd_record_source_visible_records');
-    expect(adapter.match(/nativeQualityReadFirst[<(]/g)).toHaveLength(3);
+    expect(adapter.match(/nativeQualityReadFirst[<(]/g) ?? []).toHaveLength(0);
     expect(adapter).toContain('quality_rd_record_source_relevant_records');
-    expect(adapter).toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
-    expect(adapter).toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
+    expect(adapter).not.toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
+    expect(adapter).not.toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
     for (const literal of pre) expect(adapter).not.toContain(literal);
   });
 
@@ -59,7 +59,7 @@ describe('quality record source id-exists family retirement (r30)', () => {
     const adapter = read('modules/quality/server/src/adapters/record-purchases.ts');
     expect(adapter).not.toContain('qualityClockCte');
     expect(adapter).toContain('quality_rd_record_source_visible_staff');
-    expect(adapter).toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
+    expect(adapter).not.toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
     expect(read('modules/quality/server/src/adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     for (const name of ['quality-child-agg-sql', 'quality-receipt-guard-sql', 'quality-source-rows-sql']) {
       expect(existsSync(source(`modules/quality/server/src/adapters/${name}.ts`))).toBe(false);

@@ -2,17 +2,16 @@ import 'server-only';
 import {hasPermission} from '@erpx/platform-contracts/permissions';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
 import {commercePackageEnforcementMode,readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {marketingClockedReportFrameSql} from './marketing-clocked-report-frame';
 import {marketingPurchaseUnionSql} from './marketing-purchase-union-sql';
-import {marketingPurchaseAssetRows,marketingPurchaseCandidateRows,requireMarketingPurchasedRead,type MarketingPurchaseTarget} from '@erpx/marketing-server/adapters/purchases';
+import {marketingPurchaseAssetRows,marketingPurchaseCandidateRows} from '@erpx/marketing-server/adapters/purchases';
 import {marketingModuleMemberSql} from './module-membership';
 import {marketingRecordScopeAuthoritySql} from './record-scope-authority';
 import {marketingSourceIdsSql} from './marketing-source-id-sql';
-import {nativeMarketingReadAll,nativeMarketingReadFirst} from './native-marketing-read';
+import {nativeMarketingReadAll} from './native-marketing-read';
 import {marketingSourceRowGuardSql} from './attachment-owner-version-guard';
 const nativeIds=marketingSourceIdsSql();
 const rows=marketingPurchaseUnionSql([
@@ -30,10 +29,6 @@ export async function marketingSourceReadScope(database:SqlDatabase,actor:WorkCo
  const mode=await commercePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['sales.marketing']);return {where:'TRUE',args:[] as unknown[]};}
  const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='records'?'workspace_records.company_id':surface==='staff'?'staff_notifications.company_id':'e.company_id',type=surface==='staff'?'staff_notifications.record_type':'e.source_type',actual=`${marketingSourceRowGuardSql('('+nativeIds+') native_marketing','native_marketing.id='+id)}`,relevant=surface==='records'?actual:`(${type} IN ('marketing_asset','marketing_candidate','marketing_campaign','marketing_campaign_cost') OR ${actual})`,source=scope(actor,id,company);
  return {where:`(NOT ${relevant} OR ${source.where})`,args:source.args};
-}
-export async function requireMarketingWorkspaceRecordRead(database:SqlDatabase,actor:WorkContext,_moduleId:string,id:string){
- if(await commercePackageEnforcementMode()==='disabled')return;const row=await nativeMarketingReadFirst<{kind:MarketingPurchaseTarget['kind']}>('marketing-record-point',{recordId:id,companyId:actor.companyId},database);
- if(row)await requireMarketingPurchasedRead(database,actor,{kind:row.kind,id});else if(await nativeMarketingReadFirst<unknown>('marketing-source-exists',{recordId:id},database))throw new ApiError(404,'MARKETING_SOURCE_NOT_FOUND','The original Marketing source is unavailable in this workspace.');
 }
 export async function filterMarketingPurchasedWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
  const selected=items.filter(item=>item.type==='marketing_candidate');if(!selected.length||await commercePackageEnforcementMode()!=='enforced')return items;

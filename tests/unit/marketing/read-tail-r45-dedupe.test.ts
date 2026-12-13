@@ -83,7 +83,7 @@ describe('marketing read-tail r45 dedupe', () => {
 
   it('leaves native ports and pinned settled/floor statements untouched', async () => {
     expect(await src('native-marketing-read.ts')).toContain('export');
-    expect(await src('record-purchases.ts')).toContain("'marketing-source-exists'");
+    expect(await src('record-purchases.ts')).not.toContain("'marketing-source-exists'");
     expect(await src('record-purchases.ts')).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
     expect(await src('public-form.ts')).toContain("nativeMarketingLock('marketing-lock-form-content'");

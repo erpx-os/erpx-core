@@ -1,1 +1,1 @@
-export {benefitSourceReadScope,requireBenefitWorkspaceRecordRead,filterBenefitWork,benefitMetricHistoryAccess} from "@erpx/benefits-server/adapters/record-purchases";
+export {benefitSourceReadScope,filterBenefitWork,benefitMetricHistoryAccess} from "@erpx/benefits-server/adapters/record-purchases";

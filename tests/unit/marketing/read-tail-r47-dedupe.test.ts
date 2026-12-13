@@ -100,7 +100,7 @@ describe('marketing read-tail r47 dedupe', () => {
     expect(await src('owner-projection-source.ts')).toContain('marketingSelectHeadSql(');
     await expect(src('read-tail-sql.ts')).rejects.toThrow();
 
-    expect(await src('record-purchases.ts')).toContain("'marketing-source-exists'");
+    expect(await src('record-purchases.ts')).not.toContain("'marketing-source-exists'");
     expect(await src('record-purchases.ts')).not.toContain('`SELECT 1 FROM (${nativeIds}) actual WHERE id=?`');
     expect(await src('purchases.ts')).toContain("nativeMarketingReadFirst<Record<string,unknown>>('command-receipt-prior'");
     expect(await src('package-obligations.ts')).not.toContain('marketingPackageSettlementSources');

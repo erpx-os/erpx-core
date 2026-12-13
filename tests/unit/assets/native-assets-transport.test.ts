@@ -271,9 +271,9 @@ it('shares one canonical source-probe projection across the Assets record-purcha
  expect(count(adapter,'SELECT 1 FROM ${from} WHERE ${idColumn}')).toBe(0);
  expect(adapter).toContain('asset-source-denied-${surface}-${kind}');
  expect(adapter).toContain('asset-source-actual-${kind}');
- expect(adapter).toContain('nativeAssetsReadFirst(definition.kind,{targetId:id},database)');
+ expect(adapter).not.toContain('nativeAssetsReadFirst(definition.kind,{targetId:id},database)');
  expect(adapter).toContain('record:"asset-record-source-read"');
- expect(adapter).toContain('nativeAssetsReadFirst(definition.record,{targetId:id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role},database)');
+ expect(adapter).not.toContain('nativeAssetsReadFirst(definition.record,{targetId:id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role},database)');
  expect(adapter).not.toContain('purchasedCapabilityPredicate');
  expect(adapter).toContain('asset-source-predicate-s-maintenance-work');
 });

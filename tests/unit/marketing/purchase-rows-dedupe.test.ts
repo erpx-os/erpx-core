@@ -44,7 +44,7 @@ describe('marketing purchase witness-row family', () => {
     const record = await readFile(adapter('record-purchases.ts'), 'utf8');
     expect(record).toContain('${marketingPurchaseAssetRows}');
     expect(record).toContain('${marketingPurchaseCandidateRows}');
-    expect(record).toContain("'marketing-record-point'");
+    expect(record).not.toContain("'marketing-record-point'");
     const purchases = await readFile(adapter('purchases.ts'), 'utf8');
     expect(purchases).not.toContain('marketingCandidateReadFilter');
   });

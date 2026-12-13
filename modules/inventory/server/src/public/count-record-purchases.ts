@@ -1,1 +1,1 @@
-export {countSourceReadScope,initialPhysicalStockCountDestinations,requireCountWorkspaceRecordRead} from "@erpx/inventory-server/adapters/count-record-purchases";
+export {countSourceReadScope,initialPhysicalStockCountDestinations} from "@erpx/inventory-server/adapters/count-record-purchases";

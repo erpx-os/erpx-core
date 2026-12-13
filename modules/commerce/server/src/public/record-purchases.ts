@@ -1,1 +1,1 @@
-export {commerceWorkAccess,commerceWorkReferenceRows,commerceSourceReadScope,requireCommerceWorkspaceRecordRead} from "@erpx/commerce-server/adapters/record-purchases";
+export {commerceWorkAccess,commerceWorkReferenceRows,commerceSourceReadScope} from "@erpx/commerce-server/adapters/record-purchases";
