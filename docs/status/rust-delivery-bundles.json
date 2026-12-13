@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37915,
+    "revision": 37917,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -266057,31 +266057,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:55.182Z",
-          "heartbeatAt": "2026-12-13T07:29:27.149Z",
-          "expiresAt": "2026-12-13T07:59:27.149Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "80cc17bcb62009c17b3773bf843be74874929466",
+        "lastPushedSha": "80cc17bcb62009c17b3773bf843be74874929466",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-manage_erpx",
-          "at": "2026-11-26T04:52:12.207Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: Operator stopped all subagents at 2026-11-26 11:48 +07; stale generation-177 claims reviewed, WIP preserved on disk and committed through 0fea582cd; lead resumes with Rust-execution route-retirement plan.",
-          "nextAction": "Cut a bounded static manage_erpx read family (13->lower); tests"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:30:17.818Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "fam1 mirrors deleted, exports+turbo swept; 21 tests + cargo green"
         },
         "scopeRefinementRequired": false,
         "id": "retire.manage_erpx.next-read-family-1",
@@ -266094,7 +266087,7 @@
         "resources": [
           "owner:manage_erpx"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Cut a bounded static manage_erpx read family (13->lower); tests"
+        "nextAction": "fam1 mirrors deleted, exports+turbo swept; 21 tests + cargo green"
       },
       {
         "goalId": "G4",
@@ -364031,8 +364024,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 10,
-        "in_progress": 6,
-        "ready_for_integration": 109,
+        "in_progress": 5,
+        "ready_for_integration": 110,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 367,
@@ -364041,7 +364034,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:29:33.949Z",
+    "updatedAt": "2026-12-13T07:30:17.826Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
