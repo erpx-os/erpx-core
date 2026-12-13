@@ -1,12 +1,13 @@
 //! Actual owner-local HTTP router tests for the native Files attachment read.
 use erpx_files_server::public::attachment_http::{
-    AttachmentCommandHttpWithdrawRequest, AttachmentReadHttpBackend, AttachmentReadHttpFuture,
-    AttachmentReadHttpListRequest, AttachmentReadHttpReply, AttachmentReadHttpStatusRequest,
-    AttachmentReadHttpTarget, attachment_read_router,
+    AttachmentCommandHttpWithdrawRequest, AttachmentContentHttpReply, AttachmentReadHttpBackend,
+    AttachmentReadHttpFuture, AttachmentReadHttpListRequest, AttachmentReadHttpReply,
+    AttachmentReadHttpStatusRequest, AttachmentReadHttpTarget, attachment_read_router,
 };
 use erpx_files_server::public::portal_attachment_http::{
     PortalAttachmentHttpBackend, PortalAttachmentHttpFuture, PortalAttachmentHttpReply,
-    PortalAttachmentHttpTarget, PortalAttachmentHttpWithdrawRequest, portal_attachment_http_router,
+    PortalAttachmentHttpTarget, PortalAttachmentHttpWithdrawRequest, PortalAttachmentPreviewRequest,
+    portal_attachment_http_router, portal_attachment_preview_http_router,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -598,6 +599,26 @@ impl PortalAttachmentHttpBackend for PortalProbe {
             })
         })
     }
+
+    fn customer_ticket_preview<'a>(
+        &'a self,
+        request: PortalAttachmentPreviewRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, AttachmentContentHttpReply> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(format!(
+                "preview|{}|{}|{}|{}",
+                request.host, request.holding_slug, request.binding_id, request.link_id
+            ));
+            Ok(AttachmentContentHttpReply {
+                media_type: "text/plain".into(),
+                filename: "preview.txt".into(),
+                inline: true,
+                body: b"preview-bytes".to_vec(),
+                checksum_sha256:
+                    "50a7af5b18102fdfb3f706f256669bafca0770a2c7b9e26880523a5b6e9b4ea6".into(),
+            })
+        })
+    }
 }
 
 fn portal_target(
@@ -739,5 +760,87 @@ async fn portal_router_forwards_only_the_exact_origin_key_and_bounded_reason() {
         vec![
             "portal|acme.example.test|acme|link-1|Replace the incorrect photo|withdraw-001|erpx=session"
         ]
+    );
+}
+
+#[test]
+fn portal_preview_router_requires_distinct_exact_holdings() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let target = || portal_target("acme.example.test", "acme", seen.clone());
+    assert!(portal_attachment_preview_http_router(vec![target()]).is_ok());
+    assert!(portal_attachment_preview_http_router(vec![target(), target()]).is_err());
+    assert!(
+        portal_attachment_preview_http_router(vec![PortalAttachmentHttpTarget {
+            origin: "http://acme.example.test".into(),
+            ..target()
+        }])
+        .is_err()
+    );
+    assert!(
+        portal_attachment_preview_http_router(vec![PortalAttachmentHttpTarget {
+            holding_slug: "Acme".into(),
+            ..target()
+        }])
+        .is_err()
+    );
+    assert!(
+        portal_attachment_preview_http_router(vec![PortalAttachmentHttpTarget {
+            host: String::new(),
+            ..target()
+        }])
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn portal_preview_router_serves_only_the_sanitized_ticket_preview() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let router = portal_attachment_preview_http_router(vec![portal_target(
+        "acme.example.test",
+        "acme",
+        seen.clone(),
+    )])
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
+    let preview = "/api/customer-portal/acme/tickets/binding-1/files/link-1/content";
+    let (status, _, headers) = http(addr, get(preview, "acme.example.test")).await;
+    assert_eq!(status, 200);
+    assert!(headers.contains("preview-bytes"), "{headers}");
+    assert!(headers.contains("cache-control: private, no-store"));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["preview|acme.example.test|acme|binding-1|link-1"]
+    );
+    // Withdraw is owned by the customer-360 attachments router: no route here.
+    let withdraw = "/api/customer-portal/acme/attachments/attachment-links/link-1/withdraw";
+    let (status, _, _) = http(
+        addr,
+        post(
+            withdraw,
+            "acme.example.test",
+            Some("https://acme.example.test"),
+            Some("withdraw-001"),
+            "application/json",
+            r#"{"reason":"Replace the incorrect photo"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 404);
+    // Query selectors and unknown Holdings stay fail-closed before the backend.
+    let (status, _, _) = http(
+        addr,
+        get(&format!("{preview}?variant=original"), "acme.example.test"),
+    )
+    .await;
+    assert_eq!(status, 422);
+    let (status, _, _) = http(addr, get(preview, "other.example.test")).await;
+    assert_eq!(status, 404);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["preview|acme.example.test|acme|binding-1|link-1"]
     );
 }

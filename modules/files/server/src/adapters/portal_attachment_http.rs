@@ -236,6 +236,35 @@ fn json_content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
 pub fn portal_attachment_http_router(
     targets: Vec<PortalAttachmentHttpTarget>,
 ) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/withdraw",
+            post(withdraw_link),
+        )
+        .route(
+            "/api/customer-portal/{holding_slug}/tickets/{binding_id}/files/{link_id}/content",
+            get(ticket_file_preview),
+        )
+        .with_state(portal_attachment_state(targets)?))
+}
+
+/// Preview-only router: sanitized ticket-file GET without the withdraw POST.
+/// Composition mounts this when the customer-360 attachments router owns
+/// withdraw, so the preview GET exists without an overlapping-method merge.
+pub fn portal_attachment_preview_http_router(
+    targets: Vec<PortalAttachmentHttpTarget>,
+) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/customer-portal/{holding_slug}/tickets/{binding_id}/files/{link_id}/content",
+            get(ticket_file_preview),
+        )
+        .with_state(portal_attachment_state(targets)?))
+}
+
+fn portal_attachment_state(
+    targets: Vec<PortalAttachmentHttpTarget>,
+) -> Result<Arc<PortalAttachmentHttpState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -248,18 +277,7 @@ pub fn portal_attachment_http_router(
             return Err(configuration_invalid());
         }
     }
-    Ok(Router::new()
-        .route(
-            "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/withdraw",
-            post(withdraw_link),
-        )
-        .route(
-            "/api/customer-portal/{holding_slug}/tickets/{binding_id}/files/{link_id}/content",
-            get(ticket_file_preview),
-        )
-        .with_state(Arc::new(PortalAttachmentHttpState {
-            targets: configured,
-        })))
+    Ok(Arc::new(PortalAttachmentHttpState { targets: configured }))
 }
 
 async fn ticket_file_preview(
