@@ -268,14 +268,33 @@ async fn marketing_lead_http_reads_assets_and_detail_with_same_unit_purchase_his
         let detail = json(detail).await;
         assert_eq!(detail["data"]["candidate"]["id"], "candidate-1");
         assert_eq!(detail["data"]["history"].as_array().unwrap().len(), 1);
-        assert_eq!(detail["data"]["purchase"]["history"], true);
-        assert!(
-            detail["data"]["purchase"]["revision"]
-                .as_str()
-                .unwrap()
-                .len()
-                > 0
-        );
+        let mode = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").unwrap_or_default();
+        if mode == "disabled" || mode.is_empty() {
+            // Disabled wire: exactly {candidate,history}, no control keys.
+            assert!(detail["data"].get("purchase").is_none(), "{detail}");
+            assert!(detail["data"].get("canWrite").is_none(), "{detail}");
+            assert!(detail["data"].get("canHandoff").is_none(), "{detail}");
+            assert!(detail["data"].get("handoffPurchase").is_none(), "{detail}");
+        } else {
+            assert_eq!(detail["data"]["purchase"]["history"], true);
+            assert!(
+                detail["data"]["purchase"]["revision"]
+                    .as_str()
+                    .unwrap()
+                    .len()
+                    > 0
+            );
+            assert!(detail["data"]["canWrite"].is_boolean(), "{detail}");
+            assert!(detail["data"]["canHandoff"].is_boolean(), "{detail}");
+            assert!(
+                detail["data"]["handoffPurchase"]["revision"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .len()
+                    > 0,
+                "{detail}"
+            );
+        }
     })
     .await;
 }
@@ -293,15 +312,14 @@ async fn marketing_lead_http_denies_without_a_current_purchase_history() {
             .unwrap();
         let status = denied.status();
         let denied = json(denied).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
-        assert!(
-            [
-                "PURCHASE_REQUIRED",
-                "DEPENDENCY_REQUIRED",
-                "PACKAGE_REQUIRED"
-            ]
-            .contains(&denied["error"]["code"].as_str().unwrap_or(""))
-        );
+        let mode = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").unwrap_or_default();
+        if mode == "enforced" {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+            assert_eq!(denied["error"]["code"], "PACKAGE_REQUIRED", "{denied}");
+        } else {
+            // Disabled skips the gate; shadow permits every flag.
+            assert_eq!(status, StatusCode::OK, "{denied}");
+        }
     })
     .await;
 }
@@ -937,8 +955,9 @@ async fn marketing_lead_http_missing_and_unprovenanced_candidates_are_opaque() {
 /// grant the detail is denied opaquely (no candidate payload). The granted
 /// counterpart is
 /// `marketing_lead_http_reads_assets_and_detail_with_same_unit_purchase_history`.
-/// Disabled-mode wire is not reachable yet: composition hardcodes the
-/// enforced inspection, so there is no trusted disabled binding to drive.
+/// Disabled/shadow modes serve the detail (gate skipped / always permits),
+/// branching on the ambient enforcement env like the identity suite;
+/// enforced denies with the TS `PACKAGE_REQUIRED` code.
 #[tokio::test]
 async fn marketing_lead_http_enforced_purchase_denies_detail_opaquely() {
     review::account::with_system(|system| async move {
@@ -955,17 +974,16 @@ async fn marketing_lead_http_enforced_purchase_denies_detail_opaquely() {
             .unwrap();
         let status = denied.status();
         let denied = json(denied).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
-        assert!(
-            [
-                "PURCHASE_REQUIRED",
-                "DEPENDENCY_REQUIRED",
-                "PACKAGE_REQUIRED"
-            ]
-            .contains(&denied["error"]["code"].as_str().unwrap_or(""))
-        );
-        assert!(denied.get("data").is_none(), "{denied}");
-        assert!(!denied.to_string().contains("Synthetic one"));
+        let mode = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").unwrap_or_default();
+        if mode == "enforced" {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+            assert_eq!(denied["error"]["code"], "PACKAGE_REQUIRED", "{denied}");
+            assert!(denied.get("data").is_none(), "{denied}");
+            assert!(!denied.to_string().contains("Synthetic one"));
+        } else {
+            assert_eq!(status, StatusCode::OK, "{denied}");
+            assert_eq!(denied["data"]["candidate"]["id"], "candidate-1", "{denied}");
+        }
     })
     .await;
 }

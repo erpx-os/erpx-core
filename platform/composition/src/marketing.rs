@@ -4,7 +4,8 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
-    PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
+    PurchaseInspection, PurchaseRequest, PurchaseWitness, current_package_catalogue,
+    lock_commercial_authority_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -343,6 +344,130 @@ async fn candidate_source_witness(
     .fetch_optional(&mut *connection)
     .await?
     .ok_or_else(|| source_not_found().into())
+}
+
+/// Development package switch, identical to the retained TypeScript reader
+/// and to `crm.rs::purchase_mode`. Invalid values and non-local enforcement
+/// fail closed; disabled keeps the Marketing read unguarded.
+fn purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
+        .unwrap_or_else(|_| "disabled".to_owned());
+    let mode = match raw.as_str() {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled
+        && std::env::var("ERPX_ENVIRONMENT").as_deref() != Ok("local")
+    {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+fn package_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PACKAGE_REQUIRED",
+        "The Marketing addon or retained history is required.",
+    )
+}
+
+struct CapabilityFlags {
+    witness: PurchaseWitness,
+    history: bool,
+    new_work: bool,
+    settle: bool,
+    revision: String,
+}
+
+/// Per-purpose purchase flags for one capability from real same-unit
+/// inspections (mirrors TS `readPurchasedAccesses` projection).
+async fn capability_flags(
+    connection: &mut PgConnection,
+    holding: &HoldingId,
+    company: &CompanyId,
+    capability: &str,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+) -> Result<CapabilityFlags, BusinessError> {
+    let catalogue = current_package_catalogue()?;
+    let mut reader =
+        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), connection, &catalogue);
+    let request = |purpose| PurchaseRequest {
+        capabilities: vec![capability.to_owned()],
+        purpose,
+        mode,
+    };
+    let history = reader
+        .inspect(&request(CapabilityPurpose::History), now)
+        .await
+        .map_err(business)?;
+    let new_work = reader
+        .inspect(&request(CapabilityPurpose::NewWork), now)
+        .await
+        .map_err(business)?;
+    let settle = reader
+        .inspect(&request(CapabilityPurpose::SettleExisting), now)
+        .await
+        .map_err(business)?;
+    let allowed = |inspection: &PurchaseInspection| {
+        inspection
+            .access
+            .iter()
+            .find(|access| access.capability == capability)
+            .is_some_and(|access| access.allowed_by_mode)
+    };
+    Ok(CapabilityFlags {
+        witness: history.witness.clone(),
+        history: allowed(&history),
+        new_work: allowed(&new_work),
+        settle: allowed(&settle),
+        revision: history.revision.clone(),
+    })
+}
+
+/// Same-unit handoff assignment guard, mirroring the TS read-plan SQL
+/// (`marketing-scope-handoff-*`): assignment row still current for the
+/// actor's user/role/company/scope and the role allows the permission.
+async fn handoff_assignment_allowed(
+    connection: &mut PgConnection,
+    actor: &MarketingLeadActor,
+    permission: &str,
+) -> Result<bool, Error> {
+    let Some(role) = actor.role.as_deref() else {
+        return Ok(false);
+    };
+    let branch = actor.branch_id.as_ref().map(|value| value.as_str());
+    let department = actor.department_id.as_ref().map(|value| value.as_str());
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=$1 AND g.user_id=$2 AND g.role=$3 AND g.company_id=$4 \
+         AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+         AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+         AND iam_role_allows(g.role,g.company_id,$7) \
+         AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=$5 OR g.scope_kind='department' AND g.scope_node_id=$6))",
+    )
+    .bind(&actor.assignment_id)
+    .bind(&actor.user_id)
+    .bind(role)
+    .bind(&actor.company_id)
+    .bind(branch)
+    .bind(department)
+    .bind(permission)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(allowed)
 }
 
 async fn command_replayed(
@@ -1090,28 +1215,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                         }
                         current.require_permission("records.read")?;
                         let now = clock.now();
-                        let (witness, revision) = {
-                            let catalogue = current_package_catalogue()?;
-                            let mut purchase = PgCompanyPurchaseReader::new(
-                                holding.clone(),
-                                company.clone(),
-                                connection,
-                                &catalogue,
-                            );
-                            let inspection = purchase
-                                .inspect(
-                                    &PurchaseRequest {
-                                        capabilities: vec!["sales.marketing".into()],
-                                        purpose: CapabilityPurpose::History,
-                                        mode: PackageEnforcementMode::Enforced,
-                                    },
-                                    now,
-                                )
-                                .await
-                                .map_err(business)?;
-                            inspection.require_allowed()?;
-                            (inspection.witness.clone(), inspection.revision.clone())
-                        };
+                        let mode = purchase_mode()?;
                         let selected = current.selection();
                         let workspace = selected.workspace();
                         let assignment = selected.assignment();
@@ -1129,24 +1233,120 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                             expires_at: current.expires_at(),
                         };
                         let mut repository = PgMarketingLead;
+                        let mut witness = None;
                         let data = match candidate.as_deref() {
                             Some(id) => {
-                                let detail =
-                                    lead_detail(&actor, id, &mut repository, connection, now)
+                                if mode == PackageEnforcementMode::Disabled {
+                                    let detail = lead_detail(
+                                        &actor,
+                                        id,
+                                        &mut repository,
+                                        connection,
+                                        now,
+                                    )
+                                    .await
+                                    .map_err(business)?;
+                                    serde_json::json!({
+                                        "candidate": detail.candidate,
+                                        "history": detail.history,
+                                    })
+                                } else {
+                                    candidate_source_witness(connection, &actor, id)
                                         .await
                                         .map_err(business)?;
-                                serde_json::json!({
-                                    "candidate": detail.candidate,
-                                    "history": detail.history,
-                                    "purchase": {
-                                        "newWork": false,
-                                        "settleExisting": false,
-                                        "history": true,
-                                        "revision": revision,
+                                    let flags = capability_flags(
+                                        connection,
+                                        &holding,
+                                        &company,
+                                        "sales.marketing",
+                                        mode,
+                                        now,
+                                    )
+                                    .await?;
+                                    if !flags.history {
+                                        return Err(package_required().into());
                                     }
-                                })
+                                    witness = Some(flags.witness.clone());
+                                    let detail = lead_detail(
+                                        &actor,
+                                        id,
+                                        &mut repository,
+                                        connection,
+                                        now,
+                                    )
+                                    .await
+                                    .map_err(business)?;
+                                    let crm = capability_flags(
+                                        connection,
+                                        &holding,
+                                        &company,
+                                        "sales.crm",
+                                        mode,
+                                        now,
+                                    )
+                                    .await?;
+                                    let has = |permission: &str| {
+                                        actor
+                                            .permissions
+                                            .iter()
+                                            .any(|value| value == permission)
+                                    };
+                                    let sales = has("commerce.read")
+                                        && has("commerce.sales")
+                                        && handoff_assignment_allowed(
+                                            connection,
+                                            &actor,
+                                            "commerce.read",
+                                        )
+                                        .await
+                                        .map_err(business)?
+                                        && handoff_assignment_allowed(
+                                            connection,
+                                            &actor,
+                                            "commerce.sales",
+                                        )
+                                        .await
+                                        .map_err(business)?;
+                                    let can_write = has("records.write");
+                                    let can_handoff = can_write
+                                        && sales
+                                        && detail.candidate.created_by != actor.user_id;
+                                    serde_json::json!({
+                                        "candidate": detail.candidate,
+                                        "history": detail.history,
+                                        "purchase": {
+                                            "newWork": flags.new_work,
+                                            "settleExisting": flags.settle,
+                                            "history": flags.history,
+                                            "revision": flags.revision,
+                                        },
+                                        "canWrite": can_write,
+                                        "canHandoff": can_handoff,
+                                        "handoffPurchase": {
+                                            "newWork": crm.new_work && flags.new_work,
+                                            "settleExisting": crm.settle && flags.settle,
+                                            "history": crm.history && flags.history,
+                                            "revision": crm.revision,
+                                        },
+                                    })
+                                }
                             }
                             None => {
+                                if mode != PackageEnforcementMode::Disabled {
+                                    let flags = capability_flags(
+                                        connection,
+                                        &holding,
+                                        &company,
+                                        "sales.marketing",
+                                        mode,
+                                        now,
+                                    )
+                                    .await?;
+                                    if !flags.history {
+                                        return Err(package_required().into());
+                                    }
+                                    witness = Some(flags.witness);
+                                }
                                 let assets =
                                     asset_profiles(&actor, &mut repository, connection, now)
                                         .await
@@ -1154,17 +1354,19 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                                 serde_json::to_value(assets).map_err(|_| unavailable())?
                             }
                         };
-                        let catalogue = current_package_catalogue()?;
-                        PgCompanyPurchaseReader::new(
-                            holding.clone(),
-                            company.clone(),
-                            connection,
-                            &catalogue,
-                        )
-                        .revalidate(&witness, now)
-                        .await
-                        .map_err(business)?
-                        .require_allowed()?;
+                        if let Some(witness) = witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
                         Ok(MarketingLeadHttpResponse {
                             data,
                             context: context(current),
