@@ -9,7 +9,7 @@
 //! eligible subquery's inner `a` cannot shadow the candidate row (the retained
 //! `salesRecipientEligibility('l','a.user_id')` made `a.user_id=a.user_id` a
 //! tautology). Purchase enforcement, actor resolution and the Workflow
-//! ledger stay in TypeScript composition and are not part of this owner port.
+//! ledger stay in Rust composition and are not part of this owner port.
 //!
 //! The caller owns the retained serializable Holding transaction; no command,
 //! purchase check or independent transaction is created here. The cross-owner
@@ -19,12 +19,11 @@ use crate::application::activity_workspace::{
     ActivityWorkspaceDirectory, ActivityWorkspaceFuture, ActivityWorkspaceRepository,
 };
 use crate::domain::activity_workspace::{
-    ActivityRecipient, CrmActivityRow, CrmLeadRow,
+    ActivityHistoryRow, ActivityRecipient, CrmActivityRow, CrmLeadRow,
 };
 use crate::domain::activities_native::ActivityActor;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::{Connection, PgConnection, Row};
 
@@ -92,19 +91,19 @@ fn activity_row(row: &PgRow) -> Result<CrmActivityRow, Error> {
     })
 }
 
-fn event_value(row: &PgRow) -> Result<Value, Error> {
-    Ok(json!({
-        "id": row.try_get::<String, _>("id")?,
-        "activity_id": row.try_get::<String, _>("activity_id")?,
-        "version": row.try_get::<i64, _>("version")?,
-        "action": row.try_get::<String, _>("action")?,
-        "actor_id": row.try_get::<String, _>("actor_id")?,
-        "owner_id": row.try_get::<String, _>("owner_id")?,
-        "due_date": row.try_get::<String, _>("due_date")?,
-        "note": row.try_get::<String, _>("note")?,
-        "snapshot_json": row.try_get::<Value, _>("snapshot_json")?,
-        "created_at": row.try_get::<i64, _>("created_at")?,
-    }))
+fn history_row(row: &PgRow) -> Result<ActivityHistoryRow, Error> {
+    Ok(ActivityHistoryRow {
+        id: row.try_get("id")?,
+        activity_id: row.try_get("activity_id")?,
+        version: row.try_get("version")?,
+        action: row.try_get("action")?,
+        actor_id: row.try_get("actor_id")?,
+        owner_id: row.try_get("owner_id")?,
+        due_date: row.try_get("due_date")?,
+        note: row.try_get("note")?,
+        snapshot_json: row.try_get("snapshot_json")?,
+        created_at: row.try_get("created_at")?,
+    })
 }
 
 /// Next open site-measurement meeting card for the company-plugins tile.
@@ -180,14 +179,14 @@ impl<'a> PgActivityWorkspace<'a> {
         &mut self,
         actor: &ActivityActor,
         lead_id: &str,
-    ) -> Result<Vec<Value>, Error> {
+    ) -> Result<Vec<ActivityHistoryRow>, Error> {
         read_unit(&mut *self.connection).await?;
         let rows = sqlx::query(HISTORY_SQL)
             .bind(&actor.company_id)
             .bind(lead_id)
             .fetch_all(&mut *self.connection)
             .await?;
-        rows.iter().map(event_value).collect()
+        rows.iter().map(history_row).collect()
     }
 
     /// The owner row must match its committed event version. Reading the latest
@@ -270,7 +269,7 @@ impl ActivityWorkspaceRepository for PgActivityWorkspace<'_> {
         &'a mut self,
         actor: &'a ActivityActor,
         lead_id: &'a str,
-    ) -> ActivityWorkspaceFuture<'a, Vec<Value>, Self::Error> {
+    ) -> ActivityWorkspaceFuture<'a, Vec<ActivityHistoryRow>, Self::Error> {
         Box::pin(PgActivityWorkspace::history(self, actor, lead_id))
     }
 

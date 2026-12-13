@@ -7,10 +7,11 @@
 //! View/work rules and the repository/directory use cases are exercised against
 //! in-memory fakes. No PostgreSQL, composition or purchase check here.
 use erpx_crm_server::public::activity_workspace::{
-    ACTIVITIES_SQL, ActivityActor, ActivityWorkspaceData, ActivityWorkspaceDirectory,
-    ActivityWorkspaceFuture, ActivityWorkspaceRepository, CrmActivityRow, CrmLeadRow, HISTORY_SQL,
-    LEAD_SQL, RECIPIENTS_SQL, WORK_ROWS_SQL, activity_can_change, activity_work, activity_workspace,
-    due_date_millis, effective_manager, work_items, workspace_view,
+    ACTIVITIES_SQL, ActivityActor, ActivityHistoryRow, ActivityWorkspaceData,
+    ActivityWorkspaceDirectory, ActivityWorkspaceFuture, ActivityWorkspaceRepository,
+    CrmActivityRow, CrmLeadRow, HISTORY_SQL, LEAD_SQL, RECIPIENTS_SQL, WORK_ROWS_SQL,
+    activity_can_change, activity_work, activity_workspace, due_date_millis, effective_manager,
+    work_items, workspace_view,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
@@ -173,6 +174,21 @@ fn activity() -> CrmActivityRow {
     }
 }
 
+fn history_row() -> ActivityHistoryRow {
+    ActivityHistoryRow {
+        id: "event".into(),
+        activity_id: "activity".into(),
+        version: 1,
+        action: "create".into(),
+        actor_id: "owner".into(),
+        owner_id: "owner".into(),
+        due_date: "2026-11-20".into(),
+        note: "Created".into(),
+        snapshot_json: json!({}),
+        created_at: 1,
+    }
+}
+
 #[test]
 fn due_date_parsing_matches_js_epoch_milliseconds() {
     assert_eq!(due_date_millis("1970-01-01"), 0);
@@ -301,8 +317,8 @@ impl ActivityWorkspaceRepository for FakeRepo {
         &'a mut self,
         _actor: &'a ActivityActor,
         _lead_id: &'a str,
-    ) -> ActivityWorkspaceFuture<'a, Vec<Value>, Self::Error> {
-        Box::pin(async move { Ok(vec![json!({"action": "create", "version": 1})]) })
+    ) -> ActivityWorkspaceFuture<'a, Vec<ActivityHistoryRow>, Self::Error> {
+        Box::pin(async move { Ok(vec![history_row()]) })
     }
 
     fn work_rows<'a>(
@@ -345,7 +361,8 @@ async fn workspace_and_work_use_cases_enforce_read_and_scope() {
         .unwrap();
     assert_eq!(data.view.items.len(), 1);
     assert_eq!(data.recipients[0].name, "Owner Name");
-    assert_eq!(data.history[0]["action"], "create");
+    assert_eq!(data.history[0].action, "create");
+    assert_eq!(data.history[0].activity_id, "activity");
     assert_eq!(serde_json::to_value(&data).unwrap()["canCreate"], true);
 
     assert_eq!(activity_work(&actor(), &mut repo).await.unwrap()[0].queue, "todo");
@@ -382,7 +399,7 @@ fn workspace_wire_shape_is_pinned_for_the_strict_client() {
     let view = workspace_view(&lead(), &[activity()], &actor());
     let data = ActivityWorkspaceData {
         view,
-        history: vec![json!({"action": "create", "version": 1})],
+        history: vec![history_row()],
         recipients: vec![erpx_crm_server::public::activity_workspace::ActivityRecipient {
             id: "owner".into(),
             name: "Owner Name".into(),
@@ -413,6 +430,31 @@ fn workspace_wire_shape_is_pinned_for_the_strict_client() {
             "owner_eligible", "owner_id", "owner_name", "status", "subject", "updated_at",
             "version",
         ]
+    );
+
+    // The presenter consumes lead, recipients and history with no reshaping:
+    // pin their exact key sets and typed values alongside items.
+    fn sorted_keys(object: &serde_json::Map<String, Value>) -> Vec<String> {
+        let mut keys = object.keys().cloned().collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys
+    }
+    assert_eq!(
+        sorted_keys(value["lead"].as_object().unwrap()),
+        vec!["id", "stage", "status", "title", "version"]
+    );
+    assert_eq!(
+        sorted_keys(value["recipients"][0].as_object().unwrap()),
+        vec!["id", "name"]
+    );
+    assert_eq!(
+        value["history"][0],
+        json!({
+            "id": "event", "activity_id": "activity", "version": 1,
+            "action": "create", "actor_id": "owner", "owner_id": "owner",
+            "due_date": "2026-11-20", "note": "Created",
+            "snapshot_json": {}, "created_at": 1
+        })
     );
 
     let work = serde_json::to_value(work_items(&[activity()], &actor())).unwrap();

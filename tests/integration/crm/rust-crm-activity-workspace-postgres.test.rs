@@ -119,7 +119,15 @@ async fn native_workspace_and_work_match_the_retained_reader_shape() {
             ])
         );
         assert_eq!(data.history.len(), 1);
-        assert_eq!(data.history[0]["action"], "create");
+        assert_eq!(
+            serde_json::to_value(&data.history[0]).unwrap(),
+            serde_json::json!({
+                "id": "event-activity", "activity_id": "activity", "version": 1,
+                "action": "create", "actor_id": "owner", "owner_id": "owner",
+                "due_date": "2026-11-20", "note": "Created",
+                "snapshot_json": {}, "created_at": 1
+            })
+        );
 
         // The second lead's owner has no active sales assignment: ineligible
         // owner, no completion control, but the manager still sees a row.

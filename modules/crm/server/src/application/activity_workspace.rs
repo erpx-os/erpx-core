@@ -7,11 +7,10 @@
 //! outside this owner-side port.
 use crate::domain::activities_native::ActivityActor;
 use crate::domain::activity_workspace::{
-    ActivityRecipient, ActivityWorkspaceData, CrmActivityRow, CrmLeadRow, CrmWorkItem,
-    workspace_view, work_items,
+    ActivityHistoryRow, ActivityRecipient, ActivityWorkspaceData, CrmActivityRow, CrmLeadRow,
+    CrmWorkItem, work_items, workspace_view,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -39,7 +38,7 @@ pub trait ActivityWorkspaceRepository: Send {
         &'a mut self,
         actor: &'a ActivityActor,
         lead_id: &'a str,
-    ) -> ActivityWorkspaceFuture<'a, Vec<Value>, Self::Error>;
+    ) -> ActivityWorkspaceFuture<'a, Vec<ActivityHistoryRow>, Self::Error>;
 
     fn work_rows<'a>(
         &'a mut self,

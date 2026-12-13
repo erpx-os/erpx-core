@@ -2,10 +2,11 @@
 //!
 //! Pure view/work projections of CRM-owned activity rows. No SQL, no purchase
 //! check and no cross-owner authority happens here. The rules are a literal
-//! port of the retained TypeScript `crmActivityWorkspaceView`,
-//! `crmActivityWorkItems` and `crmActivityCanChange` so the native reader can
-//! replace that path without changing the wire shape. The wire keys keep the
-//! TypeScript casing (snake_case row fields plus camelCase derived flags).
+//! port of the retired TypeScript `crmActivityWorkspaceView`,
+//! `crmActivityWorkItems` and `crmActivityCanChange`. This payload is the
+//! presenter authority: the Holding detail presenter consumes it through the
+//! strict native client with no TypeScript merge or fallback. The wire keys
+//! keep the retired casing (snake_case row fields plus camelCase flags).
 use crate::domain::activities_native::ActivityActor;
 use serde::Serialize;
 
@@ -49,6 +50,24 @@ pub struct CrmActivityRow {
     pub department_id: Option<String>,
     pub owner_name: Option<String>,
     pub owner_eligible: i64,
+}
+
+/// One immutable activity event row. Field names mirror the
+/// `crm_lead_activity_events` columns of the retained `SELECT e.*`
+/// exactly (snake_case), so the presenter history renders from the
+/// typed native row with no TypeScript reshaping.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ActivityHistoryRow {
+    pub id: String,
+    pub activity_id: String,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub owner_id: String,
+    pub due_date: String,
+    pub note: String,
+    pub snapshot_json: serde_json::Value,
+    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -107,11 +126,11 @@ pub struct ActivityWorkspaceView {
 /// Full workspace payload. The TypeScript reader spreads the view and appends
 /// `history` and `recipients`; `purchase` is a composition concern and is not
 /// emitted by this owner port.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ActivityWorkspaceData {
     #[serde(flatten)]
     pub view: ActivityWorkspaceView,
-    pub history: Vec<serde_json::Value>,
+    pub history: Vec<ActivityHistoryRow>,
     pub recipients: Vec<ActivityRecipient>,
 }
 
