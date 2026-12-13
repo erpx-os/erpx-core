@@ -4,6 +4,7 @@ import { applyMigrations, env } from "../../support/runtime-env";
 import { iamThrottle } from "@erpx/identity-access-server/public/iam-throttle";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ runtimeEnv: async () => env }));
+export const postgresFixtureSlots = ['CONTROL_DB', 'H001_DB', 'H001_READ_DB'] as const;
 beforeAll(() => applyMigrations(env.CONTROL_DB, env.CONTROL_TEST_MIGRATIONS));
 
 it("allows exactly the configured number of concurrent attempts across one PostgreSQL counter", async () => {
