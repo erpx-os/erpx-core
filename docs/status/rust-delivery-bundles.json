@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39236,
+    "revision": 39253,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T20:35:40.460Z",
-      "expiresAt": "2026-12-13T21:05:40.460Z",
+      "heartbeatAt": "2026-12-13T20:37:27.475Z",
+      "expiresAt": "2026-12-13T21:07:27.475Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19042,15 +19042,8 @@
         "resources": [
           "surface:booking"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:29:33.912Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "07ce4b9bb190c7eee6246d2ee723e93a45a85f4f",
         "lastPushedSha": "07ce4b9bb190c7eee6246d2ee723e93a45a85f4f",
@@ -19063,15 +19056,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "bookingCatalog producer deleted (native catalog sole authority). Remaining: native rate-limit endpoint exposure so API route drops TS limiter; required-cases regen; integration pms-booking PG rerun with native config",
+        "blocker": "handoff",
+        "nextAction": "Blocked lead-zone (R8W67): (1) rate-limit HTTP endpoint missing in pms_http.rs — draft patch in report, TS increment already native via pms_w042; (2) catalogue stale — exact patch text (-4/+2) in report for lead; (3) PG rerun needs native PMS service + ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG (unset, never print values). Tests 40/40 + cargo rate_limit exit0. Lead applies catalogue patch + endpoint, then re-claim.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T04:50:41.099Z",
+          "at": "2026-12-13T20:37:33.246Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "bookingCatalog producer deleted (native catalog sole authority). Remaining: native rate-limit endpoint exposure so API route drops TS limiter; required-cases regen; integration pms-booking PG rerun with native config"
+          "nextAction": "Blocked lead-zone (R8W67): (1) rate-limit HTTP endpoint missing in pms_http.rs — draft patch in report, TS increment already native via pms_w042; (2) catalogue stale — exact patch text (-4/+2) in report for lead; (3) PG rerun needs native PMS service + ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG (unset, never print values). Tests 40/40 + cargo rate_limit exit0. Lead applies catalogue patch + endpoint, then re-claim."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -46302,18 +46295,11 @@
         "resources": [
           "owner:pos"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:31:06.526Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": "206e4d621ca92801d8955fb41eff2c5e566c2a41",
-        "implementedCommit": "bcfbbd9261b53a271c55d47da71dbf43bbc9d77c",
-        "lastPushedSha": "bcfbbd9261b53a271c55d47da71dbf43bbc9d77c",
+        "implementedCommit": "58dac1c709d1c9d452a7c42012ec9649c93a1a74",
+        "lastPushedSha": "58dac1c709d1c9d452a7c42012ec9649c93a1a74",
         "checks": [
           {
             "command": "cargo test -p erpx-server-pos --test pos_commands",
@@ -46424,6 +46410,100 @@
             "result": "passed",
             "sourceSha": "bcfbbd9261b53a271c55d47da71dbf43bbc9d77c",
             "note": "244/244 unit; no TS retirement in this checkpoint."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pos/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 110,
+            "after": 67,
+            "sourceSha": "58dac1c709d1c9d452a7c42012ec9649c93a1a74",
+            "note": "Checkpointed migrated Train R8-5: verify-complete (R8W78; allowed TS SQL 0 at 58dac+HEAD, H001 TH realm already mounted, webhook pinned default-off fail-closed).",
+            "residual": [
+              {
+                "path": "modules/pos/server/src/adapters/addon-package-obligations.ts",
+                "writes": 36,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/commerce-final-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/finance-bank-cash-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/finance-record-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/finance-snapshot-sources.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/native-pos-core-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/native-pos-hotel-reads.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/package-obligations.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/read-tail-r45-finance-record-payment-head-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/records-source-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/adapters/room-charge-reversal-queue.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/application/pos-core.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              },
+              {
+                "path": "modules/pos/server/src/application/pos.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.read-tail-r34",
+                "removalCondition": "Removed when the named later owner retire packet retires this residual."
+              }
+            ]
           }
         ],
         "retainedLegacy": [
@@ -46434,14 +46514,14 @@
           }
         ],
         "blocker": null,
-        "nextAction": "Checkpoint 58dac1c709. Next (lead): H001 TH StripeRealm parity mount; Stripe webhooks deferred per queue rules.",
+        "nextAction": "Checkpointed migrated Train R8-5: verify-complete (R8W78; allowed TS SQL 0 at 58dac+HEAD, H001 TH realm already mounted, webhook pinned default-off fail-closed).",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r16",
-          "agentId": "g5-lead",
-          "at": "2026-12-11T17:02:21.158Z",
-          "previousStatus": "in_progress",
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T20:37:28.826Z",
+          "previousStatus": "ready_for_integration",
           "reason": "handoff",
-          "nextAction": "Checkpoint 58dac1c709. Next (lead): H001 TH StripeRealm parity mount; Stripe webhooks deferred per queue rules."
+          "nextAction": "Verify-complete; re-claim to integrating for checkpoint."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -59338,15 +59418,8 @@
           "owner:manufacturing",
           "resource:composition"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:29:09.126Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -59374,15 +59447,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: PARTIAL: native Cancel action implemented and verified (cargo check/test 3/3, typecheck, pushed 3a3e219b9). BLOCKED for writer deletion: packages/server-manufacturing/src/application/production.ts:178 still calls planning prepareCapacityRelease for scrap (status cancelled); native scrap action does not exist yet, so deleting the planning writer would regress scrap capacity release. removalTaskId=migrate.manufacturing.native-order-scrap (new bounded task to implement native scrap with scrap-account posting + independent QC check, switch the feature route, then delete TS cancel/scrap branches); removalCondition=both TS callers of prepareCapacityRelease are gone and the native-seeded oracle covers cancel/scrap receipt/audit/outbox and released capacity. Also ERPX_NATIVE_PLANNING_CONFIG/ERPX_NATIVE_MANUFACTURING_CONFIG are absent in the authorized dev environment, so route fail-closed cannot yet be browser-verified; native service 127.0.0.1:3198 is not listening. KPI unchanged 1942; no TS writer deleted in this claim.",
+        "blocker": "handoff",
+        "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok.",
         "handoff": {
-          "runId": "run-20261120-k",
-          "agentId": "lead",
-          "at": "2026-11-20T09:31:12.169Z",
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T20:37:33.975Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "PARTIAL: native Cancel action implemented and verified (cargo check/test 3/3, typecheck, pushed 3a3e219b9). BLOCKED for writer deletion: packages/server-manufacturing/src/application/production.ts:178 still calls planning prepareCapacityRelease for scrap (status cancelled); native scrap action does not exist yet, so deleting the planning writer would regress scrap capacity release. removalTaskId=migrate.manufacturing.native-order-scrap (new bounded task to implement native scrap with scrap-account posting + independent QC check, switch the feature route, then delete TS cancel/scrap branches); removalCondition=both TS callers of prepareCapacityRelease are gone and the native-seeded oracle covers cancel/scrap receipt/audit/outbox and released capacity. Also ERPX_NATIVE_PLANNING_CONFIG/ERPX_NATIVE_MANUFACTURING_CONFIG are absent in the authorized dev environment, so route fail-closed cannot yet be browser-verified; native service 127.0.0.1:3198 is not listening. KPI unchanged 1942; no TS writer deleted in this claim."
+          "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -114036,8 +114109,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:00.394Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": "1eb895d444f18979e1c1b9f6f1518909e9b374d6",
@@ -119842,8 +119915,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:02.283Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -122260,8 +122333,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:29:37.754Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -160228,7 +160301,7 @@
         "owner": "customer_authority",
         "title": "customer_authority portal native read port",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -160240,17 +160313,10 @@
         "resources": [
           "owner:customer_authority"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:29:38.485Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "201df6a85ac04e3bdae76f9cd09b4a9838c87cdd",
-        "lastPushedSha": "201df6a85ac04e3bdae76f9cd09b4a9838c87cdd",
+        "implementedCommit": "7b73c9bde8016ef4817bbb0bcfa98b12ac2ae5b8",
+        "lastPushedSha": "7b73c9bde8016ef4817bbb0bcfa98b12ac2ae5b8",
         "checks": [
           {
             "command": "cargo check -p erpx-server-customer-authority --lib",
@@ -160266,18 +160332,26 @@
             "command": "tsc server-customer_authority",
             "result": "passed",
             "sourceSha": "c6d12bfe5"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-authority/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "7b73c9bde8016ef4817bbb0bcfa98b12ac2ae5b8",
+            "note": "Lead SELECT census at 7b73c9bde8^..7b73c9bde8 (real slice; ledger pin 201df6a was legal-test +1s); worker R8W74 suite portal 38/38 + parity 3/3 + lib 95/95."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "integrated 201df6a85ac04e3bdae76f9cd09b4a9838c87cdd; lead verifies suite at HEAD then closes",
+        "nextAction": "Checkpointed migrated Train R8-5: verify-complete (R8W74); TS tail remains under retire.customer_authority.portal-tail.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r7",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T17:06:26.341Z",
-          "previousStatus": "integrating",
-          "reason": "released with work preserved",
-          "nextAction": "integrated 201df6a85ac04e3bdae76f9cd09b4a9838c87cdd; lead verifies suite at HEAD then closes"
+          "at": "2026-12-13T20:37:35.522Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "handoff",
+          "nextAction": "Verify-complete; re-claim to integrating for checkpoint."
         },
         "scopeRefinementRequired": false
       },
@@ -187813,8 +187887,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:29:39.815Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -198453,7 +198527,7 @@
         "owner": "talent",
         "title": "talent TS read tail native cutover (round 33)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -198465,28 +198539,21 @@
         "resources": [
           "owner:talent"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:29:40.510Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with AST evidence; claim released",
+        "blocker": "handoff",
+        "nextAction": "BLOCKED packet zero-residual reached (R8W77): talent TS SQL census 0 (31 files), 41 kinds all in Rust registries, tests r33/r29/r30 pass + cargo 21/21. Only dead code people-hire-handoff-facts deletion pinned outside lane (shared.evidence test, generate-product-acceptance, acceptance JSON, package exports). Lead cutover deletes factory+barrel+exports and regenerates acceptance, then closes r33.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T15:22:45.079Z",
+          "at": "2026-12-13T20:37:37.430Z",
           "previousStatus": "in_progress",
-          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
-          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with AST evidence; claim released"
+          "reason": "handoff",
+          "nextAction": "BLOCKED packet zero-residual reached (R8W77): talent TS SQL census 0 (31 files), 41 kinds all in Rust registries, tests r33/r29/r30 pass + cargo 21/21. Only dead code people-hire-handoff-facts deletion pinned outside lane (shared.evidence test, generate-product-acceptance, acceptance JSON, package exports). Lead cutover deletes factory+barrel+exports and regenerates acceptance, then closes r33."
         },
         "scopeRefinementRequired": false
       },
@@ -242576,29 +242643,31 @@
         "requiredPorts": [],
         "allowedPaths": [],
         "resources": [],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T20:34:32.600Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "f18ba51f403b13a1e80a862bbdb4473e2746d620",
-        "checks": [],
+        "implementedCommit": "1f5c093402403310f34a9d9ad884bb6f9aca2874",
+        "lastPushedSha": "1f5c093402403310f34a9d9ad884bb6f9aca2874",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/workplace/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "1f5c093402403310f34a9d9ad884bb6f9aca2874",
+            "note": "Checkpointed migrated Train R8-5: OCW931 evidence verified (R8W86; lanes 27-39 migrated, KPI/audit 0 at HEAD; HEAD-tip census stamp)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "OCW931 zero-residual evidence: lanes 27-39 migrated, audit 0, KPI 0. Awaiting drained-tree full-pass then migrated close.",
+        "nextAction": "Checkpointed migrated Train R8-5: OCW931 evidence verified (R8W86; lanes 27-39 migrated, KPI/audit 0 at HEAD; HEAD-tip census stamp).",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r7",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T17:06:28.096Z",
-          "previousStatus": "integrating",
-          "reason": "released with work preserved",
-          "nextAction": "OCW931 zero-residual evidence: lanes 27-39 migrated, audit 0, KPI 0. Awaiting drained-tree full-pass then migrated close."
+          "at": "2026-12-13T20:37:31.386Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "handoff",
+          "nextAction": "Verify-complete; re-claim to integrating for checkpoint."
         },
         "scopeRefinementRequired": false
       },
@@ -248104,8 +248173,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:42.447Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -261503,8 +261572,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -264693,8 +264762,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:31:58.930Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -267962,8 +268031,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:43.071Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289765,8 +289834,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:39.340Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290192,8 +290261,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:39.935Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290740,8 +290809,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:34.537Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "checks": [
@@ -296204,8 +296273,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:41.183Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -304176,8 +304245,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:38.752Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -304368,8 +304437,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:33:22.453Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -365707,8 +365776,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:33.212Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -365749,8 +365818,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:34:33.921Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -366715,8 +366784,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:31:07.145Z",
-          "heartbeatAt": "2026-12-13T20:35:40.460Z",
-          "expiresAt": "2026-12-13T21:05:40.460Z",
+          "heartbeatAt": "2026-12-13T20:37:27.475Z",
+          "expiresAt": "2026-12-13T21:07:27.475Z",
           "generation": 356
         },
         "baseSha": null,
@@ -369088,20 +369157,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3023,
+      "migratedPackets": 3026,
       "statusCounts": {
         "pending": 14,
-        "in_progress": 16,
+        "in_progress": 10,
         "ready_for_integration": 14,
         "integrating": 2,
-        "migrated": 3023,
-        "blocked": 324,
+        "migrated": 3026,
+        "blocked": 327,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T20:35:56.615Z",
+    "updatedAt": "2026-12-13T20:37:37.438Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
