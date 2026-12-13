@@ -32,6 +32,18 @@ const staffSelect = (datePredicate: string) => `SELECT p.id person_id,p.user_id,
   AND ${operationsProjectSourceExists(identity_accessProjectionSources.assignments,'a',`a.user_id=p.user_id AND a.company_id=p.company_id
     AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND a.valid_from<=? AND a.valid_until>?`)}`;
 export const activeStaffSelect = staffSelect("AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))");
+/** Route-snapshot checks staged downstream through the workflow public
+ *  routeCheckAssertion helper, whose Rust planner admits only its closed
+ *  ROUTE_CHECK_CONDITIONS byte-for-byte and fails closed on any other
+ *  selector. Both conditions emitted here are closed entries (the
+ *  department-head join first, then each engagement by Company), in the
+ *  producer order and bind order below. The {query,args} shape stays at
+ *  this producer because ApprovalRoute checks carry no command id or step;
+ *  workflow staging supplies those when it converts each check to the
+ *  wf_native_route_check_assertion descriptor. */
+export function staffRouteChecks(people: StaffPerson[], companyId: string, head?: { departmentId: string; version: number }): NonNullable<ApprovalRoute["checks"]> {
+    return [...(head ? [{ query: `${operationsJoinSourceExists(organizationProjectionSources.department_heads,'h',organizationProjectionSources.organization_nodes,'n','n.id=h.department_id',`h.department_id=? AND h.company_id=? AND h.version=? AND n.status='active'`)}`, args: [head.departmentId, companyId, head.version] }] : []), ...people.map(person => ({ query: operationsOwnerVersionExists(`(${people_payrollProjectionSources.hr_engagements}) hr_engagements`,` AND status='active'`), args: [person.engagement_id, companyId, person.engagement_version] }))];
+}
 function application(provided?: SqlDatabase) {
     let database = provided!;
     const repository: StaffPolicyRepository<SqlStatement> = { readStaffPeopleResults(companyId: string, now: number, now2: number, value: string | null, value2: string | null, value3: string | null, value4: string | null, value5: string | null) {
@@ -53,7 +65,7 @@ function application(provided?: SqlDatabase) {
     return createStaffPolicyApplication({repository, clock: { now: Date.now }, identifiers: { next: () => crypto.randomUUID() }, prepare: async (holding) => {
             if (!provided)
                 database = (await nativeHoldingResources(holding)).write;
-        }, production: process.env.NODE_ENV === 'production', batch: effects => database.batch(effects), policyRead: (key, read) => nativePolicyRead(database, key, read), policyNow: nativePolicyNow, routeChecks: (people, companyId, head) => [...(head ? [{ query: `${operationsJoinSourceExists(organizationProjectionSources.department_heads,'h',organizationProjectionSources.organization_nodes,'n','n.id=h.department_id',`h.department_id=? AND h.company_id=? AND h.version=? AND n.status='active'`)}`, args: [head.departmentId, companyId, head.version] }] : []), ...people.map(person => ({ query: operationsOwnerVersionExists(`(${people_payrollProjectionSources.hr_engagements}) hr_engagements`,` AND status='active'`), args: [person.engagement_id, companyId, person.engagement_version] }))]});
+        }, production: process.env.NODE_ENV === 'production', batch: effects => database.batch(effects), policyRead: (key, read) => nativePolicyRead(database, key, read), policyNow: nativePolicyNow, routeChecks: staffRouteChecks});
 }
 async function invoke<Result>(run: () => Promise<Result>) {
     try {
