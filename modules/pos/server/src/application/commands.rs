@@ -4885,12 +4885,13 @@ where
             });
         }
         if !consumption.is_empty() {
-            if stripe_completion.is_some() {
-                inventory
-                    .require_consumption_date(&actor.company_id, &consumption, accounting_date)
-                    .await
-                    .map_err(R::Error::from)?;
-            }
+            // TS `consume()` rejects backdated stock on every completion path:
+            // require the same-transaction Inventory date check for the Stripe
+            // accounting date and the ordinary sale business date alike.
+            inventory
+                .require_consumption_date(&actor.company_id, &consumption, accounting_date)
+                .await
+                .map_err(R::Error::from)?;
             let expected = inventory
                 .queue_consumption(&consumption)
                 .await
