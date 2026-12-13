@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39631,
+    "revision": 39638,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:16:55.274Z",
-      "expiresAt": "2026-12-13T21:46:55.274Z",
+      "heartbeatAt": "2026-12-13T21:17:13.200Z",
+      "expiresAt": "2026-12-13T21:47:13.200Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19047,8 +19047,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:33.761Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
+          "heartbeatAt": "2026-12-13T21:17:13.200Z",
+          "expiresAt": "2026-12-13T21:47:13.200Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19214,8 +19214,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:34.462Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
+          "heartbeatAt": "2026-12-13T21:17:13.200Z",
+          "expiresAt": "2026-12-13T21:47:13.200Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19330,8 +19330,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:35.091Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
+          "heartbeatAt": "2026-12-13T21:17:13.200Z",
+          "expiresAt": "2026-12-13T21:47:13.200Z",
           "generation": 356
         },
         "baseSha": null,
@@ -50706,8 +50706,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
+          "heartbeatAt": "2026-12-13T21:17:13.200Z",
+          "expiresAt": "2026-12-13T21:47:13.200Z",
           "generation": 356
         },
         "baseSha": null,
@@ -173297,7 +173297,7 @@
         "owner": "marketing",
         "title": "marketing and assets native read-plan mounts",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -173315,17 +173315,10 @@
           "owner:assets",
           "resource:composition"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:12:17.480Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "28b8530bc7bb072f1af9a93edccbdf8aa203e890",
-        "lastPushedSha": "28b8530bc7bb072f1af9a93edccbdf8aa203e890",
+        "implementedCommit": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+        "lastPushedSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
         "checks": [
           {
             "command": "CARGO_TARGET_DIR=.scratch/dev/finance-target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo check --locked --offline -j 1 -p erpx-service --features existing-business,private-development-api",
@@ -173338,11 +173331,77 @@
             "result": "passed",
             "sourceSha": "28b8530bc",
             "note": "Reported by owner worker under isolated config; implementers retain no SQL on wire and fail closed."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/marketing/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [
+              {
+                "path": "modules/marketing/server/src/adapters/select-head-sql.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.marketing-assets.read-plan-mount",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W156 verified: mount lib.rs:92/:260 assets_read.rs:39 marketing_read.rs:39 merges private_development_api.rs:12693/:12700; cargo check exit 0; transport 18/18+17/17."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W156 verified: mount lib.rs:92/:260 assets_read.rs:39 marketing_read.rs:39 merges private_development_api.rs:12693/:12700; cargo check exit 0; transport 18/18+17/17."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/marketing/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [
+              {
+                "path": "modules/marketing/server/src/adapters/select-head-sql.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.marketing-assets.read-plan-mount",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W156 verified: mount lib.rs:92/:260 assets_read.rs:39 marketing_read.rs:39 merges private_development_api.rs:12693/:12700; cargo check exit 0; transport 18/18+17/17."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W156 verified: mount lib.rs:92/:260 assets_read.rs:39 marketing_read.rs:39 merges private_development_api.rs:12693/:12700; cargo check exit 0; transport 18/18+17/17."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/marketing/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [
+              {
+                "path": "modules/marketing/server/src/adapters/select-head-sql.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.marketing-assets.read-plan-mount",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W156 verified: mount lib.rs:92/:260 assets_read.rs:39 marketing_read.rs:39 merges private_development_api.rs:12693/:12700; cargo check exit 0; transport 18/18+17/17."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W156 verified: mount lib.rs:92/:260 assets_read.rs:39 marketing_read.rs:39 merges private_development_api.rs:12693/:12700; cargo check exit 0; transport 18/18+17/17."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Mounted and pushed at 28b8530bc with service cargo check passing (EXIT=0); owner lib/parity tests remain optional follow-up.",
+        "nextAction": "Checkpointed Train R8-37.",
         "handoff": {
           "runId": "run-20261123-l",
           "agentId": "wGCMmar",
@@ -173351,7 +173410,8 @@
           "reason": "released with work preserved",
           "nextAction": "BLOCKED on cargo verification: 3 attempts of CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=1 cargo check -j 1 -p erpx-service stalled at 0% CPU on erpx-server-collaboration (logs .scratch/dev/rust-migration/wGCMmar-service-check{,2,3}.log, no error lines). Implementation complete uncommitted: marketing/assets owner HTTP transports, composition modules+mounts, TS clients, config-gated caller switches. TS transport tests 9/9, structure, rustfmt pass. Executable verify: cargo check -j 1 (service) then cargo test -p erpx-server-marketing -p erpx-server-assets --lib."
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.marketing.asset-writers"
       },
       {
         "id": "retire.work_projection.read-tail-r9",
@@ -267625,8 +267685,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
+          "heartbeatAt": "2026-12-13T21:17:13.200Z",
+          "expiresAt": "2026-12-13T21:47:13.200Z",
           "generation": 356
         },
         "baseSha": null,
@@ -331611,8 +331671,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
+          "heartbeatAt": "2026-12-13T21:17:13.200Z",
+          "expiresAt": "2026-12-13T21:47:13.200Z",
           "generation": 356
         },
         "baseSha": null,
@@ -374314,7 +374374,7 @@
         "owner": "inventory",
         "title": "Inventory attachment version-step writes",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -374335,21 +374395,423 @@
         "resources": [
           "owner:inventory"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:12:19.629Z",
-          "heartbeatAt": "2026-12-13T21:16:55.274Z",
-          "expiresAt": "2026-12-13T21:46:55.274Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+        "lastPushedSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 138,
+            "after": 138,
+            "sourceSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+            "residual": [
+              {
+                "path": "modules/inventory/server/src/adapters/commerce-page-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/finance-record-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-counts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/maintenance-settlement-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/native-inventory-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 70,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/sales-package-obligations.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-package-obligations.ts",
+                "writes": 12,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 13,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W159 verified: dead guard absent, 5 UPDATEs in WRITES SHA-pinned, vitest 9/9, cargo --lib 2/2, tsc clean."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+            "note": "R8W159 verified: dead guard absent, 5 UPDATEs in WRITES SHA-pinned, vitest 9/9, cargo --lib 2/2, tsc clean."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 138,
+            "after": 138,
+            "sourceSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+            "residual": [
+              {
+                "path": "modules/inventory/server/src/adapters/commerce-page-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/finance-record-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-counts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/maintenance-settlement-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/native-inventory-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 70,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/sales-package-obligations.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-package-obligations.ts",
+                "writes": 12,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 13,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W159 verified: dead guard absent, 5 UPDATEs in WRITES SHA-pinned, vitest 9/9, cargo --lib 2/2, tsc clean."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+            "note": "R8W159 verified: dead guard absent, 5 UPDATEs in WRITES SHA-pinned, vitest 9/9, cargo --lib 2/2, tsc clean."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 138,
+            "after": 138,
+            "sourceSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+            "residual": [
+              {
+                "path": "modules/inventory/server/src/adapters/commerce-page-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/executive-main-evidence-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/finance-record-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-counts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/maintenance-settlement-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/native-inventory-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 70,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/sales-package-obligations.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-package-obligations.ts",
+                "writes": 12,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 13,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W159 verified: dead guard absent, 5 UPDATEs in WRITES SHA-pinned, vitest 9/9, cargo --lib 2/2, tsc clean."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "1a6e6b224a11b69406c192b7087c60ee1680c8f1",
+            "note": "R8W159 verified: dead guard absent, 5 UPDATEs in WRITES SHA-pinned, vitest 9/9, cargo --lib 2/2, tsc clean."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Deleted dead operational guard/step helpers; 5 UPDATE shapes already registered in Rust (hash-pinned). Tests: 63 vitest + 1 cargo passed, typecheck clean (inventory). Lead to re-run retirement census, record check in ledger, commit.",
+        "nextAction": "Checkpointed Train R8-37.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
           "agentId": "g5-lead",
@@ -388445,20 +388907,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3078,
+      "migratedPackets": 3080,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 8,
+        "in_progress": 6,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3078,
+        "migrated": 3080,
         "blocked": 292,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:16:57.466Z",
+    "updatedAt": "2026-12-13T21:17:17.153Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
