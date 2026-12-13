@@ -114,6 +114,33 @@ pub trait PublicationManagePort: Send + Sync {
         target_id: &'a str,
         now: i64,
     ) -> PublicationFuture<'a, bool>;
+
+    /// Read authorization for the list root (TS
+    /// `publicationTargetPolicy(..., "read")` gate): an unauthorized
+    /// reader is refused before any row is listed. The default delegates
+    /// to `can_manage` (publish-authorized actors may read); composition
+    /// overrides with the dispatcher read operation.
+    fn can_read<'a>(
+        &'a self,
+        actor: &'a PublicationActor,
+        target_type: &'a str,
+        target_id: &'a str,
+        now: i64,
+    ) -> PublicationFuture<'a, bool> {
+        self.can_manage(actor, target_type, target_id, now)
+    }
+}
+
+/// Read probe for the list handler: no read-only short-circuit — TS runs
+/// the read policy in every posture.
+pub async fn resolve_can_read(
+    port: &dyn PublicationManagePort,
+    actor: &PublicationActor,
+    target_type: &str,
+    target_id: &str,
+    now: i64,
+) -> Result<bool, BusinessError> {
+    port.can_read(actor, target_type, target_id, now).await
 }
 
 /// Retained derivation: read-only posture forces `false` without probing;

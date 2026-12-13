@@ -189,6 +189,7 @@ struct ProbeContext<'a, E, P> {
     target_type: &'a str,
     purpose: &'static str,
     target_id: &'a str,
+    operation: QualityHoldOperation,
     now: i64,
 }
 
@@ -202,6 +203,7 @@ async fn probe<E, P>(
     target_type: &str,
     purpose: &str,
     target_id: &str,
+    operation: QualityHoldOperation,
     now: i64,
 ) -> Result<bool, PgTransactionError<BusinessError>>
 where
@@ -216,13 +218,88 @@ where
         target_type,
         purpose,
         target_id,
-        QualityHoldOperation::Publish,
+        operation,
         now,
         catalogue,
         &actor.modules,
     )
     .await;
     map_result(result).map_err(|error| PgTransactionError::Business(error))
+}
+
+#[cfg(feature = "existing-business")]
+/// Read pre-check: holding scope and registry purpose only. Unlike the
+/// publish pre-check, the attachments-v2 read-only posture still probes —
+/// TS runs `publicationTargetPolicy(..., "read")` in every posture.
+#[cfg(feature = "existing-business")]
+fn precheck_read(
+    holding_id: &str,
+    actor: &PublicationActor,
+    target_type: &str,
+) -> Result<Precheck, BusinessError> {
+    if actor.holding_id != holding_id {
+        return Ok(Precheck::Done(false));
+    }
+    publication_purpose(target_type)
+        .map(Precheck::Probe)
+        .ok_or_else(unsupported)
+}
+
+#[cfg(feature = "existing-business")]
+impl<E, P> DispatcherPublicationManagePort<E, P>
+where
+    E: PublicationDispatchActorPort,
+    P: AttachmentDispatcherPorts,
+{
+    async fn authorize(
+        &self,
+        actor: &PublicationActor,
+        target_type: &str,
+        target_id: &str,
+        now: i64,
+        precheck: Precheck,
+        operation: QualityHoldOperation,
+    ) -> Result<bool, BusinessError> {
+        let purpose = match precheck {
+            Precheck::Done(value) => return Ok(value),
+            Precheck::Probe(purpose) => purpose,
+        };
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let mut context = ProbeContext {
+            enrichment: &self.enrichment,
+            ports: &self.ports,
+            catalogue: self.catalogue.iter().map(String::as_str).collect(),
+            actor,
+            target_type,
+            purpose,
+            target_id,
+            operation,
+            now,
+        };
+        unit.run_with_context::<_, BusinessError, _, _>(
+            TransactionOptions::default(),
+            &mut context,
+            |connection, context| {
+                Box::pin(async move {
+                    probe(
+                        connection,
+                        context.enrichment,
+                        context.ports,
+                        &context.catalogue,
+                        context.actor,
+                        context.target_type,
+                        context.purpose,
+                        context.target_id,
+                        context.operation,
+                        context.now,
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+        .map_err(transaction_error)
+    }
 }
 
 #[cfg(feature = "existing-business")]
@@ -239,43 +316,37 @@ where
         now: i64,
     ) -> PublicationFuture<'a, bool> {
         Box::pin(async move {
-            let purpose = match precheck(&self.environment, &self.holding_id, actor, target_type)? {
-                Precheck::Done(value) => return Ok(value),
-                Precheck::Probe(purpose) => purpose,
-            };
-            let unit = PgUnitOfWork::new(self.pool.clone());
-            let mut context = ProbeContext {
-                enrichment: &self.enrichment,
-                ports: &self.ports,
-                catalogue: self.catalogue.iter().map(String::as_str).collect(),
+            let pre = precheck(&self.environment, &self.holding_id, actor, target_type)?;
+            self.authorize(
                 actor,
                 target_type,
-                purpose,
                 target_id,
                 now,
-            };
-            unit.run_with_context::<_, BusinessError, _, _>(
-                TransactionOptions::default(),
-                &mut context,
-                |connection, context| {
-                    Box::pin(async move {
-                        probe(
-                            connection,
-                            context.enrichment,
-                            context.ports,
-                            &context.catalogue,
-                            context.actor,
-                            context.target_type,
-                            context.purpose,
-                            context.target_id,
-                            context.now,
-                        )
-                        .await
-                    })
-                },
+                pre,
+                QualityHoldOperation::Publish,
             )
             .await
-            .map_err(transaction_error)
+        })
+    }
+
+    fn can_read<'a>(
+        &'a self,
+        actor: &'a PublicationActor,
+        target_type: &'a str,
+        target_id: &'a str,
+        now: i64,
+    ) -> PublicationFuture<'a, bool> {
+        Box::pin(async move {
+            let pre = precheck_read(&self.holding_id, actor, target_type)?;
+            self.authorize(
+                actor,
+                target_type,
+                target_id,
+                now,
+                pre,
+                QualityHoldOperation::Read,
+            )
+            .await
         })
     }
 }

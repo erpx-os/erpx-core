@@ -26,6 +26,7 @@ use crate::domain::attachment_features::{
 use super::application::{
     CreateRequest, PublicationActor, PublicationEnvironment, PublicationFileStore,
     PublicationManagePort, PublicationStore, create_publication, resolve_can_manage,
+    resolve_can_read,
 };
 use serde::Serialize;
 
@@ -446,6 +447,20 @@ async fn list(
             ));
         }
         let read_only = attachments_v2_read_only(&*target.environment);
+        // Read gate (TS `publicationTargetPolicy(..., "read")`): an
+        // unauthorized reader is refused before any row is listed; the
+        // publish probe below only widens the row set to manageable rows.
+        let can_read = resolve_can_read(
+            target.manage.as_ref(),
+            &actor,
+            &target_type,
+            &target_id,
+            now_millis(),
+        )
+        .await?;
+        if !can_read {
+            return Err(publish_forbidden());
+        }
         let can_manage = resolve_can_manage(
             target.manage.as_ref(),
             &actor,
@@ -620,14 +635,25 @@ mod tests {
 
     struct ManageProbe {
         result: Result<bool, BusinessError>,
+        read_result: Result<bool, BusinessError>,
         calls: Arc<Mutex<u32>>,
         actors: Arc<Mutex<Vec<PublicationActor>>>,
     }
 
     impl ManageProbe {
         fn new(result: Result<bool, BusinessError>) -> Self {
+            // Read-authorized by default so publish-probe tests keep their
+            // approved-only listing semantics; read-denial tests override.
+            Self::with_read(Ok(true), result)
+        }
+
+        fn with_read(
+            read_result: Result<bool, BusinessError>,
+            result: Result<bool, BusinessError>,
+        ) -> Self {
             Self {
                 result,
+                read_result,
                 calls: Arc::new(Mutex::new(0)),
                 actors: Arc::new(Mutex::new(Vec::new())),
             }
@@ -645,6 +671,17 @@ mod tests {
             *self.calls.lock().unwrap() += 1;
             self.actors.lock().unwrap().push(actor.clone());
             let result = self.result.clone();
+            Box::pin(async move { result })
+        }
+
+        fn can_read<'a>(
+            &'a self,
+            _: &'a PublicationActor,
+            _: &'a str,
+            _: &'a str,
+            _: i64,
+        ) -> PublicationFuture<'a, bool> {
+            let result = self.read_result.clone();
             Box::pin(async move { result })
         }
     }
@@ -1197,6 +1234,29 @@ mod tests {
         let (port, server) =
             serve_probe_with(probe, Files(stored), Arc::new(manage), environment).await;
         (port, server, lists, calls, actors)
+    }
+
+    #[tokio::test]
+    async fn get_read_denied_returns_403_before_listing() {
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let probe = Probe::new(Arc::new(Mutex::new(0)), stored.clone());
+        let lists = probe.lists.clone();
+        let (port, server) = serve_probe_with(
+            probe,
+            Files(stored),
+            Arc::new(ManageProbe::with_read(Ok(false), Ok(true))),
+            v2_env(),
+        )
+        .await;
+        let (status, _, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            &get("acme.jesadakorn.com", QUERY),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "ATTACHMENT_FORBIDDEN");
+        assert!(lists.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
