@@ -614,15 +614,17 @@ fn map_provider_refund(value: &Value) -> Result<PmsProviderRefund, BusinessError
             .filter(|field| !field.is_empty())
             .map(str::to_owned)
     };
-    let payment_id = match value.get("payment_intent") {
-        Some(Value::String(id)) if !id.is_empty() => Some(id.clone()),
-        Some(Value::Object(intent)) => intent
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned),
-        _ => None,
-    };
+    // Owner trait contract: payment_id is the `pms_booking_payment_id`
+    // metadata (the PMS booking payment row id), never the Stripe
+    // PaymentIntent id — the domain settle match compares that metadata
+    // to the booking payment id, so a PaymentIntent id mismatches every
+    // real refund. Missing/empty metadata stays None and fails closed.
+    let payment_id = value
+        .get("metadata")
+        .and_then(|metadata| metadata.get("pms_booking_payment_id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     Ok(PmsProviderRefund {
         id: text("id").ok_or_else(refund_provider_unavailable)?,
         amount: value
