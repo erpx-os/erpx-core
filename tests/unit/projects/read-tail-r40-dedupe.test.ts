@@ -80,18 +80,14 @@ describe('Projects read-tail r40 universal projection head family', () => {
     const tp = src('task-purchases.ts');
     expect(tp).toContain('projects_rd_task_source');
     expect(tp).toContain('projects_lock_task_source');
-    const st = src('scheduled-tasks.ts');
-    expect(st).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(st).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(st).not.toContain('PROJECTS_LOCK_ASSIGNMENT_SHARE');
-    expect(st).not.toContain('.first<{project_id:string|null;version:number;');
+    // scheduled-tasks.ts retired with the native alert locks (lane 238).
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('package-obligations.ts')).toContain('projects_lock_package_obligations');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
     // Native source and lock kinds replaced the staffTaskPointHead renderers.
     expect(tp).not.toContain('staffTaskPointHead(');
-    expect(st).not.toContain('staffTaskPointHead');
     expect(src('attachments-policy-facts.ts')).toContain('projects_rd_attachment_project_descriptor');
     expect(() => src('project-id-source.ts')).toThrow();
   });
