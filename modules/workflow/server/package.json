@@ -47,6 +47,7 @@
     "./adapters/project-worker-startup-evidence": "./src/adapters/project-worker-startup-evidence.ts",
     "./adapters/approvals": "./src/adapters/approvals.ts",
     "./adapters/command-assertions": "./src/adapters/command-assertions.ts",
+    "./adapters/native-workflow-write": "./src/adapters/native-workflow-write.ts",
     "./adapters/flow-access": "./src/adapters/flow-access.ts",
     "./adapters/approval-planning": "./src/adapters/approval-planning.ts",
     "./adapters/beta-invitation-sources": "./src/adapters/beta-invitation-sources.ts",
