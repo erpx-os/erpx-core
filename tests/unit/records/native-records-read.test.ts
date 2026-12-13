@@ -482,10 +482,25 @@ describe('legal attachment callers bind directly to the Records plan bridge', ()
     expect(pkg).toContain('"./public/native-caller-unit"');
   });
 
-  it('keeps the TS content orchestration until composition mounts the content_owner kinds', () => {
-    // BLOCKED (lead-only): platform/composition content_owner has no
-    // employee_request / legal-preservation kind, so service.ts cannot yet
-    // fail closed to a native signed reader like supplier_bill/brand.
+  it('records plan-bridge acceptance and keeps the dead composition owners deleted', () => {
+    // OCW727: the caller binding is the Records plan bridge (image planned by
+    // the owner router, executed on the caller's own unit; leases from the
+    // Rust caller-unit contract), proven by the pins above and the leased
+    // PostgreSQL suite. The never-mounted composition owners and their
+    // witness helpers were deleted; they had zero call sites and falsely
+    // described the live TS callers as retired. A full native content mount
+    // (like supplier_bill/brand) still needs paths outside this task
+    // (attachments/service.ts dispatch, the Files HTTP trait/router, and a
+    // new composition content module), so TS orchestration stays live here.
+    const composition = readRepo('platform/composition/src/files.rs');
+    for (const dead of [
+      'EmployeeEvidenceContentSources',
+      'LegalPreservationContentSources',
+      'read_attachment_evidence_source_image',
+      'require_employee_evidence_source_unchanged',
+      'require_legal_preservation_source_unchanged',
+      'require_legal_preservation_source_present',
+    ]) expect(composition, dead).not.toContain(dead);
     const service = readRepo('modules/files/server/src/adapters/attachments/service.ts');
     expect(service).toContain('hasLegalEvidenceAttachmentReadParent(db)');
     expect(service).toContain('withLegalEvidenceAttachmentContentRead(db,actor,linkId,selected,read,authorize)');

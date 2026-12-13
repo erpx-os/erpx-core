@@ -9,11 +9,14 @@
 //!    The returned `image` must contain the request, its time-ordered events,
 //!    company-scoped children and approvals with id-ordered steps and decisions,
 //!    and must exclude foreign-company rows. Nothing commits.
-//! 2. The mounted caller-bound composition path: the employee-evidence and
-//!    Legal-preservation content owners take the Records leases and read the
-//!    before/after witness on the caller's already-open serializable connection,
-//!    never on a second transaction. This suite pins the lease placement, the
-//!    serializable requirement and the witness pair that path relies on.
+//! 2. The caller-bound plan path the live TypeScript callers use
+//!    (`employee-evidence-read.ts`, `evidence-attachment-read.ts`): the
+//!    Records leases and the before/after witness image run on the caller's
+//!    already-open serializable connection, never on a second transaction.
+//!    This suite pins the lease placement, the serializable requirement and
+//!    the witness pair that path relies on. No composition `content_owner`
+//!    mount is claimed: the former unused composition owners were deleted
+//!    (OCW727) in favour of this plan bridge.
 //! 3. The department override pending read. The owner route executes the
 //!    statement on the Holding pool and returns typed rows: only the company's
 //!    pending department-approval requests, in `updated_at` order, with the
@@ -297,8 +300,8 @@ async fn planned_source_image_reads_one_snapshot_without_foreign_rows() {
     .await;
 }
 
-/// Relations the composed employee-evidence and Legal-preservation fences take
-/// on the caller's unit, in the order both retired TypeScript callers used.
+/// Relations the employee-evidence and Legal-preservation fences take on the
+/// caller's unit, in the order both live TypeScript callers use.
 const EVIDENCE_LEASE_RELATIONS: &[&str] = &[
     "employee_requests",
     "employee_request_events",
@@ -307,13 +310,13 @@ const EVIDENCE_LEASE_RELATIONS: &[&str] = &[
     "approval_decisions",
 ];
 
-/// The mounted caller-bound composition path: the Records leases land on the
-/// caller's already-open serializable connection and the before/after witness
-/// is observed in that one unit, so no separate transaction is opened.
+/// The caller-bound plan path: the Records leases land on the caller's
+/// already-open serializable connection and the before/after witness is
+/// observed in that one unit, so no separate transaction is opened.
 #[tokio::test]
-async fn caller_bound_composition_witnesses_the_callers_serializable_unit() {
+async fn caller_bound_records_port_witnesses_the_callers_serializable_unit() {
     if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
-        eprintln!("skipping Records caller-bound composition: ERPX_TEST_ADMIN_URL absent");
+        eprintln!("skipping Records caller-bound witness: ERPX_TEST_ADMIN_URL absent");
         return;
     }
     fixture::with_database(1, |pool| async move {
@@ -364,7 +367,7 @@ async fn caller_bound_composition_witnesses_the_callers_serializable_unit() {
             .unwrap()
             .expect("uncommitted caller-bound source image");
 
-        // The unchanged witness: the composition's before/after pair accepts.
+        // The unchanged witness: the callers' before/after pair accepts.
         assert_eq!(
             legal_request_attachment_source_image(&mut tx, &company, &request)
                 .await

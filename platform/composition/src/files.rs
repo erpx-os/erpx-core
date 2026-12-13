@@ -32,12 +32,6 @@ use erpx_files_server::public::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentContentHttpResponse;
-#[cfg(feature = "existing-business")]
-use erpx_records_server::public::legal_request_attachment_source::{
-    legal_request_attachment_source_image, lock_legal_request_attachment_sources,
-};
-#[cfg(feature = "existing-business")]
-use erpx_legal_server::public::record_policy::lock_legal_record_sources;
 use erpx_files_server::public::attachment_read::{
     AttachmentListFilter, AttachmentReader, AttachmentTarget, AttachmentTargetAuthority,
     AttachmentTargetScope, PostgresAttachmentRead, attachment_link_status, list_attachment_sets,
@@ -264,137 +258,12 @@ impl HoldingWorkSourcePreparation for BrandContentSources {
     }
 }
 
-/// Employee-evidence source leases for the caller's already-open serializable
-/// unit. The retired `employee-evidence-read.ts` batched the Records
-/// employee-request leases with the private-link and private-file authority
-/// fences before the first source snapshot; the native Records port owns that
-/// exact order here.
-#[cfg(feature = "existing-business")]
-#[derive(Clone, Copy)]
-pub struct EmployeeEvidenceContentSources;
-
-#[cfg(feature = "existing-business")]
-impl HoldingWorkSourcePreparation for EmployeeEvidenceContentSources {
-    fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
-        Box::pin(async move {
-            lock_legal_request_attachment_sources(connection).await?;
-            crate::messaging_attachment_leases::lock_private_file_authority_sources(connection)
-                .await?;
-            crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection)
-                .await
-        })
-    }
-}
-
-/// Legal-preservation source leases for the original Legal transaction. The
-/// retired `evidence-attachment-read.ts` took them inside the preservation
-/// preparation phase, after the Legal item fence and before the Legal Company
-/// advisory lock; the Legal fence precedes the Records leases here.
-#[cfg(feature = "existing-business")]
-#[derive(Clone, Copy)]
-pub struct LegalPreservationContentSources;
-
-#[cfg(feature = "existing-business")]
-impl HoldingWorkSourcePreparation for LegalPreservationContentSources {
-    fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
-        Box::pin(async move {
-            lock_legal_record_sources(connection).await?;
-            lock_legal_request_attachment_sources(connection).await?;
-            crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection)
-                .await
-        })
-    }
-}
-
 fn attachment_read_changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
         "ATTACHMENT_FILE_READ_CHANGED",
         "The private file routing, evidence or current authority changed while it was being read.",
     )
-}
-
-fn legal_evidence_read_changed() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Conflict,
-        "LEGAL_EVIDENCE_FILE_READ_CHANGED",
-        "The original preserved evidence or selected authority changed before Legal completed its copy.",
-    )
-}
-
-fn legal_evidence_missing() -> BusinessError {
-    BusinessError::new(
-        FailureKind::NotFound,
-        "ATTACHMENT_TARGET_NOT_FOUND",
-        "The original evidence owner is unavailable.",
-    )
-}
-
-/// Observe the unredacted Records employee-request image on the consumer's
-/// already-open, source-leased serializable transaction. This is the
-/// before/after change witness both retired TypeScript callers read through
-/// the plan path; it is never returned to an HTTP caller.
-#[cfg(feature = "existing-business")]
-pub async fn read_attachment_evidence_source_image(
-    connection: &mut PgConnection,
-    company: &CompanyId,
-    request: &RecordId,
-) -> Result<Option<String>, Error> {
-    Ok(legal_request_attachment_source_image(connection, company, request).await?)
-}
-
-/// Before/after witness of `employee-evidence-read.ts`: an absent or changed
-/// source image refuses the read exactly like `attachmentReadChanged()`.
-#[cfg(feature = "existing-business")]
-pub async fn require_employee_evidence_source_unchanged(
-    connection: &mut PgConnection,
-    company: &CompanyId,
-    request: &RecordId,
-    before: Option<&str>,
-) -> Result<(), Error> {
-    let Some(before) = before else {
-        return Err(attachment_read_changed().into());
-    };
-    if read_attachment_evidence_source_image(connection, company, request)
-        .await?
-        .as_deref()
-        != Some(before)
-    {
-        return Err(attachment_read_changed().into());
-    }
-    Ok(())
-}
-
-/// Before/after witness of `evidence-attachment-read.ts`: the original
-/// preserved evidence owner must stay identical through the Legal copy.
-#[cfg(feature = "existing-business")]
-pub async fn require_legal_preservation_source_unchanged(
-    connection: &mut PgConnection,
-    company: &CompanyId,
-    request: &RecordId,
-    before: Option<&str>,
-) -> Result<(), Error> {
-    if read_attachment_evidence_source_image(connection, company, request)
-        .await?
-        .as_deref()
-        != before
-    {
-        return Err(legal_evidence_read_changed().into());
-    }
-    Ok(())
-}
-
-/// The Legal preservation witness before any bytes are read: the original
-/// evidence owner must exist in this Company, like the retired 404 guard.
-#[cfg(feature = "existing-business")]
-pub async fn require_legal_preservation_source_present(
-    connection: &mut PgConnection,
-    company: &CompanyId,
-    request: &RecordId,
-) -> Result<String, Error> {
-    read_attachment_evidence_source_image(connection, company, request)
-        .await?
-        .ok_or_else(|| PgTransactionError::Business(legal_evidence_missing()))
 }
 
 #[cfg(feature = "existing-business")]
