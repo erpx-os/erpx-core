@@ -1346,6 +1346,190 @@ async fn marketing_point_gate(
     }
 }
 
+/// Manufacturing point-read gate (NV014 A19 / NV028 slice-1c-9):
+/// mirrors TS `requireManufacturingWorkspaceRecordRead` — manufacturing
+/// disabled admits; purchase-workspace-record hit runs the
+/// current-authority chain (row module membership, `records.read`
+/// assignment guard, production-module-current; 403
+/// `MANUFACTURING_ACCESS_CHANGED`), takes the source witness
+/// best-effort for the advanced-MRP scope, and requires every
+/// base/advanced capability's `history` (403 `PACKAGE_REQUIRED`);
+/// workspace miss with a production-probe hit denies 404
+/// `PRODUCTION_SOURCE_NOT_FOUND`. Probe-less guards admit.
+async fn manufacturing_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_manufacturing_server::public::native_command as manufacturing_read;
+    let mode = package_mode("ERPX_MANUFACTURING_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let not_found = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "PRODUCTION_SOURCE_NOT_FOUND",
+            "The original production source is unavailable in this workspace.",
+        ))
+    };
+    let workspace =
+        manufacturing_read::plan(manufacturing_read::RD_PURCHASE_WORKSPACE_RECORD)
+            .ok_or_else(record_probe_unavailable)?;
+    let workspace_sql = renumber(workspace.sql);
+    let row = sqlx::query(sqlx::AssertSqlSafe(workspace_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(row) = row else {
+        let probe = manufacturing_read::plan(manufacturing_read::RD_NATIVE_PRODUCTION_PROBE)
+            .ok_or_else(record_probe_unavailable)?;
+        let probe_sql = renumber(probe.sql);
+        let exists = sqlx::query(sqlx::AssertSqlSafe(probe_sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        return Ok(if exists {
+            not_found()
+        } else {
+            PointGate::Admit
+        });
+    };
+    let kind: String = row
+        .try_get("kind")
+        .map_err(|_| record_probe_unavailable())?;
+    let row_module: String = row
+        .try_get("module_id")
+        .map_err(|_| record_probe_unavailable())?;
+    let choose_assignment = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MANUFACTURING_ACCESS_CHANGED",
+            "Choose a current original production assignment.",
+        ))
+    };
+    if !actor.modules.iter().any(|value| value == &row_module) {
+        return Ok(choose_assignment());
+    }
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "records.read")
+    {
+        return Ok(choose_assignment());
+    }
+    let assignment_plan =
+        manufacturing_read::plan(manufacturing_read::RD_PURCHASE_ASSIGNMENT_READ)
+            .ok_or_else(record_probe_unavailable)?;
+    let assignment_sql = renumber(assignment_plan.sql);
+    let assignment_allowed = sqlx::query(sqlx::AssertSqlSafe(assignment_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !assignment_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MANUFACTURING_ACCESS_CHANGED",
+            "The original production assignment is no longer current.",
+        )));
+    }
+    let module_plan =
+        manufacturing_read::plan(manufacturing_read::RD_PRODUCTION_MODULE_CURRENT)
+            .ok_or_else(record_probe_unavailable)?;
+    let module_sql = renumber(module_plan.sql);
+    let module_allowed = sqlx::query(sqlx::AssertSqlSafe(module_sql.as_str()))
+        .bind(row_module.as_str())
+        .bind(actor.assignment_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !module_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "MANUFACTURING_ACCESS_CHANGED",
+            "The current assignment no longer selects the original production module.",
+        )));
+    }
+    let source_kind = match kind.as_str() {
+        "specification" => manufacturing_read::RD_PURCHASE_SOURCE_SPECIFICATION,
+        "scenario" => manufacturing_read::RD_PURCHASE_SOURCE_SCENARIO,
+        "recommendation" => manufacturing_read::RD_PURCHASE_SOURCE_RECOMMENDATION,
+        "order" => manufacturing_read::RD_PURCHASE_SOURCE_ORDER,
+        "resource" => manufacturing_read::RD_PURCHASE_SOURCE_RESOURCE,
+        _ => manufacturing_read::RD_PURCHASE_SOURCE_ACCOUNTING,
+    };
+    let advanced = {
+        let source_plan =
+            manufacturing_read::plan(source_kind).ok_or_else(record_probe_unavailable)?;
+        let source_sql = renumber(source_plan.sql);
+        sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.branch_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .map(|row| row.try_get::<bool, _>("advanced"))
+            .transpose()
+            .map_err(|_| record_probe_unavailable())?
+            .unwrap_or(false)
+    };
+    let base: &[&str] = match kind.as_str() {
+        "specification" => &["manufacturing.bom"],
+        "accounting" => &["manufacturing.costs", "finance.production-costing"],
+        "order" => &["manufacturing.execution"],
+        _ => &["planning.basic"],
+    };
+    let mut capabilities: Vec<&str> = base.to_vec();
+    if advanced {
+        capabilities.push("planning.advanced-mrp");
+    }
+    for capability in capabilities {
+        let outcome =
+            capability_history(&mut connection, &company, capability, mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "PACKAGE_REQUIRED",
+                "The original production capability or retained history is required.",
+            )));
+        }
+    }
+    Ok(PointGate::Admit)
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -1418,6 +1602,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match marketing_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match manufacturing_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -1466,6 +1654,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match marketing_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match manufacturing_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -1569,6 +1761,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match marketing_point_gate(&self.pool, &self.clock, actor, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match manufacturing_point_gate(&self.pool, &self.clock, actor, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
