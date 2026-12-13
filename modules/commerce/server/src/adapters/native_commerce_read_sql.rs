@@ -3154,8 +3154,10 @@ pub const RD_C360_TIMELINE_METRIC_SOURCE: &str = "c360_rd_timeline_metric_source
 
 /// Native successor for `commerce_rd_posting_setup_product_entry_scheduled` (production scheduled form: no
 /// engineering attestation, unbuilt-artifact FALSE acceptance segments).
-/// The caller gates on the exact scheduled predicate forms; any built or
-/// engineering-attested render falls back in TypeScript. Binds `[company_id, assignment_id, user_id, role, assignment_version, then (assignment_id, user_id, role) x3]`.
+/// The caller gates on the exact scheduled predicate forms and dispatches
+/// built/engineering renders to their sibling dynamic kinds; any other
+/// shape fails closed in TypeScript and never reaches this registry.
+/// Binds `[company_id, assignment_id, user_id, role, assignment_version, then (assignment_id, user_id, role) x3]`.
 pub const RD_POSTING_SETUP_PRODUCT_ENTRY_SCHEDULED: &str = "commerce_rd_posting_setup_product_entry_scheduled";
 const SQL_POSTING_SETUP_PRODUCT_ENTRY_SCHEDULED: &str = r#"WITH posting_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)
    SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,NULL::text branch_id,NULL::text department_id) posting_entry_scope CROSS JOIN posting_entry_clock
@@ -3183,8 +3185,8 @@ const READ_POSTING_SETUP_PRODUCT_ENTRY_SCHEDULED: NativeCommerceReadStatement = 
 
 /// Native successor for `commerce_rd_service_parts_posting_entry_scheduled` (production scheduled form: no
 /// engineering attestation, unbuilt-artifact FALSE acceptance segments).
-/// The caller gates on the exact scheduled predicate forms; any built or
-/// engineering-attested render falls back in TypeScript. Binds `[company_id, branch_id, assignment_id, user_id, role, assignment_version, then (assignment_id, user_id, role) x5]`.
+/// Built/engineering renders resolve to the sibling dynamic kinds; no
+/// TypeScript fallback SQL remains. Binds `[company_id, branch_id, assignment_id, user_id, role, assignment_version, then (assignment_id, user_id, role) x5]`.
 pub const RD_SERVICE_PARTS_POSTING_ENTRY_SCHEDULED: &str = "commerce_rd_service_parts_posting_entry_scheduled";
 const SQL_SERVICE_PARTS_POSTING_ENTRY_SCHEDULED: &str = r#"WITH entry_scope AS(SELECT ?::text company_id,?::text branch_id,NULL::text department_id),entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT true FROM entry_scope CROSS JOIN entry_clock WHERE EXISTS(SELECT 1 FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) assignment WHERE id=? AND user_id=? AND company_id=entry_scope.company_id AND role=? AND version=?) AND ((EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
