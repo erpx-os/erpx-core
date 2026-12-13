@@ -1260,6 +1260,69 @@ async fn require_messaging_read_history(
     require_messaging_capability(connection, current, now, CapabilityPurpose::History).await
 }
 
+/// Purchase purpose for a Messaging manage command. An exact replay
+/// (a stored command receipt for this key, actor, record, and company)
+/// is history and short-circuits the store-state test below, mirroring
+/// the retired TypeScript wrapper probe. Otherwise settle-existing only
+/// when the stored name is unchanged and every requested member is
+/// already stored; a missing room/team classifies as new-work,
+/// matching the TypeScript `original?.name` comparison. Operation keys
+/// are the Rust ledger namespace: `messaging.manage` for rooms and
+/// `messaging.team-manage` for teams.
+async fn messaging_manage_purpose(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    key: &str,
+    company: &CompanyId,
+    id: &str,
+    name: &str,
+    members: &[String],
+    is_team: bool,
+) -> Result<CapabilityPurpose, Error> {
+    let operation = if is_team {
+        "messaging.team-manage"
+    } else {
+        "messaging.manage"
+    };
+    let replay: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5",
+    )
+    .bind(key)
+    .bind(operation)
+    .bind(current.user_id().as_str())
+    .bind(id)
+    .bind(company.as_str())
+    .fetch_optional(&mut *connection)
+    .await?;
+    if replay.is_some() {
+        return Ok(CapabilityPurpose::History);
+    }
+    let stored_name: Option<String> = if is_team {
+        sqlx::query_scalar("SELECT name FROM messaging_teams WHERE id=$1 AND company_id=$2")
+    } else {
+        sqlx::query_scalar("SELECT name FROM messaging_rooms WHERE id=$1 AND company_id=$2")
+    }
+    .bind(id)
+    .bind(company.as_str())
+    .fetch_optional(&mut *connection)
+    .await?;
+    let stored_members: Vec<String> = if is_team {
+        sqlx::query_scalar("SELECT user_id FROM messaging_team_members WHERE team_id=$1")
+    } else {
+        sqlx::query_scalar("SELECT user_id FROM messaging_room_members WHERE room_id=$1")
+    }
+    .bind(id)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(if stored_name.as_deref() == Some(name)
+        && members.iter().all(|user| stored_members.contains(user))
+    {
+        CapabilityPurpose::SettleExisting
+    } else {
+        CapabilityPurpose::NewWork
+    })
+}
+
 async fn require_messaging_capability(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -1730,6 +1793,10 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                         Ok(match command {
                             MessagingHttpCommand::Room(change) => {
                                 lock_messaging_sources(connection).await?;
+                                if let erpx_collaboration_server::public::messaging_native::Change::ManageRoom { room_id, name, members, .. } = &change {
+                                    let purpose = messaging_manage_purpose(connection, current, key.as_str(), &company, room_id, name, members, false).await?;
+                                    require_messaging_capability(connection, current, now, purpose).await?;
+                                }
                                 let mut unit = PgMessagingUnit::new(connection, scope, key.clone());
                                 let receipt = execute_room(&mut unit, &key, change).await?;
                                 MessagingHttpReceipt::Room { receipt }
@@ -1741,6 +1808,10 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                             },
                             MessagingHttpCommand::Team(change) => {
                                 lock_messaging_team_sources(connection).await?;
+                                if let erpx_collaboration_server::public::messaging_teams::Change::ManageTeam { team_id, name, members, .. } = &change {
+                                    let purpose = messaging_manage_purpose(connection, current, key.as_str(), &company, team_id, name, members, true).await?;
+                                    require_messaging_capability(connection, current, now, purpose).await?;
+                                }
                                 let mut unit =
                                     PgMessagingTeamUnit::new(connection, scope, key.clone());
                                 let receipt = execute_team(&mut unit, &key, change).await?;

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { MessagingPerson, MessagingRoom, MessagingTeam } from "@erpx/collaboration-ui/lib/messaging";
 import { BusinessRuleError, type Clock } from '@erpx/platform-shared-server/index';
-import { roomSchema, channelSchema, manageSchema, messageSchema } from '@erpx/collaboration-server/domain/messaging';
+import { roomSchema, channelSchema, messageSchema } from '@erpx/collaboration-server/domain/messaging';
 import type { prepareAttachmentBinding } from '@erpx/files-server/public/attachments/service';
 const accessArgs = (actor: WorkContext) => [actor.userId, actor.userId, actor.userId, actor.userId, actor.userId];
 export interface MessagingRepository<Effect> {
@@ -18,10 +18,6 @@ export interface MessagingRepository<Effect> {
     prepareRoom(id: string, companyId: string, kind: "direct" | "group", name: string, userId: string, directKey: string | null, now: number): Promise<Effect>;
     guardTeamOwner(key: string, value: "team-owner", teamId: string, companyId: string, userId: string): Effect;
     prepareChannel(id: string, companyId: string, name: string, userId: string, teamId: string, privateRoom: boolean, now: number): Promise<Effect>;
-    guardOwnerVersion(key: string, value: "owner-version", id: string, companyId: string, userId: string, expectedVersion: number, isTeam: boolean): Effect;
-    rename(name: string, id: string, isTeam: boolean): Promise<Effect>;
-    removeMembers(id: string, members: string[], isTeam: boolean): Promise<Effect>;
-    removeChannelMembers(id: string, members: string[]): Promise<Effect>;
     unboundFiles(roomId: string, userId: string, files: string[]): Promise<{
         results: {
             id: string;
@@ -112,29 +108,6 @@ const{messagingRoom}=createMessagingRead(ports);
             ...(await insertMembers("room", id, input.private ? members : [])),
         ]);
     }
-    async function manageMessaging(actor: WorkContext, id: string, isTeam: boolean, input: z.infer<typeof manageSchema>, key: string) {
-        const row = isTeam
-            ? await team(actor, id, true)
-            : await messagingRoom(actor, id);
-        if (row.owner_id !== actor.userId ||
-            (!isTeam && (row as MessagingRoom).kind === "direct"))
-            throw new BusinessRuleError(403, "OWNER_REQUIRED", "Only the owner can manage this conversation.");
-        const room = row as MessagingRoom;
-        const members = [...new Set([row.owner_id, ...input.members])];
-        const steps: Effect[] = [
-            ...(await memberGuards(actor, key, members, !isTeam && room.kind === "channel" ? room.team_id! : undefined)),
-            r.guardOwnerVersion(key, "owner-version", id, actor.companyId, actor.userId, input.expectedVersion, isTeam),
-            await r.rename(input.name, id, isTeam),
-        ];
-        if (isTeam || room.kind === "group" || room.private) {
-            steps.push(await r.removeMembers(id, members, isTeam), ...(await insertMembers(isTeam ? "team" : "room", id, members)));
-        }
-        if (isTeam)
-            steps.push(await r.removeChannelMembers(id, members));
-        if (!isTeam)
-            steps.unshift(messagingGuard(actor, key, id));
-        return ports.commands.commit(actor, key, "messaging.manage", { ...input, isTeam }, id, input.expectedVersion + 1, { id }, steps);
-    }
     async function sendMessagingMessage(actor: WorkContext, roomId: string, input: z.infer<typeof messageSchema>, key: string) {
         const room = await messagingRoom(actor, roomId);
         const id = `message-${key}`;
@@ -177,7 +150,7 @@ const{messagingRoom}=createMessagingRead(ports);
         steps.push(...(prepared?.steps ?? []));
         return ports.commands.commit(actor, key, operation, input, roomId, Number(room.version) + (prepared ? 1 : 0), { id }, steps);
     }
-    return { messagingGuard, messagingRoom, messagingPeople, createMessagingRoom, createMessagingChannel, manageMessaging, sendMessagingMessage };
+    return { messagingGuard, messagingRoom, messagingPeople, createMessagingRoom, createMessagingChannel, sendMessagingMessage };
 }
 
 export type createMessagingReadPorts<Effect>=Pick<MessagingPorts<Effect>,never>&{repository:Pick<MessagingRepository<Effect>,"room">};

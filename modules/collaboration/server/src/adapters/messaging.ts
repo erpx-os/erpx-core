@@ -2,7 +2,7 @@ import{nativeMessagingReadRepository}from '@erpx/collaboration-server/adapters/m
 import { activeMessagingPeople } from '@erpx/identity-access-server/public/collaboration-messaging-authorization';
 import 'server-only';
 import { z } from 'zod';
-import { roomSchema, teamSchema, channelSchema, manageSchema, messageSchema } from '@erpx/collaboration-server/domain/messaging';
+import { roomSchema, teamSchema, channelSchema, messageSchema } from '@erpx/collaboration-server/domain/messaging';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { MessagingTeam } from "@erpx/collaboration-ui/lib/messaging";
@@ -53,14 +53,6 @@ function application(db: SqlDatabase, actor: WorkContext) {
             return nativeCollaborationGuard(db, companyId, 'messaging_team_owner_guard', key, value, [teamId, companyId, userId]);
         }, prepareChannel(id: string, companyId: string, name: string, userId: string, teamId: string, privateRoom: boolean, now: number) {
             return write('msg_channel_insert', [id, companyId, name, userId, teamId, privateRoom, now], `msg-channel:${id}`);
-        }, guardOwnerVersion(key: string, value: "owner-version", id: string, companyId: string, userId: string, expectedVersion: number, isTeam: boolean) {
-            return nativeCollaborationGuard(db, companyId, isTeam ? "messaging_team_owner_version_guard" : "messaging_room_owner_version_guard", key, value, [id, companyId, userId, expectedVersion]);
-        }, rename(name: string, id: string, isTeam: boolean) {
-            return write('msg_rename', [name, id], `msg-rename:${id}`, { target: isTeam ? 'team' : 'room' });
-        }, removeMembers(id: string, members: string[], isTeam: boolean) {
-            return write('msg_remove_members', [id, ...members], `msg-remove-members:${id}:${members.length}`, { target: isTeam ? 'team' : 'room' });
-        }, removeChannelMembers(id: string, members: string[]) {
-            return write('msg_remove_channel_members', [id, ...members], `msg-remove-channel-members:${id}:${members.length}`);
         }, async unboundFiles(roomId: string, userId: string, files: string[]) {
             return nativeOwnerReadAll<{
                 id: string;
@@ -84,6 +76,5 @@ export function messagingGuard(db: SqlDatabase, actor: WorkContext, key: string,
 export async function messagingPeople(db:SqlDatabase,actor:WorkContext,query='',teamId?:string){await requireMessagingCurrentAccount(db,actor);if(teamId)await requireMessagingPurchase(db,actor,'history');return exposed(()=>application(db, actor).messagingPeople(actor,query,teamId));}
 export async function createMessagingRoom(db:SqlDatabase,actor:WorkContext,input:z.infer<typeof roomSchema>,key:string){const members=[...new Set([actor.userId,...input.members])].sort(),id=input.kind==='direct'?`dm-${await sha256(actor.companyId+':'+JSON.stringify(members))}`:`room-${key}`;return withMessagingPurchasedCommand(db,actor,{key,operation:'messaging.create',id,purpose:'new-work'},tx=>exposed(()=>application(tx, actor).createMessagingRoom(actor,input,key)));}
 export async function createMessagingChannel(db:SqlDatabase,actor:WorkContext,teamId:string,input:z.infer<typeof channelSchema>,key:string){return withMessagingPurchasedCommand(db,actor,{key,operation:'messaging.channel-create',id:`channel-${key}`,purpose:'new-work'},tx=>exposed(()=>application(tx, actor).createMessagingChannel(actor,teamId,input,key)));}
-export async function manageMessaging(db:SqlDatabase,actor:WorkContext,id:string,isTeam:boolean,input:z.infer<typeof manageSchema>,key:string){return withMessagingPurchasedCommand(db,actor,{key,operation:'messaging.manage',id,team:isTeam,purpose:async tx=>{const original=await nativeOwnerReadFirst<{name:string}>(tx,actor.companyId,isTeam?'messaging_team_name':'messaging_room_name',[id,actor.companyId]),members=(await nativeOwnerReadAll<{user_id:string}>(tx,actor.companyId,isTeam?'messaging_team_member_ids':'messaging_room_member_ids',[id])).results.map(row=>row.user_id);return original?.name===input.name&&input.members.every(user=>members.includes(user))?'settle-existing':'new-work';}},tx=>exposed(()=>application(tx, actor).manageMessaging(actor,id,isTeam,input,key)));}
 export async function sendMessagingMessage(db:SqlDatabase,actor:WorkContext,roomId:string,input:z.infer<typeof messageSchema>,key:string){return withMessagingPurchasedCommand(db,actor,{key,operation:'messaging.send',id:roomId,privateFiles:input.files.length>0,purpose:'new-work'},tx=>exposed(()=>application(tx, actor).sendMessagingMessage(actor,roomId,input,key)));}
 export { roomSchema, teamSchema, channelSchema, manageSchema, messageSchema } from '@erpx/collaboration-server/domain/messaging';

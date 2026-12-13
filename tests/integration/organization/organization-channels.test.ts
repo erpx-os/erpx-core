@@ -1,7 +1,7 @@
 import { beforeAll,beforeEach,expect,it,vi } from "vitest";
 import { env,applyMigrations } from "../../support/runtime-env";
 import { expenseFixture,expenseDb as db,key } from "../../support/helpers/expense-fixture";
-import {sendMessagingMessage,messageSchema,messagingGuard,manageMessaging} from '@erpx/collaboration-server/public/messaging';
+import {sendMessagingMessage,messageSchema,messagingGuard} from '@erpx/collaboration-server/public/messaging';
 import { stageOrganizationChannels } from '@erpx/collaboration-server/public/organization-channels';
 import {messagingRoom} from '@erpx/collaboration-server/public/messaging-read';
 import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
@@ -15,7 +15,7 @@ it("derives company, branch and department channels from placement without owner
     expect((await messagingRoom(db,f.claimant,`org-channel-${id}`)).organization_node_id).toBe(id);
   await expect(messagingRoom(db,f.claimant,`org-channel-${f.accountsDepartment}`)).rejects.toMatchObject({status:404});
   await expect(messagingRoom(db,f.owner,`org-channel-${f.department}`)).rejects.toMatchObject({status:404});
-  await expect(manageMessaging(db,f.claimant,`org-channel-${f.department}`,false,{name:"Hijack",members:[],expectedVersion:1},key())).rejects.toMatchObject({status:403});
+  expect(await db.prepare("SELECT owner_id FROM messaging_rooms WHERE id=?").bind(`org-channel-${f.department}`).first("owner_id")).not.toBe(f.claimant.userId);
 });
 it("transfers revoke old history and file access immediately and expose new channel history",async()=>{
   await db.batch(await stageOrganizationChannels(db,f.company,Date.now(),Date.now()));const old=`org-channel-${f.department}`,next=`org-channel-${f.accountsDepartment}`;
