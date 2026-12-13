@@ -3,6 +3,7 @@ vi.mock('server-only',()=>({}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com'})}));
 const orderFacts = vi.hoisted(() => vi.fn());
 const saveStub = vi.hoisted(() => vi.fn());
+const transitionStub = vi.hoisted(() => vi.fn());
 vi.mock('@erpx/commerce-server/public/entrypoint-facts', () => ({
   commerceEntrypointFacts: () => ({ orderFacts }),
 }));
@@ -11,7 +12,7 @@ vi.mock('@erpx/platform-runtime-server/public/runtime', () => ({
 }));
 vi.mock('@erpx/commerce-ui/public/native-commerce-orders', () => ({
   NativeCommerceOrdersError: class extends Error {},
-  createNativeCommerceOrdersClient: () => ({ save: saveStub }),
+  createNativeCommerceOrdersClient: () => ({ save: saveStub, transition: transitionStub }),
   nativeCommerceOrdersAvailable: () => true,
   nativeCommerceOrdersConfiguration: (raw: string) => JSON.parse(raw),
   nativeCommerceOrdersFailure: () => undefined,
@@ -130,9 +131,21 @@ it('requires native authority for quote transitions and retains purchase dispatc
     orderFacts.mockResolvedValue({kind:'quote',state:'submitted'});
     await expect(nativeCommerceOrderTransition(actor as Actor,'quote-1',command,'key-1'))
       .rejects.toMatchObject({status:503,code:'NATIVE_COMMERCE_ORDER_UNAVAILABLE'});
+    orderFacts.mockResolvedValue({kind:'quote',state:'draft'});
+    await expect(nativeCommerceOrderTransition(actor as Actor,'quote-2',
+      {action:'submit',expectedVersion:1} as const,'key-1a'))
+      .rejects.toMatchObject({status:503,code:'NATIVE_COMMERCE_ORDER_UNAVAILABLE'});
+    orderFacts.mockResolvedValue({kind:'quote',state:'confirmed'});
+    await expect(nativeCommerceOrderTransition(actor as Actor,'quote-3',
+      {action:'convert',expectedVersion:3} as const,'key-1b'))
+      .rejects.toMatchObject({status:503,code:'NATIVE_COMMERCE_ORDER_UNAVAILABLE'});
+    orderFacts.mockResolvedValue({kind:'sales',state:'submitted'});
+    await expect(nativeCommerceOrderTransition(actor as Actor,'sales-1',command,'key-1c'))
+      .resolves.toBeUndefined();
     orderFacts.mockResolvedValue({kind:'purchase',state:'submitted'});
     await expect(nativeCommerceOrderTransition(actor as Actor,'purchase-1',command,'key-2'))
       .resolves.toBeUndefined();
+    expect(transitionStub).not.toHaveBeenCalled();
   } finally {
     orderFacts.mockReset();
     vi.unstubAllEnvs();
@@ -341,7 +354,7 @@ describe('native Commerce order save selection',()=>{
   assignmentScope:'holding',scope:{kind:'holding'},
   authority:{revision:7,assignmentVersion:3},
   modules:['sales'],iam:{permissions:['commerce.read']}};
- const salesInput={kind:'sales',partyId:'party-1',warehouseId:'wh-1',
+ const salesInput={kind:'sales' as const,partyId:'party-1',warehouseId:'wh-1',
   orderDate:'2026-12-01',dueDate:'2026-12-10',note:'',
   lines:[{productId:'prod-1',quantity:'1',price:'10',taxBps:0}],expectedVersion:3};
  type SaveActor=Parameters<typeof nativeCommerceOrderSave>[0];
@@ -388,5 +401,46 @@ describe('native Commerce order save selection',()=>{
    expect(saveStub).not.toHaveBeenCalled();
    expect(orderFacts).not.toHaveBeenCalled();
   }finally{orderFacts.mockReset();vi.unstubAllEnvs();}
+ });
+
+ it('fails a quote save closed at the page layer when native is not configured',async()=>{
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_ORDER_CONFIG',undefined);
+  try{
+   const quoteInput={...salesInput,kind:'quote' as const};
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,null,quoteInput,'key-6'))
+    .rejects.toMatchObject({status:503,code:'NATIVE_COMMERCE_ORDER_UNAVAILABLE',message:'The native quotation service is unavailable.'});
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,'quote-1',quoteInput,'key-7'))
+    .rejects.toMatchObject({status:503,code:'NATIVE_COMMERCE_ORDER_UNAVAILABLE',message:'The native quotation service is unavailable.'});
+   // Purchase stays outside the native save even when unconfigured.
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,null,
+    {...salesInput,kind:'purchase' as never},'key-8')).resolves.toBeUndefined();
+   expect(saveStub).not.toHaveBeenCalled();
+   expect(orderFacts).not.toHaveBeenCalled();
+  }finally{orderFacts.mockReset();saveStub.mockReset();vi.unstubAllEnvs();}
+ });
+});
+
+describe('native Commerce quote transition delegation',()=>{
+ const quoteActor={userId:'user',holdingId:'h001',holdingSlug:'acme',companyId:'company',
+  branchId:null,departmentId:null,assignmentId:'assignment',role:'owner',
+  assignmentScope:'holding',scope:{kind:'holding'},
+  authority:{revision:7,assignmentVersion:3},
+  modules:['sales'],iam:{permissions:['commerce.read']}};
+ type QuoteActor=Parameters<typeof nativeCommerceOrderTransition>[0];
+
+ it('delegates a configured quote approval to the native transition',async()=>{
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_ORDER_CONFIG','{}');
+  try{
+   orderFacts.mockResolvedValue({kind:'quote',state:'submitted'});
+   transitionStub.mockResolvedValue({id:'quote-1',state:'confirmed',version:3});
+   const command={action:'approve',expectedVersion:2} as const;
+   await expect(nativeCommerceOrderTransition(quoteActor as QuoteActor,'quote-1',command,'key-t1'))
+    .resolves.toEqual({id:'quote-1',state:'confirmed',version:3});
+   expect(transitionStub).toHaveBeenCalledTimes(1);
+   const call=transitionStub.mock.calls[0];
+   expect(call[2]).toBe('quote-1');
+   expect(call[3]).toEqual(command);
+   expect(call[4]).toBe('key-t1');
+  }finally{orderFacts.mockReset();transitionStub.mockReset();vi.unstubAllEnvs();}
  });
 });

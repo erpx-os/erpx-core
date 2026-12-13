@@ -151,8 +151,10 @@ export async function nativeSalesEditorOptions(actor: WorkContext): Promise<Sale
  * Quotation and sales-order writes are owned by Commerce when the native
  * service is selected. The native owner enforces the kind lock, the
  * draft-only update and not-found on the locked row, so no TypeScript
- * facts preflight selects the save path; an unset configuration returns
- * undefined and the retained route fails closed instead of falling back.
+ * facts preflight selects the save path. An unset configuration fails a
+ * quote save closed here, mirroring the transition gate below; a sales
+ * save still returns undefined and the retained route fails closed
+ * instead of falling back to the TypeScript writer.
  */
 export async function nativeCommerceOrderSave(
   actor: WorkContext,
@@ -161,7 +163,11 @@ export async function nativeCommerceOrderSave(
   key: string,
 ): Promise<NativeCommerceOrderSaveReceipt | undefined> {
   const native = client();
-  if (!native) return undefined;
+  if (!native) {
+    if (input.kind === 'quote')
+      throw new ApiError(503, 'NATIVE_COMMERCE_ORDER_UNAVAILABLE', 'The native quotation service is unavailable.');
+    return undefined;
+  }
   if (input.kind !== 'quote' && input.kind !== 'sales') return undefined;
   try {
     const context = nativeCommerceOrdersPageContext(actor);
