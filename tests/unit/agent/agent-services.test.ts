@@ -240,12 +240,15 @@ describe('native Agent caller-unit read plan',()=>{
  test('read and lock transports use nativeRequest, never global fetch for the Host-carrying call',async()=>{
   const {readFile}=await import('node:fs/promises');
   const base=new URL('../../../modules/agent/server/src/adapters/',import.meta.url);
-  for(const name of ['native-agent-read.ts','native-agent-lock.ts']){
+  for(const name of ['native-read-plan.ts','native-agent-lock.ts']){
    const source=await readFile(new URL(name,base),'utf8');
    expect(source,name).toContain("from '@erpx/platform-runtime-server/public/native-http'");
    expect(source,name).toContain('nativeRequest(url, {');
    expect(source,name).not.toMatch(/\bfetch\s*\(/);
   }
+  const readBridge=await readFile(new URL('native-agent-read.ts',base),'utf8');
+  expect(readBridge).toContain('planNativeAgentRead');
+  expect(readBridge).not.toMatch(/\bfetch\s*\(/);
  });
 });
 

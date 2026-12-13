@@ -1,10 +1,10 @@
 import 'server-only';
-import { createHash } from 'node:crypto';
 import { Agent, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { currentHoldingId } from '@erpx/platform-runtime-server/public/runtime/holding-scope';
+import { planNativeAgentRead, NativeReadPlanError } from './native-read-plan';
 
 /** Closed native read kind for the inert placeholder statement returned
  * after a successful native owner write. The owner registry owns the fixed
@@ -145,56 +145,14 @@ function directHttp(
  * caller's unit. Only the closed kind and its empty bind list cross the
  * wire; every malformed or failed reply fails closed. */
 async function planOwnerWriteNoop(db: NoopDb, config: OwnerWriteConfig): Promise<SqlStatement> {
-  const key = 'agent-read-' + createHash('sha256')
-    .update(AG_RD_OWNER_WRITE_NOOP).update('\u0000').update('[]')
-    .digest('hex').slice(0, 32);
-  const url = new URL(
-    `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/agent/read-plan`,
-    config.privateBaseUrl,
-  );
-  const body = JSON.stringify({ kind: AG_RD_OWNER_WRITE_NOOP, values: [] });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   try {
-    const response = await directHttp(url, {
-      host: new URL(config.origin).host,
-      origin: config.origin,
-      'content-type': 'application/json',
-      accept: 'application/json',
-      'cache-control': 'no-cache',
-      'idempotency-key': key,
-    }, body, controller.signal);
-    if (response.redirected || response.status !== 200 || !response.body) return fail(response.status);
-    const text = await response.text();
-    if (text.length > 16 * 1024) return fail();
-    let payload: unknown;
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      return fail();
-    }
-    const data = record(payload) && record(payload.data) ? payload.data : undefined;
-    const statements = data?.statements;
-    if (!data || data.kind !== AG_RD_OWNER_WRITE_NOOP || !Array.isArray(statements) || statements.length !== 1)
-      return fail();
-    const planned = statements[0];
-    if (
-      !record(planned) ||
-      typeof planned.sql !== 'string' ||
-      planned.sql.length === 0 ||
-      planned.sql.length > 16 * 1024 ||
-      !Array.isArray(planned.values) ||
-      planned.values.length !== 0
-    )
-      return fail();
+    const planned = await planNativeAgentRead(config, AG_RD_OWNER_WRITE_NOOP, []);
     const statement = nativeStatement(db, { sql: planned.sql, values: planned.values });
     noops.add(statement);
     return statement;
   } catch (error) {
     if (error instanceof NativeOwnerWriteError) throw error;
-    return fail();
-  } finally {
-    clearTimeout(timer);
+    return fail(error instanceof NativeReadPlanError ? error.status : undefined);
   }
 }
 

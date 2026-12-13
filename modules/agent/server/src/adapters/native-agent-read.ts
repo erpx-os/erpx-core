@@ -1,10 +1,9 @@
 import 'server-only';
-import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { executeNativeAll, executeNativeFirst } from '@erpx/platform-runtime-server/public/native-plan';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import { planNativeAgentRead, NativeReadPlanError, type NativeAgentPlan } from './native-read-plan';
 import { nativeOwnerWriteEndpoint, type OwnerWriteConfig } from './native-owner-write';
 
 /**
@@ -18,19 +17,16 @@ import { nativeOwnerWriteEndpoint, type OwnerWriteConfig } from './native-owner-
  * fails closed with no TypeScript fallback.
  */
 
-type NativeAgentPlan = Readonly<{ sql: string; values: readonly unknown[] }>;
-
 const unavailable = (): never => {
   throw new ApiError(503, 'AGENT_NATIVE_READ_UNAVAILABLE', 'The native Agent read service is unavailable.');
 };
 const invalidResponse = (): never => {
   throw new ApiError(503, 'AGENT_NATIVE_READ_RESPONSE_INVALID', 'The native Agent read returned an invalid plan.');
 };
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Plan one allow-listed owner statement. Only the kind and caller values cross
- * the wire; no caller SQL is accepted. */
+ * the wire; no caller SQL is accepted. Planning itself lives in the shared
+ * canonical helper; this bridge only maps its failures onto ApiError. */
 export async function nativeAgentReadPlan(
   kind: string,
   values: readonly unknown[] = [],
@@ -41,61 +37,20 @@ export async function nativeAgentReadPlan(
   } catch {
     return unavailable();
   }
-  const key = 'agent-read-' + createHash('sha256')
-    .update(kind).update('\u0000').update(JSON.stringify(values))
-    .digest('hex').slice(0, 32);
-  const url = new URL(
-    `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/agent/read-plan`,
-    config.privateBaseUrl,
-  );
-  let response: Response;
   try {
-    // nativeRequest carries the exact Holding Host (global fetch forbids
-    // overriding Host) and applies the configured timeout; fail closed.
-    response = await nativeRequest(url, {
-      method: 'POST',
-      headers: {
-        host: new URL(config.origin).host,
-        origin: config.origin,
-        'content-type': 'application/json',
-        accept: 'application/json',
-        'cache-control': 'no-cache',
-        'idempotency-key': key,
-      },
-      body: JSON.stringify({ kind, values }),
-    }, config.timeoutMs);
-  } catch {
-    return unavailable();
-  }
-  if (response.status !== 200) {
-    const payload = await response.json().catch((): unknown => null);
-    void response.body?.cancel().catch(() => undefined);
-    const error = record(payload) && record(payload.error) ? payload.error : undefined;
-    if (response.status >= 400 && response.status < 500) {
+    return await planNativeAgentRead(config, kind, values);
+  } catch (error) {
+    if (error instanceof NativeReadPlanError && !error.invalid && error.status !== undefined
+      && error.status >= 400 && error.status < 500) {
       throw new ApiError(
-        response.status,
-        typeof error?.code === 'string' ? error.code : 'AGENT_NATIVE_READ_FAILED',
-        typeof error?.message === 'string' ? error.message : 'The native Agent read was rejected.',
+        error.status,
+        error.code ?? 'AGENT_NATIVE_READ_FAILED',
+        error.serverMessage ?? 'The native Agent read was rejected.',
       );
     }
+    if (error instanceof NativeReadPlanError && error.invalid) return invalidResponse();
     return unavailable();
   }
-  const payload = await response.json().catch((): unknown => null);
-  const data = record(payload) && record(payload.data) ? payload.data : undefined;
-  const statements = data?.statements;
-  if (!data || data.kind !== kind || !Array.isArray(statements) || statements.length !== 1)
-    return invalidResponse();
-  const statement = statements[0];
-  if (
-    !record(statement) ||
-    typeof statement.sql !== 'string' ||
-    statement.sql.length === 0 ||
-    statement.sql.length > 16 * 1024 ||
-    !Array.isArray(statement.values) ||
-    statement.values.length !== values.length
-  )
-    return invalidResponse();
-  return { sql: statement.sql, values: statement.values };
 }
 
 /** Execute one owner-planned `all` read on the caller's open unit. */

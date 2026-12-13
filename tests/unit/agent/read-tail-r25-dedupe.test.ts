@@ -60,6 +60,18 @@ describe('Agent read-tail r25 dedupe (BEFORE=49)', () => {
     expect(gov).toContain("'ag_guard_approved_policy'");
   });
 
+  it('read planning is owned by the one canonical native-read-plan helper', async () => {
+    const helper = await src('adapters/native-read-plan.ts');
+    const readBridge = await src('adapters/native-agent-read.ts');
+    const writeBridge = await src('adapters/native-owner-write.ts');
+    expect(helper).toContain('planNativeAgentRead');
+    expect(helper).toContain('/agent/read-plan');
+    expect(readBridge).toContain('planNativeAgentRead');
+    expect(writeBridge).toContain('planNativeAgentRead');
+    expect(readBridge).not.toContain('/agent/read-plan');
+    expect(writeBridge).not.toContain('/agent/read-plan');
+  });
+
   it('KPI: TS SELECT tokens in modules/agent/server/src drop from 49 to 0', async () => {
     expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
