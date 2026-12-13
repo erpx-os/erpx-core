@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37973,
+    "revision": 37976,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:55:48.492Z",
-      "expiresAt": "2026-12-13T08:25:48.492Z",
+      "heartbeatAt": "2026-12-13T07:59:33.480Z",
+      "expiresAt": "2026-12-13T08:29:33.480Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:55:48.492Z",
-          "expiresAt": "2026-12-13T08:25:48.492Z",
+          "heartbeatAt": "2026-12-13T07:59:33.480Z",
+          "expiresAt": "2026-12-13T08:29:33.480Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364095,8 +364095,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:56:26.386Z",
-          "heartbeatAt": "2026-12-13T07:56:26.386Z",
-          "expiresAt": "2026-12-13T08:26:26.386Z",
+          "heartbeatAt": "2026-12-13T07:59:33.480Z",
+          "expiresAt": "2026-12-13T08:29:33.480Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364128,23 +364128,23 @@
         "resources": [
           "owner:organization-dead-helpers"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:56:53.418Z",
-          "heartbeatAt": "2026-12-13T07:56:53.418Z",
-          "expiresAt": "2026-12-13T08:26:53.418Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "863c22a8905d288f7a4b9cd9579f7e19835db03a",
+        "lastPushedSha": "863c22a8905d288f7a4b9cd9579f7e19835db03a",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Claim, grep zero-caller proof, delete only with proof, run owner suites, freeze uncommitted for lead.",
-        "handoff": null
+        "blocker": "released with work preserved",
+        "nextAction": "files deleted + turbo swept; stale census pins (actual 47/51) remain follow-up",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:59:43.466Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "files deleted + turbo swept; stale census pins (actual 47/51) remain follow-up"
+        }
       },
       {
         "id": "retire.pms.route-branches-pins",
@@ -364170,8 +364170,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:56:54.005Z",
-          "heartbeatAt": "2026-12-13T07:56:54.005Z",
-          "expiresAt": "2026-12-13T08:26:54.005Z",
+          "heartbeatAt": "2026-12-13T07:59:33.480Z",
+          "expiresAt": "2026-12-13T08:29:33.480Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364194,8 +364194,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 4,
-        "ready_for_integration": 122,
+        "in_progress": 3,
+        "ready_for_integration": 123,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 365,
@@ -364204,7 +364204,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:56:54.013Z",
+    "updatedAt": "2026-12-13T07:59:43.473Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
