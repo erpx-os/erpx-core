@@ -362,6 +362,70 @@ test('forwards the current SSR session only to the matching native Holding',asyn
  }
 });
 
+test('POS kinds fail closed outside a request scope without reaching the Company system route',async()=>{
+ const received:string[]=[];
+ const server=createServer((request,response)=>{received.push(request.url??'');request.resume();response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({data:{sql:'SELECT 1',values:[]}}));});
+ await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+ const address=server.address();if(!address||typeof address==='string')throw new Error('Expected a loopback address');
+ vi.stubEnv('ERPX_NATIVE_COLLABORATION_CONFIG',JSON.stringify({privateBaseUrl:`http://127.0.0.1:${address.port}`,timeoutMs:1000,holdings:[{origin:'https://acme.example.test',holdingSlug:actor.holdingSlug,holdingId:actor.holdingId}]}));
+ vi.resetModules();
+ vi.doMock('next/headers',()=>({headers:async()=>{throw new Error('`headers()` was called outside a request scope.');}}));
+ try{
+  const {nativeNotificationStatement}=await import('../../../modules/collaboration/server/src/adapters/native-notification-statement');
+  const db={prepare:()=>({bind:vi.fn()})} as unknown as Parameters<typeof nativeNotificationStatement>[0];
+  for(const kind of ['pos_registers','pos_sale','pos_registers_front','pos_settings']){
+   await expect(nativeNotificationStatement(db,actor,{companyId:actor.companyId,userId:actor.userId,recordType:'pos_register',recordId:'registers',recordVersion:1,message:'Fixture',kind},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  }
+  expect(received).toEqual([]);
+ }finally{vi.doUnmock('next/headers');vi.resetModules();vi.unstubAllEnvs();await new Promise<void>(done=>server.close(()=>done()));}
+});
+
+test('POS kinds require the exact Holding and Company and forward the session only on the canonical Holding host',async()=>{
+ const received:{host?:string;cookie?:string;url?:string}[]=[];
+ const server=createServer((request,response)=>{received.push({host:request.headers.host,cookie:request.headers.cookie,url:request.url});request.resume();response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({data:{sql:'SELECT 1',values:[]}}));});
+ await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+ const address=server.address();if(!address||typeof address==='string')throw new Error('Expected a loopback address');
+ vi.stubEnv('ERPX_NATIVE_COLLABORATION_CONFIG',JSON.stringify({privateBaseUrl:`http://127.0.0.1:${address.port}`,timeoutMs:1000,holdings:[{origin:'https://acme.example.test',holdingSlug:actor.holdingSlug,holdingId:actor.holdingId}]}));
+ let host='ACME.EXAMPLE.TEST:443';
+ vi.resetModules();
+ vi.doMock('next/headers',()=>({headers:async()=>new Headers({host,cookie:'session=fixture'})}));
+ try{
+  const {nativeNotificationStatement}=await import('../../../modules/collaboration/server/src/adapters/native-notification-statement');
+  const db={prepare:()=>({bind:vi.fn()})} as unknown as Parameters<typeof nativeNotificationStatement>[0];
+  const input={companyId:actor.companyId,userId:actor.userId,recordType:'pos_register',recordId:'registers',recordVersion:1,message:'Fixture',kind:'pos_registers'};
+  await nativeNotificationStatement(db,actor,input,'fixture-key',1);
+  expect(received).toEqual([{host:'acme.example.test',cookie:'session=fixture',url:`/api/v1/holdings/${actor.holdingSlug}/collaboration/notification-statement`}]);
+  host='other.example.test';
+  await expect(nativeNotificationStatement(db,actor,{...input,kind:'pos_sale'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  host='acme.example.test';
+  await expect(nativeNotificationStatement(db,actor,{...input,companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  await expect(nativeNotificationStatement(db,{...actor,holdingId:'other-holding'},input,'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  expect(received).toHaveLength(1);
+ }finally{vi.doUnmock('next/headers');vi.resetModules();vi.unstubAllEnvs();await new Promise<void>(done=>server.close(()=>done()));}
+});
+
+test('ambiguous or non-canonical Holding configuration fails closed before HTTP',async()=>{
+ const received:string[]=[];
+ const server=createServer((request,response)=>{received.push(request.url??'');request.resume();response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({data:{sql:'SELECT 1',values:[]}}));});
+ await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+ const address=server.address();if(!address||typeof address==='string')throw new Error('Expected a loopback address');
+ vi.resetModules();
+ vi.doMock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.test',cookie:'session=fixture'})}));
+ try{
+  const {nativeNotificationStatement}=await import('../../../modules/collaboration/server/src/adapters/native-notification-statement');
+  const db={prepare:()=>({bind:vi.fn()})} as unknown as Parameters<typeof nativeNotificationStatement>[0];
+  const input={companyId:actor.companyId,userId:actor.userId,recordType:'pos_register',recordId:'registers',recordVersion:1,message:'Fixture',kind:'pos_registers'};
+  for(const holdings of [
+   [{origin:'https://acme.example.test/evil',holdingSlug:actor.holdingSlug,holdingId:actor.holdingId}],
+   [{origin:'https://acme.example.test',holdingSlug:actor.holdingSlug,holdingId:actor.holdingId},{origin:'https://acme.example.test',holdingSlug:actor.holdingSlug,holdingId:'other-holding'}],
+  ]){
+   vi.stubEnv('ERPX_NATIVE_COLLABORATION_CONFIG',JSON.stringify({privateBaseUrl:`http://127.0.0.1:${address.port}`,timeoutMs:1000,holdings}));
+   await expect(nativeNotificationStatement(db,actor,input,'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_CONFIGURATION_INVALID'});
+  }
+  expect(received).toEqual([]);
+ }finally{vi.doUnmock('next/headers');vi.resetModules();vi.unstubAllEnvs();await new Promise<void>(done=>server.close(()=>done()));}
+});
+
 test('a direct server read outside a request scope yields no native overlay instead of throwing',async()=>{
  const envKey='ERPX_NATIVE_FIELD_SERVICE_SOURCE_RECORD_CONFIG',previous=process.env[envKey];
  process.env[envKey]='{"privateBaseUrl":"http://127.0.0.1:43117","timeoutMs":250,"holdings":[]}';

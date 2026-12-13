@@ -212,6 +212,11 @@ describe('Product owner link transport',()=>{
   for(const value of ['reservations?queue=groups','guest-accounts?queue=approval','guest-accounts?queue=corrections','cashier?queue=approval'])expect(unwrap(productNavigationHref(base+'/pms/'+value,scope).href).next).toBe(value==='guest-accounts?queue=approval'?base+'/pms/approvals':base+'/pms/'+value);
   expect(productNavigationHref(base+'/pos?tab=history&sale=s1',{...scope,audience:'pos'})).toEqual({href:'/acme/acme-co/holding/history/receipts/s1/overview',handoff:false});
  });
+ it('keeps POS owner handoff on the exact selected Holding',()=>{
+  for(const href of ['/holdings/other/pos?tab=history&sale=s1','https://console-dev-erpx.jesadakorn.com/holdings/other/pos?tab=history&sale=s1',base+'/branches/other/pos?tab=history&sale=s1','/holdings/other/pos/history/receipts/s1/overview'])expect(productNavigationHref(href,scope).handoff).toBe(false);
+  expect(productNavigationHref(base+'/pos?tab=history&sale=s1',{...scope,audience:'pos'}).handoff).toBe(false);
+  expect(unwrap(productNavigationHref(base+'/pos?tab=history&sale=s1',scope).href).sso.origin).toBe('https://pos-dev-erpx.jesadakorn.com');
+ });
  it('supports Next relative URL objects without guessing an external URL-object origin',()=>{
   expect(productHrefString({pathname:base+'/finance/invoices',query:{status:['paid','posted'],empty:null},hash:'workflow-owners'})).toBe(base+'/finance/invoices?status=paid&status=posted&empty=#workflow-owners');expect(productHrefString({hostname:'evil.test',pathname:base+'/finance'})).toBeNull();
  });

@@ -18,6 +18,22 @@ type Statement = Readonly<{ sql: string; values: unknown[] }>;
 
 const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 
+// POS workspace reads are Holding-session reads: the native Holding route
+// plans the SELECTs, the Company-keyed system route has no POS planner and
+// would fall through to the generic notification INSERT. They must never
+// use the outside-request-scope system fallback.
+const POS_KINDS = new Set(['pos_registers', 'pos_sale', 'pos_registers_front', 'pos_settings']);
+
+function canonicalHost(value: string | null): string | null {
+  if (!value) return null;
+  if (!(/^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(value) || /^\[[0-9A-Fa-f:]+\](?::[0-9]+)?$/.test(value))) return null;
+  try {
+    return new URL(`https://${value}`).host;
+  } catch {
+    return null;
+  }
+}
+
 function configuration(): Settings {
   const raw = process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
   if (!raw) throw new ApiError(503, 'NATIVE_COLLABORATION_UNAVAILABLE', 'The native Collaboration service is unavailable.');
@@ -60,6 +76,7 @@ function configuration(): Settings {
   )
     return invalid();
   const holdings: { origin: string; holdingSlug: string; holdingId: string }[] = [];
+  const slugs = new Set<string>();
   for (const item of config.holdings) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return invalid();
     const holding = item as Record<string, unknown>;
@@ -68,8 +85,10 @@ function configuration(): Settings {
       !holding.origin ||
       typeof holding.holdingSlug !== 'string' ||
       !holding.holdingSlug ||
+      /\s|\/|\?|#/.test(holding.holdingSlug) ||
       typeof holding.holdingId !== 'string' ||
-      !holding.holdingId
+      !holding.holdingId ||
+      /\s|\/|\?|#/.test(holding.holdingId)
     )
       return invalid();
     let origin: URL;
@@ -78,7 +97,12 @@ function configuration(): Settings {
     } catch {
       return invalid();
     }
-    if (origin.protocol !== 'https:' || origin.username || origin.password) return invalid();
+    // Exact canonical Origin only (no path/query/fragment/trailing slash),
+    // and the path slug is the routing key: a duplicate slug would make the
+    // Holding authority ambiguous, so configuration fails closed.
+    if (origin.protocol !== 'https:' || origin.username || origin.password || holding.origin !== origin.origin) return invalid();
+    if (slugs.has(holding.holdingSlug)) return invalid();
+    slugs.add(holding.holdingSlug);
     holdings.push({ origin: holding.origin, holdingSlug: holding.holdingSlug, holdingId: holding.holdingId });
   }
   return { privateBaseUrl: config.privateBaseUrl, timeoutMs: config.timeoutMs, holdings };
@@ -140,6 +164,9 @@ export async function nativeNotificationStatement(
         (holding) => holding.holdingSlug === actor.holdingSlug && holding.holdingId === actor.holdingId,
       );
   if (!system && !target) throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
+  const posKind = input.kind !== undefined && POS_KINDS.has(input.kind);
+  if (posKind && input.companyId !== actor.companyId)
+    throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
   const headers = new Headers({
     'content-type': 'application/json',
     'idempotency-key': key,
@@ -148,19 +175,29 @@ export async function nativeNotificationStatement(
     'x-erpx-context-revision': String(actor.authority?.revision ?? 0),
     'x-erpx-context-assignment-version': String(actor.authority?.assignmentVersion ?? 0),
   });
+  let targetHost: string | null = null;
   if (target) {
-    headers.set('host', new URL(target.origin).host);
+    targetHost = new URL(target.origin).host;
+    headers.set('host', targetHost);
     headers.set('origin', target.origin);
   }
   let scoped = true;
+  let incomingHost: string | null = null;
   try {
     const incoming = await requestHeaders();
+    incomingHost = incoming.get('host');
     const cookie = incoming.get('cookie');
-    if (headers.get('host') !== null && incoming.get('host') === headers.get('host') && cookie) headers.set('cookie', cookie);
+    if (targetHost !== null && canonicalHost(incomingHost) === targetHost && cookie) headers.set('cookie', cookie);
   } catch (error) {
     if (!(error instanceof Error && error.message.includes('outside a request scope'))) throw error;
     scoped = false;
   }
+  // POS workspace reads require the exact Holding session the actor was
+  // hydrated from: no session cookie can be forwarded outside a request
+  // scope or from another Holding host, and the Company system route has
+  // no POS planner. Fail closed before any statement leaves this process.
+  if (posKind && (!scoped || canonicalHost(incomingHost) !== targetHost))
+    throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
   // Outside a Next request scope (jobs, direct server calls) there is no
   // session cookie to forward, so the holding route can only fail 401. The
   // caller has already authorized the actor; plan the same INSERT through
