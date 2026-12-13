@@ -66,9 +66,7 @@ describe('Projects read-tail r37 fact union and NOT EXISTS proof dedupe', () => 
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
-    const scheduled = src('scheduled-tasks.ts');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('executive-main-evidence-sources.ts')).toContain('projects_rd_exec_milestone_search_open');
