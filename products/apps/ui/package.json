@@ -87,7 +87,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/posts/[id]/route": "./src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/posts/[id]/task/route": "./src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/task/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/posts/[id]/task-source/route": "./src/routes/api/v1/holdings/[holdingSlug]/posts/[id]/task-source/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/inbox/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/handover/route": "./src/routes/api/v1/holdings/[holdingSlug]/handover/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/handover/[postId]/acknowledgement/route": "./src/routes/api/v1/holdings/[holdingSlug]/handover/[postId]/acknowledgement/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/operations/route": "./src/routes/api/v1/holdings/[holdingSlug]/operations/route.ts",

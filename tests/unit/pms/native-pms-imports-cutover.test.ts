@@ -13,18 +13,12 @@ const compat = 'apps/compat/src/app/api/v1/holdings/[holdingSlug]/pms/imports/ro
 const pms = 'apps/pms/src/app/api/v1/holdings/[holdingSlug]/pms/imports/route.ts';
 
 describe('PMS import-batch list Next route retirement', () => {
-  it('removes only the batch-list GET from the shared handler and both app re-exports', () => {
-    const source = read(route);
-    expect(source).not.toContain('export async function GET');
-    expect(source).not.toContain('pmsImportBatches');
-    expect(source).toContain('export async function POST');
-    expect(source).toContain('Idempotency-Key');
-    for (const action of ['previewPmsImport', 'approvePmsImport', 'applyPmsImport'])
-      expect(source).toContain(action);
+  it('retires the shared handler and both app re-exports (native POST+GET own the URL)', () => {
+    // Landed by 9879d0caee: the semantic POST write and the batch-list GET
+    // both execute in Rust behind the gateway pins for pms/imports.
+    expect(exists(route), route).toBe(false);
+    expect(exists(pms), pms).toBe(false);
     expect(exists(compat), compat).toBe(false);
-    const reexport = read(pms);
-    expect(reexport).toContain('export { POST }');
-    expect(reexport).not.toContain('GET');
   });
 
   it('executes PMS SQL in the native owner and owns the bounded read and {data} envelope', () => {
@@ -38,7 +32,7 @@ describe('PMS import-batch list Next route retirement', () => {
     expect(http).toContain('get(import_batches)');
     expect(http).toContain('valid_token(&value, 160)');
     expect(http).toContain('if property.is_some() {');
-    expect(http).toContain('json!({"data": batches})');
+    expect(http).toContain('Json(BatchesEnvelope { data: batches })');
     expect(http).toContain('header::CACHE_CONTROL, "private, no-store"');
     const view = read('modules/pms/server/src/domain/import_batches.rs');
     expect(view).toContain('pub report: serde_json::Value');
