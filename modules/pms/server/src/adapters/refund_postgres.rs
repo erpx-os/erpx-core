@@ -829,25 +829,6 @@ mod tests {
         .execute(pool.raw())
         .await
         .unwrap();
-        // Allocation sources inserted out of stay order: the read must
-        // still return them ordered by stay_id (retained read literal).
-        for (id, stay, account, entry, amount) in [
-            ("alloc-b", "stay-b", "ga-b", "entry-b", 3000),
-            ("alloc-a", "stay-a", "ga-a", "entry-a", 2000),
-        ] {
-            sqlx::query(
-                "INSERT INTO pms_booking_allocations(id,payment_id,stay_id,guest_account_id,entry_id,amount_minor,created_at) \
-                 VALUES($1,'pay-1',$2,$3,$4,$5,1)",
-            )
-            .bind(id)
-            .bind(stay)
-            .bind(account)
-            .bind(entry)
-            .bind(amount)
-            .execute(pool.raw())
-            .await
-            .unwrap();
-        }
         sqlx::query(
             "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) \
              VALUES('ga-1','prop-1','guest_account','{\"state\":\"open\",\"due\":0,\"advance\":5000,\"advanceTax\":0,\"deposit\":0,\"refundReserved\":0,\"depositRefundReserved\":0}',1,1)",
@@ -890,6 +871,25 @@ mod tests {
                 "{{\"sourceKey\":\"online-payment:pay-1\",\"description\":\"{description}\"}}"
             ))
             .bind(updated_at)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        }
+        // Allocation sources inserted out of stay order (after the stay,
+        // guest-account and entry records their FKs reference): the read
+        // must still return them ordered by stay_id (retained literal).
+        for (id, stay, entry, amount) in [
+            ("alloc-b", "stay-b", "entry-receipt", 3000),
+            ("alloc-a", "stay-a", "entry-a", 2000),
+        ] {
+            sqlx::query(
+                "INSERT INTO pms_booking_allocations(id,payment_id,stay_id,guest_account_id,entry_id,amount_minor,created_at) \
+                 VALUES($1,'pay-1',$2,'ga-1',$3,$4,1)",
+            )
+            .bind(id)
+            .bind(stay)
+            .bind(entry)
+            .bind(amount)
             .execute(pool.raw())
             .await
             .unwrap();
