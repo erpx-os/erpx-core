@@ -89,13 +89,25 @@ fn list_plan(mode: PackageEnforcementMode, can_read: bool) -> &'static str {
     }
 }
 
+/// Page size for the caller-unit list read, mirroring the TypeScript
+/// Shape-A adapters: each execute is bounded by `LIMIT ?` at this size
+/// and `rows` loops on the `(due_date,id)` cursor until a short page.
+const LIST_PAGE: usize = 500;
+
 /// Bind values for [`list_plan`] in exact placeholder order: the scope
 /// tuple `[company, branch, branch, department, department]`, then —
 /// only under enforcement — the purchase-projection tuple
 /// `[branch, branch, department, department, assignment, user, role]`,
 /// then the unbounded id/order pair `[null, null, null, null]` the
-/// retained work read binds (no single-row or single-order filter).
-fn list_values(actor: &FollowupActor, mode: PackageEnforcementMode) -> Vec<Value> {
+/// retained work read binds (no single-row or single-order filter),
+/// then the Shape-A cursor tail `[cursorDue, cursorDue, cursorId,
+/// limit]` (first page binds `''` sentinels).
+fn list_values(
+    actor: &FollowupActor,
+    mode: PackageEnforcementMode,
+    due: &str,
+    cursor: &str,
+) -> Vec<Value> {
     let branch = actor.branch_id.as_deref();
     let department = actor.department_id.as_deref();
     let mut values = vec![
@@ -117,6 +129,12 @@ fn list_values(actor: &FollowupActor, mode: PackageEnforcementMode) -> Vec<Value
         ]);
     }
     values.extend([Value::Null, Value::Null, Value::Null, Value::Null]);
+    values.extend([
+        Value::String(due.to_owned()),
+        Value::String(due.to_owned()),
+        Value::String(cursor.to_owned()),
+        Value::Number((LIST_PAGE as i64).into()),
+    ]);
     values
 }
 
@@ -271,23 +289,40 @@ impl<'c> PgCustomerFollowupWork<'c> {
     async fn rows(&mut self, actor: &FollowupActor) -> Result<Vec<CustomerFollowupWorkRow>, Error> {
         self.ready().await?;
         let kind = list_plan(self.mode, actor.can("commerce.read"));
-        let raw = self.fetch(kind, list_values(actor, self.mode)).await?;
-        let mut out = Vec::with_capacity(raw.len());
-        for raw in raw {
-            let row = CustomerFollowupWorkRow {
-                id: raw.try_get("id")?,
-                customer_name: raw.try_get("customer_name")?,
-                next_action: raw.try_get("next_action")?,
-                status: raw.try_get("status")?,
-                updated_at: raw.try_get("updated_at")?,
-                due_date: raw.try_get("due_date")?,
-                owner_id: raw.try_get("owner_id")?,
-                owner_name: raw.try_get("owner_name")?,
-                // The CASE flag is INT4; widen after the 0/1 check.
-                owner_eligible: eligible(i64::from(raw.try_get::<i32, _>("owner_eligible")?))?,
-                created_by: raw.try_get("created_by")?,
-            };
-            out.push(row);
+        // Shape-A paging on the caller's serializable unit: pages share
+        // one snapshot, so the loop preserves the complete set exactly
+        // (no straddle). First page binds '' sentinels.
+        let mut out = Vec::new();
+        let (mut due, mut cursor) = (String::new(), String::new());
+        loop {
+            let raw = self
+                .fetch(kind, list_values(actor, self.mode, &due, &cursor))
+                .await?;
+            let full = raw.len() == LIST_PAGE;
+            if full {
+                let last = raw.last().expect("full page has a last row");
+                due = last.try_get("due_date")?;
+                cursor = last.try_get("id")?;
+            }
+            for raw in raw {
+                let row = CustomerFollowupWorkRow {
+                    id: raw.try_get("id")?,
+                    customer_name: raw.try_get("customer_name")?,
+                    next_action: raw.try_get("next_action")?,
+                    status: raw.try_get("status")?,
+                    updated_at: raw.try_get("updated_at")?,
+                    due_date: raw.try_get("due_date")?,
+                    owner_id: raw.try_get("owner_id")?,
+                    owner_name: raw.try_get("owner_name")?,
+                    // The CASE flag is INT4; widen after the 0/1 check.
+                    owner_eligible: eligible(i64::from(raw.try_get::<i32, _>("owner_eligible")?))?,
+                    created_by: raw.try_get("created_by")?,
+                };
+                out.push(row);
+            }
+            if !full {
+                break;
+            }
         }
         for row in &out {
             row.validate_source().map_err(Error::from)?;
@@ -392,9 +427,9 @@ mod tests {
     #[test]
     fn registered_plans_are_the_exact_work_reads() {
         for (kind, binds) in [
-            (RD_FOLLOWUP_LIST_TRUE, 9usize),
-            (RD_FOLLOWUP_LIST_PURCHASE_READ, 16),
-            (RD_FOLLOWUP_LIST_PURCHASE_DENY, 16),
+            (RD_FOLLOWUP_LIST_TRUE, 13usize),
+            (RD_FOLLOWUP_LIST_PURCHASE_READ, 20),
+            (RD_FOLLOWUP_LIST_PURCHASE_DENY, 20),
             (RD_FOLLOWUP_FILTER_PURCHASE_READ_SALES, 13),
             (RD_FOLLOWUP_FILTER_PURCHASE_READ_NOSALES, 13),
             (RD_FOLLOWUP_FILTER_PURCHASE_DENY_SALES, 13),
@@ -447,7 +482,7 @@ mod tests {
     fn list_values_bind_scope_then_projection_then_unbounded_pair() {
         let scoped = actor(Some("branch"), Some("dept"), &["commerce.read"]);
         assert_eq!(
-            list_values(&scoped, PackageEnforcementMode::Disabled),
+            list_values(&scoped, PackageEnforcementMode::Disabled, "", ""),
             vec![
                 Value::String("company".into()),
                 Value::String("branch".into()),
@@ -458,10 +493,19 @@ mod tests {
                 Value::Null,
                 Value::Null,
                 Value::Null,
+                Value::String("".into()),
+                Value::String("".into()),
+                Value::String("".into()),
+                Value::Number(500.into()),
             ]
         );
-        let enforced = list_values(&scoped, PackageEnforcementMode::Enforced);
-        assert_eq!(enforced.len(), 16);
+        let enforced = list_values(
+            &scoped,
+            PackageEnforcementMode::Enforced,
+            "2026-01-02",
+            "followup-9",
+        );
+        assert_eq!(enforced.len(), 20);
         assert_eq!(
             enforced[5..12],
             [
@@ -474,9 +518,18 @@ mod tests {
                 Value::String("sales_manager".into()),
             ]
         );
-        assert!(enforced[12..].iter().all(|value| value.is_null()));
+        assert!(enforced[12..16].iter().all(|value| value.is_null()));
+        assert_eq!(
+            enforced[16..],
+            [
+                Value::String("2026-01-02".into()),
+                Value::String("2026-01-02".into()),
+                Value::String("followup-9".into()),
+                Value::Number(500.into()),
+            ]
+        );
         let wide = actor(None, None, &["commerce.read"]);
-        let values = list_values(&wide, PackageEnforcementMode::Enforced);
+        let values = list_values(&wide, PackageEnforcementMode::Enforced, "", "");
         assert!(values[1..5].iter().all(|value| value.is_null()));
         assert!(values[5..9].iter().all(|value| value.is_null()));
     }
