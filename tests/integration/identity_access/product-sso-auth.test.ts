@@ -47,6 +47,11 @@ async function nativePublicProfile(request: Request) {
   return nativeRequest(new URL('/api/v1/account/profile', config.privateBaseUrl), { method: request.method, headers, ...(body === undefined ? {} : { body }) }, config.timeoutMs);
 }
 const profileRoute={GET:nativePublicProfile,PATCH:nativePublicProfile};
+async function accountPreferencesSeam(request: Request) {
+  const { accountPreferencesRequest } = await import("@erpx/identity-access-server/public/account-preferences");
+  return accountPreferencesRequest(request);
+}
+const preferenceRoute = { GET: accountPreferencesSeam, PATCH: accountPreferencesSeam };
 async function signIn(origin: string) {
   const { createAuth } = await import("@erpx/identity-access-server/adapters/auth");
   const response = await (await createAuth(origin)).handler(request(origin, "/api/auth/sign-in/email", "", "POST", { email, password: fixturePassword }));
@@ -259,7 +264,7 @@ it("verifies the actual Commercial MFA dependency on its existing Admin child se
 });
 
 it("shares saved preferences through the authenticated product host without a Company role or profile disclosure", async () => {
-  const f = await profileAccount(), profile = profileRoute, preference = await import("@erpx/platform-workplace/routes/api/v1/account/preferences/route");
+  const f = await profileAccount(), profile = profileRoute, preference = preferenceRoute;
   expect((await profile.PATCH(request(issuer, "/api/v1/account/profile", f.cookie, "PATCH", f.input))).status).toBe(200);
   const child = await childProfileSession(f), read = await preference.GET(request(app, "/api/v1/account/preferences", child));
   expect(read.status).toBe(200);
@@ -277,7 +282,7 @@ it("shares saved preferences through the authenticated product host without a Co
 });
 
 it("rejects a stale rendered account even when the replacement account has the same name and version", async () => {
-  const one = await profileAccount(), two = await profileAccount(), profile = profileRoute, preference = await import("@erpx/platform-workplace/routes/api/v1/account/preferences/route");
+  const one = await profileAccount(), two = await profileAccount(), profile = profileRoute, preference = preferenceRoute;
   await db.prepare('UPDATE "user" SET name=? WHERE id=?').bind(one.name, two.id).run();
   expect((await profile.GET(request(issuer, `/api/v1/account/profile?accountKey=${one.input.accountKey}`, two.cookie))).status).toBe(409);
   expect((await profile.GET(request(issuer, `/api/v1/account/profile?accountKey=${two.input.accountKey}`, two.cookie))).status).toBe(200);
@@ -288,7 +293,7 @@ it("rejects a stale rendered account even when the replacement account has the s
 });
 
 it("keeps normal legacy preferences usable without upgrading a cookie to a product session", async () => {
-  const { GET, PATCH } = await import("@erpx/platform-workplace/routes/api/v1/account/preferences/route"), legacy = await signIn("http://localhost:3100");
+  const { GET, PATCH } = preferenceRoute, legacy = await signIn("http://localhost:3100");
   const read = await GET(request("http://localhost:3100", "/api/v1/account/preferences", legacy.cookie));
   expect(read.status).toBe(200);
   const body = await read.json() as { data: { key: string; preference: { version: number } } };
@@ -301,7 +306,7 @@ it("keeps normal legacy preferences usable without upgrading a cookie to a produ
 });
 
 it("rechecks the parent family after deferred product preference effects and rolls the whole command back", async () => {
-  const f = await profileAccount(), child = await childProfileSession(f), { PATCH } = await import("@erpx/platform-workplace/routes/api/v1/account/preferences/route");
+  const f = await profileAccount(), child = await childProfileSession(f), { PATCH } = preferenceRoute;
   const fault = `preference_revoke_${randomUUID().replaceAll("-", "")}`;
   await db.exec(`CREATE SEQUENCE ${fault};
     CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -510,7 +515,7 @@ async function accountSettingsFixture(kind:AccountSettingsKind){
  const cookie=await childProfileSession(f),session=await nativeSession(cookie,app);if(!session)throw Error('Actual normal product settings session required');return {...f,cookie,origin:app,sessionId:session.session.id};
 }
 async function accountSettingsRequest(f:Awaited<ReturnType<typeof accountSettingsFixture>>,kind:AccountSettingsKind,method:'GET'|'PATCH'='GET'){
- const path=kind==='profile'?'/api/v1/account/profile':'/api/v1/account/preferences',input=kind==='profile'?f.input:{accountKey:f.input.accountKey,expectedVersion:0,language:'th',appearance:'dark'},route=kind==='profile'?profileRoute:await import('@erpx/platform-workplace/routes/api/v1/account/preferences/route');return route[method](request(f.origin,path,f.cookie,method,method==='PATCH'?input:undefined));
+ const path=kind==='profile'?'/api/v1/account/profile':'/api/v1/account/preferences',input=kind==='profile'?f.input:{accountKey:f.input.accountKey,expectedVersion:0,language:'th',appearance:'dark'},route=kind==='profile'?profileRoute:preferenceRoute;return route[method](request(f.origin,path,f.cookie,method,method==='PATCH'?input:undefined));
 }
 it.each(['profile','product-preferences'] as const)('accountSettingsControlFamily queues a real normal sign-out behind the original %s owner save without retry masking',async kind=>{
  const f=await accountSettingsFixture(kind);expect((await accountSettingsRequest(f,kind)).status).toBe(200);const name='settings_family_'+randomUUID().replaceAll('-',''),gate=await db.pool.connect(),gatePid=Number((await gate.query<{pid:number}>('SELECT pg_backend_pid() pid')).rows[0].pid);await gate.query('SELECT pg_advisory_lock(hashtextextended($1,0))',[name]);await db.exec(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtextextended('${name}',0));RETURN NEW;END $$;CREATE TRIGGER ${name} BEFORE INSERT ON account_preferences FOR EACH ROW WHEN(NEW.user_id='${f.id}') EXECUTE FUNCTION ${name}()`);
