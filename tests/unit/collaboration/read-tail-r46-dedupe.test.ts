@@ -180,7 +180,7 @@ describe('Collaboration read-tail r46 KPI pins', () => {
     // four r45 settlement heads stay retired at 338. Net: 338 -> 336.
     // r47 merged the two owner/version guards into one renderer: 336 -> 335.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(24);
+    expect(total).toBe(19);
     expect(total).toBeLessThan(338);
   });
 });

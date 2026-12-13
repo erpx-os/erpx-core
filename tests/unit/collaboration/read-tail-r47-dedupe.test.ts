@@ -159,7 +159,7 @@ describe('Collaboration read-tail r47 KPI pins', () => {
     // Two byte-identical owner/version guards -> one owner-local renderer with
     // two thin column wrappers. Net: 336 -> 335.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(24);
+    expect(total).toBe(19);
     expect(total).toBeLessThan(336);
   });
 });

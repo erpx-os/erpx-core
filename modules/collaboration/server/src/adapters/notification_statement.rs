@@ -1705,6 +1705,17 @@ pub fn plan_values_statement(
         "social_following_person_exists" => "EXISTS(SELECT 1 FROM social_follows f WHERE f.principal_id=? AND f.target_type='person' AND f.target_id=p.author_id)",
         "social_task_origin_post_exists" => "EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id)",
         "work_task_social_file_revisions_agg" => "(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))",
+        "work_task_social_file_rows_head" => "SELECT t.id,t.company_id,",
+        "work_task_social_file_rows_work_social" => " work_social,\n jsonb_build_object('origins',",
+        "work_task_social_file_origins_agg" => "(SELECT jsonb_agg(to_jsonb(origin) ORDER BY origin.post_id) FROM social_task_origins origin WHERE origin.task_id=t.id)",
+        "work_task_social_file_posts_agg_head" => ",\n 'posts',(SELECT jsonb_agg(to_jsonb(post) ORDER BY post.id) FROM social_posts post WHERE post.company_id=t.company_id AND ",
+        "work_task_social_file_posts_agg_close" => "),\n 'comments',",
+        "work_task_social_file_comments_agg_head" => "(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM social_comments comment JOIN social_posts post ON post.id=comment.post_id WHERE post.company_id=t.company_id AND ",
+        "work_task_social_file_comments_agg_close" => "),\n 'sources',",
+        "work_task_social_file_sources_agg_head" => "(SELECT jsonb_agg(to_jsonb(source) ORDER BY source.post_id,source.ordinal) FROM social_post_sources source JOIN social_posts post ON post.id=source.post_id WHERE post.company_id=t.company_id AND ",
+        "work_task_social_file_sources_agg_close" => "),\n 'revisions',",
+        "work_task_social_file_rows_close" => ") image\n FROM (",
+        "work_task_social_file_rows_from_close" => ") t",
         // Social purchase-actor fragment heads (read-tail-sql.ts family).
         // The owner owns the fixed head/close bytes; the caller splices only
         // its registered predicate/body and binds in the original order:
@@ -2917,6 +2928,61 @@ mod tests {
             (
                 "work_task_social_file_revisions_agg",
                 "(SELECT jsonb_agg(to_jsonb(revision) ORDER BY revision.id) FROM social_post_revisions revision JOIN social_posts post ON post.id=revision.post_id WHERE post.company_id=t.company_id AND EXISTS(SELECT 1 FROM social_task_origins origin WHERE origin.task_id=t.id AND origin.post_id=post.id))",
+                0,
+            ),
+            (
+                "work_task_social_file_rows_head",
+                "SELECT t.id,t.company_id,",
+                0,
+            ),
+            (
+                "work_task_social_file_rows_work_social",
+                " work_social,\n jsonb_build_object('origins',",
+                0,
+            ),
+            (
+                "work_task_social_file_origins_agg",
+                "(SELECT jsonb_agg(to_jsonb(origin) ORDER BY origin.post_id) FROM social_task_origins origin WHERE origin.task_id=t.id)",
+                0,
+            ),
+            (
+                "work_task_social_file_posts_agg_head",
+                ",\n 'posts',(SELECT jsonb_agg(to_jsonb(post) ORDER BY post.id) FROM social_posts post WHERE post.company_id=t.company_id AND ",
+                0,
+            ),
+            (
+                "work_task_social_file_posts_agg_close",
+                "),\n 'comments',",
+                0,
+            ),
+            (
+                "work_task_social_file_comments_agg_head",
+                "(SELECT jsonb_agg(to_jsonb(comment) ORDER BY comment.id) FROM social_comments comment JOIN social_posts post ON post.id=comment.post_id WHERE post.company_id=t.company_id AND ",
+                0,
+            ),
+            (
+                "work_task_social_file_comments_agg_close",
+                "),\n 'sources',",
+                0,
+            ),
+            (
+                "work_task_social_file_sources_agg_head",
+                "(SELECT jsonb_agg(to_jsonb(source) ORDER BY source.post_id,source.ordinal) FROM social_post_sources source JOIN social_posts post ON post.id=source.post_id WHERE post.company_id=t.company_id AND ",
+                0,
+            ),
+            (
+                "work_task_social_file_sources_agg_close",
+                "),\n 'revisions',",
+                0,
+            ),
+            (
+                "work_task_social_file_rows_close",
+                ") image\n FROM (",
+                0,
+            ),
+            (
+                "work_task_social_file_rows_from_close",
+                ") t",
                 0,
             ),
             (

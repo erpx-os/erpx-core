@@ -105,7 +105,7 @@ describe('Collaboration read-tail r35 KPI pins', () => {
     // retired the three remaining SELECT tokens in staff-notifications.ts (the
     // native rowset and the list/page tails): 123 -> 120.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(24);
+    expect(total).toBe(19);
     expect(total).toBeLessThan(370);
   });
 });

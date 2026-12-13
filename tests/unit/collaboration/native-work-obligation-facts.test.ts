@@ -47,7 +47,7 @@ describe('Work package-obligation fact fragments', () => {
 });
 
 describe('retirement:ts-statements', () => {
-  it('drops 234 -> 225 with the obligation fact arms retired', () => {
+  it('drops 24 -> 19 with family-14 file rows retired', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -57,7 +57,7 @@ describe('retirement:ts-statements', () => {
       }
     };
     walk(root);
-    expect(total).toBe(24);
+    expect(total).toBe(19);
     expect(total).toBeLessThan(234);
   });
 });

@@ -141,7 +141,7 @@ describe('Collaboration read-tail r51 KPI pins', () => {
     walk(srcRoot);
     // Two byte-identical count heads -> one renderer: 332 -> 331.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(24);
+    expect(total).toBe(19);
     expect(total).toBeLessThan(332);
   });
 });
