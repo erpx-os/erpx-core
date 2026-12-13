@@ -1,16 +1,16 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "ded2452dd45f9c96cb148390ca86326b7579d998",
- "generatedAt": "2026-12-13T15:58:55Z",
+ "sourceSha": "31c3f0961c46dfce24ed4368d5d40ecebbb5104d",
+ "generatedAt": "2026-12-13T16:22:52Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 102,
-  "remaining": 146,
+  "retired": 105,
+  "remaining": 143,
   "deleteReady": 0,
-  "catchAlls": 36,
-  "R3-ts-read": 130,
+  "catchAlls": 35,
+  "R3-ts-read": 127,
   "R2-native-exec": 3,
   "R5-provider": 13,
   "R4-transport": 0,
@@ -128,10 +128,10 @@
   },
   {
    "lane": "L14",
-   "handlers": 14,
+   "handlers": 13,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 12,
+    "R3-ts-read": 11,
     "R5-provider": 2
    }
   },
@@ -146,10 +146,10 @@
   },
   {
    "lane": "L16",
-   "handlers": 5,
+   "handlers": 3,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 4,
+    "R3-ts-read": 2,
     "R5-provider": 1
    }
   }
@@ -1895,6 +1895,7 @@
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/pending-quotations",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/posting-setup",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/posting-setup/prerequisites",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/quality-receipt-origin",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/reorder-policies",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/sales-goods-posting-setup",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/commerce/sales-posting-setup",
@@ -2164,6 +2165,7 @@
    ],
    "gatewayEntries": [
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup",
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/production/posting-setup/prerequisites",
     "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/production/posting-setup"
    ],
    "deletionPlan": [
@@ -11568,7 +11570,7 @@
     "delete dead server adapter/helper only after no other consumer references it"
    ],
    "estimatedEffort": "medium",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L14",
@@ -12356,7 +12358,7 @@
     "Add native parity tests for each subpath and error code, add gateway entries, then delete the catch-all, the sibling calendar/route.ts, 15 app re-exports and update the browser callers."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12409,7 +12411,7 @@
     "Delete the TS handler, redundant TS calendar adapters, 15 app re-exports and update calendar-workspace.tsx."
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L16",
@@ -12906,16 +12908,16 @@
   }
  ],
  "routeFiles": {
-  "current": 604,
-  "app": 489,
-  "handlers": 115,
+  "current": 557,
+  "app": 445,
+  "handlers": 112,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 590,
-  "retiredApp": 555,
-  "retiredHandlers": 35
+  "retired": 637,
+  "retiredApp": 599,
+  "retiredHandlers": 38
  }
 }
