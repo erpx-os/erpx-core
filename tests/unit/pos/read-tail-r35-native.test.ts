@@ -150,7 +150,7 @@ describe('POS read-tail r35 native Stripe keyed reads', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(39);
+    expect(total).toBe(3);
     expect(total).toBeLessThan(188);
   });
 

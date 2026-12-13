@@ -1,5 +1,4 @@
 import "server-only";
-import {posFinanceRecordPaymentHeadSql} from "./read-tail-r45-finance-record-payment-head-sql";
 import {nativePosLock} from "./native-pos-lock";
 import contract from "./owner-projection-fragments.json" with { type: "json" };
 /** Closed retained identities, declared by POS. Source labels in Finance input
@@ -9,7 +8,7 @@ import contract from "./owner-projection-fragments.json" with { type: "json" };
 export const posFinanceRecordSources = {
   invoice: contract.financeRecordInvoice,
   journal: contract.financeRecordJournal,
-  payment: `${posFinanceRecordPaymentHeadSql()} FROM pos_payments WHERE finance_payment_id IS NOT NULL`,
+  payment: contract.financeRecordPaymentSource,
 } as const;
 
 /** Query-free source leases for retained Finance document identities. */

@@ -28,6 +28,7 @@ const ORACLES: Array<[string, string, number, string]> = [
   ['financeRecordInvoice', 'SELECT company_id,invoice_id id FROM pos_sales WHERE invoice_id IS NOT NULL', 75, '71b6b234e0e97fed3ff22164c2a7a6d807b365b4ae176dd4677ca1b4431683d2'],
   ['financeRecordJournal', 'SELECT company_id,journal_id id FROM pos_postings WHERE journal_id IS NOT NULL UNION SELECT company_id,journal_id FROM pos_settlements WHERE journal_id IS NOT NULL', 163, 'b107991e1b3855db2f3a79003d21b89b047c1e37b23f1f72f80632c800d927b7'],
   ['financeRecordPaymentHead', 'SELECT company_id,finance_payment_id id', 39, 'b152c819bf5e8b8e126389e7666a0460da82f17825031dd1b805f34dfee7935b'],
+  ['financeRecordPaymentSource', 'SELECT company_id,finance_payment_id id FROM pos_payments WHERE finance_payment_id IS NOT NULL', 94, 'ce30f681fb2a9c5c4acfe8dab54aad2de5360f61f78b6b74dda22c7b6195038e'],
   ['financeBankPosCashAvailable', 'NOT EXISTS(SELECT 1 FROM pos_settlements s WHERE s.company_id=j.company_id AND s.journal_id=j.id)', 97, 'ebeee99ac5eba8a0a4d3e9359602f3da46345b5b844c4e1c956b4ea437a2f223'],
 ];
 
@@ -41,6 +42,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     expect(platformOwnerProjectionSources.pos_settings).toBe(byKey.platformPosSettings);
     expect(posFinanceRecordSources.invoice).toBe(byKey.financeRecordInvoice);
     expect(posFinanceRecordSources.journal).toBe(byKey.financeRecordJournal);
+    expect(posFinanceRecordSources.payment).toBe(byKey.financeRecordPaymentSource);
     expect(posFinanceRecordSources.payment).toBe(`${byKey.financeRecordPaymentHead} FROM pos_payments WHERE finance_payment_id IS NOT NULL`);
     expect(posFinanceRecordPaymentHeadSql()).toBe(byKey.financeRecordPaymentHead);
     expect(financeBankPosCashAvailableSql).toBe(byKey.financeBankPosCashAvailable);
@@ -53,14 +55,28 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
 
   test('the JSON contract and Rust port carry the exact oracle bytes', () => {
     const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
-    expect(Object.keys(contract)).toEqual(ORACLES.map(([k]) => k));
+    expect(Object.keys(contract)).toEqual([
+      ...ORACLES.map(([k]) => k),
+      'addonRestaurantSalesSource', 'addonRestaurantPaymentsSource', 'addonRestaurantFulfillmentsSource',
+      'addonRestaurantReservationsSource', 'addonRestaurantStockMovesSource',
+      'addonRestaurantRequiredPostingsSource', 'addonRestaurantPostingsSource',
+      'addonHotelSalesSource', 'addonHotelPaymentsSource', 'addonHotelFulfillmentsSource',
+      'addonHotelReservationsSource', 'addonHotelStockMovesSource',
+      'addonHotelRequiredPostingsSource', 'addonHotelPostingsSource',
+    ]);
     for (const [key, sql] of ORACLES) expect(contract[key]).toBe(sql);
     const rust = read('owner_projection_fragments.rs');
     expect(rust).toContain('include_str!("owner-projection-fragments.json")');
     for (const fn of [
       'package_settlement_postings', 'package_settlement_payments', 'package_settlement_settings',
       'package_settlement_reservations', 'platform_pos_settings', 'finance_record_invoice',
-      'finance_record_journal', 'finance_record_payment_head', 'finance_bank_pos_cash_available',
+      'finance_record_journal', 'finance_record_payment_head', 'finance_record_payment_source', 'finance_bank_pos_cash_available',
+      'addon_restaurant_sales_source', 'addon_restaurant_payments_source', 'addon_restaurant_fulfillments_source',
+      'addon_restaurant_reservations_source', 'addon_restaurant_stock_moves_source',
+      'addon_restaurant_required_postings_source', 'addon_restaurant_postings_source',
+      'addon_hotel_sales_source', 'addon_hotel_payments_source', 'addon_hotel_fulfillments_source',
+      'addon_hotel_reservations_source', 'addon_hotel_stock_moves_source',
+      'addon_hotel_required_postings_source', 'addon_hotel_postings_source',
     ]) expect(rust).toContain(`pub fn ${fn}()`);
     expect(readFileSync(resolve(srcRoot, 'public/owner_projection_fragments.rs'), 'utf8'))
       .toContain('pub use crate::adapters::owner_projection_fragments::');
@@ -72,7 +88,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     for (const file of [
       'package-obligations.ts', 'platform-owner-projection-sources.ts',
       'finance-record-sources.ts', 'read-tail-r45-finance-record-payment-head-sql.ts',
-      'finance-bank-cash-source.ts',
+      'finance-bank-cash-source.ts', 'addon-package-obligations.ts',
     ]) {
       expect(read(file)).not.toMatch(/SELECT /);
       expect(read(file)).toContain('owner-projection-fragments.json');
@@ -88,7 +104,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     ]) expect(existsSync(resolve(srcRoot, rel))).toBe(false);
   });
 
-  test('retirement:ts-statements drops 60 -> 39 (addon 36 + sentinels retained)', () => {
+  test('retirement:ts-statements drops 60 -> 3 (sentinels and doc comments retained)', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -98,10 +114,10 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(39);
+    expect(total).toBe(3);
     expect(total).toBeLessThan(60);
-    // Retained remainder is exactly the documented cross-owner addon
-    // projection plus the WHERE FALSE sentinel and two doc comments.
-    expect((read('addon-package-obligations.ts').match(/SELECT /g) ?? []).length).toBe(36);
+    // Retained remainder is exactly the WHERE FALSE sentinel and two
+    // doc comments; the addon projection now lives in the JSON contract.
+    expect((read('addon-package-obligations.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
 });

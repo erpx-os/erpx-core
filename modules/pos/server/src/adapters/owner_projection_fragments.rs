@@ -13,7 +13,7 @@
 //! the PMS addon still embeds the hotel `sales` text until its own
 //! owner-side settlement port lands (see `addon-package-obligations.ts`).
 
-/// Native-owned SQL contract for the twenty-three POS owner-projection fragments.
+/// Native-owned SQL contract for the twenty-four POS owner-projection fragments.
 pub const OWNER_PROJECTION_FRAGMENTS_JSON: &str = include_str!("owner-projection-fragments.json");
 
 #[derive(serde::Deserialize)]
@@ -34,6 +34,8 @@ struct OwnerProjectionFragments {
     finance_record_journal: String,
     #[serde(rename = "financeRecordPaymentHead")]
     finance_record_payment_head: String,
+    #[serde(rename = "financeRecordPaymentSource")]
+    finance_record_payment_source: String,
     #[serde(rename = "financeBankPosCashAvailable")]
     finance_bank_pos_cash_available: String,
     #[serde(rename = "addonRestaurantSalesSource")]
@@ -113,6 +115,12 @@ pub fn finance_record_journal() -> &'static str {
 /// Frozen finance-record payment identity head.
 pub fn finance_record_payment_head() -> &'static str {
     &fragments().finance_record_payment_head
+}
+
+/// Frozen finance-record payment identity source (head plus the
+/// `pos_payments` tail formerly composed in TypeScript).
+pub fn finance_record_payment_source() -> &'static str {
+    &fragments().finance_record_payment_source
 }
 
 /// Frozen finance bank-cash availability fragment.
@@ -246,6 +254,11 @@ mod tests {
                 39,
             ),
             (
+                finance_record_payment_source(),
+                "ce30f681fb2a9c5c4acfe8dab54aad2de5360f61f78b6b74dda22c7b6195038e",
+                94,
+            ),
+            (
                 finance_bank_pos_cash_available(),
                 "ebeee99ac5eba8a0a4d3e9359602f3da46345b5b844c4e1c956b4ea437a2f223",
                 97,
@@ -260,6 +273,13 @@ mod tests {
             assert!(!sql.contains("LOCK TABLE"));
             assert!(!sql.contains(';'));
         }
+        assert_eq!(
+            finance_record_payment_source(),
+            format!(
+                "{} FROM pos_payments WHERE finance_payment_id IS NOT NULL",
+                finance_record_payment_head()
+            )
+        );
         assert_eq!(finance_record_journal().matches("SELECT ").count(), 2);
         assert_eq!(package_settlement_postings().matches("SELECT ").count(), 1);
         assert!(
@@ -384,6 +404,7 @@ mod tests {
             "package_settlement_postings",
             "platform_pos_settings",
             "finance_record_payment_head",
+            "finance_record_payment_source",
             "finance_bank_pos_cash_available",
             "addon_restaurant_postings_source",
             "addon_hotel_postings_source",
