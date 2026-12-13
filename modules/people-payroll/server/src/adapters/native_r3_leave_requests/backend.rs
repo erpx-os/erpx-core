@@ -1,14 +1,16 @@
 //! Composition-ready Pg [`LeaveRequestsBackend`] for the six
 //! `leave-requests` templates behind `leave_r3`.
 //!
-//! Lead registration (exact):
+//! Lead registration (exact, composition `leave_r3::mount`):
 //!
 //! ```ignore
 //! crate::leave_r3::register_leave_backend(slug.as_str(), move || {
-//!     erpx_people_payroll_server::public::native_r3_leave_requests::pg_leave_requests_backend(
-//!         pools.clone(), resolver.clone(),
-//!     )
+//!     backend.clone() as Arc<dyn LeaveRequestsBackend>
 //! });
+//! // where `backend` wraps, per Holding:
+//! pg_leave_requests_backend_authorized_with_workflow_and_evidence_bind(
+//!     pools.clone(), WorkflowLeaveApprovalPort, LeaveEvidenceFilesBind,
+//! )
 //! ```
 //!
 //! `pools` maps Company id -> Holding pool (the same map the summary
@@ -2702,5 +2704,364 @@ mod tests {
             ))
             .unwrap_err();
         assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
+    }
+
+    #[test]
+    fn workflow_open_request_forwards_blocked_reason() {
+        let actor = approval_actor();
+        let route = LeaveRoute {
+            steps: vec![],
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            blocked_reason: Some("Appoint an independent HR reviewer for this request.".into()),
+        };
+        let request =
+            workflow_open_request("key-1", "leave", "leave-1", "owner", &route, 2, &actor, 42)
+                .unwrap();
+        assert_eq!(
+            request.blocked_reason.as_deref(),
+            Some("Appoint an independent HR reviewer for this request.")
+        );
+        assert!(request.steps.is_empty());
+    }
+
+    #[test]
+    fn prepared_decision_from_preview_keeps_instance_version() {
+        let preview = LeaveDecisionPreview {
+            instance_id: "instance-1".into(),
+            instance_version: 7,
+            final_decision: true,
+            can_decide: true,
+            can_override: true,
+            current_approver_user_id: "manager".into(),
+            blocked_reason: None,
+        };
+        let prepared =
+            PreparedDecision::from_preview("key-1", "leave", "leave-1", true, "ok", 2, &preview);
+        // The Workflow decide compares the INSTANCE version (7),
+        // never the people record version passed as expected_version (2).
+        assert_eq!(prepared.instance_id, "instance-1");
+        assert_eq!(prepared.instance_version, 7);
+        assert_eq!(prepared.expected_version, 2);
+        assert!(prepared.final_decision);
+        assert!(prepared.can_override);
+        assert_eq!(prepared.current_approver_user_id, "manager");
+    }
+
+    #[test]
+    fn decision_evidence_actor_uses_sealed_actor_only() {
+        let mut actor = approval_actor();
+        actor.branch_id = None;
+        let evidence = decision_evidence_actor(&actor);
+        assert_eq!(evidence.user_id, "owner");
+        assert_eq!(evidence.company_id, "company");
+        assert_eq!(evidence.assignment_id, "assignment");
+        assert_eq!(evidence.role, "employee");
+        assert_eq!(evidence.branch_id, None);
+        assert_eq!(evidence.department_id, None);
+        // Sealed actor carries no authority object: entries stay empty.
+        assert!(evidence.authority_entries.is_empty());
+        let plain = plain_decision_evidence_json(&evidence);
+        assert!(plain.contains("\"companyId\":\"company\""), "{plain}");
+        assert!(plain.contains("\"role\":\"employee\""), "{plain}");
+    }
+
+    #[derive(Clone, Debug)]
+    enum RecordedWorkflowCall {
+        Open(LeaveWorkflowOpenRequest),
+        Prepare(LeaveWorkflowPrepareRequest),
+        Close(LeaveWorkflowCloseRequest),
+    }
+
+    #[derive(Clone)]
+    struct RecordingWorkflowPort {
+        calls: Arc<std::sync::Mutex<Vec<RecordedWorkflowCall>>>,
+        fail_code: Option<&'static str>,
+    }
+
+    impl RecordingWorkflowPort {
+        fn new() -> Self {
+            Self {
+                calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_code: None,
+            }
+        }
+
+        fn failing(code: &'static str) -> Self {
+            Self {
+                calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_code: Some(code),
+            }
+        }
+
+        fn failure(&self) -> Option<PgTransactionError<BusinessError>> {
+            self.fail_code.map(|code| {
+                BusinessError::new(FailureKind::Conflict, code, "workflow port test conflict")
+                    .into()
+            })
+        }
+    }
+
+    impl LeaveWorkflowApprovalPort for RecordingWorkflowPort {
+        fn open_owner<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            request: &'a LeaveWorkflowOpenRequest,
+        ) -> PgWorkFuture<'a, String, BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(RecordedWorkflowCall::Open(request.clone()));
+            let failure = self.failure();
+            Box::pin(async move {
+                if let Some(error) = failure {
+                    Err(error)
+                } else {
+                    Ok("instance-1".to_owned())
+                }
+            })
+        }
+
+        fn prepare_owner<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            request: &'a LeaveWorkflowPrepareRequest,
+        ) -> PgWorkFuture<'a, LeaveWorkflowDecisionOutcome, BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(RecordedWorkflowCall::Prepare(request.clone()));
+            let failure = self.failure();
+            Box::pin(async move {
+                if let Some(error) = failure {
+                    Err(error)
+                } else {
+                    Ok(LeaveWorkflowDecisionOutcome {
+                        final_decision: true,
+                        phase: "approved".to_owned(),
+                    })
+                }
+            })
+        }
+
+        fn close_owner<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            request: &'a LeaveWorkflowCloseRequest,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(RecordedWorkflowCall::Close(request.clone()));
+            let failure = self.failure();
+            Box::pin(async move {
+                if let Some(error) = failure {
+                    Err(error)
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    /// Adapter forwarding proof against a bound (recording) Workflow
+    /// port. The recording port never runs a query, so the live
+    /// connection is only a handle; the test is skipped when no local
+    /// test administrator URL is configured (the `ERPX_TEST_ADMIN_URL`
+    /// harness used by the isolated Postgres suites).
+    #[test]
+    fn approval_adapter_forwards_open_close_and_no_port_fails_closed() {
+        use sqlx::Connection as _;
+        use std::str::FromStr as _;
+        let Ok(url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
+            return;
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let options = sqlx::postgres::PgConnectOptions::from_str(&url).unwrap();
+            let mut connection = PgConnection::connect_with(&options).await.unwrap();
+            let actor = approval_actor();
+            let now = TimestampMillis::new(1_800_000_000_000);
+            let route = LeaveRoute {
+                steps: vec![LeaveRouteStep {
+                    user_id: "manager".into(),
+                    authority: "department".into(),
+                    candidate_user_ids: vec!["manager".into()],
+                    required_role: None,
+                    stage: Some("department_approval".into()),
+                    snapshot: None,
+                }],
+                branch_id: Some("branch-1".into()),
+                department_id: Some("dept-1".into()),
+                blocked_reason: None,
+            };
+            let port = RecordingWorkflowPort::new();
+            let seen = port.calls.clone();
+            let mut adapter = PgLeaveApprovalAdapter::new(port);
+            let instance = adapter
+                .open(
+                    Some(&mut connection),
+                    "key-1",
+                    "leave",
+                    "leave-1",
+                    "owner",
+                    &route,
+                    2,
+                    &actor,
+                    now,
+                )
+                .await
+                .unwrap();
+            assert_eq!(instance.instance_id, "instance-1");
+            adapter
+                .close(
+                    Some(&mut connection),
+                    "key-1",
+                    "leave",
+                    "leave-1",
+                    "cancel",
+                    2,
+                    &actor,
+                    now,
+                )
+                .await
+                .unwrap();
+            let calls = seen.lock().unwrap().clone();
+            assert_eq!(calls.len(), 2);
+            match &calls[0] {
+                RecordedWorkflowCall::Open(request) => {
+                    assert_eq!(request.phase, "request");
+                    assert_eq!(request.kind, "leave");
+                    assert_eq!(request.record_version, 2);
+                    assert_eq!(request.steps.len(), 1);
+                    assert_eq!(request.steps[0].user_id, "manager");
+                }
+                other => panic!("expected open first, got {other:?}"),
+            }
+            match &calls[1] {
+                RecordedWorkflowCall::Close(request) => {
+                    assert_eq!(request.reason, "cancel");
+                    assert_eq!(request.expected_version, 2);
+                    assert_eq!(request.user_id, "owner");
+                }
+                other => panic!("expected close second, got {other:?}"),
+            }
+
+            // The bound port's decide verdict passes through verbatim
+            // at the trait boundary (the adapter's apply path replays
+            // this against its owner-local preview in the same
+            // transaction; that preview needs a migrated schema and
+            // is covered by the Postgres leave suites).
+            let outcome = adapter
+                .workflow
+                .prepare_owner(
+                    &mut connection,
+                    &LeaveWorkflowPrepareRequest {
+                        key: "key-1".into(),
+                        company_id: "company".into(),
+                        user_id: "owner".into(),
+                        assignment_id: "assignment".into(),
+                        role: "employee".into(),
+                        record_id: "leave-1".into(),
+                        kind: "leave".into(),
+                        approve: true,
+                        note: "ok".into(),
+                        expected_version: 3,
+                        override_decision: false,
+                        can_override: false,
+                        evidence_json: "{}".into(),
+                        now: now.get(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(outcome.final_decision);
+            assert_eq!(outcome.phase, "approved");
+            let calls = seen.lock().unwrap().clone();
+            assert!(matches!(
+                calls.last(),
+                Some(RecordedWorkflowCall::Prepare(request)) if request.expected_version == 3
+            ));
+
+            // Bound port verdicts and failures pass through verbatim.
+            let mut failing = PgLeaveApprovalAdapter::new(RecordingWorkflowPort::failing(
+                "WORKFLOW_TEST_CONFLICT",
+            ));
+            let error = failing
+                .open(
+                    Some(&mut connection),
+                    "key-1",
+                    "leave",
+                    "leave-1",
+                    "owner",
+                    &route,
+                    2,
+                    &actor,
+                    now,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "WORKFLOW_TEST_CONFLICT");
+
+            // The unbound port fabricates nothing on any write.
+            let prepare = LeaveWorkflowPrepareRequest {
+                key: "key-1".into(),
+                company_id: "company".into(),
+                user_id: "owner".into(),
+                assignment_id: "assignment".into(),
+                role: "employee".into(),
+                record_id: "leave-1".into(),
+                kind: "leave".into(),
+                approve: true,
+                note: "ok".into(),
+                expected_version: 3,
+                override_decision: false,
+                can_override: false,
+                evidence_json: "{}".into(),
+                now: now.get(),
+            };
+            let no_port = NoLeaveWorkflowApprovalPort;
+            let open_request = workflow_open_request(
+                "key-1",
+                "leave",
+                "leave-1",
+                "owner",
+                &route,
+                2,
+                &actor,
+                now.get(),
+            )
+            .unwrap();
+            let close_request =
+                workflow_close_request("key-1", "leave", "leave-1", "cancel", 2, &actor, now.get());
+            for result in [
+                no_port
+                    .open_owner(&mut connection, &open_request)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| match e {
+                        PgTransactionError::Business(b) => b,
+                        other => panic!("expected business failure, got {other:?}"),
+                    }),
+                no_port
+                    .prepare_owner(&mut connection, &prepare)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| match e {
+                        PgTransactionError::Business(b) => b,
+                        other => panic!("expected business failure, got {other:?}"),
+                    }),
+                no_port
+                    .close_owner(&mut connection, &close_request)
+                    .await
+                    .map_err(|e| match e {
+                        PgTransactionError::Business(b) => b,
+                        other => panic!("expected business failure, got {other:?}"),
+                    }),
+            ] {
+                assert_eq!(result.unwrap_err().code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
+            }
+            connection.close().await.unwrap();
+        });
     }
 }
