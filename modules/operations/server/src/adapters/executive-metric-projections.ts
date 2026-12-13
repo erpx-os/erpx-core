@@ -14,8 +14,8 @@ import { operationsMetrics, operationsTaskCohort, operationsTaskVisibility, type
 import { specs } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 /** Native executive-metric read kinds (141 registered statements in
- * `native_operations_read_sql.rs`: 115 literal kinds below plus the flat
- * string-literal kinds below; every Rust exec-metric kind is referenced
+ * `native_operations_read_sql.rs`: 92 flat statements plus 49 fragment
+ * templates below; every Rust exec-metric kind is referenced
  * here and every referenced kind is registered). Dispatch is exact: a
  * kind is selected only when the registered statement is byte-identical
  * to the retired TypeScript-composed SQL — the purchase/routine scope
@@ -35,9 +35,9 @@ const EXEC_METRIC_EXCEPTION_RESOLUTION_TIME_KINDS: Record<string, string> = {
     default_dscope: 'operations_rd_exec_metric_exception_resolution_time_default_dscope',
 };
 /** Assignment-absent TRUE-purchase flat counterparts (4 kinds): the
- *  shapes the retained builder served because flat dispatch requires an
- *  assignment and the fragment gate rejects TRUE. Selected by the same
- *  assignment-presence predicate the fragment gate uses. */
+ *  assignment-absent TRUE shapes, which flat dispatch cannot serve (it
+ *  requires an assignment) and the fragment gate rejects (TRUE).
+ *  Selected by the same assignment-presence predicate the fragment gate uses. */
 const EXEC_METRIC_EXCEPTION_RESOLUTION_TIME_NA_KINDS: Record<string, string> = {
     month_bscope: 'operations_rd_exec_metric_exception_resolution_time_month_bscope_na',
     month_dscope: 'operations_rd_exec_metric_exception_resolution_time_month_dscope_na',
@@ -69,9 +69,9 @@ const EXEC_METRIC_OPERATIONS_ESCALATIONS_KINDS: Record<string, string> = {
     age_band_dscope: 'operations_rd_exec_metric_operations_escalations_age_band_dscope',
 };
 /** Assignment-absent TRUE-purchase flat counterparts (20 kinds): the
- *  shapes the retained builder served because flat dispatch requires an
- *  assignment and the fragment gate rejects TRUE. Selected by the same
- *  assignment-presence predicate the fragment gate uses. */
+ *  assignment-absent TRUE shapes, which flat dispatch cannot serve (it
+ *  requires an assignment) and the fragment gate rejects (TRUE).
+ *  Selected by the same assignment-presence predicate the fragment gate uses. */
 const EXEC_METRIC_OPEN_NA_KINDS: Record<string, string> = {
     status_bscope: 'operations_rd_exec_metric_open_operations_exceptions_status_bscope_na',
     status_dscope: 'operations_rd_exec_metric_open_operations_exceptions_status_dscope_na',
