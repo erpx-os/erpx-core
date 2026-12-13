@@ -46,7 +46,7 @@ async fn messaging_people_picker_reads_active_accounts_and_team_visibility() {
         let mut c = pool.raw().acquire().await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
-             VALUES ('company-node','company','company','Company',NULL,'company',NULL,'active'); \
+             VALUES ('company','company','company','Company',NULL,'company',NULL,'active'); \
              INSERT INTO hr_people(id,user_id,company_id,legal_name,preferred_name,email,country_code,status,created_by,created_at,updated_at,merged_into_id) VALUES \
                ('p-viewer','viewer','company','Viewer Legal','','viewer@example.test','US','active','system',0,0,NULL), \
                ('p-ada','u-ada','company','Zulu Legal','Ada','ada@example.test','US','active','system',0,0,NULL), \
