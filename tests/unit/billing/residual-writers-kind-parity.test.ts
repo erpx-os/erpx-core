@@ -302,10 +302,11 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     expect(rollout).toContain('billing_target_rated_periods');
   });
 
-  // The adapter-level mirrorInvoice / recordBillingEvidenceReconciliation
-  // writers had zero prod consumers (only integration tests imported them);
-  // the application methods and their repository owner kinds stay, reached
-  // through drainBilling. The TypeScript evidence scan drain is retired:
+  // The adapter-level mirrorInvoice / recordBillingEvidenceReconciliation /
+  // reconcileBillingEvidenceStorage writers had zero prod consumers (only
+  // integration tests imported them); the application methods and their
+  // repository owner kinds stay, reached through drainBilling and the
+  // application recordBillingEvidenceReconciliation oracle. The TypeScript evidence scan drain is retired:
   // the jobs sweep calls the native drain route per Holding. The two native
   // page helpers likewise had zero consumers anywhere. The adapter-level
   // stripeWebhook likewise had zero prod consumers: the native beta webhook
@@ -319,6 +320,8 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     expect(jobsAdapter).not.toContain('export const mirrorInvoice=');
     expect(jobsBarrel).not.toContain('mirrorInvoice');
     expect(attachmentsAdapter).not.toContain('export const recordBillingEvidenceReconciliation=');
+    expect(attachmentsAdapter).not.toContain('export const reconcileBillingEvidenceStorage=');
+    expect(attachmentsBarrel).not.toContain('reconcileBillingEvidenceStorage');
     expect(attachmentsBarrel).not.toContain('recordBillingEvidenceReconciliation');
     const applicationJobs = await src('application/jobs.ts');
     expect(applicationJobs).toContain('async function mirrorInvoice(');
@@ -327,6 +330,7 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     expect(attachmentsAdapter).not.toContain('export const drainBillingEvidenceScans');
     expect(attachmentsAdapter).toContain('nativeDrainBillingEvidenceScans');
     const evidenceApplication = await src('application/evidence.ts');
+    expect(evidenceApplication).toContain('async function reconcileBillingEvidenceStorage(');
     expect(evidenceApplication).not.toContain('drainBillingEvidenceScans');
     const nativePage = await src('public/native-billing-page.ts');
     expect(nativePage).not.toContain('nativeBillingHoldingId');

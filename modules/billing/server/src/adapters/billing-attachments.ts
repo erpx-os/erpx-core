@@ -32,7 +32,6 @@ pendingScans:async()=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidenc
 recordReconciliation:({id,input,uploadFrozen,ready,report,pending,now})=>nativeBillingOwnerQuery(db.pool, 'reconciliation_run', [id,input.mode,uploadFrozen,input.verifyChecksums,input.scanner.engine,input.scanner.definitionUpdatedAt,ready,JSON.stringify({scanPending:pending,...report}),now]),
 };return createBillingEvidence({repository,uploadsFrozen:attachmentUploadsFrozen,now:Date.now,id:randomUUID,objectHead:key=>store.head(key),objectBytes:async key=>{const object=await store.get(key);return object?new Uint8Array(await object.arrayBuffer()):null},listObjects:cursor=>store.list({cursor,limit:1000}),hash:bytes=>createHash('sha256').update(bytes).digest('hex')})}
 export const billingEvidenceReadiness=(env:RuntimeEnv)=>nativeEvidence(env).billingEvidenceReadiness();
-export const reconcileBillingEvidenceStorage=(env:RuntimeEnv,options:{verifyChecksums?:boolean}={})=>nativeEvidence(env).reconcileBillingEvidenceStorage(options);
 
 // Native Billing evidence scan-drain client (mirrors the PMS booking-payment
 // drain transport and the native-billing-evidence-page configuration). The
