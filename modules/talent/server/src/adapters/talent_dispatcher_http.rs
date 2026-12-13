@@ -768,7 +768,7 @@ mod tests {
         let host = "acme.example.test";
         let origin = Some("https://acme.example.test");
 
-        let cases: [(&str, &str, &str); 9] = [
+        let cases: [(&str, &str, &str); 10] = [
             (
                 r#"{"entity":"requisition","jobTitle":"Service specialist","openings":2,"targetStartDate":"2026-11-01","description":"Serve customer cases."}"#,
                 "talent-req-command-1",
@@ -803,6 +803,11 @@ mod tests {
                 r#"{"entity":"proposal","applicationId":"talent-application-1","applicationVersion":1,"recommendation":"hire","scoreBps":8750,"evidence":"Strong interview evidence"}"#,
                 "talent-proposal-command-1",
                 "proposal-create|talent-proposal-command-1|talent-application-1|keys",
+            ),
+            (
+                r#"{"entity":"proposal","id":"talent-proposal-1","action":"accept","expectedVersion":1,"reason":"Panel recommends hire"}"#,
+                "talent-proposal-command-3",
+                "proposal-change|talent-proposal-1|talent-proposal-command-3|accept|keys",
             ),
             (
                 r#"{"entity":"offer","applicationId":"talent-application-1","applicationVersion":3,"currency":"THB","baseAmount":"45000.50","startDate":"2026-12-01","expiresOn":"2026-11-25","terms":"Twelve-month contract"}"#,

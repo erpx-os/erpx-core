@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 // (W14). The browser still posts to the exact path (command.ts
 // sendTalentCommand); this pin proves the owner-local Rust dispatcher reads
 // that body contract and reuses the same backend trait objects as the
-// subresource routers. Composition mounting, gateway arming and TS route
-// deletion are the lead's follow-up: replace the composition-absence pin
-// when the lead mounts talent_dispatcher_http_router.
+// subresource routers. The lead has since mounted the dispatcher in
+// composition behind the gateway entry and deleted the TS singular route
+// (cdc7a1e9a0); talent-route-gone.test.ts pins the deletion.
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
@@ -81,14 +81,21 @@ describe('talent exact-path dispatcher (owner-local Rust)', () => {
     expect(dispatcher).toContain('"error":{"code":error.code,"message":error.message}');
   });
 
-  it('pins the lead follow-up: composition mount and gateway arm are not done yet', () => {
+  it('pins the mounted composition targets and the gateway entry', () => {
     const composition = read('platform/composition/src/private_development_api.rs');
-    expect(composition).not.toContain('talent_dispatcher_http_router');
+    expect(composition).toContain('talent_dispatcher_targets.push(');
+    expect(composition).toContain(
+      'erpx_talent_server::public::talent_dispatcher_http::talent_dispatcher_http_router(',
+    );
     expect(composition).toContain(
       'erpx_talent_server::public::talent_http::talent_lifecycle_http_router(',
     );
     expect(composition).toContain(
       'erpx_talent_server::public::requisition_http::talent_requisition_http_router(',
     );
+    const paths = JSON.parse(read('scripts/local/native-api-paths.json')) as {
+      holdingPaths: { method: string; path: string }[];
+    };
+    expect(paths.holdingPaths).toContainEqual({ method: 'POST', path: 'talent' });
   });
 });
