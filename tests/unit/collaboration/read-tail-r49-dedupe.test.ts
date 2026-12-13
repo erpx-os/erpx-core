@@ -202,7 +202,7 @@ describe('Collaboration read-tail r49 KPI pins', () => {
     // thin wrappers: 334 -> 333. r50 folds the two revisions aggregates into one
     // alias-parameterized renderer: 333 -> 332.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(19);
+    expect(total).toBe(9);
     expect(total).toBeLessThan(334);
   });
 });

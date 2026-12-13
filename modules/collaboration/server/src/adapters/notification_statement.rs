@@ -1749,6 +1749,25 @@ pub fn plan_values_statement(
         "social_pms_source_fact_exists_and" => " AND ",
         "social_pms_source_fact_exists_company" => ".company_id=",
         "social_task_origin_guard_head" => "SELECT 1 FROM social_task_origins ",
+        // Family-15 social source-access spans (social-source-policy.ts,
+        // work-social-read-policy.ts): fixed SELECT-bearing spans split at
+        // each alias, registered-rowset, external owner render and caller
+        // bind splice; callers splice only those in the original order.
+        "social_source_access_participants_head" => "\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=",
+        "social_source_access_participants_tail" => ".id AND sp.user_id=a.user_id))",
+        "social_source_access_team_head" => "\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=",
+        "social_source_access_team_mid" => ".audience_id AND mt.company_id=",
+        "social_source_access_team_tail" => ".company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))",
+        "social_source_access_pms_tail_head" => "\n    AND NOT EXISTS(SELECT 1 FROM (",
+        "social_source_access_pms_tail_mid" => ") pr WHERE pr.id=ps.source_id\n      AND pr.company_id=",
+        "social_source_access_pms_tail_company" => ".company_id AND ",
+        "social_post_source_rows" => "SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id",
+        "social_post_source_absent_head" => "NOT EXISTS(SELECT 1 FROM (",
+        "social_post_source_absent_mid" => ") source ",
+        "social_pms_read_tail_head" => "WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (",
+        "social_pms_read_tail_mid" => ") social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND ",
+        "social_operational_handover_cte" => ",social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) ",
+        "social_operational_handover_exists_head" => " OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND ",
         // Work Social source predicates (operational handover receipt,
         // native-post inclusion, unresolved-source): the owner owns every
         // fixed byte span per code-owned alias; TS callers splice only the
@@ -1782,6 +1801,8 @@ pub fn plan_values_statement(
         "work_social_running_lease_guard" => "SELECT 1 FROM social_agent_replies pending JOIN social_posts p ON p.id=pending.post_id AND p.company_id=pending.company_id WHERE pending.id=? AND pending.company_id=? AND pending.actor_id=? AND pending.post_id=? AND pending.state='running' AND pending.lease_token=? AND pending.actor_json=? AND pending.owner_type=? AND pending.owner_id=? AND p.state='published' AND (",
         "work_social_claim_guard" => "SELECT 1 FROM social_agent_replies pending WHERE pending.id=? AND pending.state='running' AND pending.lease_token=? AND ",
         "work_social_question_source_predicate" => "pending.owner_type='post' AND pending.owner_id=p.id AND p.author_id=pending.actor_id OR pending.owner_type='comment' AND EXISTS(SELECT 1 FROM social_comments trigger WHERE trigger.id=pending.owner_id AND trigger.post_id=p.id AND trigger.author_id=pending.actor_id AND trigger.state='published')",
+        "work_social_queued_reply_predicate_head" => "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (",
+        "work_social_queued_reply_predicate_exists" => ") AND EXISTS(",
         "work_social_ai_phase_state_guard" => "SELECT 1 WHERE (?='failure' AND NOT EXISTS(SELECT 1 FROM social_ai_drafts WHERE id=?)) OR EXISTS(SELECT 1 FROM social_ai_drafts d JOIN social_ai_usage u ON u.id=d.id WHERE d.id=? AND d.actor_id=? AND d.post_id=? AND u.company_id=? AND u.actor_id=? AND d.state=? AND u.state=? AND (?<>'failure' OR d.result_json IS NULL) AND (?<>'reserve' OR d.source_hash=?))",
         // Work Social source-fact and projection image fragments. The owner
         // owns each byte span; callers insert only their registered rowsets and
@@ -3143,6 +3164,141 @@ mod tests {
             format!("NOT EXISTS({}task_read_originTAIL", planned[12]),
             "NOT EXISTS(SELECT 1 FROM social_task_origins task_read_originTAIL"
         );
+    }
+
+    #[test]
+    fn social_source_read_family_15_fragments_are_owner_owned_bytes() {
+        let cases = [
+            (
+                "social_source_access_participants_head",
+                "\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=",
+            ),
+            (
+                "social_source_access_participants_tail",
+                ".id AND sp.user_id=a.user_id))",
+            ),
+            (
+                "social_source_access_team_head",
+                "\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=",
+            ),
+            (
+                "social_source_access_team_mid",
+                ".audience_id AND mt.company_id=",
+            ),
+            (
+                "social_source_access_team_tail",
+                ".company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))",
+            ),
+            (
+                "social_source_access_pms_tail_head",
+                "\n    AND NOT EXISTS(SELECT 1 FROM (",
+            ),
+            (
+                "social_source_access_pms_tail_mid",
+                ") pr WHERE pr.id=ps.source_id\n      AND pr.company_id=",
+            ),
+            ("social_source_access_pms_tail_company", ".company_id AND "),
+            (
+                "social_post_source_rows",
+                "SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id",
+            ),
+            ("social_post_source_absent_head", "NOT EXISTS(SELECT 1 FROM ("),
+            ("social_post_source_absent_mid", ") source "),
+            (
+                "social_pms_read_tail_head",
+                "WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (",
+            ),
+            (
+                "social_pms_read_tail_mid",
+                ") social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND ",
+            ),
+            (
+                "social_operational_handover_cte",
+                ",social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) ",
+            ),
+            (
+                "social_operational_handover_exists_head",
+                " OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND ",
+            ),
+            (
+                "work_social_queued_reply_predicate_head",
+                "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (",
+            ),
+            (
+                "work_social_queued_reply_predicate_exists",
+                ") AND EXISTS(",
+            ),
+        ];
+        let mut planned = Vec::new();
+        for (kind, sql) in cases {
+            let stmt = super::plan_values_statement(kind, &read_input(kind, &[]))
+                .expect("registered kind")
+                .expect("planned statement");
+            assert_eq!(stmt.sql, sql, "{kind}");
+            assert_eq!(stmt.values.len(), 0, "{kind}");
+            let placeholders = if kind == "social_operational_handover_cte" {
+                2
+            } else {
+                0
+            };
+            assert_eq!(stmt.sql.matches('?').count(), placeholders, "{kind}");
+            planned.push(stmt.sql);
+        }
+        // A audience for alias p, with the Projects splice as a placeholder:
+        assert_eq!(
+            format!(
+                "    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS({}p{}\n    OR (p.audience_kind='team' AND EXISTS({}p{}p{}\n    OR (p.audience_kind='project' AND EXISTS(\n      PROJECT_AUDIENCE))\n",
+                planned[0], planned[1], planned[2], planned[3], planned[4]
+            ),
+            "    p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')\n    OR (p.audience_kind='participants' AND EXISTS(\n      SELECT 1 FROM social_post_participants sp WHERE sp.post_id=p.id AND sp.user_id=a.user_id))\n    OR (p.audience_kind='team' AND EXISTS(\n      SELECT 1 FROM messaging_teams mt JOIN messaging_team_members mm ON mm.team_id=mt.id\n      WHERE mt.id=p.audience_id AND mt.company_id=p.company_id\n      AND NOT mt.organization_managed AND mm.user_id=a.user_id))\n    OR (p.audience_kind='project' AND EXISTS(\n      PROJECT_AUDIENCE))\n"
+        );
+        // A PMS tail inside the existing pms guard (head + alias + mid + tail + ")"):
+        assert_eq!(
+            format!(
+                "NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'{}TAIL)",
+                format!(
+                    "{}PMS_SOURCES{}p{}READABLE)",
+                    planned[5], planned[6], planned[7]
+                )
+            ),
+            "NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record'\n    AND NOT EXISTS(SELECT 1 FROM (PMS_SOURCES) pr WHERE pr.id=ps.source_id\n      AND pr.company_id=p.company_id AND READABLE)TAIL)"
+        );
+        // B1 guard and B2 tail, separately and composed as pmsRead renders them:
+        assert_eq!(
+            format!("{}{}{}TAIL)", planned[9], planned[8], planned[10]),
+            "NOT EXISTS(SELECT 1 FROM (SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id) source TAIL)"
+        );
+        let pms_tail = format!("{}FACTS{}PREDICATE)", planned[11], planned[12]);
+        assert_eq!(
+            pms_tail,
+            "WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (FACTS) social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND PREDICATE)"
+        );
+        assert_eq!(
+            format!("{}{}{}{})", planned[9], planned[8], planned[10], pms_tail),
+            "NOT EXISTS(SELECT 1 FROM (SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id) source WHERE source.kind='pms_record' AND NOT EXISTS(SELECT 1 FROM (FACTS) social_pms_source WHERE social_pms_source.id=source.id AND social_pms_source.company_id=p.company_id AND PREDICATE))"
+        );
+        // B3 handover CTE + receipt EXISTS pair:
+        assert_eq!(
+            format!("PREFIX{}", planned[13]),
+            "PREFIX,social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) "
+        );
+        assert_eq!(
+            format!("(TYPED{}BINDINGS=temporary.sources))", planned[14]),
+            "(TYPED OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND BINDINGS=temporary.sources))"
+        );
+        // C2 queued-reply predicate with placeholder splices:
+        assert_eq!(
+            format!(
+                "{}QUESTION{}CTE_HEAD ACTOR->>'userId' user_id,ACTOR->>'assignmentId' assignment_id,ACTOR->>'role' role,pending.company_id,NOW now_ms WHERE AUTHORITYCTE_CLOSEFEATURE_HEADRUNTIME AND ACCESS))",
+                planned[15], planned[16]
+            ),
+            "EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (QUESTION) AND EXISTS(CTE_HEAD ACTOR->>'userId' user_id,ACTOR->>'assignmentId' assignment_id,ACTOR->>'role' role,pending.company_id,NOW now_ms WHERE AUTHORITYCTE_CLOSEFEATURE_HEADRUNTIME AND ACCESS))"
+        );
+        for sql in &planned {
+            assert!(!sql.contains(';'), "{sql}");
+            assert!(!sql.contains("LOCK TABLE"), "{sql}");
+            assert!(!sql.contains("FOR UPDATE"), "{sql}");
+        }
     }
 
     #[test]

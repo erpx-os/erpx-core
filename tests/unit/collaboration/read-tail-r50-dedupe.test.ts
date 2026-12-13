@@ -198,7 +198,7 @@ describe('Collaboration read-tail r50 KPI pins', () => {
     // renderer with two thin wrappers. Net: 333 -> 332.
     // r51 folded the shared count head: 332 -> 331.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(19);
+    expect(total).toBe(9);
     expect(total).toBeLessThan(333);
   });
 });

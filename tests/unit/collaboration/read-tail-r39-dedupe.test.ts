@@ -71,7 +71,7 @@ describe('Collaboration read-tail r39 call sites and binds', () => {
     expect(readPolicy).toContain("'social_purchase_actor_cte_head'");
     expect(readPolicy).toContain('args:[actor.userId,actor.assignmentId,actor.role,actor.companyId,actor.companyId,actor.branchId,actor.departmentId,...current.args] as SqlValue[]');
     expect(readPolicy).toContain('args:[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null] as SqlValue[]');
-    expect(purchases).toContain('EXISTS(${cteHead}${actor}->>\'userId\' user_id,${actor}->>\'assignmentId\' assignment_id,${actor}->>\'role\' role,pending.company_id,${now} now_ms WHERE ${queuedSocialReplyAuthorityPredicate()}${cteClose}${featureHead}${runtime} AND ${access})');
+    expect(purchases).toContain('const predicate=predicateHead+questionSource+predicateExists+cteHead+actor+"->>\'userId\' user_id,"+actor+"->>\'assignmentId\' assignment_id,"+actor+"->>\'role\' role,pending.company_id,"+now+" now_ms WHERE "+queuedSocialReplyAuthorityPredicate()+cteClose+featureHead+runtime+" AND "+access+"))";');
     expect(readPolicy).not.toContain('prefix:`WITH social_purchase_actor AS MATERIALIZED(SELECT');
     expect(purchases).not.toContain('EXISTS(WITH social_purchase_actor AS MATERIALIZED(SELECT');
     expect(purchases).not.toContain('socialPurchaseActorCte');
@@ -129,7 +129,7 @@ describe('Collaboration read-tail r39 KPI pins', () => {
     // r44 retired the latest-message tail, absent-social-post guard and handover
     // ack join: 344 -> 341. Prior pins were refreshed only where 341 replaced 344.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(19);
+    expect(total).toBe(9);
     expect(total).toBeLessThan(360);
   });
 });

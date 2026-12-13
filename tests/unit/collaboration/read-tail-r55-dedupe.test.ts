@@ -68,7 +68,7 @@ describe('Collaboration read-tail r55 retirement check', () => {
     };
     walk(srcRoot);
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(19);
+    expect(total).toBe(9);
     expect(total).toBeLessThan(302);
   });
 });

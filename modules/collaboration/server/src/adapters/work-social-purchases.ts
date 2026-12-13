@@ -48,7 +48,7 @@ import type {Reply} from '@erpx/collaboration-server/domain/social-agent';
 
 
 /** The exact current actor and actual source purchase decision live in each
- * owner SELECT before its native LIMIT/cursor. Callers retain sourceAccessSql. */
+ * owner read before its native LIMIT/cursor. Callers retain sourceAccessSql. */
 
 /** Product entry always checks actual purchases even during legacy shadow or
  * disabled command rollout; this is not an enforcement-mode mutation. */
@@ -148,8 +148,8 @@ async function queuedReplyRead(modes:Awaited<ReturnType<typeof socialOwnerModes>
  const project=modes.project==='enforced',pms=modes.pms==='enforced',work=modes.work==='enforced',purchase=work?await purchasedReadWhere(project,false,await operationalHandoverReceiptPredicate('p'),'settle-existing'):'TRUE';
  const runtime=`${scheduledFeaturePredicate('social_purchase_actor.company_id','agent')} AND (${purchase}) AND ${project?await projectRead('settle-existing',true):'TRUE'} AND ${pms?await pmsRead('settle-existing'):'TRUE'}`;
  const actor="pending.actor_json::jsonb",now=clock,access=await sourceAccessSql('p','social_purchase_actor.assignment_id',{userId:'social_purchase_actor.user_id',now:'social_purchase_actor.now_ms'});
- const [cteHead,cteClose,featureHead]=await Promise.all([nativeInboxSqlFragment('system','social_purchase_actor_cte_head'),nativeInboxSqlFragment('system','social_purchase_actor_cte_close'),nativeInboxSqlFragment('system','social_purchase_actor_feature_head')]);
- const predicate=`EXISTS(SELECT 1 FROM social_posts p WHERE p.id=pending.post_id AND p.company_id=pending.company_id AND p.state='published' AND (${questionSource}) AND EXISTS(${cteHead}${actor}->>'userId' user_id,${actor}->>'assignmentId' assignment_id,${actor}->>'role' role,pending.company_id,${now} now_ms WHERE ${queuedSocialReplyAuthorityPredicate()}${cteClose}${featureHead}${runtime} AND ${access}))`;
+ const [cteHead,cteClose,featureHead,predicateHead,predicateExists]=await Promise.all([nativeInboxSqlFragment('system','social_purchase_actor_cte_head'),nativeInboxSqlFragment('system','social_purchase_actor_cte_close'),nativeInboxSqlFragment('system','social_purchase_actor_feature_head'),nativeInboxSqlFragment('system','work_social_queued_reply_predicate_head'),nativeInboxSqlFragment('system','work_social_queued_reply_predicate_exists')]);
+ const predicate=predicateHead+questionSource+predicateExists+cteHead+actor+"->>'userId' user_id,"+actor+"->>'assignmentId' assignment_id,"+actor+"->>'role' role,pending.company_id,"+now+" now_ms WHERE "+queuedSocialReplyAuthorityPredicate()+cteClose+featureHead+runtime+" AND "+access+"))";
  return {predicate,runtime};
 }
 /** Claim is its own short original Holding transaction. All source leases

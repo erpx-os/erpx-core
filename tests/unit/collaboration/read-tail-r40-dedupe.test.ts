@@ -52,7 +52,8 @@ describe('Collaboration read-tail r40 byte oracles', () => {
     // Lane 247 de-exported sourceRows and operationalRead (internal-only:
     // the read-policy call sites are the sole consumers).
     expect(readPolicy.match(/export const sourceRows=/g) ?? []).toHaveLength(0);
-    expect(readPolicy).toContain('const sourceRows=`SELECT ps.source_kind kind,ps.source_id id FROM social_post_sources ps WHERE ps.post_id=p.id`;');
+    expect(readPolicy).not.toContain('const sourceRows=`SELECT');
+    expect(readPolicy).toContain("'social_post_source_rows'");
     expect(sourceRowsAbsentGuard(OPERATIONAL_TAIL)).toBe(ORACLE(OPERATIONAL_TAIL));
     expect(sourceRowsAbsentGuard(PMS_TAIL)).toBe(ORACLE(PMS_TAIL));
     expect(sourceRowsAbsentGuard('')).toBe(`NOT EXISTS(SELECT 1 FROM (${SOURCE_ROWS}) source )`);
@@ -63,7 +64,7 @@ describe('Collaboration read-tail r40 byte oracles', () => {
     expect(sourceRowsAbsentGuard(PMS_TAIL)).not.toContain('?');
     expect(shared).not.toContain('export const sourceRowsAbsentGuard=');
     expect(readPolicy.match(/export const sourceRowsAbsentGuard=/g) ?? []).toHaveLength(0);
-    expect(readPolicy).toContain('const sourceRowsAbsentGuard=(tail:string)=>`NOT EXISTS(SELECT 1 FROM (${sourceRows}) source ${tail})`;');
+    expect(readPolicy).toContain("const sourceRowsAbsentGuard=async(tail:string)=>{const [absentHead,sourceRows,absentMid]=await Promise.all([nativeInboxSqlFragment('system','social_post_source_absent_head'),nativeInboxSqlFragment('system','social_post_source_rows'),nativeInboxSqlFragment('system','social_post_source_absent_mid')]);return `${absentHead}${sourceRows}${absentMid}${tail})`;};");
   });
 
   test('the PMS read policy stays byte-identical and operationalRead plans its native RD kind', () => {
@@ -85,7 +86,9 @@ describe('Collaboration read-tail r40 byte oracles', () => {
 describe('Collaboration read-tail r40 call sites and protected SQL', () => {
   test('the PMS call site passes its original tail and operationalRead is native-planned', () => {
     expect(readPolicy).not.toContain('return sourceRowsAbsentGuard(`' + OPERATIONAL_TAIL + '`);');
-    expect(readPolicy).toContain('sourceRowsAbsentGuard(`' + PMS_TAIL + '`)');
+    expect(readPolicy).toContain("'social_pms_read_tail_head'");
+    expect(readPolicy).toContain("'social_pms_read_tail_mid'");
+    expect(readPolicy).toContain("await sourceRowsAbsentGuard(`${pmsReadTailHead}${socialPmsSourceFacts}${pmsReadTailMid}${pmsSocialSourcePurchasePredicate(purpose)})`)");
     expect(readPolicy).not.toContain('return `NOT EXISTS(SELECT 1 FROM (${sourceRows}) source JOIN');
     expect(readPolicy).not.toContain('`NOT EXISTS(SELECT 1 FROM (${sourceRows}) source WHERE source.kind=');
     expect(readPolicy.split('sourceRowsAbsentGuard').length - 1).toBe(2);
@@ -104,7 +107,7 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
     // Lane 149 de-exported projectOnlyReadWhere (internal-only: three call
     // sites in this adapter); the line hash below pins the de-exported bytes.
     const projectOnlyLine = readPolicy.split('\n').find(l => l.startsWith('const projectOnlyReadWhere='))!;
-    expect(sha(projectReadLine)).toBe('344c03eb01d7286ec8b924bb7269fff5d271ef8cebcaa2ca84d27a84701be547');
+    expect(sha(projectReadLine)).toBe('f27048ad713b954c72c31df18bbe09a9e3e5ad7127949e15495991e588c39c86');
     expect(sha(projectOnlyLine)).toBe('96730f8eed8ddf5c9222e5372ca36af799ad9d80de0206e89a3a9a1dce75af26');
   });
 
@@ -126,7 +129,7 @@ describe('Collaboration read-tail r40 call sites and protected SQL', () => {
   test('the guard added no lock, write or notification statement', () => {
     const line = readPolicy.split('\n').find(l => l.startsWith('const sourceRowsAbsentGuard='))!;
     expect(line).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory|INSERT\s+INTO|UPDATE\s+\w+\s+SET/);
-    expect(line.match(/SELECT /g) ?? []).toHaveLength(1);
+    expect(line.match(/SELECT /g) ?? []).toHaveLength(0);
   });
 });
 
@@ -162,7 +165,7 @@ describe('Collaboration read-tail r40 KPI pins', () => {
     // r44 retired the latest-message tail, absent-social-post guard and handover
     // ack join: 344 -> 341. Prior pins were refreshed only where 341 replaced 344.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(19);
+    expect(total).toBe(9);
     expect(total).toBeLessThan(356);
   });
 });
