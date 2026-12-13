@@ -36,7 +36,7 @@ describe('maintenance read-tail r28 native facts cutover', () => {
   });
 
   it('leaves the retained cross-owner builders and Work repository native', async () => {
-    const names = ['asset-settlement-refs.ts', 'work.ts', 'purchase-sources.ts', 'finance-record-sources.ts', 'projection-lookup.ts'];
+    const names = ['asset-settlement-refs.ts', 'work.ts', 'purchase-sources.ts', 'finance-record-sources.ts'];
     const texts = await Promise.all(names.map(src));
     expect(texts[0]).not.toContain('settlementRefSource');
     expect(texts[0]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
@@ -44,10 +44,13 @@ describe('maintenance read-tail r28 native facts cutover', () => {
     expect(texts[1]).toContain('maintenance_rd_work_items');
     expect(texts[2]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
     expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
-    for (const symbol of ['projectionHead =', 'projectionLookup =', 'existsGuardPrefix =', 'notExistsGuardPrefix =']) {
-      expect(texts[4]).not.toContain(symbol);
-    }
-    expect(texts[4]).toContain('export const subqueryHead');
+    // r23: the last TS head renderer (projection-lookup.ts) and its contract
+    // loader (read-head-sources.ts) are retired with zero production callers;
+    // the Rust read_head port owns the JSON contract templates.
+    await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    const readHead = await src('read_head.rs');
+    expect(readHead).toContain('pub fn render_subquery(body: &str)');
   });
 
   it('retirement:ts-statements stays strictly below the pre-cutover baseline', async () => {

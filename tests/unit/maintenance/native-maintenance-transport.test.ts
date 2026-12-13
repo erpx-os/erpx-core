@@ -446,7 +446,7 @@ describe('Maintenance native read and guard plans',()=>{
   expect(assetsObligations).toContain('executeWithNativeEffects');
   expect(finances).toContain('maintenanceFinanceSourceReadLocks');
  });
- it('keeps the read-head contract for the renderers that still feed owner tails',async()=>{
+ it('keeps the Rust-owned read-head contract after the TS renderers retire',async()=>{
   const {readFile}=await import('node:fs/promises');
   const contract=JSON.parse(await readFile(new URL(`${dir}read-head-sources.json`,import.meta.url),'utf8')) as Record<string,string>;
   expect(contract).toEqual({
@@ -485,20 +485,28 @@ describe('Maintenance native read and guard plans',()=>{
 /** The Calendar in-list scope witness and the Finance journal-line balance sums
  * were byte-identical through the one owner-local parenthesized subquery head.
  * Both statements now live in the Rust registry (byte-identical, pinned there);
- * TS keeps no composed copy and no subqueryHead import. The local renderer in
- * projection-lookup.ts remains the head oracle for the retained heads. */
+ * TS keeps no composed copy and no subqueryHead import. The TS renderer
+ * (projection-lookup.ts) and its contract loader (read-head-sources.ts) are
+ * retired in r23: the Rust render_subquery port and the registry statements
+ * are the sole remaining heads. */
 describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
  const dir='../../../modules/maintenance/server/src/adapters/';
  const inListHead='(SELECT jsonb_array_elements_text(?::jsonb))';
  const debitHead='(SELECT sum(debit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)';
- it('renders both heads byte-identically through the one owner-local renderer',async()=>{
+ it('retires the TS subquery renderer; both heads stay byte-identical in the Rust registry',async()=>{
   const {createHash}=await import('node:crypto');
   const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
   expect(sha(inListHead)).toBe('7b5aaea382b10517a1d91b8fd08c077e1f00ecbefe55766dc786a21db2465e03');
   expect(sha(debitHead)).toBe('4a0e186c481285cb5e5ab500d46ce481a14b3e8458cc74655496e4953959a93e');
-  const {subqueryHead}=await import('../../../modules/maintenance/server/src/adapters/projection-lookup');
-  expect(subqueryHead('jsonb_array_elements_text(?::jsonb)')).toBe(inListHead);
-  expect(subqueryHead('sum(debit_minor) FROM finance_journal_lines WHERE journal_id=journal.id')).toBe(debitHead);
+  const {readFile}=await import('node:fs/promises');
+  await expect(readFile(new URL(`${dir}projection-lookup.ts`,import.meta.url),'utf8')).rejects.toMatchObject({code:'ENOENT'});
+  await expect(readFile(new URL(`${dir}read-head-sources.ts`,import.meta.url),'utf8')).rejects.toMatchObject({code:'ENOENT'});
+  const sql=await readFile(new URL(`${dir}native_read_sql.rs`,import.meta.url),'utf8');
+  expect(sql).toContain(inListHead);
+  expect(sql).toContain(`${debitHead}=consumption.value_minor`);
+  const head=await readFile(new URL(`${dir}read_head.rs`,import.meta.url),'utf8');
+  expect(head).toContain('pub fn render_subquery(body: &str)');
+  expect(head).toContain('"(SELECT {body})"');
  });
   it('plans the true-predicate Calendar statement through the native registry',async()=>{
    // The byte-identical statement (census sha256 58dc6028... for the true shape,
@@ -531,10 +539,10 @@ describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
  });
  it('leaves both native-planned callers inline-copy-free',async()=>{
   const {readFileSync}=await import('node:fs');
-  const shared=readFileSync(new URL(`${dir}projection-lookup.ts`,import.meta.url),'utf8');
+  // r23: the shared TS renderer is retired; neither caller imports a head.
+  expect(()=>readFileSync(new URL(`${dir}projection-lookup.ts`,import.meta.url),'utf8')).toThrow();
   const calendar=readFileSync(new URL(`${dir}calendar-maintenance-facts.ts`,import.meta.url),'utf8');
   const finance=readFileSync(new URL(`${dir}finance-record-sources.ts`,import.meta.url),'utf8');
-  expect(shared.split('export const subqueryHead =').length-1).toBe(1);
   expect(calendar).toContain('maintenance_rd_calendar_facts_true');
   expect(calendar).toContain('nativeMaintenanceReadAll');
   expect(calendar.match(/SELECT/g)).toBeNull();

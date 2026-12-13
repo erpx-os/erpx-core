@@ -298,6 +298,34 @@ describe('native Operations work task alert source read plan',()=>{
     expect(jobs).toContain('staff_task_alert_worker');
     expect(jobs).not.toContain('work-task-alert-purchases');
   });
+  it('rewires the staff-task-alert fixture to the native worker with no TS alert symbols',()=>{
+    const pkg=JSON.parse(readFileSync(new URL('../../../modules/operations/server/package.json',import.meta.url),'utf8')) as {exports:Record<string,string>};
+    expect(Object.keys(pkg.exports)).not.toContain('./adapters/work-task-alert-purchases');
+    expect(Object.keys(pkg.exports)).not.toContain('./public/work-task-alert-purchases');
+    expect(Object.values(pkg.exports).join('\n')).not.toContain('work-task-alert-purchases');
+    const fixture=readFileSync(new URL('../../../tests/support/operations/staff-task-alert-fixture.ts',import.meta.url),'utf8');
+    for(const wire of ['erpx-platform-composition','staff_task_alert_worker_fixture','ERPX_STAFF_TASK_ALERT_DATABASE_URL','ERPX_STAFF_TASK_ALERT_NOW','STAFF_TASK_ALERT_NATIVE_DATABASE_REQUIRED','STAFF_TASK_ALERT_WARNING_WINDOW_UNSUPPORTED','STAFF_TASK_ALERT_NATIVE_BUILD_FAILED']) expect(fixture).toContain(wire);
+    for(const legacy of ['workTaskAlertReadScope','withWorkTaskAlert','@erpx/operations-server']) expect(fixture).not.toContain(legacy);
+    const example=readFileSync(new URL('../../../tests/support/operations/rust-staff-task-alert-worker.rs',import.meta.url),'utf8');
+    for(const wire of ['staff_task_alert_worker::run_once','ERPX_STAFF_TASK_ALERT_DATABASE_URL','ERPX_STAFF_TASK_ALERT_NOW','ExitCode::FAILURE']) expect(example).toContain(wire);
+    const cargo=readFileSync(new URL('../../../platform/composition/Cargo.toml',import.meta.url),'utf8');
+    expect(cargo).toContain('name = "staff_task_alert_worker_fixture"');
+    expect(cargo).toContain('tests/support/operations/rust-staff-task-alert-worker.rs');
+    expect(readFileSync(new URL('../../../platform/composition/src/lib.rs',import.meta.url),'utf8')).toContain('pub mod staff_task_alert_worker;');
+    const integration=readFileSync(new URL('../../../tests/integration/operations/staff-task-alerts.test.ts',import.meta.url),'utf8');
+    expect(integration).toContain('support/operations/staff-task-alert-fixture');
+    expect(integration).not.toContain('work-task-alert-purchases');
+    const root=new URL('../../../modules/operations/server/src/',import.meta.url);
+    const walk=(dir:URL):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(entry=>{
+      const path=new URL(entry.name,dir.href.endsWith('/')?dir.href:`${dir.href}/`);
+      return entry.isDirectory()?walk(path):(entry.name.endsWith('.ts')||entry.name.endsWith('.tsx'))?[readFileSync(path,'utf8')]:[];
+    });
+    for(const source of walk(root)) {
+      expect(source).not.toContain('work-task-alert-purchases');
+      expect(source).not.toContain('workTaskAlertReadScope');
+      expect(source).not.toContain('withWorkTaskAlert');
+    }
+  });
   it('keeps every native alert successor kind in the registry',()=>{
     const source=readFileSync(new URL('../../../modules/operations/server/src/adapters/native_operations_read_sql.rs',import.meta.url),'utf8');
     for(const kind of [

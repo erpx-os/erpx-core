@@ -40,10 +40,19 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
         return { bind() { return this; }, all() { return Promise.resolve({ results: [] }); } };
       },
     };
-    await expect(calendarMaintenanceMaintenanceFacts(db as never).read1({
-      value1: 'c', value2: null, value3: null, value4: '', value5: 0, value6: 0,
-      value7: 'mine', value8: '', value9: null, value10: '', value11: 1,
-    })).rejects.toMatchObject({ code: 'NATIVE_MAINTENANCE_PLAN_UNAVAILABLE' });
+    // Pin the absent-config path deterministically: the harness backfills
+    // ERPX_NATIVE_MAINTENANCE_CONFIG from .env.local (multi-Holding), which
+    // would otherwise resolve a Holding outside a request scope and fail
+    // with WORK_CONTEXT_CHANGED instead of the fail-closed plan error. An
+    // explicit empty override wins over the backfill and makes
+    // configuration() reject before any target resolution or prepare.
+    vi.stubEnv('ERPX_NATIVE_MAINTENANCE_CONFIG', '');
+    try {
+      await expect(calendarMaintenanceMaintenanceFacts(db as never).read1({
+        value1: 'c', value2: null, value3: null, value4: '', value5: 0, value6: 0,
+        value7: 'mine', value8: '', value9: null, value10: '', value11: 1,
+      })).rejects.toMatchObject({ code: 'NATIVE_MAINTENANCE_PLAN_UNAVAILABLE' });
+    } finally { vi.unstubAllEnvs(); }
     expect(prepared).toBe('');
     for (const text of [head]) {
       expect(text).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
@@ -63,7 +72,7 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
 
   it('leaves retained locks, native reads and cross-owner consumers untouched', async () => {
     const names = [
-      'package-obligations.ts', 'asset-settlement-refs.ts', 'projection-lookup.ts',
+      'package-obligations.ts', 'asset-settlement-refs.ts',
       'purchase-sources.ts', 'finance-record-sources.ts',
       'executive-metric-projections.ts', 'work.ts',
     ];
@@ -73,17 +82,18 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
     expect(texts[0]).not.toContain('LOCK TABLE');
     expect(texts[1]).not.toContain('settlementRefSource');
     expect(texts[1]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
-    expect(texts[2]).not.toContain('projectionHead =');
-    expect(texts[2]).not.toContain('existsGuardPrefix =');
-    expect(texts[2]).toContain('export const subqueryHead');
-    expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
-    expect(texts[4]).not.toContain('const journalLineSum=');
-    expect(texts[4]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
-    expect(texts[4]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
-    expect(texts[5]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
-    expect(texts[5]).toContain('nativeMaintenancePlan');
-    expect(texts[6]).not.toContain('SELECT');
-    expect(texts[6]).toContain('maintenance_rd_work_downtime');
+    // r23: projection-lookup.ts / read-head-sources.ts retired (zero callers);
+    // the row-projection and subquery heads live only in the Rust contract.
+    await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(texts[2]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[3]).not.toContain('const journalLineSum=');
+    expect(texts[3]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+    expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+    expect(texts[4]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
+    expect(texts[4]).toContain('nativeMaintenancePlan');
+    expect(texts[5]).not.toContain('SELECT');
+    expect(texts[5]).toContain('maintenance_rd_work_downtime');
     for (const text of texts) {
       expect(text).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);
     }
@@ -134,10 +144,9 @@ describe('maintenance next-read-family zero-residual reconciliation', () => {
     const rust = await src('read_head.rs');
     expect(rust).toContain('pub fn render_projection(');
     expect(rust).toContain('pub fn projection_head()');
-    const lookup = await src('projection-lookup.ts');
-    expect(lookup).not.toContain('projectionHead');
-    expect(lookup.match(/SELECT/g)).toBeNull();
-    expect(lookup).toContain('export const subqueryHead');
+    // r23: the TS renderer modules are gone; no TS compose path remains.
+    await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('plans all 20 executive-metric kinds natively with mirrored bind counts', async () => {

@@ -104,17 +104,23 @@ function settings(raw: string): Settings {
   return value as unknown as Settings;
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 async function read(actor: WorkContext, id?: string): Promise<Row | undefined> {
   const raw = process.env.ERPX_NATIVE_MAINTENANCE_CONFIG;
   if (raw === undefined) return undefined;
   const config = settings(raw);
   const target = config.holdings.find(h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId);
   if (!target || !actor.authority || !actor.iam) return fail(409, 'WORK_CONTEXT_CHANGED');
-  const incoming = await headers();
-  const host = incoming.get('host');
+  const incoming = await incomingHeaders();
+  const host = incoming?.get('host') ?? null;
   if (!host || new URL(target.origin).host !== host) return fail(409, 'WORK_CONTEXT_CHANGED');
   const h = new Headers({ host, accept: 'application/json', 'cache-control': 'no-cache' });
-  const cookie = incoming.get('cookie');
+  const cookie = incoming?.get('cookie');
   if (cookie) {
     if (new TextEncoder().encode(cookie).length > 8192) return fail(503, 'NATIVE_MAINTENANCE_READ_COOKIE_LIMIT');
     h.set('cookie', cookie);

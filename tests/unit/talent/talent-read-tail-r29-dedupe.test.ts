@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const file = new URL('../../../modules/talent/server/src/adapters/people-hire-handoff-facts.ts', import.meta.url);
 const registry = new URL('../../../modules/talent/server/src/adapters/native_talent_read_sql.rs', import.meta.url);
+const writeRegistry = new URL('../../../modules/talent/server/src/adapters/native_talent_write_sql.rs', import.meta.url);
 const srcDir = new URL('../../../modules/talent/server/src/', import.meta.url);
 
 async function tsFiles(directory: URL): Promise<string[]> {
@@ -50,5 +51,32 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
     for (const f of await tsFiles(srcDir)) count += (await readFile(f, 'utf8')).split('SELECT ').length - 1;
     expect(count).toBe(0);
     expect(count).toBeLessThan(40);
+  });
+
+  // OCW933 zero-residual pin: the r29 BEFORE=50 family was cut over by the
+  // later native read rounds, so no TS statement of any kind may remain and
+  // every kind a retained TS facade names must resolve in the Rust registry.
+  it('carries no TS SQL token of any statement kind', async () => {
+    const sqlToken = /\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b|\bTRUNCATE\b|\bLOCK\s+TABLE\b|\bFOR\s+(?:UPDATE|SHARE)\b|pg_advisory_xact_lock/i;
+    for (const f of await tsFiles(srcDir)) expect(await readFile(f, 'utf8'), f).not.toMatch(sqlToken);
+  });
+
+  it('registers every TS talent kind in the native Rust registries', async () => {
+    const rust = `${await readFile(registry, 'utf8')}\n${await readFile(writeRegistry, 'utf8')}`;
+    const kinds = new Set<string>();
+    for (const f of await tsFiles(srcDir)) {
+      for (const match of (await readFile(f, 'utf8')).matchAll(/talent_(?:rd|gd|write)_[a-z0-9_]+/g)) kinds.add(match[0]);
+    }
+    expect(kinds.size).toBeGreaterThanOrEqual(41);
+    for (const kind of kinds) expect(rust, kind).toContain(kind);
+    // Dynamic owner-source image/witness kinds built in purchases.ts.
+    for (const prefix of ['talent_rd_', 'talent_gd_'] as const) {
+      for (const target of ['requisition', 'candidate', 'application', 'proposal', 'offer', 'handoff'] as const) {
+        for (const suffix of ['', '_file'] as const) {
+          const kind = `${prefix}${target}_source_image${suffix}`;
+          expect(rust, kind).toContain(kind);
+        }
+      }
+    }
   });
 });

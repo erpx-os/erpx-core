@@ -90,12 +90,28 @@ export type NativeMarketingAssetProfiles = Readonly<{
   assets: NativeMarketingAssetProfile[];
 }>;
 
+export type NativeMarketingPurchase = Readonly<{
+  newWork: boolean;
+  settleExisting: boolean;
+  history: boolean;
+  revision: string;
+}>;
+
+/**
+ * Byte parity with the TS `marketingDetail` wire
+ * (`modules/marketing/server/src/adapters/marketing.ts:106`): when package
+ * enforcement is disabled the control keys are omitted entirely; otherwise
+ * `purchase`, `canWrite`, `canHandoff` and `handoffPurchase` are always
+ * present (see `marketingHandoffControls`,
+ * `modules/marketing/server/src/adapters/purchases.ts:42`).
+ */
 export type NativeMarketingLeadDetail = Readonly<{
   candidate: NativeMarketingLeadCandidate;
   history: NativeMarketingLeadEngagement[];
-  canWrite: false;
-  canHandoff: false;
-  purchase: Readonly<{ newWork: false; settleExisting: false; history: true; revision: string }>;
+  purchase?: NativeMarketingPurchase;
+  canWrite?: boolean;
+  canHandoff?: boolean;
+  handoffPurchase?: NativeMarketingPurchase;
 }>;
 
 export type NativeMarketingLeadConfiguration = Readonly<{
@@ -269,32 +285,50 @@ function engagement(value: unknown): NativeMarketingLeadEngagement {
   return value as NativeMarketingLeadEngagement;
 }
 
-function purchase(value: unknown): NativeMarketingLeadDetail['purchase'] {
+function purchase(value: unknown): NativeMarketingPurchase {
   if (
-    !record(value) ||
-    value.newWork !== false ||
-    value.settleExisting !== false ||
-    value.history !== true ||
-    !text(value.revision, 200)
+    !exact(value, ['newWork', 'settleExisting', 'history', 'revision']) ||
+    typeof value.newWork !== 'boolean' ||
+    typeof value.settleExisting !== 'boolean' ||
+    typeof value.history !== 'boolean' ||
+    !identifier(value.revision)
   )
     return failure('NATIVE_MARKETING_LEAD_RESPONSE_INVALID');
-  return { newWork: false, settleExisting: false, history: true, revision: value.revision };
+  return {
+    newWork: value.newWork,
+    settleExisting: value.settleExisting,
+    history: value.history,
+    revision: value.revision,
+  };
 }
 
 function detail(value: unknown, actor: NativeMarketingLeadPageContext): NativeMarketingLeadDetail {
-  if (!exact(value, ['candidate', 'history', 'purchase']) || !Array.isArray(value.history) || value.history.length > 500)
+  // Exactly two wire shapes are valid, mirroring TS `marketingDetail`:
+  // enforcement disabled omits every control key; any other mode carries
+  // all of them. The legacy history-only purchase shape is rejected
+  // fail-closed rather than synthesized into placeholder controls.
+  const enforced = exact(value, ['candidate', 'history', 'purchase', 'canWrite', 'canHandoff', 'handoffPurchase']);
+  if ((!enforced && !exact(value, ['candidate', 'history'])) || !Array.isArray(value.history) || value.history.length > 500)
     return failure('NATIVE_MARKETING_LEAD_RESPONSE_INVALID');
   const current = candidate(value.candidate, actor);
   const history = value.history.map(engagement);
   for (const event of history) {
     if (event.candidate_id !== current.id) return failure('NATIVE_MARKETING_LEAD_RESPONSE_INVALID');
   }
+  if (!enforced) return { candidate: current, history };
+  if (typeof value.canWrite !== 'boolean' || typeof value.canHandoff !== 'boolean')
+    return failure('NATIVE_MARKETING_LEAD_RESPONSE_INVALID');
+  // TS invariant (`marketing.ts:106`): handoff requires write permission
+  // and a candidate not created by the actor.
+  if (value.canHandoff && (!value.canWrite || current.created_by === actor.userId))
+    return failure('NATIVE_MARKETING_LEAD_RESPONSE_INVALID');
   return {
     candidate: current,
     history,
-    canWrite: false,
-    canHandoff: false,
     purchase: purchase(value.purchase),
+    canWrite: value.canWrite,
+    canHandoff: value.canHandoff,
+    handoffPurchase: purchase(value.handoffPurchase),
   };
 }
 

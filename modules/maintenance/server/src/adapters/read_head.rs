@@ -3,8 +3,10 @@
 //! The six reusable TypeScript renderers (`projection`, `exists`, `subquery`,
 //! `alias rows`, `settlement ref` and `record image`) carried the last owner
 //! statement keyword at their head. Their exact templates now live in this
-//! owner's JSON contract, bound into Rust with `include_str!` and read by the
-//! TypeScript renderers through the same contract file. Callers keep their own
+//! owner's JSON contract, bound into Rust with `include_str!`. The TypeScript
+//! renderer modules (`projection-lookup.ts`, `read-head-sources.ts`) are
+//! retired with no remaining production caller (r23); this Rust port is the
+//! sole binder and renderer of the contract. Callers keep their own
 //! projection/FROM/WHERE tails, binds, locks and transactions; no statement
 //! token remains in the TypeScript read tail and no caller supplies SQL.
 
@@ -182,21 +184,17 @@ mod tests {
 
     #[test]
     fn typescript_renderers_carry_no_statement_token() {
+        // The TypeScript head renderers (projection-lookup.ts,
+        // read-head-sources.ts) are retired: no production caller remained
+        // and the Rust port above is the sole renderer of the JSON contract.
+        // asset-settlement-refs.ts is the only retained TS surface checked.
         for helper in [
-            include_str!("projection-lookup.ts"),
             include_str!("asset-settlement-refs.ts"),
-            include_str!("read-head-sources.ts"),
         ] {
             for token in ["SELECT", "INSERT", "DELETE", "UPDATE "] {
                 assert!(!helper.contains(token));
             }
             assert!(helper.contains("read-head-sources"));
-        }
-        for helper in [
-            include_str!("projection-lookup.ts"),
-        ] {
-            assert!(!helper.contains("prepare("));
-            assert!(!helper.contains(".bind("));
         }
         // The settlement lock is the native planned descriptor (maintenance_lk_settlement_refs);
         // Assets routes it through the effects runner in its package-obligation lease.
