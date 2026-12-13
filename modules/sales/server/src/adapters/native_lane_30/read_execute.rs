@@ -3,8 +3,12 @@
 //! presenter family (evidence `LIMIT 1`, profile followups `LIMIT 30`,
 //! customer followup heads `DISTINCT ON (party_id)` over a directory
 //! page), the executive followup-search family (`LIMIT ?`,
-//! schema-capped) and the followup-list family (cursor `LIMIT ?`
-//! paged adapter-side at the 500-row transport cap).
+//! schema-capped), the followup-list family (cursor `LIMIT ?`
+//! paged adapter-side at the 500-row transport cap) and the
+//! followup-filter family (joined-id `ANY` bind chunked
+//! adapter-side at 500 ids per execute) and the pricing-resolver
+//! family (active-list `LIMIT 1` reads; items filtered to the ordered
+//! products by a joined-id `ANY` bind).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
@@ -13,7 +17,7 @@
 //! or a non-scalar bind fails closed. Callers of these families open their own
 //! autocommit handle today and run no write on that unit before the read, so
 //! pool execution observes the same committed state; caller-unit reads
-//! (composed fragments, guards, settlement facts, price resolution, and the
+//! (composed fragments, guards, settlement facts, and the
 //! unbounded presenter reads) stay on `command-plan` elsewhere.
 
 use crate::adapters::native_sales_read_sql::{NativeSalesReadStatement, read_statement};
@@ -44,14 +48,25 @@ pub trait SalesReadExecute: Send + Sync {
 /// most 30 party ids, so at most 30 rows can return), executive
 /// followup-search family (every statement ends `LIMIT ?`; the only
 /// caller binds `input.limit + 1` where the executive input schema
-/// caps `limit` at 50, so at most 51 rows can return) and followup-list
+/// caps `limit` at 50, so at most 51 rows can return), followup-list
 /// family (every statement ends `ORDER BY c.due_date,c.id LIMIT ?`
 /// with the executive (due_date,id) cursor predicate; the TS adapters
 /// bind page size 500 and loop until a short page, so each execute
 /// stays under the transport cap while the complete set is preserved)
+/// and followup-filter family (the joined followup-id bind matches
+/// `c.id = ANY(string_to_array(?::text,','))`, so one execute returns
+/// at most one row per distinct id; the TS caller chunks ids into
+/// batches of at most 500, so each execute stays under the transport
+/// cap while the complete filtered set is preserved) and
+/// pricing-resolver family (both active-list statements end `LIMIT 1`;
+/// the items statement filters by the ordered products' joined-id
+/// `ANY` bind over `UNIQUE(price_list_id,product_id)`, so it returns at
+/// most one row per distinct ordered product — at most the order-line
+/// count, schema-capped at 20, and the TS caller fails closed above
+/// 500 distinct ids)
 /// migrated from caller-unit plan transport to Rust row transport.
 /// Every other registered kind stays plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 32] = [
+pub const READ_EXECUTE_KINDS: [&str; 39] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -63,6 +78,9 @@ pub const READ_EXECUTE_KINDS: [&str; 32] = [
     "sales_rd_followup_authority",
     "sales_rd_pricing_scope_read",
     "sales_rd_pricing_scope_sales",
+    "sales_rd_pricing_list_active",
+    "sales_rd_pricing_list_active_by_id",
+    "sales_rd_pricing_items_by_list_products",
     "sales_rd_metric_authority",
     "sales_rd_followup_evidence_true",
     "sales_rd_followup_evidence_purchase_read",
@@ -76,6 +94,10 @@ pub const READ_EXECUTE_KINDS: [&str; 32] = [
     "sales_rd_followup_list_true",
     "sales_rd_followup_list_purchase_read",
     "sales_rd_followup_list_purchase_deny",
+    "sales_rd_followup_filter_purchase_read_sales",
+    "sales_rd_followup_filter_purchase_read_nosales",
+    "sales_rd_followup_filter_purchase_deny_sales",
+    "sales_rd_followup_filter_purchase_deny_nosales",
     "sales_rd_executive_search_projection",
     "sales_rd_executive_search_projection_cursor",
     "sales_rd_executive_search_projection_query",
@@ -411,15 +433,13 @@ mod tests {
         }
         // Siblings whose LIMIT bind is not schema-capped under the cap,
         // or whose caller runs on an open transaction unit, stay
-        // plan-only: calendar cursor+limit can reach 10201, and the
-        // pricing resolver reads inside the commerce purchased-command
-        // transaction.
+        // plan-only: calendar cursor+limit can reach 10201. The pricing
+        // resolver moved to read-execute in the pricing-resolver family
+        // test below.
         for kind in [
             "sales_rd_calendar_followups_true",
             "sales_rd_calendar_followups_purchase_read",
             "sales_rd_calendar_followups_purchase_deny",
-            "sales_rd_pricing_list_active",
-            "sales_rd_pricing_list_active_by_id",
             "sales_rd_package_settlement_sales",
             "sales_rd_package_settlement_ecommerce",
         ] {
@@ -460,6 +480,74 @@ mod tests {
             assert!(statement_for(kind, binds).is_ok(), "{kind}");
             assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
         }
+    }
+
+    #[test]
+    fn followup_filter_family_kinds_are_bounded_by_chunked_bind() {
+        // Every followup-filter statement selects by the single
+        // joined followup-id bind (`c.id = ANY(string_to_array(...))`),
+        // so one execute returns at most one row per distinct id in
+        // that bind. The sole TS caller chunks the deduped ids into
+        // batches of at most 500 and merges the rows by id, so each
+        // execute returns at most 500 rows — safely under the
+        // transport cap — while ids outside the purchase scope stay
+        // absent exactly as the uncapped read left them out.
+        for (kind, binds) in [
+            ("sales_rd_followup_filter_purchase_read_sales", 13),
+            ("sales_rd_followup_filter_purchase_read_nosales", 13),
+            ("sales_rd_followup_filter_purchase_deny_sales", 13),
+            ("sales_rd_followup_filter_purchase_deny_nosales", 13),
+        ] {
+            let statement = read_statement(kind).expect("filter kind is registered");
+            assert_eq!(statement.bind_count, binds, "{kind}");
+            assert!(
+                statement
+                    .sql
+                    .contains("c.id = ANY(string_to_array(?::text,','))"),
+                "{kind}"
+            );
+            assert!(is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, binds).is_ok(), "{kind}");
+            assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn pricing_resolver_family_kinds_are_hard_bounded() {
+        // Both active-list statements end `LIMIT 1`, so each returns at
+        // most one row. The items statement filters by the ordered
+        // products' joined-id bind over
+        // `UNIQUE(price_list_id,product_id)`, so it returns at most one
+        // row per distinct ordered product (order lines are
+        // schema-capped at 20; the TS caller fails closed above 500
+        // distinct ids) — safely under the transport cap with no
+        // pagination. The unfiltered items kind stays plan-only until
+        // its retirement packet.
+        for (kind, binds) in [
+            ("sales_rd_pricing_list_active", 6),
+            ("sales_rd_pricing_list_active_by_id", 6),
+        ] {
+            let statement = read_statement(kind).expect("pricing kind is registered");
+            assert_eq!(statement.bind_count, binds, "{kind}");
+            assert!(statement.sql.ends_with("LIMIT 1"), "{kind}");
+            assert!(is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, binds).is_ok(), "{kind}");
+            assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
+        }
+        let kind = "sales_rd_pricing_items_by_list_products";
+        let statement = read_statement(kind).expect("pricing kind is registered");
+        assert_eq!(statement.bind_count, 2, "{kind}");
+        assert!(
+            statement
+                .sql
+                .contains("product_id=ANY(string_to_array(?::text,','))"),
+            "{kind}"
+        );
+        assert!(statement.sql.ends_with("ORDER BY ordinal,id"), "{kind}");
+        assert!(is_read_execute_kind(kind), "{kind}");
+        assert!(statement_for(kind, 2).is_ok(), "{kind}");
+        assert!(statement_for(kind, 3).is_err(), "{kind}");
+        assert!(!is_read_execute_kind("sales_rd_pricing_items_by_list"));
     }
 
     #[test]

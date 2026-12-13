@@ -201,7 +201,7 @@ describe('Sales read-tail r31 followup work-projection head', () => {
     // work/heads sites are native-owned now (ANY rewrites, joined bind in the
     // exact former IN-list position); generator calls retired at both sites.
     expect(purchases).not.toContain('followupCustomerOrderRead(');
-    expect(purchases).toContain("ids.join(',')");
+    expect(purchases).toContain("ids.slice(i,i+500).join(',')");
     expect(purchases).toContain("'sales_rd_followup_filter_purchase_read_sales':'sales_rd_followup_filter_purchase_read_nosales'");
     expect(customers).not.toContain('followupCustomerOrderRead(');
     expect(customers).toContain("'sales_rd_customer_followup_heads_purchase_read':'sales_rd_customer_followup_heads_purchase_deny'");
@@ -238,7 +238,8 @@ describe('Sales read-tail r31 retirement check', () => {
     expect(native).not.toContain('SALES_RD_PRICE_LIST_ITEMS_ACTIVE');
     expect(native).not.toContain('SALES_RD_NOTIFICATION_ATTEMPT');
     expect(native).not.toContain('SALES_RD_NOTIFICATION_RECONCILIATION_INSTALLED');
-    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(69);
+    // 69 +1 pricing items-by-products kind (R8W475).
+    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(70);
   });
 
   test('retirement:ts-statements drops from 50 to 14', () => {

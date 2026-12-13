@@ -14,6 +14,7 @@ const executive = read('executive-followup-evidence-sources.ts');
 const followups = read('followups.ts');
 const commerceFacts = read('commerce-facts.ts');
 const pricingPurchases = read('pricing-purchases.ts');
+const pricing = read('pricing.ts');
 const commerceOwner = read('commerce-owner-sources.ts');
 const workflowNotification = read('workflow-notification-source.ts');
 const followupPurchases = read('followup-purchases.ts');
@@ -82,6 +83,13 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(pricingPurchases).not.toContain('nativeSalesReadFirst');
     expect(metric).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");
     expect(metric).not.toContain('nativeSalesReadFirst');
+    // Followup filter chunks the joined id bind into batches of at
+    // most 500 ids on the pool read-execute transport (F1), so each
+    // execute returns at most the chunk size and the merged map
+    // preserves the complete filtered set; no caller-unit read left.
+    expect(followupPurchases).toContain('i+=500');
+    expect(followupPurchases).toContain('ids.slice(i,i+500)');
+    expect(followupPurchases).not.toContain('nativeSalesReadAll');
   });
 
   test('bounded presenter family executes in Rust; list pages in Rust', () => {
@@ -112,7 +120,7 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 
-  test('executive search family executes in Rust; calendar/package/pricing stay caller-unit', () => {
+  test('executive search and pricing-resolver families execute in Rust; calendar/package stay caller-unit', () => {
     expect(executive).toContain('nativeSalesReadRows<FollowupRow>(kind,values)');
     expect(executive).not.toContain('nativeSalesReadAll');
     expect(executive).toContain('salesFollowupMetricSource(db,actor)');
@@ -123,6 +131,12 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     // Package settlement reads run inside the asserted active transaction
     // after source locks on the caller's unit; they stay plan-only.
     expect(obligations).toContain("nativeSalesReadAll<{kind:string;id:string;fact:unknown;pending:boolean}>(kind,[_companyId],database)");
+    // Pricing resolver reads stay inside the commerce purchased-command
+    // transaction at the same call site, but execute on the Holding pool:
+    // active lists are LIMIT 1 and items filter to the ordered products.
+    expect(pricing).toContain("nativeSalesReadRows<Row>('sales_rd_pricing_items_by_list_products',[id,distinct.join(',')])");
+    expect(pricing).not.toContain('nativeSalesReadAll');
+    expect(pricing).not.toContain('nativeSalesReadFirst');
   });
 
   test('evidence prefix and notification-by-fulfillment kinds are literals, transport consts gone', () => {

@@ -106,9 +106,10 @@ pub const RD_PRICING_LIST_BY_ID: &str = "sales_rd_pricing_list_by_id";
 const SQL_PRICING_LIST_BY_ID: &str = "SELECT * FROM sales_price_lists WHERE id=? AND company_id=?";
 
 /// Native successor of the TypeScript pricing active price-list read by id: [id, company, company, date, date, party]. The
-/// statement is byte-identical to the retired owner literal.
+/// statement is byte-identical to the retired owner literal plus a textual
+/// `LIMIT 1` bound (`id` is the primary key, so at most one row can match).
 pub const RD_PRICING_LIST_ACTIVE_BY_ID: &str = "sales_rd_pricing_list_active_by_id";
-const SQL_PRICING_LIST_ACTIVE_BY_ID: &str = "SELECT * FROM sales_price_lists WHERE id=? AND company_id=? AND status='active' AND currency=(SELECT currency FROM (SELECT \"company_id\",\"chart_id\",\"currency\",\"receivable_account_id\",\"payable_account_id\",\"revenue_account_id\",\"inventory_account_id\",\"clearing_account_id\",\"cogs_account_id\",\"input_tax_account_id\",\"output_tax_account_id\",\"cash_account_id\" FROM commerce_settings) commerce_settings WHERE company_id=?) AND valid_from<=? AND valid_until>=? AND (customer_id IS NULL OR customer_id=?)";
+const SQL_PRICING_LIST_ACTIVE_BY_ID: &str = "SELECT * FROM sales_price_lists WHERE id=? AND company_id=? AND status='active' AND currency=(SELECT currency FROM (SELECT \"company_id\",\"chart_id\",\"currency\",\"receivable_account_id\",\"payable_account_id\",\"revenue_account_id\",\"inventory_account_id\",\"clearing_account_id\",\"cogs_account_id\",\"input_tax_account_id\",\"output_tax_account_id\",\"cash_account_id\" FROM commerce_settings) commerce_settings WHERE company_id=?) AND valid_from<=? AND valid_until>=? AND (customer_id IS NULL OR customer_id=?) LIMIT 1";
 const READ_PRICING_LIST_ACTIVE_BY_ID: NativeSalesReadStatement = NativeSalesReadStatement {
     kind: RD_PRICING_LIST_ACTIVE_BY_ID,
     sql: SQL_PRICING_LIST_ACTIVE_BY_ID,
@@ -135,6 +136,19 @@ const READ_PRICING_ITEMS_BY_LIST: NativeSalesReadStatement = NativeSalesReadStat
     kind: RD_PRICING_ITEMS_BY_LIST,
     sql: SQL_PRICING_ITEMS_BY_LIST,
     bind_count: 1,
+    scope: "holding",
+};
+
+/// Pricing price-list items read filtered to the ordered products:
+/// [price_list_id, product_ids_csv]. The CSV bind matches no rows beyond
+/// the requested products, and `UNIQUE(price_list_id,product_id)` caps the
+/// result at one row per distinct requested product id.
+pub const RD_PRICING_ITEMS_BY_LIST_PRODUCTS: &str = "sales_rd_pricing_items_by_list_products";
+const SQL_PRICING_ITEMS_BY_LIST_PRODUCTS: &str = "SELECT * FROM sales_price_list_items WHERE price_list_id=? AND product_id=ANY(string_to_array(?::text,',')) ORDER BY ordinal,id";
+const READ_PRICING_ITEMS_BY_LIST_PRODUCTS: NativeSalesReadStatement = NativeSalesReadStatement {
+    kind: RD_PRICING_ITEMS_BY_LIST_PRODUCTS,
+    sql: SQL_PRICING_ITEMS_BY_LIST_PRODUCTS,
+    bind_count: 2,
     scope: "holding",
 };
 
@@ -841,6 +855,7 @@ const READS: &[NativeSalesReadStatement] = &[
     READ_PRICING_LIST_ACTIVE_BY_ID,
     READ_PRICING_LIST_ACTIVE,
     READ_PRICING_ITEMS_BY_LIST,
+    READ_PRICING_ITEMS_BY_LIST_PRODUCTS,
     READ_FOLLOWUP_SOURCE_FOLLOWUP,
     READ_FOLLOWUP_SOURCE_ORDER,
 
@@ -1038,8 +1053,9 @@ mod tests {
         assert_eq!(read.kind, "sales_rd_pricing_list_active_by_id");
         assert_eq!(read.bind_count, 6);
         assert_eq!(read.sql.matches('?').count(), 6);
-        assert_eq!(read.sql.len(), 493);
+        assert_eq!(read.sql.len(), 501);
         assert!(read.sql.starts_with("SELECT"));
+        assert!(read.sql.ends_with(" LIMIT 1"));
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_PRICING_LIST_ACTIVE_BY_ID));
     }
@@ -1066,6 +1082,21 @@ mod tests {
         assert!(read.sql.starts_with("SELECT"));
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_PRICING_ITEMS_BY_LIST));
+    }
+
+    #[test]
+    fn items_by_list_products_read_is_allow_listed_and_byte_stable() {
+        let read = read_statement(RD_PRICING_ITEMS_BY_LIST_PRODUCTS).expect("read kind");
+        assert_eq!(read.kind, "sales_rd_pricing_items_by_list_products");
+        assert_eq!(read.bind_count, 2);
+        assert_eq!(read.sql.matches('?').count(), 2);
+        assert_eq!(read.sql.len(), 127);
+        assert!(read
+            .sql
+            .contains("product_id=ANY(string_to_array(?::text,','))"));
+        assert!(read.sql.ends_with("ORDER BY ordinal,id"));
+        assert_eq!(read.scope, "holding");
+        assert!(is_read(RD_PRICING_ITEMS_BY_LIST_PRODUCTS));
     }
 
     #[test]
@@ -1511,7 +1542,7 @@ mod tests {
 
     #[test]
     fn only_owner_read_kinds_are_registered() {
-        assert_eq!(READS.len(), 55);
+        assert_eq!(READS.len(), 56);
         assert!(READS.iter().all(|read| is_read(read.kind)));
         assert!(read_statement(RD_PRICING_LIST_BY_ID).is_none());
         assert!(read_statement(RD_CALENDAR_JSONB_MEMBER).is_none());

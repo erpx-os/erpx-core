@@ -20,7 +20,7 @@ describe('Sales read-tail r19 byKey single-key read family retired', () => {
   });
 
   test('the price-list item point read remains native', () => {
-    expect(pricing).toContain("nativeSalesReadAll<Row>('sales_rd_pricing_items_by_list',[id],db)");
+    expect(pricing).toContain("nativeSalesReadRows<Row>('sales_rd_pricing_items_by_list_products',[id,distinct.join(',')])");
     expect(pricing).not.toContain('SELECT * FROM sales_price_list_items');
   });
 

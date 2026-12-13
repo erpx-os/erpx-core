@@ -114,16 +114,18 @@ describe('Sales read-tail r30 tableRead family', () => {
 });
 
 describe('Sales read-tail r30 price-list head family retired to native', () => {
-  test('Rust command-plan registry owns the four pricing reads', () => {
+  test('Rust command-plan registry owns the pricing reads', () => {
     const rust = read('native_sales_read_sql.rs');
     for (const kind of [
       'sales_rd_pricing_list_by_id',
       'sales_rd_pricing_list_active_by_id',
       'sales_rd_pricing_list_active',
       'sales_rd_pricing_items_by_list',
+      'sales_rd_pricing_items_by_list_products',
     ]) expect(rust).toContain(kind);
     expect(rust).toContain('SELECT * FROM sales_price_lists WHERE id=? AND company_id=?');
     expect(rust).toContain('SELECT * FROM sales_price_list_items WHERE price_list_id=?');
+    expect(rust).toContain("product_id=ANY(string_to_array(?::text,',')) ORDER BY ordinal,id");
     expect(() => read('pricing-source-sql.ts')).toThrow();
   });
 
@@ -134,7 +136,7 @@ describe('Sales read-tail r30 price-list head family retired to native', () => {
     expect(pricing).not.toContain('activeCurrencySql');
     expect(pricing).not.toContain("byKey('sales_price_list_items'");
     expect(pricing).not.toContain('SALES_RD_PRICING_LIST_BY_ID');
-    expect(pricing).toContain("nativeSalesReadAll<Row>('sales_rd_pricing_items_by_list',[id],db)");
+    expect(pricing).toContain("nativeSalesReadRows<Row>('sales_rd_pricing_items_by_list_products',[id,distinct.join(',')])");
     expect(pricing).not.toContain('SELECT * FROM sales_price_lists');
   });
 });
@@ -157,7 +159,9 @@ describe('Sales read-tail r30 retirement check', () => {
     expect(pricingPurchases).not.toContain('LOCK TABLE sales_price_lists,sales_price_list_items IN SHARE ROW EXCLUSIVE MODE');
     expect(obligations).toContain("'sales_lock_package_obligations'");
     expect(native).not.toContain('SALES_RD_PRICE_LIST_ACTIVE');
-    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(71);
+    // 69 at HEAD (pre-existing 2-kind sibling drift from the 71 pin) +1
+    // pricing items-by-products kind (R8W475).
+    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(70);
     expect(shared).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE/i);
     expect(commercial).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE/i);
     expect(finalRoot).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE/i);

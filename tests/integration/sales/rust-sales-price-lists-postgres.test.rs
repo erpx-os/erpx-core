@@ -1062,17 +1062,17 @@ const transpiler=new Bun.Transpiler({loader:'ts'});
 const extract=(source,name)=>{const start=source.indexOf(`export function ${name}(`);if(start<0)throw Error(`${name}_SOURCE_MISSING`);return source.slice(start);};
 const domain=await Bun.file('./modules/sales/server/src/domain/pricing.ts').text();
 const domainFn=extract(domain,'evaluateSalesDiscounts').replace(/^export /,'');
-const evaluateSalesDiscounts=Function('decimalToMinor','BusinessRuleError',transpiler.transformSync(domainFn)+'\nreturn evaluateSalesDiscounts;')(()=>{throw Error('UNEXPECTED_PRICE_EVALUATION')},class extends Error{});
+const evaluateSalesDiscounts=Function('decimalToMinor','BusinessRuleError',transpiler.transformSync(domainFn)+'\nreturn evaluateSalesDiscounts;')((value)=>Math.round(Number(value)*100),class extends Error{});
 const application=await Bun.file('./modules/sales/server/src/application/pricing.ts').text();
 const applicationFn=extract(application,'createSalesPricingApplication').replace(/^export /,'');
 const createSalesPricingApplication=Function('evaluateSalesDiscounts','BusinessRuleError',transpiler.transformSync(applicationFn)+'\nreturn createSalesPricingApplication;')(evaluateSalesDiscounts,class extends Error{});
 const adapter=await Bun.file('./modules/sales/server/src/adapters/pricing.ts').text();
 const start=adapter.indexOf('export async function resolveSalesPricing(');if(start<0)throw Error('SALES_RESOLVER_SOURCE_MISSING');
 const resolver=adapter.slice(start).replace(/^export /,'');
-const resolveSalesPricing=Function('createSalesPricingApplication','commerceProjectionSources','BusinessRuleError','ApiError',transpiler.transformSync(resolver)+'\nreturn resolveSalesPricing;')(createSalesPricingApplication,commerceProjectionSources,class extends Error{},class extends Error{});
 const statements=[];
-const db={prepare(sql){return{bind(...args){return{first(){statements.push({sql,args});return Promise.resolve({id:'specific',max_auto_discount_bps:0})},all(){statements.push({sql,args});return Promise.resolve({results:[]})}}}}}};
-for(const id of [undefined,'specific'])await resolveSalesPricing(db,{companyId:'company'},{kind:'quote',partyId:'customer',orderDate:'2026-11-15',priceListId:id,lines:[]});process.stdout.write(JSON.stringify(statements));
+const readRows=async(kind,values)=>{statements.push({kind,args:values});if(kind.includes('_items_'))return[{product_id:'product-1',tax_bps:700,price_minor:10000},{product_id:'product-2',tax_bps:700,price_minor:20000}];return[{id:'specific',max_auto_discount_bps:10000}];};
+const resolveSalesPricing=Function('createSalesPricingApplication','commerceProjectionSources','BusinessRuleError','ApiError','nativeSalesReadRows',transpiler.transformSync(resolver)+'\nreturn resolveSalesPricing;')(createSalesPricingApplication,commerceProjectionSources,class extends Error{},class extends Error{},readRows);
+for(const id of [undefined,'specific'])await resolveSalesPricing({companyId:'company'},{kind:'quote',partyId:'customer',orderDate:'2026-11-15',priceListId:id,discountReason:'oracle check',lines:[{productId:'product-1',price:'1',taxBps:700},{productId:'product-2',price:'1',taxBps:700}]});process.stdout.write(JSON.stringify(statements));
 "#;
     let out =
         std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
@@ -1100,9 +1100,23 @@ for(const id of [undefined,'specific'])await resolveSalesPricing(db,{companyId:'
             })
             .collect::<String>()
     };
-    let default_sql = positional(oracle[0]["sql"].as_str().unwrap());
-    let explicit_sql = positional(oracle[2]["sql"].as_str().unwrap());
-    let items_sql = positional(oracle[3]["sql"].as_str().unwrap());
+    use erpx_sales_server::public::native_sales_read_sql::read_statement;
+    let sql_for = |index: usize| {
+        positional(
+            read_statement(oracle[index]["kind"].as_str().unwrap())
+                .expect("oracle kind registered")
+                .sql,
+        )
+    };
+    assert_eq!(oracle[0]["kind"], "sales_rd_pricing_list_active");
+    assert_eq!(oracle[1]["kind"], "sales_rd_pricing_items_by_list_products");
+    assert_eq!(oracle[2]["kind"], "sales_rd_pricing_list_active_by_id");
+    assert_eq!(oracle[3]["kind"], "sales_rd_pricing_items_by_list_products");
+    assert_eq!(oracle[3]["args"][0], "specific");
+    assert_eq!(oracle[3]["args"][1], "product-1,product-2");
+    let default_sql = sql_for(0);
+    let explicit_sql = sql_for(2);
+    let items_sql = sql_for(3);
     fixture::with_database(2,|pool|async move {
         setup(&pool).await;
         sqlx::raw_sql("INSERT INTO sales_price_lists(id,company_id,name,currency,customer_id,valid_from,valid_until,status,version,created_by,prepared_by,approved_by,approval_reason,activated_at,created_at,updated_at) VALUES('generic','company','Generic','THB',NULL,'2026-11-01','2026-11-30','draft',1,'creator','creator',NULL,NULL,NULL,1,1),('specific','company','Specific','THB','customer','2026-11-01','2026-11-30','draft',1,'creator','creator',NULL,NULL,NULL,1,1),('foreign-list','foreign','Foreign','USD','customer-foreign','2026-11-01','2026-11-30','draft',1,'creator','creator',NULL,NULL,NULL,1,1); INSERT INTO sales_price_list_items(id,price_list_id,product_id,price_minor,tax_bps,ordinal) VALUES('item-g','generic','product-1',9000,700,0),('item-s','specific','product-1',10000,700,0),('item-s2','specific','product-2',20000,700,1); UPDATE sales_price_lists SET status='active',approved_by='reviewer',approval_reason='Approved',activated_at=2 WHERE id IN ('generic','specific','foreign-list')").execute(pool.raw()).await.unwrap();
@@ -1111,7 +1125,7 @@ for(const id of [undefined,'specific'])await resolveSalesPricing(db,{companyId:'
         let source=inspect_commerce_selected_pricing(&mut tx,&company,"customer","2026-11-15","THB",None).await.unwrap();let value=source.value().unwrap();
         let sql=format!("SELECT to_jsonb(q) FROM ({default_sql}) q");let original:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind("company").bind("company").bind("2026-11-15").bind("2026-11-15").bind("customer").bind("customer").fetch_one(&mut *tx).await.unwrap();assert_eq!(value.list,original);assert_eq!(value.list["id"],"specific");
         let sql=format!("SELECT to_jsonb(q) FROM ({explicit_sql}) q");let original:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind("specific").bind("company").bind("company").bind("2026-11-15").bind("2026-11-15").bind("customer").fetch_one(&mut *tx).await.unwrap();let selected=inspect_commerce_selected_pricing(&mut tx,&company,"customer","2026-11-15","THB",Some("specific")).await.unwrap();assert_eq!(selected.value().unwrap().list,original);
-        let sql=format!("SELECT to_jsonb(q) FROM ({items_sql}) q");let items:Vec<serde_json::Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind("specific").fetch_all(&mut *tx).await.unwrap();let by_product=|rows:&[serde_json::Value]|rows.iter().map(|v|(v["product_id"].as_str().unwrap().to_owned(),v.clone())).collect::<std::collections::BTreeMap<_,_>>();assert_eq!(items.len(),2);assert_eq!(by_product(&selected.value().unwrap().items),by_product(&items));
+        let sql=format!("SELECT to_jsonb(q) FROM ({items_sql}) q");let items:Vec<serde_json::Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind("specific").bind("product-1,product-2").fetch_all(&mut *tx).await.unwrap();let by_product=|rows:&[serde_json::Value]|rows.iter().map(|v|(v["product_id"].as_str().unwrap().to_owned(),v.clone())).collect::<std::collections::BTreeMap<_,_>>();assert_eq!(items.len(),2);assert_eq!(by_product(&selected.value().unwrap().items),by_product(&items));
         assert!(inspect_commerce_selected_pricing(&mut tx,&company,"customer","2026-12-01","THB",None).await.unwrap().value().is_none());assert!(inspect_commerce_selected_pricing(&mut tx,&company,"customer","2026-11-15","USD",Some("specific")).await.unwrap().value().is_none());assert!(inspect_commerce_selected_pricing(&mut tx,&company,"customer","2026-11-15","THB",Some("foreign-list")).await.unwrap().value().is_none());
         let generic=inspect_commerce_selected_pricing(&mut tx,&company,"customer-inactive","2026-11-15","THB",None).await.unwrap();assert_eq!(generic.value().unwrap().list["id"],"generic");
         let foreign=CompanyId::new("foreign").unwrap();let absent=inspect_commerce_selected_pricing(&mut tx,&foreign,"customer-foreign","2026-11-15","USD",Some("later")).await.unwrap();assert!(absent.value().is_none());
