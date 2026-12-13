@@ -13,9 +13,16 @@ use erpx_identity_access_server::public::{
     account_inbound_http::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
+    control_read_plan::{
+        QueuedPermissionAuthority, queued_assignment_version,
+        require_queued_permission_authority_pre_version,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
+    },
+    queued_iam_authority::{
+        CapturedIamAuthority, QueuedIamAuthority, require_queued_iam_authority,
     },
     work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
 };
@@ -92,6 +99,18 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+/// One queued-authority step outcome for a point gate: `Some(Deny)`
+/// is the owner's authoritative refusal, `Err` is probe failure.
+fn queued_step(
+    result: Result<(), PgTransactionError<BusinessError>>,
+) -> Result<Option<PointGate>, BusinessError> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(PgTransactionError::Business(error)) => Ok(Some(PointGate::Deny(error))),
+        Err(PgTransactionError::Persistence(_)) => Err(record_probe_unavailable()),
     }
 }
 
@@ -2334,11 +2353,14 @@ async fn landed_point_gate(
 /// mode; ordinary path: disabled admits, scope chain denies 403
 /// `COUNT_ACCESS_CHANGED`, history is `supply.counts` or the quality
 /// capability set (403 `PACKAGE_REQUIRED`), then the scoped source
-/// row (404 `COUNT_NOT_FOUND`). Deviation: the marked branches' TS
-/// queued-command authority recheck and production-module asserts
-/// need queued-session/module facts the records guard actor does not
-/// carry; department/permission/proof/enforced-history checks run.
-/// Probe-less guards admit.
+/// row (404 `COUNT_NOT_FOUND`). Marked branches run the TS
+/// queued-authority recheck in its actor-expressible form (queued
+/// plan without revoked-session/work-context steps, IAM load with
+/// captured fields open, current-permission recheck, version probe)
+/// plus full production-module asserts. Residual deviation: the two
+/// session-bound steps and captured-IAM comparisons need session/IAM
+/// facts the guard actor does not carry yet (NV066 actor-extension
+/// slice). Probe-less guards admit.
 async fn count_point_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
@@ -2373,16 +2395,18 @@ async fn count_point_gate(
         return Ok(PointGate::Admit);
     }
     // Marked initial-physical-stock branches, TS dispatch order.
-    let marked_branches: [(&str, &str, &[&str]); 4] = [
+    let marked_branches: [(&str, &str, &[&str], &[&str]); 4] = [
         (
             "_serviceInitialPhysicalStockCount",
             "inventory_rd_service_count_source_proof",
             &["service.orders", "service.parts-assets", "finance.service-invoice"],
+            &["field_service", "inventory", "finance"],
         ),
         (
             "_posInitialPhysicalStockCount",
             "inventory_rd_pos_count_source_proof",
             &["pos.sales", "inventory.stock-core", "finance.pos-posting"],
+            &["pos", "inventory", "finance"],
         ),
         (
             "_manufacturingInitialPhysicalStockCount",
@@ -2393,18 +2417,20 @@ async fn count_point_gate(
                 "inventory.stock-core",
                 "finance.production-costing",
             ],
+            &["manufacturing", "inventory", "finance"],
         ),
         (
             "_initialPhysicalStockCount",
             "inventory_rd_initial_count_source_proof",
             &["sales.orders", "inventory.stock-core", "finance.sales-posting"],
+            &["sales", "inventory", "finance"],
         ),
     ];
     let marked_statement = inventory_read::read_statement("inventory_rd_count_marked_exists")
         .ok_or_else(record_probe_unavailable)?;
     let marked_sql = renumber(marked_statement.sql);
     let mut marked_done = false;
-    for (marker, proof_kind, capabilities) in marked_branches {
+    for (marker, proof_kind, capabilities, modules) in marked_branches {
         let marked = sqlx::query(sqlx::AssertSqlSafe(marked_sql.as_str()))
             .bind(marker)
             .bind(id)
@@ -2432,6 +2458,76 @@ async fn count_point_gate(
                 "PERMISSION_REQUIRED",
                 "Your selected role does not grant this permission.",
             )));
+        }
+        // Retained queued-authority revalidation, TS order:
+        // queued plan (minus revoked-session and work-context steps —
+        // the gate actor carries no session fact yet) → IAM load and
+        // current-permission recheck → assignment-version probe →
+        // production-module asserts → proof → capability history.
+        let now_ms = clock.now().get();
+        if let Some(gate) = queued_step(
+            require_queued_permission_authority_pre_version(
+                &mut *connection,
+                &QueuedPermissionAuthority {
+                    assignment_id: &actor.assignment_id,
+                    user_id: &actor.user_id,
+                    role: &actor.role,
+                    permission: "inventory.read",
+                    queued_assignment_version: actor.assignment_version,
+                    company_id: &actor.company_id,
+                    branch_id: actor.branch_id.as_deref(),
+                    department_id: actor.department_id.as_deref(),
+                    authority: None,
+                },
+                now_ms,
+            )
+            .await,
+        )? {
+            return Ok(gate);
+        }
+        if let Some(gate) = queued_step(
+            require_queued_iam_authority(
+                &mut *connection,
+                &QueuedIamAuthority {
+                    company_id: &actor.company_id,
+                    user_id: &actor.user_id,
+                    role: &actor.role,
+                    session_id: None,
+                    captured: CapturedIamAuthority::default(),
+                    permission: Some("inventory.read"),
+                    scope: Some(&actor.scope_kind),
+                },
+                now_ms,
+            )
+            .await
+            .map(|_| ()),
+        )? {
+            return Ok(gate);
+        }
+        if let Some(gate) = queued_step(
+            queued_assignment_version(
+                &mut *connection,
+                &actor.assignment_id,
+                &actor.company_id,
+                &actor.user_id,
+                &actor.role,
+            )
+            .await
+            .map(|_| ()),
+        )? {
+            return Ok(gate);
+        }
+        for module in modules {
+            if let Some(gate) = queued_step(
+                erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg(
+                    &mut *connection,
+                    &actor.company_id,
+                    module,
+                )
+                .await,
+            )? {
+                return Ok(gate);
+            }
         }
         let proof_statement =
             inventory_read::read_statement(proof_kind).ok_or_else(record_probe_unavailable)?;
