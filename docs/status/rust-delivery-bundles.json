@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39779,
+    "revision": 39786,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:32:47.883Z",
-      "expiresAt": "2026-12-13T22:02:47.883Z",
+      "heartbeatAt": "2026-12-13T21:33:31.170Z",
+      "expiresAt": "2026-12-13T22:03:31.170Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -18498,8 +18498,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:12.048Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
@@ -19054,8 +19054,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:33.761Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -45655,8 +45655,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:31:58.881Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -50751,8 +50751,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -158586,8 +158586,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:29:14.203Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -158718,8 +158718,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:30:44.682Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -182497,8 +182497,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:30:45.484Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -189928,7 +189928,7 @@
         "owner": "people_payroll",
         "title": "people_payroll TS read tail native cutover (r30)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -189940,21 +189940,657 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:30:46.568Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "379093e152dff590b61bf941f0c9df715b09a633",
+        "lastPushedSha": "379093e152dff590b61bf941f0c9df715b09a633",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 86,
+            "after": 86,
+            "sourceSha": "379093e152dff590b61bf941f0c9df715b09a633",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W204 verify: guards native-owned byte-identical; canonical r30 suite 5/5."
+          },
+          {
+            "command": "vitest r30 canonical 5/5",
+            "result": "passed",
+            "sourceSha": "379093e152dff590b61bf941f0c9df715b09a633",
+            "note": "R8W204 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 86,
+            "after": 86,
+            "sourceSha": "379093e152dff590b61bf941f0c9df715b09a633",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W204 verify: guards native-owned byte-identical; canonical r30 suite 5/5."
+          },
+          {
+            "command": "vitest r30 canonical 5/5",
+            "result": "passed",
+            "sourceSha": "379093e152dff590b61bf941f0c9df715b09a633",
+            "note": "R8W204 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 86,
+            "after": 86,
+            "sourceSha": "379093e152dff590b61bf941f0c9df715b09a633",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.reads.people_payroll",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W204 verify: guards native-owned byte-identical; canonical r30 suite 5/5."
+          },
+          {
+            "command": "vitest r30 canonical 5/5",
+            "result": "passed",
+            "sourceSha": "379093e152dff590b61bf941f0c9df715b09a633",
+            "note": "R8W204 worker."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Residual round-specific SQL remains: modules/people-payroll/server/src/adapters/pp-read-tail-r30-sources.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
+        "nextAction": "Checkpointed Train R8-48.",
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-people-payroll",
@@ -201055,8 +201691,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:31:20.607Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -203910,8 +204546,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:28:42.228Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -215991,7 +216627,7 @@
         "owner": "people_payroll",
         "title": "people_payroll TS read tail (next round)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -216003,7 +216639,14 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:33:38.139Z",
+          "heartbeatAt": "2026-12-13T21:33:38.139Z",
+          "expiresAt": "2026-12-13T22:03:38.139Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -216024,7 +216667,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Residual round-specific SQL remains: modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts (5 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
         "handoff": {
           "runId": "run-20261124-c",
@@ -216691,8 +217334,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:31:21.562Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -217070,8 +217713,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:22.235Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": "4b9ea87b8f2fad9074a0fec7129f12b6fbca734c",
@@ -217577,8 +218220,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:29:16.025Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -221034,8 +221677,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:32:03.355Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -223215,8 +223858,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:32:04.284Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -224528,8 +225171,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:33:05.584Z",
-          "heartbeatAt": "2026-12-13T21:33:05.584Z",
-          "expiresAt": "2026-12-13T22:03:05.584Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -226988,8 +227631,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:33:06.579Z",
-          "heartbeatAt": "2026-12-13T21:33:06.579Z",
-          "expiresAt": "2026-12-13T22:03:06.579Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -233265,7 +233908,7 @@
         "owner": "procurement",
         "title": "procurement read slice",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -233277,7 +233920,14 @@
         "resources": [
           "owner:procurement"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:33:40.592Z",
+          "heartbeatAt": "2026-12-13T21:33:40.592Z",
+          "expiresAt": "2026-12-13T22:03:40.592Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": "64b799fabd6172b7da9fab8be3577948ea90726c",
         "lastPushedSha": "64b799fabd6172b7da9fab8be3577948ea90726c",
@@ -233292,7 +233942,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Residual round-specific SQL remains: modules/procurement/server/src/adapters/read-tail-r51.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
         "handoff": {
           "runId": "run-20261125-d",
@@ -240772,7 +241422,7 @@
         "owner": "commercial",
         "title": "commercial read slice",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -240783,13 +241433,20 @@
         "resources": [
           "owner:commercial"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:33:42.335Z",
+          "heartbeatAt": "2026-12-13T21:33:42.335Z",
+          "expiresAt": "2026-12-13T22:03:42.335Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Blocked-residual (R8W113): floor reconciled 13@718ed83e -> HEAD SELECT=2/7 (4 files). Executable residual r10+r27 builders sole consumer purchased-capability-sql.ts; sync purchasedCapabilityPredicate has 34 cross-owner callers vs async native — no separable safe cut. Advisory duplicate (native_read.rs/purchase_command_boundary) is write-path caller-unit lock, excluded. Dedupe suites 6/6. Packet .scratch/dev/lanes/R8W113/REPORT.md.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
@@ -246146,8 +246803,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:28.305Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -247942,8 +248599,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:29:49.030Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -269638,8 +270295,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -279467,8 +280124,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:34.373Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -315957,8 +316614,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:36.238Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": "242bb3d37e36549ac36108ca0525aeb31f884319",
@@ -371299,8 +371956,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:37.463Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -376144,8 +376801,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:38.230Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -390011,8 +390668,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:40.386Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -390172,8 +390829,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:40.993Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -390253,8 +390910,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:41.619Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -390907,8 +391564,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T21:32:47.883Z",
-          "expiresAt": "2026-12-13T22:02:47.883Z",
+          "heartbeatAt": "2026-12-13T21:33:31.170Z",
+          "expiresAt": "2026-12-13T22:03:31.170Z",
           "generation": 356
         },
         "baseSha": null,
@@ -390969,20 +391626,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3094,
+      "migratedPackets": 3095,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 28,
+        "in_progress": 30,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3094,
-        "blocked": 256,
+        "migrated": 3095,
+        "blocked": 253,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:33:06.587Z",
+    "updatedAt": "2026-12-13T21:33:42.344Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
