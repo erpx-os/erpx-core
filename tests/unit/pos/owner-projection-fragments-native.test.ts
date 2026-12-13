@@ -60,7 +60,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
       'addonRestaurantRequiredPostingsSource', 'addonRestaurantPostingsSource',
       'addonHotelSalesSource', 'addonHotelPaymentsSource', 'addonHotelFulfillmentsSource',
       'addonHotelReservationsSource', 'addonHotelStockMovesSource',
-      'addonHotelRequiredPostingsSource', 'addonHotelPostingsSource',
+      'addonHotelRequiredPostingsSource', 'addonHotelPostingsSource', 'recordSourceIdsDenied',
     ]);
     for (const [key, sql] of ORACLES) expect(contract[key]).toBe(sql);
     const rust = read('owner_projection_fragments.rs');
@@ -74,7 +74,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
       'addon_restaurant_required_postings_source', 'addon_restaurant_postings_source',
       'addon_hotel_sales_source', 'addon_hotel_payments_source', 'addon_hotel_fulfillments_source',
       'addon_hotel_reservations_source', 'addon_hotel_stock_moves_source',
-      'addon_hotel_required_postings_source', 'addon_hotel_postings_source',
+      'addon_hotel_required_postings_source', 'addon_hotel_postings_source', 'record_source_ids_denied',
     ]) expect(rust).toContain(`pub fn ${fn}()`);
     expect(readFileSync(resolve(srcRoot, 'public/owner_projection_fragments.rs'), 'utf8'))
       .toContain('pub use crate::adapters::owner_projection_fragments::');
@@ -86,7 +86,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     for (const file of [
       'package-obligations.ts', 'platform-owner-projection-sources.ts',
       'finance-record-sources.ts',
-      'finance-bank-cash-source.ts', 'addon-package-obligations.ts',
+      'finance-bank-cash-source.ts', 'addon-package-obligations.ts', 'records-source-facts.ts',
     ]) {
       expect(read(file)).not.toMatch(/SELECT /);
       expect(read(file)).toContain('owner-projection-fragments.json');
@@ -106,7 +106,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     ]) expect(existsSync(resolve(srcRoot, rel))).toBe(false);
   });
 
-  test('retirement:ts-statements drops 60 -> 3 (sentinels and doc comments retained)', () => {
+  test('retirement:ts-statements drops 60 -> 2 (doc comments retained)', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -116,10 +116,10 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(60);
-    // Retained remainder is exactly the WHERE FALSE sentinel and two
-    // doc comments; the addon projection now lives in the JSON contract.
+    // Retained remainder is exactly two doc comments; the WHERE FALSE
+    // sentinel and addon projection now live in the JSON contract.
     expect((read('addon-package-obligations.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
 });

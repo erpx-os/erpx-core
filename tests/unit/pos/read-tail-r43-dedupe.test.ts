@@ -137,7 +137,7 @@ describe('POS read-tail r43 scope head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(173);
   });
 });

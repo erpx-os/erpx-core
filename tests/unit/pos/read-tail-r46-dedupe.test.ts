@@ -144,7 +144,7 @@ describe('POS read-tail r46 existence-guard head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(170);
   });
 });

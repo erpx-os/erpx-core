@@ -13,7 +13,7 @@
 //! the PMS addon still embeds the hotel `sales` text until its own
 //! owner-side settlement port lands (see `addon-package-obligations.ts`).
 
-/// Native-owned SQL contract for the twenty-four POS owner-projection fragments.
+/// Native-owned SQL contract for the twenty-five POS owner-projection fragments.
 pub const OWNER_PROJECTION_FRAGMENTS_JSON: &str = include_str!("owner-projection-fragments.json");
 
 #[derive(serde::Deserialize)]
@@ -66,6 +66,8 @@ struct OwnerProjectionFragments {
     addon_hotel_required_postings_source: String,
     #[serde(rename = "addonHotelPostingsSource")]
     addon_hotel_postings_source: String,
+    #[serde(rename = "recordSourceIdsDenied")]
+    record_source_ids_denied: String,
 }
 
 static FRAGMENTS: std::sync::OnceLock<OwnerProjectionFragments> = std::sync::OnceLock::new();
@@ -126,6 +128,11 @@ pub fn finance_record_payment_source() -> &'static str {
 /// Frozen finance bank-cash availability fragment.
 pub fn finance_bank_pos_cash_available() -> &'static str {
     &fragments().finance_bank_pos_cash_available
+}
+
+/// Frozen denied record-source-ids sentinel (table-free; callers skip it).
+pub fn record_source_ids_denied() -> &'static str {
+    &fragments().record_source_ids_denied
 }
 
 /// Frozen rendered restaurant-addon settlement sales source.
@@ -263,6 +270,11 @@ mod tests {
                 "ebeee99ac5eba8a0a4d3e9359602f3da46345b5b844c4e1c956b4ea437a2f223",
                 97,
             ),
+            (
+                record_source_ids_denied(),
+                "bc32bafc497951614c7a714cee3058ab9a8c9021f9e9b61defdab9641ddb57f2",
+                32,
+            ),
         ] {
             assert_eq!(sha(sql), hash);
             assert_eq!(sql.len(), len);
@@ -310,6 +322,10 @@ mod tests {
             (
                 "addon-package-obligations.ts",
                 include_str!("addon-package-obligations.ts"),
+            ),
+            (
+                "records-source-facts.ts",
+                include_str!("records-source-facts.ts"),
             ),
         ] {
             assert!(
@@ -402,6 +418,7 @@ mod tests {
             "finance_record_payment_head",
             "finance_record_payment_source",
             "finance_bank_pos_cash_available",
+            "record_source_ids_denied",
             "addon_restaurant_postings_source",
             "addon_hotel_postings_source",
         ] {

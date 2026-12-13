@@ -13,5 +13,5 @@ pub use crate::adapters::owner_projection_fragments::{
     finance_record_journal, finance_record_payment_head, finance_record_payment_source,
     package_settlement_payments,
     package_settlement_postings, package_settlement_reservations, package_settlement_settings,
-    platform_pos_settings,
+    platform_pos_settings, record_source_ids_denied,
 };

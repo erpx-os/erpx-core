@@ -91,9 +91,9 @@ describe('POS read-tail r48 finance payment source native contract', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(39);
     expect((read('finance-record-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
-    expect((read('records-source-facts.ts').match(/SELECT /g) ?? []).length).toBe(1);
+    expect((read('records-source-facts.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
 });

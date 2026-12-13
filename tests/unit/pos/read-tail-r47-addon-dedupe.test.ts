@@ -133,7 +133,7 @@ describe('POS read-tail r47 addon settlement sources native contract', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(39);
     expect((read('addon-package-obligations.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });

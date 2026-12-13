@@ -124,7 +124,7 @@ describe('POS lane876 core row-lock retirement (ex r37 renderer folds)', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(182);
   });
 });

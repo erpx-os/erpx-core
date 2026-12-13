@@ -2,6 +2,7 @@ import { hasPermission } from "@erpx/platform-contracts/permissions";
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { posPackageEnforcementMode } from '@erpx/commercial-server/public/purchase-command-boundary';
 import { nativePosPlan } from './native-owner-write';
+import contract from "./owner-projection-fragments.json" with { type: "json" };
 
 /**
  * Minimal source identifiers, with the same current authority as the record
@@ -13,7 +14,7 @@ import { nativePosPlan } from './native-owner-write';
  * preparing; no mirror or fallback reader remains for the permitted shapes.
  */
 export async function readableRecordSourceIds(a: WorkContext) {
-    if (!hasPermission(a, "pos.read") || a.departmentId) return { sql: "SELECT NULL::text id WHERE FALSE", bindings: [] as unknown[] };
+    if (!hasPermission(a, "pos.read") || a.departmentId) return { sql: contract.recordSourceIdsDenied, bindings: [] as unknown[] };
     const enforced = await posPackageEnforcementMode() === 'enforced';
     const bindings: unknown[] = [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role];
     const plan = await nativePosPlan(a.companyId, enforced ? 'pos_read_record_source_ids_enforced' : 'pos_read_record_source_ids', bindings);

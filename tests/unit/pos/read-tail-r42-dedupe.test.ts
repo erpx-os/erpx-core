@@ -126,7 +126,7 @@ describe('POS read-tail r42 org-node label head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(174);
   });
 });

@@ -80,12 +80,13 @@ describe('POS read-tail r49 head renderer retirement (fam3)', () => {
     expect(read('native-pos-stripe-reads.ts')).toContain("'pos_stripe_");
     let total = 0;
     for (const file of walkTs(srcRoot)) total += (readFileSync(file, 'utf8').match(/SELECT /g) ?? []).length;
-    expect(total).toBe(3);
+    expect(total).toBe(2);
     expect(total).toBeLessThan(39);
-    // Retained remainder, unchanged by fam3: the WHERE FALSE sentinel in
-    // records-source-facts.ts (its support caller keys on that shape;
-    // see the fam3 report) plus two doc comments.
-    expect((read('records-source-facts.ts').match(/SELECT /g) ?? []).length).toBe(1);
-    expect(read('records-source-facts.ts')).toContain('SELECT NULL::text id WHERE FALSE');
+    // Retained remainder, unchanged by fam3 and retired by fam4: the
+    // WHERE FALSE sentinel in records-source-facts.ts (its support
+    // caller keys on that shape) plus two doc comments. Fam4 moved the
+    // sentinel bytes into the Rust JSON contract; the shape is unchanged.
+    expect((read('records-source-facts.ts').match(/SELECT /g) ?? []).length).toBe(0);
+    expect(read('records-source-facts.ts')).toContain('contract.recordSourceIdsDenied');
   });
 });
