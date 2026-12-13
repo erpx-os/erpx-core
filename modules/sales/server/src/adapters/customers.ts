@@ -17,7 +17,7 @@ import { requirePermission } from "@erpx/identity-access-server/public/iam-permi
 import {resolveFlow} from '@erpx/workflow-server/public/flow-routing';
 import { crmWork } from "@erpx/crm-server/public/crm";
 import { customerFollowupWork } from "@erpx/sales-server/adapters/followups";
-import {nativeSalesReadAll,nativeSalesReadRows} from './native-sales-read';
+import {nativeSalesReadRows} from './native-sales-read';
 
 import { nativeCustomerNotes } from "@erpx/customer-360-server/public/customer-notes";
 import { customerNotesForCustomer } from "@erpx/sales-server/adapters/notes";
@@ -65,7 +65,7 @@ function repository(write:SqlDatabase,actor:WorkContext):SalesCustomerRepository
  customer:async id=>salesCustomerProfile(write,actor,id),orders:async id=>salesCustomerOpenOrders(write,actor,id),followups:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followups_purchase_read':'sales_rd_customer_followups_purchase_deny'):'sales_rd_customer_followups_true';return nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id]);},opportunities:id=>nativeCrmSalesOpenOpportunities(actor,{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,customerId:id}),cases:id=>salesOpenSupportCases(write,actor,id),supportSource:id=>salesSupportOrderSource(write,actor,id),
 notes:async id=>{let incoming;try{incoming=await headers();}catch{return customerNotesForCustomer(actor,id);}if(!incoming.get('host')||!incoming.get('cookie'))return customerNotesForCustomer(actor,id);return nativeCustomerNotes(incoming,actor,{customerId:id});},
  reviews:async()=>[...await nativeSalesCustomerReviewCounts(actor,await headers())],
- crmWork:()=>crmWork(reader),followupWork:()=>customerFollowupWork(reader),orderWork:()=>salesOrderWork(reader),followupIds:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'):'sales_rd_followup_list_true';return (await nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)).results.map(row=>String(row.id));},
+ crmWork:()=>crmWork(reader),followupWork:()=>customerFollowupWork(reader),orderWork:()=>salesOrderWork(reader),followupIds:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'):'sales_rd_followup_list_true',binds=[...s.args,...purchase.args,null,null,id,id],ids:string[]=[];let due='',cursor='';for(;;){const page=await nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500]);ids.push(...page.map(row=>String(row.id)));if(page.length<500)return ids;const last=page[page.length-1]!;due=String(last.due_date);cursor=String(last.id);}},
 };}
 async function translated<Result>(action:()=>Promise<Result>){try{return await action();}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}
 export function customerWorkspaceDirectory(actor:WorkContext,query:HubQuery){return translated(async()=>(await application(actor)).directory(query));}

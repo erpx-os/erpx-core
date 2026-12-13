@@ -19,12 +19,15 @@ import {createFollowupApplication,type FollowupRepository} from '@erpx/sales-ser
  * notifications and executive evidence.
  */
 const args=(a:WorkContext)=>[a.companyId,a.branchId,a.branchId,a.departmentId,a.departmentId];
-/** Owner-local list read: the axum `command-plan` registry owns the exact composed
+/** Owner-local list read: the axum `read-execute` registry owns the exact composed
  * statement for each purchase-scope variant. followupProjectionScope still runs
  * first (shadow-mode purchased-access read and enforced bind tuple unchanged);
  * its empty args select the TRUE variant, otherwise commerce.read selects
- * read/deny exactly as the scope helper does. Only bounded identities cross. */
-async function list(db:SqlDatabase,a:WorkContext,id?:string,orderId?:string){const purchase=await followupProjectionScope(db,a,'c'),kind=purchase.args.length?(hasPermission(a,'commerce.read')?'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'):'sales_rd_followup_list_true';return (await nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)).results;}
+ * read/deny exactly as the scope helper does. Only bounded identities cross.
+ * The adapter pages the pool read 500 rows at a time on the (due_date,id)
+ * cursor (first page '' sentinels) until a short page, preserving the
+ * complete-set contract for workspace rows and work items. */
+async function list(db:SqlDatabase,a:WorkContext,id?:string,orderId?:string){const purchase=await followupProjectionScope(db,a,'c'),kind=purchase.args.length?(hasPermission(a,'commerce.read')?'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'):'sales_rd_followup_list_true',binds=[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],rows:Row[]=[];let due='',cursor='';for(;;){const page=await nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500]);rows.push(...page);if(page.length<500)return rows;const last=page[page.length-1]!;due=String(last.due_date);cursor=String(last.id);}}
 
 /** Owner-local recipient read: the axum `command-plan` registry owns the statement;
  * the caller sends only the bounded Company/order identities and runs the planned

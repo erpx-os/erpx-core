@@ -84,26 +84,32 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(metric).not.toContain('nativeSalesReadFirst');
   });
 
-  test('bounded presenter family executes in Rust; list stays caller-unit', () => {
+  test('bounded presenter family executes in Rust; list pages in Rust', () => {
     expect(followups).toContain("nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate])");
     expect(followups).not.toContain("nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write)");
     expect(followups).not.toContain('nativeSalesReadFirst');
     expect(customers).toContain("nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id])");
     expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)");
-    // Unbounded presenter reads stay on caller-unit plan transport.
-    expect(followups).toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
-    expect(customers).toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
+    // Followup list pages the pool read-execute transport on the
+    // (due_date,id) cursor (page size 500) until a short page, so the
+    // complete set is preserved with no caller-unit execution.
+    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 
-  test('followup heads execute in Rust; ids read stays caller-unit', () => {
+  test('followup heads execute in Rust; ids read pages in Rust', () => {
     // Heads statements are DISTINCT ON (party_id) over the joined id
     // bind; the only callers pass a directory page (finance PAGE_SIZE
     // 30) or one profile id, so at most 30 rows return.
     expect(customers).toContain("nativeSalesReadRows<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')])");
     expect(customers).not.toContain("nativeSalesReadAll<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')],write)");
     expect(customers).toContain('if(!ids.length)return [];');
-    // The unbounded ids/list read stays on caller-unit plan transport.
-    expect(customers).toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
+    // The ids read pages the same list kinds on the (due_date,id)
+    // cursor until a short page; the complete id set is preserved.
+    expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 
   test('executive search family executes in Rust; calendar/package/pricing stay caller-unit', () => {

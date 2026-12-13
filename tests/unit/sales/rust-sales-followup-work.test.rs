@@ -272,11 +272,12 @@ async fn owner_refusals_map_to_empty_other_failures_propagate() {
 #[test]
 fn registered_plans_are_the_exact_work_reads() {
     let listed = read_statement(RD_FOLLOWUP_LIST_TRUE).expect("registered list plan");
-    assert_eq!(listed.bind_count, 9);
+    assert_eq!(listed.bind_count, 13);
     assert!(listed.sql.starts_with("SELECT c.*,(SELECT legal_name"));
+    assert!(listed.sql.ends_with("ORDER BY c.due_date,c.id LIMIT ?"));
     let enforced =
         read_statement(RD_FOLLOWUP_LIST_PURCHASE_READ).expect("registered enforced plan");
-    assert_eq!(enforced.bind_count, 16);
+    assert_eq!(enforced.bind_count, 20);
     let filter =
         read_statement(RD_FOLLOWUP_FILTER_PURCHASE_READ_SALES).expect("registered filter plan");
     assert_eq!(filter.bind_count, 13);

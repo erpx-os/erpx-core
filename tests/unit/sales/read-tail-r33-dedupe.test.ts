@@ -100,7 +100,8 @@ describe('Sales read-tail r33 folded followup order-join generator', () => {
   test('both call sites keep their argument order and bind order', () => {
     // followups list retired to the native registry kinds; its bind order is
     // pinned in read-tail-r31. The calendar head is native-owned now.
-    expect(followups).toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
     expect(followups).not.toContain('scope,purchase.where,`(?::text IS NULL OR c.id=?)');
     expect(calendar).not.toContain("purchase.where,'ORDER BY c.due_date,c.id LIMIT ?')");
     expect(calendar).toContain('facts.value10, facts.value10,...purchase.args, facts.value11],db)');

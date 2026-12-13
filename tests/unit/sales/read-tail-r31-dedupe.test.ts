@@ -140,7 +140,7 @@ describe('Sales read-tail r31 tail-parameterized followup order join', () => {
 
   test('purchase.where, ownerNameProjection and both tails stay in the rendered head', () => {
     // followups list is native-owned now: the scope helper still runs and its
-    // args/permission select the registered variant; binds are unchanged.
+    // args/permission select the registered variant; binds gain the page cursor/limit.
     expect(followups).toContain("followupProjectionScope(db,a,'c')");
     expect(followups).toContain("'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'");
     expect(followups).toContain("'sales_rd_followup_list_true'");
@@ -151,7 +151,8 @@ describe('Sales read-tail r31 tail-parameterized followup order join', () => {
     expect(list).toContain('WHERE SCOPE AND PURCHASE AND (?::text IS NULL OR c.id=?)');
     expect(list.endsWith('ORDER BY c.due_date,c.id')).toBe(true);
     expect(calendarHead.endsWith('AND PURCHASE ORDER BY c.due_date,c.id LIMIT ?')).toBe(true);
-    expect(followups).toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
     expect(calendar).toContain('...purchase.args, facts.value11');
   });
 });
@@ -210,7 +211,8 @@ describe('Sales read-tail r31 followup work-projection head', () => {
     expect(customers).not.toContain('customerFollowupWorkspace');
     expect(customers).toContain("'sales_rd_followup_list_purchase_read':'sales_rd_followup_list_purchase_deny'");
     expect(customers).toContain("'sales_rd_followup_list_true'");
-    expect(customers).toContain('nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)');
+    expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(customers).not.toContain('nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)');
     expect(customers).not.toContain("followupCustomerOrderRead(commerceProjectionSources.commerce_orders,'c.id,c.next_action,c.due_date,c.status,c.order_id,o.number order_number'");
     expect(purchases).not.toContain('`SELECT c.id,native.order_kind');
   });
@@ -236,7 +238,7 @@ describe('Sales read-tail r31 retirement check', () => {
     expect(native).not.toContain('SALES_RD_PRICE_LIST_ITEMS_ACTIVE');
     expect(native).not.toContain('SALES_RD_NOTIFICATION_ATTEMPT');
     expect(native).not.toContain('SALES_RD_NOTIFICATION_RECONCILIATION_INSTALLED');
-    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(71);
+    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(69);
   });
 
   test('retirement:ts-statements drops from 50 to 14', () => {
@@ -270,14 +272,14 @@ describe('native Sales followup list read (composed owner statement)', () => {
       `c.*,${ownerName},o.number order_number,o.branch_id,o.department_id,p.name customer_name,CASE WHEN ${salesRecipientEligibility()} THEN 1 ELSE 0 END owner_eligible`,
       scopeSql,
       purchaseWhere,
-      '(?::text IS NULL OR c.id=?) AND (?::text IS NULL OR c.order_id=?)',
-      'ORDER BY c.due_date,c.id',
+      '(?::text IS NULL OR c.id=?) AND (?::text IS NULL OR c.order_id=?) AND (c.due_date>? OR (c.due_date=? AND c.id>?))',
+      'ORDER BY c.due_date,c.id LIMIT ?',
       ` JOIN (${financeProjectionSources.finance_parties}) p ON p.id=o.party_id AND p.company_id=o.company_id`,
     );
   const families = [
-    ['TRUE', 'sales_rd_followup_list_true', 'SQL_FOLLOWUP_LIST_TRUE', render('TRUE'), 3162, '59cc080c1a37d8341cf620adaa34585846d15fc3dcfa7e6825b6d04fc9144343', 9],
-    ['PURCHASE_READ', 'sales_rd_followup_list_purchase_read', 'SQL_FOLLOWUP_LIST_PURCHASE_READ', render(rustSql(registry, 'SQL_PURCHASE_PROJECTION_C_READ')), 6078, '880f300160670a8a879638fc7f704d62f6ceffb145d700996b2a18220623b633', 16],
-    ['PURCHASE_DENY', 'sales_rd_followup_list_purchase_deny', 'SQL_FOLLOWUP_LIST_PURCHASE_DENY', render(rustSql(registry, 'SQL_PURCHASE_PROJECTION_C_DENY')), 6079, '81319c94caa8c874d8c620084a7a04ed78d65be7f3418f6c27bbec332c3009ae', 16],
+    ['TRUE', 'sales_rd_followup_list_true', 'SQL_FOLLOWUP_LIST_TRUE', render('TRUE'), 3218, '56f9a675f8e745ab575ec44eb74722424206f6195c070220f20c6a6c81ff69f5', 13],
+    ['PURCHASE_READ', 'sales_rd_followup_list_purchase_read', 'SQL_FOLLOWUP_LIST_PURCHASE_READ', render(rustSql(registry, 'SQL_PURCHASE_PROJECTION_C_READ')), 6134, 'b4a5e518cdfd3dfe56b9458674a81795f64dcc28d0b3eb80cad894526136ee5d', 20],
+    ['PURCHASE_DENY', 'sales_rd_followup_list_purchase_deny', 'SQL_FOLLOWUP_LIST_PURCHASE_DENY', render(rustSql(registry, 'SQL_PURCHASE_PROJECTION_C_DENY')), 6135, '0b0c6a1c9e5566fc54c7467aab6900877a468539363ce91918649f658f5704ea', 20],
   ] as const;
 
   test.each(families)('%s variant is byte-identical in the Rust registry', (_name, kind, constant, rendered, length, hash, binds) => {
@@ -293,8 +295,9 @@ describe('native Sales followup list read (composed owner statement)', () => {
     for (const word of ['INSERT', 'UPDATE ', 'DELETE', 'LOCK TABLE']) expect(rendered.toUpperCase()).not.toContain(word);
   });
 
-  test('TS caller selects the variant from the scope helper result with unchanged binds', () => {
-    expect(followups).toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+  test('TS caller selects the variant from the scope helper result and pages the pool read', () => {
+    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
+    expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
     expect(followups).not.toContain('followupCustomerOrderTailRead(');
     expect(followups).not.toContain('salesRecipientEligibility');
     expect(followups).not.toContain('owner_eligible');
