@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39559,
+    "revision": 39573,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:10:04.436Z",
-      "expiresAt": "2026-12-13T21:40:04.436Z",
+      "heartbeatAt": "2026-12-13T21:11:01.472Z",
+      "expiresAt": "2026-12-13T21:41:01.472Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -50680,8 +50680,15 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:09.984Z",
+          "heartbeatAt": "2026-12-13T21:11:09.984Z",
+          "expiresAt": "2026-12-13T21:41:09.984Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
         "lastPushedSha": "048428a11ac8798aa2803d7e3024f78b4cfd2d83",
@@ -50728,7 +50735,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+        "blocker": null,
         "nextAction": "Slice landed 048428a11ac8798aa2803d7e3024f78b4cfd2d83 (spot pass). Remaining: fix platform/composition/src/pms_import_http.rs 5x E0308 (OCW903 lane actively owns/rechecking), then rerun composition + oracles at integration HEAD.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -254380,17 +254387,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:06.742Z",
+          "heartbeatAt": "2026-12-13T21:11:06.742Z",
+          "expiresAt": "2026-12-13T21:41:06.742Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-people-payroll",
@@ -257149,17 +257163,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:07.374Z",
+          "heartbeatAt": "2026-12-13T21:11:07.374Z",
+          "expiresAt": "2026-12-13T21:41:07.374Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-pms",
@@ -266574,8 +266595,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:10:04.436Z",
-          "expiresAt": "2026-12-13T21:40:04.436Z",
+          "heartbeatAt": "2026-12-13T21:11:01.472Z",
+          "expiresAt": "2026-12-13T21:41:01.472Z",
           "generation": 356
         },
         "baseSha": null,
@@ -269483,22 +269504,82 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:02:51.374Z",
-          "heartbeatAt": "2026-12-13T21:10:04.436Z",
-          "expiresAt": "2026-12-13T21:40:04.436Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+        "lastPushedSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Removed when the named sibling legal retire packet closes this residual."
+              }
+            ],
+            "note": "Released-item sched-slot cut (fail-open pair closed); SELECT delta 0, residual native-legal-read consts."
+          },
+          {
+            "command": "cargo test native_read_plan (legal) 27/27; bun vitest legal pair (99 pass, 1 fail excl. pre-existing :884 pin); fam17 named test pass; tsc 0; audit 0",
+            "result": "passed",
+            "sourceSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+            "note": "R8W135 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Removed when the named sibling legal retire packet closes this residual."
+              }
+            ],
+            "note": "Released-item sched-slot cut (fail-open pair closed); SELECT delta 0, residual native-legal-read consts."
+          },
+          {
+            "command": "cargo test native_read_plan (legal) 27/27; bun vitest legal pair (99 pass, 1 fail excl. pre-existing :884 pin); fam17 named test pass; tsc 0; audit 0",
+            "result": "passed",
+            "sourceSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+            "note": "R8W135 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Removed when the named sibling legal retire packet closes this residual."
+              }
+            ],
+            "note": "Released-item sched-slot cut (fail-open pair closed); SELECT delta 0, residual native-legal-read consts."
+          },
+          {
+            "command": "cargo test native_read_plan (legal) 27/27; bun vitest legal pair (99 pass, 1 fail excl. pre-existing :884 pin); fam17 named test pass; tsc 0; audit 0",
+            "result": "passed",
+            "sourceSha": "015a878862bd1ba7c987a3328771b8ad610c80d3",
+            "note": "R8W135 worker."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -269520,7 +269601,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "Checkpointed Train R8-25: legal fam17 sched-slot cut landed."
       },
       {
         "goalId": "G4",
@@ -274007,17 +274088,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:06.049Z",
+          "heartbeatAt": "2026-12-13T21:11:06.049Z",
+          "expiresAt": "2026-12-13T21:41:06.049Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-legal",
@@ -274042,17 +274130,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:07.985Z",
+          "heartbeatAt": "2026-12-13T21:11:07.985Z",
+          "expiresAt": "2026-12-13T21:41:07.985Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-pos",
@@ -275292,17 +275387,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:05.357Z",
+          "heartbeatAt": "2026-12-13T21:11:05.357Z",
+          "expiresAt": "2026-12-13T21:41:05.357Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-crm",
@@ -275327,17 +275429,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:04.536Z",
+          "heartbeatAt": "2026-12-13T21:11:04.536Z",
+          "expiresAt": "2026-12-13T21:41:04.536Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -297614,14 +297723,21 @@
         "resources": [
           "pos-main-statement-transport"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:08.623Z",
+          "heartbeatAt": "2026-12-13T21:11:08.623Z",
+          "expiresAt": "2026-12-13T21:41:08.623Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -298437,8 +298553,15 @@
         "resources": [
           "owner:files"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:10.597Z",
+          "heartbeatAt": "2026-12-13T21:11:10.597Z",
+          "expiresAt": "2026-12-13T21:41:10.597Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
@@ -298499,7 +298622,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+        "blocker": null,
         "nextAction": "Slice landed 905136e6f778cf4c1eb8495578665594c2fb2afe. Blockers (operator/lead): rotate erpx_test_admin credential + update ignored env; approve stranded-H001 cleanup. See OCW949 report.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -365438,7 +365561,7 @@
         "owner": "operations",
         "title": "Operations work task alert production fallback",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -365451,13 +365574,20 @@
         "resources": [
           "owner:operations"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:11:09.349Z",
+          "heartbeatAt": "2026-12-13T21:11:09.349Z",
+          "expiresAt": "2026-12-13T21:41:09.349Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Removed ''-kind fallback fetch; production scheduled segments fixed zero-bind via frag2 template (already registered); audit-0, vitest 4/4+12, cargo test 1 passed, scoped tsc 0 errors. Lead: record retirement:ts-statements 1->0, commit both paths, close task.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
@@ -385896,20 +386026,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3069,
+      "migratedPackets": 3070,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 2,
+        "in_progress": 9,
         "ready_for_integration": 5,
         "integrating": 0,
-        "migrated": 3069,
-        "blocked": 305,
+        "migrated": 3070,
+        "blocked": 297,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:10:45.626Z",
+    "updatedAt": "2026-12-13T21:11:10.605Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
