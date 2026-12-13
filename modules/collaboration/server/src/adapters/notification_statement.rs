@@ -1169,6 +1169,68 @@ pub fn plan_values_statement(
             Err(_) => Some(Err(invalid())),
         };
     }
+    // Legal subtype writes (native-legal-service.ts createSubtype/updateSubtype).
+    // Only the closed owner subtype tables are accepted; SQL and binds mirror
+    // legal_subtype_create_statement and legal_subtype_update_statement.
+    if matches!(kind, "legal_subtype_create" | "legal_subtype_update") {
+        let table = input.table_name.as_deref().unwrap_or("");
+        if !matches!(
+            table,
+            "legal_requests"
+                | "legal_matters"
+                | "legal_contracts"
+                | "legal_obligations"
+                | "legal_compliance"
+                | "legal_licenses"
+                | "legal_corporate"
+                | "legal_ip_assets"
+                | "legal_privacy"
+                | "legal_counsel"
+                | "legal_templates"
+                | "legal_rules"
+        ) {
+            return Some(Err(invalid()));
+        }
+        return match values_from_json(input) {
+            Ok(values) => Some(Ok(NotificationStatement {
+                sql: if kind == "legal_subtype_create" {
+                    format!("INSERT INTO {table} VALUES(?,?::jsonb)")
+                } else {
+                    format!("UPDATE {table} SET data=?::jsonb WHERE item_id=?")
+                },
+                values,
+            })),
+            Err(_) => Some(Err(invalid())),
+        };
+    }
+    // Legal hold-target expansion (native-legal-service.ts expandHoldTargets):
+    // fixed SQL, no binds, mirroring legal_hold_targets_expand_statement.
+    if kind == "legal_hold_targets_expand" {
+        return Some(Ok(NotificationStatement {
+            sql: "WITH RECURSIVE targets(hold_id,item_id) AS (SELECT id,item_id FROM legal_holds WHERE state!='released' UNION SELECT t.hold_id,l.target_id FROM targets t JOIN legal_links l ON l.source_id=t.item_id WHERE l.relation IN ('evidence','derived','amends','obligation')) INSERT INTO legal_hold_targets SELECT * FROM targets ON CONFLICT DO NOTHING".to_owned(),
+            values: vec![],
+        }));
+    }
+    // Legal requester routing (native-legal-service.ts routeRequester): the
+    // caller supplies only the bind-free owner assignments projection
+    // (source_access_sql); SQL mirrors legal_requester_route_statement.
+    if kind == "legal_requester_route" {
+        return match values_from_json(input) {
+            Ok(values) => {
+                let source = input.source_access_sql.as_deref().unwrap_or("");
+                if source.is_empty() || source.contains(';') {
+                    return Some(Err(invalid()));
+                }
+                Some(Ok(NotificationStatement {
+                    sql: format!(
+                        "INSERT INTO legal_members(item_id,user_id,access) SELECT DISTINCT ?,user_id,'edit' FROM ({source}) assignments WHERE company_id=? AND role='legal_manager' AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND legal_person_eligible(company_id,user_id,?,?,'legal.review') ON CONFLICT DO NOTHING"
+                    ),
+                    values,
+                }))
+            }
+            Err(_) => Some(Err(invalid())),
+        };
+    }
     let sql = match kind {
         "legal_draft_set" => "INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,\
  component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,\
