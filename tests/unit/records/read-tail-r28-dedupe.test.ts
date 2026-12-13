@@ -8,7 +8,7 @@ vi.mock('server-only', () => ({}));
 const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `SELECT ${columns} FROM ${table}${tail}`; // retired src renderer; local oracle only
 
 const srcRoot = resolve(__dirname, '../../../modules/records/server/src');
-const records = readFileSync(resolve(srcRoot, 'adapters/records.ts'), 'utf8');
+const records = readFileSync(resolve(srcRoot, 'adapters/native-records-operation.ts'), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');

@@ -56,7 +56,7 @@ describe('Records read-tail r17 ownerVersionExistsSql family', () => {
   });
 
   test('r11-r16 families and all Records source locks stay independent', () => {
-    const records = readFileSync(resolve(srcRoot, 'adapters/records.ts'), 'utf8');
+    const records = readFileSync(resolve(srcRoot, 'adapters/native-records-operation.ts'), 'utf8');
     expect(records).not.toContain('const recordVersionExistsSql ='); // r11
     expect(records).not.toContain('recordRowSelectSql'); // r12 retired: Rust RECORDS_RD_WORKSPACE_RECORD_* plans own list/get heads
     expect(records).not.toContain('const referenceEdgesSql ='); // r14 retired

@@ -10,7 +10,7 @@ const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `
 const root = resolve(__dirname, '../../..');
 const read = (p: string) => readFileSync(resolve(root, p), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const records = read('modules/records/server/src/adapters/records.ts');
+const records = read('modules/records/server/src/adapters/native-records-operation.ts');
 
 // The retired r18 count generator is now rendered directly by the shared head.
 const requestAiUsageCountSql = (predicate: string) =>

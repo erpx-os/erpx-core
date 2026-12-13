@@ -10,7 +10,7 @@ const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `
 const root = resolve(__dirname, '../../..');
 const read = (p: string) => readFileSync(resolve(root, p), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const records = read('modules/records/server/src/adapters/records.ts');
+const records = read('modules/records/server/src/adapters/native-records-operation.ts');
 const nativeClient = read('modules/records/server/src/public/native-record-context.ts');
 const rustPort = read('modules/records/server/src/adapters/record_context.rs');
 const rustReadPath = rustPort.split('#[cfg(test)]')[0] ?? rustPort;

@@ -299,7 +299,7 @@ describe('Records native owner read expansion', () => {
       kind: 'records_rd_commerce_entrypoint_linked_request',
       values: ['company', 'order-1'],
     });
-    const recordsSource = read('modules/records/server/src/adapters/records.ts');
+    const recordsSource = read('modules/records/server/src/adapters/native-records-operation.ts');
     expect(recordsSource).toContain('records_rd_workspace_record_company');
     expect(recordsSource).toContain('records_rd_workspace_record_branch');
     expect(recordsSource).toContain('records_rd_workspace_record_department');

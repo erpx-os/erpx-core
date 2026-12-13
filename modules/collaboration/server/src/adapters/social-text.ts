@@ -4,7 +4,7 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
 import { nativeSocialTextStatements } from './native-social-text';
 import type { Mention } from '@erpx/collaboration-server/public/rules/social-text';
 import { captureJobAuthority } from '@erpx/identity-access-server/public/iam-jobs';
-import { getRecord, searchReferences } from '@erpx/records-server/public/records';
+import { getRecord, searchReferences } from '@erpx/records-server/public/native-records-read';
 import { runtimeEnv } from '../../../../../platform/runtime/server/src/public/runtime';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import {nativeOwnerReadAll} from './native-owner-read';
