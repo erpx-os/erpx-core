@@ -1755,6 +1755,53 @@ mod wire_parity_tests {
         );
     }
 
+    #[tokio::test]
+    async fn record_and_command_options_preserve_the_retired_next_preflights() {
+        let response = record_options().await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers().get(header::ALLOW).unwrap(),
+            "DELETE, GET, HEAD, OPTIONS, PATCH"
+        );
+        let response = command_options().await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers().get(header::ALLOW).unwrap(),
+            "OPTIONS, POST"
+        );
+    }
+
+    #[test]
+    fn oversized_public_bodies_map_to_payload_too_large() {
+        let response = error_response(BusinessError::invalid(
+            "REQUEST_TOO_LARGE",
+            "This record is too large.",
+        ));
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            error_response(malformed()).status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[test]
+    fn bounded_responses_carry_the_private_cache_contract() {
+        let response = bounded(serde_json::json!({"data": {"id": "rec-1"}}));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            response.headers().get(header::REFERRER_POLICY).unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+    }
+
     #[test]
     fn owner_failure_statuses_are_the_exact_transport_contract() {
         for (kind, expected) in [

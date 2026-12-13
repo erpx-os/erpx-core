@@ -4,6 +4,7 @@ import { holdingHosts } from '@erpx/platform-contracts/holding-hosts';
 import { describe, expect, it } from 'vitest';
 import { expandNativeApiPaths, loadNativeApiPaths } from '../../../scripts/local/native-api-paths';
 import { nativeApiPath, nativeApiRewrite } from '../../../scripts/local/native-api-proxy';
+import { holdingNativeCutoverPath } from '../../../scripts/local/native-cutover-routes';
 
 const root = resolve(__dirname, '../../..');
 const directory =
@@ -218,5 +219,58 @@ describe('Records/PMS/Stock Next route retirement and checked-in gateway entries
     expect(transfers).toContain('.execute(&mut *c)');
     expect(read('modules/pms/ui/src/components/range-reports.tsx')).toContain('return json.data;');
     expect(read('modules/inventory/ui/src/components/use-transfer-command.ts')).toContain('result.data');
+  });
+});
+
+describe('Records registry gateway ingress is exact', () => {
+  const base = '/api/v1/holdings/acme/records';
+
+  it('routes the collection to the native registry', () => {
+    for (const method of ['GET', 'HEAD', 'POST'] as const)
+      expect(holdingNativeCutoverPath(`${base}/support`, 'acme', method), method).toBe('records');
+    expect(holdingNativeCutoverPath(`${base}/support?section=overview`, 'acme', 'GET')).toBe('records');
+    expect(holdingNativeCutoverPath(`${base}/support?paged=1&section=overview&q=alpha`, 'acme', 'GET')).toBe('records');
+  });
+
+  it('routes detail and command tails to the native record actions', () => {
+    for (const method of ['GET', 'HEAD', 'PATCH', 'DELETE'] as const)
+      expect(holdingNativeCutoverPath(`${base}/support/record-1`, 'acme', method), method)
+        .toBe('record-action');
+    for (const tail of [
+      'support/record-1/references',
+      'support/record-1/transition',
+      'support/record-1/mentions',
+      'support/record-1/suggestions',
+      'support/record-1/suggestions/sug-1',
+    ])
+      expect(holdingNativeCutoverPath(`${base}/${tail}`, 'acme', 'POST'), tail).toBe('record-action');
+  });
+
+  it('keeps search literals, malformed segments and extra tails off the registry ingress', () => {
+    for (const tail of [
+      'search',
+      'native-search?q=alpha',
+      '%73earch',
+      'Support',
+      'support%2Frecord-1',
+      'support/%2F',
+      'support/record-1/suggestions/%2F',
+      'support/record-1/detail',
+      'support/record-1/references/extra',
+      'support/record-1/suggestions/sug-1/extra',
+    ])
+      for (const method of ['GET', 'POST'] as const)
+        expect(holdingNativeCutoverPath(`${base}/${tail}`, 'acme', method), `${method} ${tail}`)
+          .toBeUndefined();
+    expect(holdingNativeCutoverPath('/api/v1/holdings/acme/records', 'acme', 'GET')).toBeUndefined();
+    expect(holdingNativeCutoverPath(`${base}/`, 'acme', 'GET')).toBeUndefined();
+  });
+
+  it('binds the ingress to the selected Holding slug', () => {
+    expect(holdingNativeCutoverPath(`${base}/support`, 'northstar', 'GET')).toBeUndefined();
+    expect(holdingNativeCutoverPath('/api/v1/holdings/northstar/records/support', 'acme', 'GET'))
+      .toBeUndefined();
+    expect(holdingNativeCutoverPath('/api/v1/holdings/northstar/records/support', 'northstar', 'GET'))
+      .toBe('records');
   });
 });
