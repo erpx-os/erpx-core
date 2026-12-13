@@ -6,7 +6,7 @@ use super::{
 };
 use erpx_collaboration_server::public::inbox::{InboxPostFuture, InboxPostPolicy, encode_uri_component};
 use erpx_collaboration_server::public::social::{
-    Change, Receipt, SocialHomeAdditions, SocialHomeCandidate, SocialHomePolicy, SocialHomePolicyFuture,
+    Change, PostSource, Receipt, SocialHomeAdditions, SocialHomeCandidate, SocialHomePolicy, SocialHomePolicyFuture,
     SocialHomeSelection, read_social_thread_candidate, social_audience_teams,
 };
 use erpx_collaboration_server::public::social_http::{
@@ -1021,6 +1021,53 @@ pub(super) async fn require_draft_purchase(
     change: &Change,
     key: &CommandKey,
 ) -> Result<(), Error> {
+    if let Change::PublishHandoverPost { sources, .. } = change {
+        // Mirror the TS handover purchase unit: new-work admission for a
+        // first publish, history admission for an exact replay receipt.
+        let purchase = PagePurchase::load(connection, &scope.company_id, scope.now, "", false).await?;
+        if !(purchase.work || purchase.projects || purchase.pms) {
+            return Ok(());
+        }
+        let receipt: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3)",
+        )
+        .bind(key.as_str())
+        .bind("social.handover.publish")
+        .bind(scope.user_id.as_str())
+        .fetch_one(&mut *connection)
+        .await?;
+        let purpose = if receipt {
+            CapabilityPurpose::History
+        } else {
+            CapabilityPurpose::NewWork
+        };
+        let candidate = SocialHomeCandidate {
+            id: format!("post-post-draft-{}", key.as_str()),
+            kind: "post".into(),
+            version: 0,
+            author_id: scope.user_id.as_str().into(),
+            purpose: "handover".into(),
+            audience_kind: None,
+            audience_id: None,
+            branch_id: scope.branch_id.clone(),
+            department_id: scope.department_id.clone(),
+            linked_module: None,
+            linked_record_id: None,
+            sources: sources
+                .iter()
+                .map(|source| PostSource { kind: source.kind.clone(), id: source.id.clone() })
+                .collect(),
+            task_origin: None,
+            operational_handover: true,
+        };
+        let Some(linked) = read_sources(connection, scope, &candidate).await? else {
+            return Err(draft_purchase_denied().into());
+        };
+        if !admitted(SourcePermissions::from(current), &purchase, &candidate, false, &linked, purpose, false) {
+            return Err(draft_purchase_denied().into());
+        }
+        return Ok(());
+    }
     let (id, new_sources, new_audience, operation, publishing) = match change {
         Change::SavePostDraft { id, sources_json, audience_kind, audience_id, .. } => (
             id.as_deref(),

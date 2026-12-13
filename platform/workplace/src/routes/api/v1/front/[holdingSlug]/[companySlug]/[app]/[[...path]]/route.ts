@@ -19,7 +19,7 @@ import { selectWorkRole } from "@erpx/work-projection-server/public/work-role-st
 import {frontCompanyQuickAccessRequest,frontLegacyQuickAccessRequest} from '@erpx/work-projection-server/public/front-quick-access-request';
 import {boundedBody} from '@erpx/legal-server/public/legal/body';
 import { pmsHomeRead, pmsHomeWrite } from "@erpx/pms-server/public/pms/home-api";
-import {nativeCreateComment,nativePostAction,nativePublishDraft,nativeSaveDraft,nativeSocialAvailable} from '@erpx/collaboration-server/public/native-social-page';
+import {nativeCreateComment,nativePostAction,nativePublishDraft,nativePublishHandover,nativeSaveDraft,nativeSocialAvailable} from '@erpx/collaboration-server/public/native-social-page';
 import { posProductImage } from "@erpx/pos-server/public/pos-images";
 import {frontTaxDocumentView} from "@erpx/finance-server/public/hospitality-tax-documents";
 import {frontPmsAttachmentPaths,frontPmsAttachmentRequest} from "@erpx/pms-server/public/pms/front-attachments";
@@ -180,6 +180,11 @@ export async function POST(request: Request, { params }: Context) {
           const data = input.action === "comment"
             ? await nativeCreateComment(request, holdingSlug, social[1]!, { body: input.body, parentCommentId: input.parentCommentId, mentions: input.mentions }, key)
             : await nativePostAction(request, holdingSlug, social[1]!, input, key);
+          return Response.json(canonicalDestinationLinks({ data }), { headers: { "Cache-Control": "private, no-store" } });
+        }
+        if (social.length === 1 && social[0] === "handover") {
+          const input = await request.json();
+          const data = await nativePublishHandover(request, holdingSlug, input, key);
           return Response.json(canonicalDestinationLinks({ data }), { headers: { "Cache-Control": "private, no-store" } });
         }
       }
