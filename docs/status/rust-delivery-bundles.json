@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38171,
+    "revision": 38173,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -259960,17 +259960,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T09:52:35.567Z",
+          "heartbeatAt": "2026-12-13T09:52:35.567Z",
+          "expiresAt": "2026-12-13T10:22:35.567Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "8f2262824c1d750d9d744bdec383074f6cf0b304",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -357044,7 +357051,7 @@
         "owner": "projects",
         "title": "Projects eng dynamic planner",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -357058,13 +357065,20 @@
         "resources": [
           "owner:projects"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T09:53:09.336Z",
+          "heartbeatAt": "2026-12-13T09:53:09.336Z",
+          "expiresAt": "2026-12-13T10:23:09.336Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "ENG planner already landed at base (30 templates, TS dispatch all arms, ENG=PROD modulo FALSE->ENG_SCHEDULED); only stale collaboration-home-sources comment + 3 census tests changed (32 vitest, 90 cargo passed). Lead: commit the 2 files, close task.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
@@ -364723,17 +364737,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 30,
+        "in_progress": 32,
         "ready_for_integration": 154,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 315,
+        "blocked": 313,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T09:52:14.941Z",
+    "updatedAt": "2026-12-13T09:53:09.362Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
