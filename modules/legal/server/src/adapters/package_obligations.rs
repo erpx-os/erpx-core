@@ -311,6 +311,55 @@ mod tests {
         assert_eq!(sql.matches('?').count(), 0);
     }
 
+    /// Live-PostgreSQL proof for the async lock/read bodies (Step B).
+    /// Ignored by default: set `ERPX_LEGAL_PACKAGE_OBLIGATION_PG_URL` to a
+    /// migrated Holding database URL (and optionally
+    /// `ERPX_LEGAL_PACKAGE_OBLIGATION_PG_COMPANY`, default `acme-co`), then run
+    /// `cargo test -p erpx-legal-server --lib postgres_lock_and_read -- --ignored`.
+    /// The test only locks and reads, then rolls back; it writes nothing.
+    #[tokio::test]
+    #[ignore = "needs ERPX_LEGAL_PACKAGE_OBLIGATION_PG_URL (migrated Holding DB)"]
+    async fn postgres_lock_and_read_execute_on_settlement_unit() {
+        use sqlx::Connection as _;
+        let url = std::env::var("ERPX_LEGAL_PACKAGE_OBLIGATION_PG_URL")
+            .expect("set ERPX_LEGAL_PACKAGE_OBLIGATION_PG_URL to a migrated Holding DB");
+        let company = std::env::var("ERPX_LEGAL_PACKAGE_OBLIGATION_PG_COMPANY")
+            .unwrap_or_else(|_| "acme-co".to_owned());
+        let mut connection = PgConnection::connect(&url).await.expect("connect PG");
+        assert_eq!(
+            business(
+                lock_legal_package_obligation_sources(&mut connection)
+                    .await
+                    .unwrap_err()
+            ),
+            business(source_required())
+        );
+        let mut tx = connection.begin().await.expect("begin settlement unit");
+        lock_legal_package_obligation_sources(&mut tx)
+            .await
+            .expect("lock sources");
+        let observation =
+            read_legal_package_obligations(&mut tx, &company, "legal", 1, "legal", 123)
+                .await
+                .expect("read obligations");
+        assert_eq!(observation.company_id, company);
+        assert_eq!(observation.package_id, "legal");
+        assert_eq!(observation.module_id, "legal");
+        assert_eq!(observation.observed_at, 123);
+        assert_eq!(observation.revision.len(), 64);
+        let outstanding =
+            legal_package_obligation_outstanding(&mut tx, &company, "legal", 1, "legal", 123)
+                .await
+                .expect("outstanding count");
+        assert_eq!(outstanding, i64::try_from(observation.outstanding).unwrap());
+        match read_legal_package_obligations(&mut tx, &company, "finance", 1, "finance", 123).await
+        {
+            Err(e) => assert_eq!(business(e), business(scope_required())),
+            Ok(_) => panic!("non-legal scope must fail closed"),
+        }
+        tx.rollback().await.expect("rollback");
+    }
+
     #[test]
     fn scope_and_source_codes_are_pinned() {
         assert_eq!(

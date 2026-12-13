@@ -11,7 +11,13 @@ import {LocalFileStore} from "@erpx/platform-runtime-server/adapters/runtime/fil
 import {createAttachmentSet,linkExistingAttachment} from "@erpx/files-server/public/attachments/service";
 import {withdrawSeededAttachment} from "../../support/helpers/attachment-v2";
 import {packageGrantStore,readCompanyPackageGrants,packageGrantRevision} from '@erpx/commercial-server/public/package-grants';
-import {withOwnerPackageObligations,ownerPackageObligations} from '@erpx/commercial-server/public/owner-package-obligations';
+import {createHash} from 'node:crypto';
+import type {SqlDatabase} from "@erpx/platform-runtime-server/adapters/runtime/types";
+import {withPackageSettlementSources,packageSettlementSource} from '@erpx/commercial-server/public/package-settlement-sources';
+import {requiresPackageSettlementReview} from '@erpx/commercial-server/domain/packages';
+import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
+import lockContract from "../../../modules/legal/server/src/adapters/legal-lock-plan-sources.json" with {type:'json'};
+import obligationContract from "../../../modules/legal/server/src/adapters/package-obligation-plan-sources.json" with {type:'json'};
 import {migrateDatabase} from '@erpx/platform-runtime-server/adapters/runtime/migrations';
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({runtimeEnv:async()=>env}));
 vi.mock("@erpx/files-server/public/attachments/scanner",()=>({attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'retention scanner fixture',definitionUpdatedAt:Date.now(),error:null}),scanAttachmentBytes:async()=>({clean:true,signature:null,engine:'retention scanner fixture',definitionUpdatedAt:Date.now()})}));
@@ -65,9 +71,20 @@ async function purchase(state:'active'|'draining'='active'){
  const prior=(await readCompanyPackageGrants(db,f.company)).find(row=>row.packageId==='legal');
  return packageGrantStore(db,{authorize:async()=>({userId:'isolated-retention-provider'}),obligations:async()=>{throw Error('Use actual retained Legal owner obligations');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:f.company,packageId:'legal',packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:'Actual isolated retained Legal source',evidence:'test:legal-retention-authority'}});
 }
-async function withdraw(){return withOwnerPackageObligations(db,{companyId:f.company,packageId:'legal',packageVersion:1},async tx=>{
- const grants=await readCompanyPackageGrants(tx,f.company),prior=grants.find(row=>row.packageId==='legal')!,store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-retention-provider'}),obligations:(database,companyId,packageId)=>ownerPackageObligations(db,database,companyId,packageId)});
- return store.batch.applyIn(tx,{companyId:f.company,expectedRevision:packageGrantRevision(f.company,grants),idempotencyKey:key(),changes:[{expectedVersion:prior.version,grant:{...prior,state:'inactive',version:prior.version+1,reason:'Complete actual Legal obligations before withdrawal',evidence:'test:legal-retention-inactive'}}]},async()=>{});
+// Step B: run the closed owner contracts executed by the landed Rust
+// settlement arm (lock + package-obligations read) on this unit instead of
+// importing the TS bridges removed in Step C. Scope, lock-required and
+// revision semantics mirror modules/legal/server/src/adapters/package_obligations.rs.
+const lockSql=lockContract['legal_lock_package_obligations'],readSql=obligationContract.sql,locked=new WeakMap<SqlDatabase,string>();
+async function lockLegalSources(lock:Parameters<typeof packageSettlementSource>[1]){const {database,companyId}=packageSettlementSource(db,lock);await database.prepare(lockSql).run();locked.set(database,companyId);}
+async function legalObligationsRead(tx:SqlDatabase,input:{companyId:string;packageId:string;packageVersion:number;moduleId:string;now:number}){db.assertActiveTransaction(tx);if(locked.get(tx)!==input.companyId)throw Error('LEGAL_PACKAGE_OBLIGATION_SOURCE_REQUIRED');if(input.moduleId!=='legal'||input.packageId!=='legal'||input.packageVersion!==1||!input.companyId||input.companyId.length>200||!Number.isSafeInteger(input.now)||input.now<0)throw Error('LEGAL_PACKAGE_OBLIGATION_SCOPE_REQUIRED');const facts=(await tx.prepare(readSql).bind(input.companyId,input.now).all<{kind:string;id:string;fact:string}>()).results;return {companyId:input.companyId,packageId:input.packageId,moduleId:'legal' as const,observedAt:input.now,revision:createHash('sha256').update(JSON.stringify({companyId:input.companyId,packageId:input.packageId,packageVersion:input.packageVersion,facts})).digest('hex'),outstanding:facts.length};}
+async function legalObligationsTotal(database:SqlDatabase,companyId:string,packageId:string){const current=(await readCompanyPackageGrants(database,companyId)).find(grant=>grant.packageId===packageId);if(!current)throw new Error('PACKAGE_GRANT_REQUIRED');if(packageId!=='legal')throw new Error('PACKAGE_OBLIGATION_SOURCES_REQUIRED');return (await legalObligationsRead(database,{companyId,packageId,packageVersion:current.packageVersion,moduleId:'legal',now:Date.now()})).outstanding;}
+async function withdraw(){return withPackageSettlementSources(db,f.company,[lock=>lockLegalSources(lock)],async tx=>{
+ const before=await readCompanyPackageGrants(tx,f.company),grants=before,prior=grants.find(row=>row.packageId==='legal')!,store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-retention-provider'}),obligations:(database,companyId,packageId)=>legalObligationsTotal(database,companyId,packageId)});
+ const result=await store.batch.applyIn(tx,{companyId:f.company,expectedRevision:packageGrantRevision(f.company,grants),idempotencyKey:key(),changes:[{expectedVersion:prior.version,grant:{...prior,state:'inactive',version:prior.version+1,reason:'Complete actual Legal obligations before withdrawal',evidence:'test:legal-retention-inactive'}}]},async()=>{});
+ await flushFinanceDeferredEffects(tx);const after=await readCompanyPackageGrants(tx,f.company),previous=before.find(grant=>grant.packageId==='legal')??null,current=after.find(grant=>grant.packageId==='legal');
+ if(current&&current.version!==previous?.version&&requiresPackageSettlementReview(previous,current)){const observation=await legalObligationsRead(tx,{companyId:f.company,packageId:'legal',packageVersion:previous?.packageVersion??current.packageVersion,moduleId:'legal',now:Date.now()});if(observation.outstanding!==0)throw new Error('PACKAGE_OBLIGATIONS_REMAIN');}
+ return result;
 });}
 async function approvedOriginal(){const r=await original();await eligible(r.id);await retain(r.id,'retention.request');const request=(await retentionView(db,f.manager,r.id)).requests[0];await retain(r.id,'retention.approve',{requestId:request.id,confirmation:request.id},f.tie);return {...r,request};}
 it('performs mandated retained duties after real inactive withdrawal and seeds the approved destruction for native execution',async()=>{
