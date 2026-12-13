@@ -2327,27 +2327,6 @@ where
     )?;
     let invoice_id = expense.invoice_id.clone().ok_or_else(payable_required)?;
     let version = plan.version;
-    let result = ExpensePaymentResult {
-        id: expense.id.clone(),
-        draft_id: draft_id.to_owned(),
-        payment_id: None,
-        version,
-        outstanding_minor: None,
-    };
-    let text = result_json(&result)?;
-    repository
-        .ledger(&ExpenseLedgerEntry {
-            key: key.as_str(),
-            operation,
-            record_type: EXPENSE_PAYMENT_RECORD_TYPE,
-            record_id: draft_id,
-            version,
-            request_hash: &request_hash,
-            result: &text,
-            state: "confirmed",
-            now: now.get(),
-        })
-        .await?;
     let settled = settlement
         .confirm_payment(
             repository.connection(),
@@ -2366,6 +2345,29 @@ where
                 now: now.get(),
             },
         )
+        .await?;
+    // Store the settled payment fields so replay returns the
+    // first-execution shape, not the trimmed pre-settlement result.
+    let result = ExpensePaymentResult {
+        id: expense.id.clone(),
+        draft_id: draft_id.to_owned(),
+        payment_id: Some(settled.payment_id.clone()),
+        version,
+        outstanding_minor: Some(settled.outstanding_minor),
+    };
+    let text = result_json(&result)?;
+    repository
+        .ledger(&ExpenseLedgerEntry {
+            key: key.as_str(),
+            operation,
+            record_type: EXPENSE_PAYMENT_RECORD_TYPE,
+            record_id: draft_id,
+            version,
+            request_hash: &request_hash,
+            result: &text,
+            state: "confirmed",
+            now: now.get(),
+        })
         .await?;
     repository
         .confirm_payment_draft(&ExpensePaymentConfirmedWrite {
@@ -2407,11 +2409,7 @@ where
             },
         )
         .await?;
-    Ok(ExpensePaymentResult {
-        payment_id: Some(settled.payment_id),
-        outstanding_minor: Some(settled.outstanding_minor),
-        ..result
-    })
+    Ok(result)
 }
 
 #[allow(clippy::too_many_arguments)]

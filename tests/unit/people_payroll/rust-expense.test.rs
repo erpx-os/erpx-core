@@ -1454,6 +1454,42 @@ async fn payment_prepare_save_confirm_and_cancel_follow_treasury_policy() {
     assert_eq!(repo.settle_calls, 1);
     assert_eq!(settlement.confirms, 1);
     assert_eq!(notify.messages, ["Your expense has been paid in full"]);
+    // The stored receipt must carry the settled payment fields so a
+    // same-key replay returns the first-execution shape (TS parity).
+    let stored = repo
+        .receipts
+        .get("expense-payment-4")
+        .and_then(|receipt| receipt.result.clone())
+        .expect("confirm receipt must be stored");
+    assert_eq!(
+        stored,
+        json!({
+            "id": "expense-1",
+            "draftId": draft_id,
+            "paymentId": "payment-1",
+            "version": 2,
+            "outstandingMinor": 0
+        })
+    );
+    let replayed = confirm_expense_payment(
+        &payer(),
+        draft_id,
+        &json!({"expectedVersion": 1, "date": "2026-02-04", "amount": "1200.00", "reference": "TRX-1"}),
+        &key("expense-payment-4"),
+        &mut repo,
+        &mut FakeApproval::default(),
+        &mut FakeEvidence::default(),
+        &mut settlement,
+        &mut notify,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.payment_id.as_deref(), Some("payment-1"));
+    assert_eq!(replayed.outstanding_minor, Some(0));
+    assert_eq!(replayed.version, confirmed.version);
+    assert_eq!(settlement.confirms, 1);
+    assert_eq!(notify.messages.len(), 1);
 
     let mut repo = FakeRepo::with_row(posted_row()).with_draft(payment_draft(draft_id, 1));
     let mut evidence = FakeEvidence::default();
