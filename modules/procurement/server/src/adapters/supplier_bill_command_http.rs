@@ -282,9 +282,11 @@ fn require_policy_receipt(data: &serde_json::Value) -> Result<(), BusinessError>
     Ok(())
 }
 
-/// Native ingress for the retained supplier-bill routes. Other Procurement
-/// write paths remain on the retained TypeScript owner until their own packet
-/// is certified.
+/// Native ingress for the retained supplier-bill routes. Capture is served
+/// at both the exact browser path `/supplier-bills` (the retained Next route
+/// retired by the gateway pin) and `/supplier-bills/capture` (the retained
+/// server-side proxy client). Other Procurement write paths remain on the
+/// retained TypeScript owner until their own packet is certified.
 pub fn supplier_bill_command_http_router(
     targets: Vec<SupplierBillCommandHttpTarget>,
 ) -> Result<Router, BusinessError> {
@@ -304,6 +306,10 @@ pub fn supplier_bill_command_http_router(
         }
     }
     Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/supplier-bills",
+            erpx_platform_runtime_server::public::http_support::routing::post(capture_bill),
+        )
         .route(
             "/api/v1/holdings/{holding_slug}/supplier-bills/capture",
             erpx_platform_runtime_server::public::http_support::routing::post(capture_bill),
