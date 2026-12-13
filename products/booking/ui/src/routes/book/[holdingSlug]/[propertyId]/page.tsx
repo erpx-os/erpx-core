@@ -1,4 +1,5 @@
-import { bookingPresentationQueries, bookingPaymentPresentationQueries } from "@erpx/pms-server/public/presentation-context-queries";
+import { bookingPaymentPresentationQueries } from "@erpx/pms-server/public/presentation-context-queries";
+import { nativePublicCatalogCommand, type bookingCatalog } from "@erpx/pms-server/public/pms-booking";
 import { notFound } from "next/navigation";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {BookingPaymentReturn} from "@erpx/pms-ui/components/booking-payment-return";
@@ -8,6 +9,20 @@ import { BookingGallery } from "@erpx/pms-ui/components/booking-gallery";
 import { BookingCopy } from "@erpx/pms-ui/components/booking-copy";
 import styles from "@erpx/pms-ui/components/booking.module.css";
 export const dynamic = "force-dynamic";
+type Hotel = Awaited<ReturnType<typeof bookingCatalog>>[number];
+const noCookieHeaders: Pick<Headers, "get"> = { get: () => null };
+async function catalogQueries(holdingSlug: string) {
+  return {
+    bookingCatalog: async (): Promise<Hotel[]> => {
+      try {
+        return (await nativePublicCatalogCommand(noCookieHeaders, holdingSlug)) as unknown as Hotel[];
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "NATIVE_PMS_PUBLIC_BOOKING_TARGET_UNAVAILABLE") notFound();
+        throw e;
+      }
+    },
+  };
+}
 export default async function HotelPage({
   params,
   searchParams,
@@ -19,7 +34,7 @@ export default async function HotelPage({
   const { holdingSlug, propertyId } = await params;
   const attempt = (await searchParams)?.attempt;
   const queries = await (attempt === undefined
-    ? bookingPresentationQueries(holdingSlug)
+    ? catalogQueries(holdingSlug)
     : bookingPaymentPresentationQueries(holdingSlug)).catch((e) => {
     if (e instanceof Error && e.message === "HOLDING_NOT_FOUND") notFound();
     throw e;
@@ -28,11 +43,9 @@ export default async function HotelPage({
   if ("bookingPaymentStatus" in queries) {
     // Payment-attempt tokens are `uuid.signature` (~80 chars); bound them at
     // the same native 200-char cap as the public GET poll before any owner
-    // call. Under PMS_PUBLIC_BOOKING_NATIVE_ONLY the payment-status read
-    // settles via the missing native Stripe producer, so fail closed here
-    // exactly as the public route does instead of rendering a TS settlement.
+    // call. The payment-status read runs in the native owner (no TS
+    // settlement); missing native configuration fails closed there (503).
     if(typeof attempt!=="string"||!attempt||attempt.length>200||/[\s\u0000-\u001f\u007f]/.test(attempt))notFound();
-    if(process.env.PMS_PUBLIC_BOOKING_NATIVE_ONLY==="true")notFound();
     let status:Awaited<ReturnType<typeof queries.bookingPaymentStatus>>;
     try{status=await queries.bookingPaymentStatus(attempt);}
     catch(error){

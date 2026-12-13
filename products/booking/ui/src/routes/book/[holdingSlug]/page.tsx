@@ -1,4 +1,5 @@
-import { bookingPresentationQueries } from "@erpx/pms-server/public/presentation-context-queries";
+import { nativePublicCatalogCommand, type bookingCatalog } from "@erpx/pms-server/public/pms-booking";
+import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { ActionLink as UiActionLink } from "@erpx/platform-ui/components/foundation";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -9,6 +10,16 @@ import { BookingGallery } from "@erpx/pms-ui/components/booking-gallery";
 import { BookingCopy } from "@erpx/pms-ui/components/booking-copy";
 import styles from "@erpx/pms-ui/components/booking.module.css";
 export const dynamic = "force-dynamic";
+type Hotel = Awaited<ReturnType<typeof bookingCatalog>>[number];
+const noCookieHeaders: Pick<Headers, "get"> = { get: () => null };
+async function bookingCatalogHotels(holdingSlug: string): Promise<Hotel[]> {
+  try {
+    return (await nativePublicCatalogCommand(noCookieHeaders, holdingSlug)) as unknown as Hotel[];
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "NATIVE_PMS_PUBLIC_BOOKING_TARGET_UNAVAILABLE") notFound();
+    throw e;
+  }
+}
 export default async function BookingPage({
   params,
   searchParams,
@@ -21,12 +32,8 @@ export default async function BookingPage({
   )
     notFound();
   const { holdingSlug } = await params;
-  const queries = await bookingPresentationQueries(holdingSlug).catch((e) => {
-    if (e instanceof Error && e.message === "HOLDING_NOT_FOUND") notFound();
-    throw e;
-  });
   if (process.env.NODE_ENV !== "production" && (await searchParams).prototype === "1") return <GuestBookingVisualPrototype />;
-  const hotels = await queries.bookingCatalog();
+  const hotels = await bookingCatalogHotels(holdingSlug);
   return (
     <main className={styles.wrap}>
       <header className={styles.hero}>
