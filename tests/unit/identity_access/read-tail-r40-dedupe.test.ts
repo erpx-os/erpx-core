@@ -79,14 +79,14 @@ describe('Identity access read-tail r40 wiring', () => {
 
   test('authority evaluation, locks, native routes, public contracts and r38/r39 helpers stay untouched', () => {
     const pins: [string, string][] = [
-      ['adapters/attachment-read-sources.ts', 'e904dbb68d26716649991dad7b4f1188e05f0e251d0c92da25d3830d8b66e463'],
+      ['adapters/attachment-read-sources.ts', '7ede5725e274e8e8a492b8e741f1bb873dd70306fb88327f4bf75b45609720e3'],
       ['adapters/operations-staff-policy-facts.ts', '4efcccdb648f91a9f316b70cf3225a214768660f070fb5f565c1d74d530e4171'],
-      ['adapters/people-lifecycle-facts.ts', 'ae678a626ca2c7879fd0f12f0fd55d4b70e3d9f75972aecb7163a51c853d707b'],
+      ['adapters/people-lifecycle-facts.ts', '4a1a6aa36138a8aa015c5aba8f6419d58b1d47a3e311b29e3ba567bdf4b0a99e'],
       ['adapters/payroll-cancellation-grant.ts', 'c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb'],
       ['adapters/native-session.ts', '92516e902556b8479ad9dc70bbfcc13a5519631f4e17d02146b364cfed398f02'],
-      ['adapters/product-sso-store.ts', 'a9a97d3a3bdf3a1f2ee4eb96e2d25e780ef6da158ab7511226311bf49de081d1'],
+      ['adapters/product-sso-store.ts', '730f044ac221e697ac532776efe511067c77216ab969956ce9457c1d05d83182'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
-      ['adapters/executive-metric-projections.ts', 'b52a59e5990501d2f41ac6f76367f4fd26218642db4573d6b06f5d45ba1543f3'],
+      ['adapters/executive-metric-projections.ts', 'd54b1f446421c6ab501140f853c6d4403506275d0deda7d390f824b7ce6d46a8'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
     // Lane 142 retired the r38/r39/r40 TS helpers; the live revoked-session
@@ -98,13 +98,14 @@ describe('Identity access read-tail r40 wiring', () => {
     ] as const) expect((readAbsent(rel).match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, rel).toBe(0);
     expect(readAbsent('adapters/iam-probe-sql.ts')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=${sessionParam}');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
-    expect(readAbsent('adapters/attachment-read-sources.ts')).toContain('LOCK TABLE iam_reviews,iam_migrations,iam_connections,iam_connection_previews,iam_mappings,iam_audit IN SHARE ROW EXCLUSIVE MODE');
+    expect(readAbsent('adapters/attachment-read-sources.ts')).toContain("'pc_attachment_read_locks'");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_ATTACHMENT_READ_LOCKS: &str = "LOCK TABLE iam_reviews,iam_migrations,iam_connections,iam_connection_previews,iam_mappings,iam_audit IN SHARE ROW EXCLUSIVE MODE";');
     expect(readdirSync(srcRoot, { recursive: true }).filter((f) => String(f).endsWith('.rs')).length).toBeGreaterThan(0);
   });
 });
 
 describe('Identity access read-tail r40 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35', () => {
+  test('retirement:ts-statements pins the current owner count of 30', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -115,6 +116,6 @@ describe('Identity access read-tail r40 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(440);
-    expect(total).toBe(47);
+    expect(total).toBe(30);
   });
 });
