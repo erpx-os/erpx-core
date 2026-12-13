@@ -17,7 +17,7 @@ import { recordsPresentationQueries } from "@erpx/records-server/public/presenta
 const getEmployeeRequest = async (_db: unknown, actor: WorkContext, id: string) => (await recordsPresentationQueries(actor.holdingId)).getEmployeeRequest(actor, id, null);
 import { flowSettingsHub } from "@erpx/work-projection-server/public/flow-settings-hub";
 import { departmentFlowSettingsHistory } from "@erpx/organization-server/public/flow-settings-facts";
-import { activeLeavePolicySettings, leavePolicySettingsHistory } from "@erpx/people-payroll-server/public/flow-settings-facts";
+import { activeLeavePolicySettings } from "@erpx/people-payroll-server/public/flow-settings-facts";
 import { serviceCoverageSettingsHistory } from "@erpx/support-server/public/flow-settings-facts";
 import { spendingSettingsHistory } from "@erpx/workflow-server/public/flow-settings-facts";
 
@@ -52,7 +52,6 @@ it("projects Flow settings through scoped owner queries without broadening visib
   expect(view.leavePolicies).toEqual([]);
   expect(await departmentFlowSettingsHistory(db,`unavailable-${f.company}`,[f.department])).toEqual([]);
   expect(await activeLeavePolicySettings(db,`unavailable-${f.company}`)).toEqual([]);
-  expect(await leavePolicySettingsHistory(db,`unavailable-${f.company}`)).toEqual([]);
   expect(await serviceCoverageSettingsHistory(db,`unavailable-${f.company}`)).toEqual([]);
   expect(await spendingSettingsHistory(db,`unavailable-${f.company}`)).toEqual([]);
   expect(await spendingSettingsHistory(db,f.company)).toEqual((await db.prepare("SELECT 'Company spending rules' title,record_version version,actor_id actor,created_at at,'Spending rules revision' kind FROM audit_events WHERE action='spending.template.save' AND record_id=? AND authority_json::jsonb->>'companyId'=? ORDER BY created_at DESC").bind(f.company,f.company).all()).results);

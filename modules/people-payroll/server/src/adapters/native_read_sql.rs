@@ -4488,13 +4488,6 @@ const READ_RD_ACTIVE_LEAVE_POLICY: NativeReadStatement = NativeReadStatement {
     sql: SQL_RD_ACTIVE_LEAVE_POLICY,
     bind_count: 1,
 };
-pub const RD_LEAVE_POLICY_HISTORY: &str = "people_payroll_rd_leave_policy_history";
-const SQL_RD_LEAVE_POLICY_HISTORY: &str = "SELECT name title,version,created_by actor,created_at at,'Leave policy' kind FROM leave_policy_versions WHERE company_id=? ORDER BY created_at DESC";
-const READ_RD_LEAVE_POLICY_HISTORY: NativeReadStatement = NativeReadStatement {
-    kind: RD_LEAVE_POLICY_HISTORY,
-    sql: SQL_RD_LEAVE_POLICY_HISTORY,
-    bind_count: 1,
-};
 
 /// Native successors of the expense active-level and attachment presence reads.
 pub const RD_EXPENSE_ACTIVE_LEVEL: &str = "people_payroll_rd_expense_active_level";
@@ -7591,7 +7584,6 @@ const READS: &[NativeReadStatement] = &[
     READ_RD_EXPENSE_ATTACHMENT_V2,
     READ_RD_EXPENSE_ATTACHMENT_V1,
     READ_RD_ACTIVE_LEAVE_POLICY,
-    READ_RD_LEAVE_POLICY_HISTORY,
     READ_RD_CALENDAR_LIFECYCLE_TASKS,
     READ_RD_CALENDAR_LIFECYCLE_CASES,
     READ_RD_DEPARTMENT_OVERRIDE_EXPENSE_VERSION,
@@ -8758,7 +8750,7 @@ mod tests {
             assert!(!upper.contains("FOR SHARE"));
             assert!(is_read(kind));
         }
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
         assert!(!is_read("people_payroll_stmt_1"));
     }
 
@@ -8795,7 +8787,7 @@ mod tests {
             assert!(!upper.contains("FOR SHARE"));
             assert!(is_read(kind));
         }
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
     }
 
     #[test]
@@ -9490,7 +9482,7 @@ mod tests {
             assert!(read.sql.contains(needle), "{}", read.kind);
             assert!(is_read(kind), "{}", read.kind);
         }
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
     }
 
     #[test]
@@ -9575,7 +9567,7 @@ mod tests {
         assert!(concrete.sql.contains("iam_roles role WHERE role.id=a.role"));
         assert!(concrete.sql.contains("people_owner_scope.company_id"));
         assert!(!concrete.sql.contains(FRAGMENT_MARKER));
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
     }
 
     #[test]
@@ -9615,7 +9607,7 @@ mod tests {
             assert!(read.sql.contains(needle), "{}", read.kind);
             assert!(is_read(kind), "{}", read.kind);
         }
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
     }
     #[test]
     fn pp_g5r2_six_site_read_plans_are_ledger_free_and_bounded() {
@@ -9738,7 +9730,7 @@ mod tests {
             assert!(!upper.contains("FOR SHARE"), "{}", read.kind);
             assert!(is_read(kind), "{}", read.kind);
         }
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
     }
 
     #[test]
@@ -10114,6 +10106,6 @@ mod tests {
             assert!(!upper.contains("FOR SHARE"), "{kind}");
             assert!(is_read(kind), "{kind}");
         }
-        assert_eq!(READS.len(), 707);
+        assert_eq!(READS.len(), 706);
     }
 }

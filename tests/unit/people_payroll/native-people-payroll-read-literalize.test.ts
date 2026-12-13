@@ -752,7 +752,6 @@ const literalized588: Array<[string, string, string]> = [
   ['calendar-lifecycle-facts.ts', 'PEOPLE_PAYROLL_RD_CALENDAR_LIFECYCLE_TASKS', 'people_payroll_rd_calendar_lifecycle_tasks'],
   ['calendar-lifecycle-facts.ts', 'PEOPLE_PAYROLL_RD_CALENDAR_LIFECYCLE_CASES', 'people_payroll_rd_calendar_lifecycle_cases'],
   ['flow-settings-facts.ts', 'PEOPLE_PAYROLL_RD_ACTIVE_LEAVE_POLICY', 'people_payroll_rd_active_leave_policy'],
-  ['flow-settings-facts.ts', 'PEOPLE_PAYROLL_RD_LEAVE_POLICY_HISTORY', 'people_payroll_rd_leave_policy_history'],
   ['performance-package-obligations.ts', 'PEOPLE_PAYROLL_RD_PERFORMANCE_OBLIGATIONS', 'people_payroll_rd_performance_obligations'],
   ['performance-package-obligations.ts', 'PEOPLE_PAYROLL_RD_PERFORMANCE_RECEIPTS', 'people_payroll_rd_performance_receipts'],
   ['project-package-obligations.ts', 'PEOPLE_PAYROLL_RD_PROJECT_PACKAGE_FACTS', 'people_payroll_rd_project_package_facts'],

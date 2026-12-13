@@ -5302,6 +5302,10 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
             let mapped = match mode {
                 PackageEnforcementMode::Disabled => {
+                    erpx_quality_server::public::quality_http::lock_quality_read_sources(
+                        connection,
+                    )
+                    .await?;
                     erpx_quality_server::public::quality_work::MappedSourceAccess::new()
                 }
                 _ => {
