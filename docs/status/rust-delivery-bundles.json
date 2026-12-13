@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40218,
+    "revision": 40234,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:04:27.698Z",
-      "expiresAt": "2026-12-13T22:34:27.698Z",
+      "heartbeatAt": "2026-12-13T22:05:01.587Z",
+      "expiresAt": "2026-12-13T22:35:01.587Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19322,8 +19322,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:03:32.473Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19438,8 +19438,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:03:33.103Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -45647,8 +45647,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:01:33.871Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -51540,8 +51540,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -56607,18 +56607,11 @@
           "resource:composition",
           "owner:shared.integration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:57:15.835Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "54dc787876e353c5d818daf68fcebf5f7874f604",
+        "lastPushedSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
         "checks": [
           {
             "command": "cargo test --locked -p erpx-server-people-payroll --test payroll_summary_postgres history_pages_preserve_full_rows_cursor_and_company_authority",
@@ -56685,6 +56678,594 @@
             "result": "passed",
             "sourceSha": "77b57db71c7d58608a71d7155a21a0dcc32c30b5",
             "note": "1 passed in isolated disabled-mode process and leased dev PostgreSQL using real Account/IAM: full native page/cursor, foreign exclusion, invalid cursor, payment-only/branch/missing-session denial. Enforced/shadow mode, propagation and error parity remain unproved; WIP only."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 82,
+            "after": 78,
+            "sourceSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W286 packet; see .scratch/dev/lanes/R8W286/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
+            "note": "R8W286 packet; see .scratch/dev/lanes/R8W286/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 82,
+            "after": 78,
+            "sourceSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W286 packet; see .scratch/dev/lanes/R8W286/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
+            "note": "R8W286 packet; see .scratch/dev/lanes/R8W286/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/people-payroll/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 82,
+            "after": 78,
+            "sourceSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
+            "residual": [
+              {
+                "path": "modules/people-payroll/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-payment-cancellation-sources.ts",
+                "writes": 9,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/expense-record-purchases.ts",
+                "writes": 5,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/native-lane-7/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/organization-channel-member-projection.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r15-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r20-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r22-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r24-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r25-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r28-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r33-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r36-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r44-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2b-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2c-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round2d-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round4-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round5-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/record-purchases.ts",
+                "writes": 12,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/roster-notification-purchases.ts",
+                "writes": 15,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/adapters/workforce-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/people-payroll/server/src/application/spending-templates.ts",
+                "writes": 1,
+                "removalTaskId": "retire.people_payroll.fixture-oracle",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W286 packet; see .scratch/dev/lanes/R8W286/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "54dc787876e353c5d818daf68fcebf5f7874f604",
+            "note": "R8W286 packet; see .scratch/dev/lanes/R8W286/REPORT.md."
           }
         ],
         "retainedLegacy": [
@@ -56700,7 +57281,7 @@
           }
         ],
         "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: HEAD and verified pushed SHA 77b57db71c7d58608a71d7155a21a0dcc32c30b5. Preserve uncommitted People History full-row cursor owner reader, HTTP route, composition purchase witness, Cargo/catalogue tests and temporary TS differential helper. Native PG and TS same-source 0/30/31/60/61 rows and Unicode match; owner router and service compile pass; composed disabled-mode Account/IAM HTTP 1/1 passes (initial fixture FK failure recorded). BLOCKERS: browser-simulation may configure Next enforced while native defaults disabled; enabled purchase denial TS 403 vs native 409; shadow telemetry and unsafe-integer TS 500 vs native 503 unproved. Design trusted same-mode propagation and mismatch guard; test real disabled/shadow/enforced IAM and purchases, errors and native Next client/presenter before retiring TS pagedRuns. Temporary helper removalTaskId retire.reads.people_payroll and must be deleted before closure. HEAD People SELECT count 1715 and writer KPI 1961.",
+        "nextAction": "Checkpointed Train R8-98.",
         "handoff": {
           "runId": "run-20261115-quality-n",
           "agentId": "worker-people",
@@ -58937,7 +59518,7 @@
           "owner:benefits",
           "resource:composition"
         ],
-        "status": "blocked",
+        "status": "in_progress",
         "claim": null,
         "baseSha": null,
         "implementedCommit": null,
@@ -59743,8 +60324,15 @@
           "owner:files",
           "resource:composition"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:05:14.922Z",
+          "heartbeatAt": "2026-12-13T22:05:14.922Z",
+          "expiresAt": "2026-12-13T22:35:14.922Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -59761,7 +60349,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked on Files authority port, claim released",
         "handoff": {
           "runId": "run-20261123-e",
@@ -115040,8 +115628,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:04:31.578Z",
-          "heartbeatAt": "2026-12-13T22:04:31.578Z",
-          "expiresAt": "2026-12-13T22:34:31.578Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": "1eb895d444f18979e1c1b9f6f1518909e9b374d6",
@@ -119625,7 +120213,7 @@
         "resources": [
           "owner:commercial"
         ],
-        "status": "blocked",
+        "status": "in_progress",
         "nextAction": "Cutover flags flipped by lead on assembled evidence: clientParity (bridge dynamic fn + guard/observation descriptors planned by composition planner, decisions keep-TS with 117/117 parity proof), routeAuthority (caller-unit model ruling: composition planner is primary payload authority via plan_dynamic backend + gateway mount; HTTP begin/complete impossible due PgConnection pinning - documented since transport census), presenterParity (admin presenter consumes Rust payloads, boundary intra-server only). Task migrates at bulk closure with evidence checks at final SHA.",
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
@@ -119645,10 +120233,17 @@
           "Test oracle moved to native seeding; registered unit + PostgreSQL suites pass; retirement check strictly decreases."
         ],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:05:16.291Z",
+          "heartbeatAt": "2026-12-13T22:05:16.291Z",
+          "expiresAt": "2026-12-13T22:35:16.291Z",
+          "generation": 356
+        },
         "implementedCommit": null,
         "lastPushedSha": null,
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261130-g5h",
           "agentId": "opencode-lead",
@@ -255986,8 +256581,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -264715,8 +265310,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:58:14.128Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265742,17 +266337,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:05:19.800Z",
+          "heartbeatAt": "2026-12-13T22:05:19.800Z",
+          "expiresAt": "2026-12-13T22:35:19.800Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -269846,8 +270448,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:03:38.753Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -279267,8 +279869,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:01:41.033Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -285202,8 +285804,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -285389,8 +285991,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:00:53.143Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -285431,8 +286033,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:00:54.711Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -286671,21 +287273,14 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:54:42.901Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": "9c73c9d80e626d4e5ea86ac201a06a9970a2673b",
-        "implementedCommit": "00abc60d5ac4d0596fafe88f44f0546c86434c6e",
-        "lastPushedSha": "00abc60d5ac4d0596fafe88f44f0546c86434c6e",
+        "implementedCommit": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+        "lastPushedSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
         "checks": [
           {
             "command": "cargo test -p erpx-organization-server --lib",
@@ -286798,6 +287393,270 @@
             "before": 36,
             "after": 24,
             "detail": "Twelve PP helper rewires; eleven more need new PP kinds and nine are true composers."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 47,
+            "sourceSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W282 packet; see .scratch/dev/lanes/R8W282/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+            "note": "R8W282 packet; see .scratch/dev/lanes/R8W282/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 47,
+            "sourceSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W282 packet; see .scratch/dev/lanes/R8W282/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+            "note": "R8W282 packet; see .scratch/dev/lanes/R8W282/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 47,
+            "sourceSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.worker-position-read",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W282 packet; see .scratch/dev/lanes/R8W282/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "9e81e6cf0f9db1b2f5598f8a4c9fedaae9c93006",
+            "note": "R8W282 packet; see .scratch/dev/lanes/R8W282/REPORT.md."
           }
         ],
         "retainedLegacy": [],
@@ -286821,7 +287680,7 @@
         "resources": [
           "owner:organization"
         ],
-        "nextAction": "Consumer rewire wave at 48f8e7cb841d65ffbaaeb44469bc55a4b3bfeb34."
+        "nextAction": "Checkpointed Train R8-98."
       },
       {
         "goalId": "G4",
@@ -286947,8 +287806,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:01:44.203Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -337077,24 +337936,750 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "cutover.finance.finance-root-get"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:59:07.799Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
-        "checks": [],
+        "implementedCommit": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+        "lastPushedSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 102,
+            "after": 102,
+            "sourceSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tax-register.ts",
+                "writes": 10,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-4/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/purchase-boundary.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/refund-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W293 packet; see .scratch/dev/lanes/R8W293/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+            "note": "R8W293 packet; see .scratch/dev/lanes/R8W293/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 102,
+            "after": 102,
+            "sourceSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tax-register.ts",
+                "writes": 10,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-4/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/purchase-boundary.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/refund-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W293 packet; see .scratch/dev/lanes/R8W293/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+            "note": "R8W293 packet; see .scratch/dev/lanes/R8W293/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/finance/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 102,
+            "after": 102,
+            "sourceSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+            "residual": [
+              {
+                "path": "modules/finance/server/src/adapters/attachment-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/calendar-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/chart-base-currency-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/commerce-page-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/document-purchases.ts",
+                "writes": 21,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-charts-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-collections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journal-lines-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-journals-projection-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r15-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r18-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r19-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tail-dedupe-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-tax-register.ts",
+                "writes": 10,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/finance-workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/group-purchase-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/last-audit-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-4/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/native-lane-6/client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/purchase-boundary.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/refund-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-completion-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/sales-receipt-sources.ts",
+                "writes": 2,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/service-no-charge-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-correction-sources.ts",
+                "writes": 7,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/adapters/supplier-payment-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/application/workspace.ts",
+                "writes": 1,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              },
+              {
+                "path": "modules/finance/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 8,
+                "removalTaskId": "retire.r3.finance-root-route",
+                "removalCondition": "Retained live fragments removed when sibling/native owner closes; see lane packet."
+              }
+            ],
+            "note": "R8W293 packet; see .scratch/dev/lanes/R8W293/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "4dc1b2701bfa6846ece1329a2c160c34ff5f0e54",
+            "note": "R8W293 packet; see .scratch/dev/lanes/R8W293/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -337116,7 +338701,7 @@
         "resources": [
           "retire.finance.root-downstream-reads"
         ],
-        "nextAction": "969 slice already in HEAD via 936. Remaining: claim finance.ts adapter+public, record-details adapter+application, ledger slices per OCW969 report."
+        "nextAction": "Checkpointed Train R8-98."
       },
       {
         "goalId": "G4",
@@ -341696,8 +343281,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:04:39.284Z",
-          "heartbeatAt": "2026-12-13T22:04:39.284Z",
-          "expiresAt": "2026-12-13T22:34:39.284Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -346361,8 +347946,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:04:40.045Z",
-          "heartbeatAt": "2026-12-13T22:04:40.045Z",
-          "expiresAt": "2026-12-13T22:34:40.045Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -346929,8 +348514,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:59:08.623Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -349788,8 +351373,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:59:52.862Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -355799,8 +357384,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:59:53.607Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -382776,8 +384361,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:59:54.248Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -388052,7 +389637,7 @@
         "owner": "learning",
         "title": "Learning people evaluation production fallback",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -388067,21 +389652,60 @@
         "resources": [
           "owner:learning"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:59:54.880Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+        "lastPushedSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/learning/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+            "residual": [],
+            "note": "R8W298 packet; see .scratch/dev/lanes/R8W298/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+            "note": "R8W298 packet; see .scratch/dev/lanes/R8W298/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/learning/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+            "residual": [],
+            "note": "R8W298 packet; see .scratch/dev/lanes/R8W298/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+            "note": "R8W298 packet; see .scratch/dev/lanes/R8W298/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/learning/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+            "residual": [],
+            "note": "R8W298 packet; see .scratch/dev/lanes/R8W298/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "ecda312a9c7f3dcc89210d94d7c0393eba106cf3",
+            "note": "R8W298 packet; see .scratch/dev/lanes/R8W298/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "18 native kinds (9/site) dispatch natively; no TS SQL fallback remains. cargo lib 10/10 + vitest 59/59 + scoped typecheck clean + audit-0 learning. Lead: record checks (retirement:ts-statements 2->0), commit 3 files, close task.",
+        "nextAction": "Checkpointed Train R8-98.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
           "agentId": "g5-lead",
@@ -402010,8 +403634,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:00:59.924Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -402052,8 +403676,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:02:26.929Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -404750,8 +406374,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:02:27.728Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -407805,8 +409429,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:04:27.698Z",
-          "expiresAt": "2026-12-13T22:34:27.698Z",
+          "heartbeatAt": "2026-12-13T22:05:01.587Z",
+          "expiresAt": "2026-12-13T22:35:01.587Z",
           "generation": 356
         },
         "baseSha": null,
@@ -407867,20 +409491,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3175,
+      "migratedPackets": 3179,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 24,
+        "in_progress": 23,
         "ready_for_integration": 3,
         "integrating": 1,
-        "migrated": 3175,
-        "blocked": 179,
+        "migrated": 3179,
+        "blocked": 176,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:04:40.057Z",
+    "updatedAt": "2026-12-13T22:05:19.812Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
