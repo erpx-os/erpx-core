@@ -4,7 +4,7 @@ import type { serviceTeamOptions } from "@erpx/support-server/public/service-tea
 import type { departmentFlowSettingsHistory } from "@erpx/organization-server/public/flow-settings-facts";
 import type { activeLeavePolicySettings } from "@erpx/people-payroll-server/public/flow-settings-facts";
 
-interface FlowSettingsHistoryRow { title: string; version: number; actor: string; at: number; kind: string }
+export interface FlowSettingsHistoryRow { title: string; version: number; actor: string; at: number; kind: string }
 interface FlowSettingsHubPorts {
   prepare(): Promise<void>;
   access(): ReturnType<typeof administrationAccess>;
