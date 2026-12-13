@@ -2289,6 +2289,279 @@ async fn landed_point_gate(
     Ok(PointGate::Admit)
 }
 
+/// Inventory count point-read gate (NV014 A4 / NV028 slice-1c-14):
+/// mirrors TS `requireCountWorkspaceRecordRead` — module outside
+/// `inventory` admits; count-exists miss admits; marked initial-count
+/// branches (service/pos/manufacturing/initial, first marker wins)
+/// run their authority + proof + enforced-history chain in every
+/// mode; ordinary path: disabled admits, scope chain denies 403
+/// `COUNT_ACCESS_CHANGED`, history is `supply.counts` or the quality
+/// capability set (403 `PACKAGE_REQUIRED`), then the scoped source
+/// row (404 `COUNT_NOT_FOUND`). Deviation: the marked branches' TS
+/// queued-command authority recheck and production-module asserts
+/// need queued-session/module facts the records guard actor does not
+/// carry; department/permission/proof/enforced-history checks run.
+/// Probe-less guards admit.
+async fn count_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_inventory_server::public::native_command as inventory_read;
+    if module_id != "inventory" {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let exists_statement = inventory_read::read_statement("inventory_rd_count_record_exists")
+        .ok_or_else(record_probe_unavailable)?;
+    let exists_sql = renumber(exists_statement.sql);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    // Marked initial-physical-stock branches, TS dispatch order.
+    let marked_branches: [(&str, &str, &[&str]); 4] = [
+        (
+            "_serviceInitialPhysicalStockCount",
+            "inventory_rd_service_count_source_proof",
+            &["service.orders", "service.parts-assets", "finance.service-invoice"],
+        ),
+        (
+            "_posInitialPhysicalStockCount",
+            "inventory_rd_pos_count_source_proof",
+            &["pos.sales", "inventory.stock-core", "finance.pos-posting"],
+        ),
+        (
+            "_manufacturingInitialPhysicalStockCount",
+            "inventory_rd_manufacturing_count_source_proof",
+            &[
+                "manufacturing.materials",
+                "manufacturing.costs",
+                "inventory.stock-core",
+                "finance.production-costing",
+            ],
+        ),
+        (
+            "_initialPhysicalStockCount",
+            "inventory_rd_initial_count_source_proof",
+            &["sales.orders", "inventory.stock-core", "finance.sales-posting"],
+        ),
+    ];
+    let marked_statement = inventory_read::read_statement("inventory_rd_count_marked_exists")
+        .ok_or_else(record_probe_unavailable)?;
+    let marked_sql = renumber(marked_statement.sql);
+    let mut marked_done = false;
+    for (marker, proof_kind, capabilities) in marked_branches {
+        let marked = sqlx::query(sqlx::AssertSqlSafe(marked_sql.as_str()))
+            .bind(marker)
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        if !marked {
+            continue;
+        }
+        if actor.department_id.is_some() {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "INVENTORY_SCOPE_REQUIRED",
+                "Use a current Company or Branch Stock assignment.",
+            )));
+        }
+        if !actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "inventory.read")
+        {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission.",
+            )));
+        }
+        let proof_statement =
+            inventory_read::read_statement(proof_kind).ok_or_else(record_probe_unavailable)?;
+        let proof_sql = renumber(proof_statement.sql);
+        let proof = sqlx::query(sqlx::AssertSqlSafe(proof_sql.as_str()))
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.branch_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .map(|row| row.try_get::<Option<String>, _>("proof"))
+            .transpose()
+            .map_err(|_| record_probe_unavailable())?
+            .flatten();
+        if proof.is_none() {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::NotFound,
+                "COUNT_NOT_FOUND",
+                "The original Initial Physical Stock Count is unavailable.",
+            )));
+        }
+        for capability in capabilities {
+            let outcome = capability_history(
+                &mut connection,
+                &company,
+                capability,
+                PackageEnforcementMode::Enforced,
+                clock.now(),
+            )
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+            if !outcome.allowed {
+                return Ok(PointGate::Deny(BusinessError::new(
+                    FailureKind::Forbidden,
+                    outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+                    "This package does not permit the requested work.",
+                )));
+            }
+        }
+        marked_done = true;
+        break;
+    }
+    if marked_done {
+        let source_statement = inventory_read::read_statement("inventory_rd_count_source_row")
+            .ok_or_else(record_probe_unavailable)?;
+        let source_sql = renumber(source_statement.sql);
+        let visible = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.branch_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        return Ok(if visible {
+            PointGate::Admit
+        } else {
+            PointGate::Deny(BusinessError::new(
+                FailureKind::NotFound,
+                "COUNT_NOT_FOUND",
+                "Stock count not found in this workspace.",
+            ))
+        });
+    }
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    if actor.department_id.is_some()
+        || !actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "inventory.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "COUNT_ACCESS_CHANGED",
+            "Choose a current inventory assignment.",
+        )));
+    }
+    let scope_statement = inventory_read::read_statement("inventory_rd_count_scope_allowed")
+        .ok_or_else(record_probe_unavailable)?;
+    let scope_sql = renumber(scope_statement.sql);
+    let scope_allowed = sqlx::query(sqlx::AssertSqlSafe(scope_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind("inventory.read")
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !scope_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "COUNT_ACCESS_CHANGED",
+            "Choose a current inventory assignment.",
+        )));
+    }
+    let quality_statement = inventory_read::read_statement("inventory_rd_quality_count_source")
+        .ok_or_else(record_probe_unavailable)?;
+    let quality_sql = renumber(quality_statement.sql);
+    let quality_present = sqlx::query(sqlx::AssertSqlSafe(quality_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    let counts_outcome =
+        capability_history(&mut connection, &company, "supply.counts", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+    let mut history = counts_outcome.allowed;
+    if !history && quality_present {
+        history = true;
+        for capability in ["sales.orders", "inventory.stock-core"] {
+            let outcome =
+                capability_history(&mut connection, &company, capability, mode, clock.now())
+                    .await
+                    .map_err(|_| record_probe_unavailable())?;
+            if !outcome.allowed {
+                history = false;
+                break;
+            }
+        }
+    }
+    if !history {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "Stock counts require the Supply purchase or retained history.",
+        )));
+    }
+    let source_statement = inventory_read::read_statement("inventory_rd_count_source_row")
+        .ok_or_else(record_probe_unavailable)?;
+    let source_sql = renumber(source_statement.sql);
+    let visible = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if visible {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "COUNT_NOT_FOUND",
+            "Stock count not found in this workspace.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -2381,6 +2654,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match landed_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match count_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -2449,6 +2726,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match landed_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match count_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -2577,6 +2858,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match landed_point_gate(&self.pool, &self.clock, actor, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match count_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
