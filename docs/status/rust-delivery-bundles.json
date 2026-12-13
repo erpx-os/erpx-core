@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37925,
+    "revision": 37928,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:29:27.149Z",
-      "expiresAt": "2026-12-13T07:59:27.149Z",
+      "heartbeatAt": "2026-12-13T07:32:46.655Z",
+      "expiresAt": "2026-12-13T08:02:46.655Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -20694,8 +20694,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:08:58.929Z",
-          "heartbeatAt": "2026-12-13T07:29:27.149Z",
-          "expiresAt": "2026-12-13T07:59:27.149Z",
+          "heartbeatAt": "2026-12-13T07:32:46.655Z",
+          "expiresAt": "2026-12-13T08:02:46.655Z",
           "generation": 354
         },
         "baseSha": null,
@@ -239539,8 +239539,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:29:27.149Z",
-          "expiresAt": "2026-12-13T07:59:27.149Z",
+          "heartbeatAt": "2026-12-13T07:32:46.655Z",
+          "expiresAt": "2026-12-13T08:02:46.655Z",
           "generation": 354
         },
         "baseSha": null,
@@ -363680,7 +363680,7 @@
         "owner": "files",
         "kind": "migration",
         "title": "Retire text-only SQL witness sources in files server",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
@@ -363696,29 +363696,22 @@
         "resources": [
           "retire.files.text-only-sql-witnesses"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:32:42.481Z",
-          "heartbeatAt": "2026-12-13T07:32:42.481Z",
-          "expiresAt": "2026-12-13T08:02:42.481Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
-        "lastPushedSha": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
+        "implementedCommit": "9f7f02e3b19b5b9b3031a531e837393d327aa540",
+        "lastPushedSha": "9f7f02e3b19b5b9b3031a531e837393d327aa540",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:14:14.715Z",
-          "previousStatus": "blocked",
+          "at": "2026-12-13T07:32:52.738Z",
+          "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
-          "nextAction": "freeze verified: 3/5 witnesses already retired, 2 kept live (hospitality sources pinned+imported, record-version-receipts 8 callers); refining scope to barrel+exports+people-payroll imports+tests"
+          "nextAction": "hospitality witness slice integrated earlier (69618547); zero-residual at HEAD"
         },
-        "nextAction": "Refined scope after freeze audit: retire hospitality-owner-projection-sources (adapter+barrel+package exports :44/:146, remove dead people-payroll imports expense-workflow.ts:8 + expense-payments.ts:8, repoint r55 oracle to dedupe SQL, fix owner-projection existence pin). record-version-receipts stays live (8 callers) — not in scope."
+        "nextAction": "hospitality witness slice integrated earlier (69618547); zero-residual at HEAD"
       },
       {
         "id": "coordination.muse-40",
@@ -363857,8 +363850,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:29:26.349Z",
-          "heartbeatAt": "2026-12-13T07:29:27.149Z",
-          "expiresAt": "2026-12-13T07:59:27.149Z",
+          "heartbeatAt": "2026-12-13T07:32:46.655Z",
+          "expiresAt": "2026-12-13T08:02:46.655Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364017,8 +364010,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 10,
-        "in_progress": 4,
-        "ready_for_integration": 112,
+        "in_progress": 3,
+        "ready_for_integration": 113,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 366,
@@ -364027,7 +364020,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:32:42.488Z",
+    "updatedAt": "2026-12-13T07:32:52.746Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
