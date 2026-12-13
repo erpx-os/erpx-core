@@ -410,6 +410,15 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     origin: firstOrigin,
     timeoutMs: 10_000,
   });
+  // Operations command-plan reads (native-operations-read.ts): without this
+  // publication the ambient .env.local dev-PDA config (127.0.0.1:3197) wins,
+  // so staff-people reads 404 on the shared PDA while the leased suite
+  // database holds the engagements (suite 13, N419).
+  process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [{ origin: firstOrigin, holdingSlug: firstSlug, holdingId: first.id, companyId: 'acme-co' }],
+  });
   // Wave-3 Manufacturing accounting-profile transport (native-manufacturing-wave3.ts):
   // baseUrl/host/origin shape, replacing the retired TS accounting-profile client.
   process.env.ERPX_NATIVE_MANUFACTURING_WAVE3_CONFIG = JSON.stringify({
