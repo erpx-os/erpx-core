@@ -2,7 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -64,7 +65,7 @@ const ecommerce = '';
     }
     expect(sales).toContain('salesQualitySettlementSourceReadLocks');
     expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
-    expect(read('adapters/quality-source-arm-head.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
   });
   test('the helper is read-only; locks, native and r1-r20 helpers stay untouched', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
@@ -77,10 +78,6 @@ const ecommerce = '';
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
-      
-      
-      'quality-source-arm-head': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);

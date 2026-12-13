@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
 import { qualityAttachmentReadSourceImage } from '../../../modules/quality/server/src/adapters/attachment-read-sources';
 import { qualityHoldPurchaseSource, qualityPurchaseSourceRows } from '../../../modules/quality/server/src/adapters/purchase-sources';
@@ -55,9 +55,8 @@ describe('quality read-tail r26 closed projection family (P)', () => {
     // Lane 249: hospitality/collaboration/inventory snapshot sources and
     // QUALITY_HOLD_SOURCE_SELECT retired (zero production consumers).
     for (const file of ['adapters/hospitality-owner-projection-sources.ts', 'adapters/collaboration-notification-snapshot-sources.ts', 'adapters/inventory-quality-snapshot-sources.ts', 'adapters/inventory-executive-owner-projections.ts']) {
-      expect(read(file)).toContain('export {};');
+      expect(existsSync(resolve(srcRoot, file))).toBe(false);
     }
-    expect(read('adapters/inventory-executive-owner-projections.ts')).not.toContain('QUALITY_HOLD_SOURCE_SELECT');
     expect(existsSync(resolve(srcRoot, 'adapters/inventory-hold-read-source.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'public/inventory-hold-read-source.ts'))).toBe(false);
     expect(read('adapters/attachment-read-sources.ts')).toContain('quality_rd_attachment_image_spec');
@@ -78,13 +77,13 @@ describe('quality read-tail r26 closed projection family (P)', () => {
   test('all six call sites route through qualitySourceArmHead with no residual inline copy', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/inventory-hold-read-source.ts'))).toBe(false);
     for (const file of ['adapters/hospitality-owner-projection-sources.ts', 'adapters/inventory-executive-owner-projections.ts', 'adapters/collaboration-notification-snapshot-sources.ts']) {
-      expect(read(file)).not.toContain('qualitySourceArmHead(');
-      expect(read(file)).toContain('export {};');
+      expect(existsSync(resolve(srcRoot, file))).toBe(false);
     }
+    expect(read('adapters/record-purchases.ts')).not.toContain('qualitySourceArmHead(');
     expect(read('adapters/attachment-read-sources.ts').match(/qualitySourceArmHead\(/g)).toBeNull();
     expect(read('adapters/attachment-read-sources.ts')).toContain('quality_rd_attachment_image_hold');
     expect(read('adapters/attachment-read-sources.ts')).not.toContain('const specs=`SELECT');
-    expect(read('adapters/quality-source-arm-head.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
   });
 });
 
@@ -179,17 +178,15 @@ describe('quality read-tail r26 evidence-head family (R)', () => {
     expect(read('adapters/native_quality_read_sql.rs')).toContain('quality_file_source WHERE image=? AND (?::text IS NULL OR branch_id IS NULL OR branch_id=?) AND ?::text IS NULL');
     expect(purchase).not.toContain('EXISTS(SELECT 1 FROM (${source(scope.kind)})');
     const recorded = read('adapters/record-purchases.ts');
-    expect(recorded).toContain('import {qualityClockCte,withScopeSql} from "@erpx/quality-server/adapters/quality-scope-sql";');
-    expect(recorded).toContain('EXISTS${withScopeSql(`${qualityClockCte("quality_source_clock")} ${evidenceHead(\'1\',` FROM (${native}) quality_source');
-    expect(recorded).not.toContain('EXISTS(${qualityClockCte("quality_source_clock")} SELECT 1 FROM');
+    expect(recorded).not.toContain('qualityClockCte');
+    expect(recorded).not.toContain('quality-scope-sql');
+    expect(recorded).toContain('quality_rd_record_source_visible_records');
+    expect(recorded).toContain('quality_rd_record_source_relevant_records');
     expect(read('adapters/customer_return_hold_statement.rs')).toContain('customer_return_hold_statements');
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
-      
-      
-      'quality-lineage-terminal-sql': 0, 'quality-source-arm-head': 0,
+      'quality-lineage-terminal-sql': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);

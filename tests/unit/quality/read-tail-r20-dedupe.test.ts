@@ -2,7 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -37,18 +38,19 @@ describe('quality source projection UNION family dedupe (r20)', () => {
   });
   test('the workspace source reader shares the head with no inline projections', () => {
     const text = read('adapters/record-purchases.ts');
-    expect(text.match(/qualitySourceArmHead\(/g)).toHaveLength(6);
-    expect(text.match(/UNION ALL /g)).toHaveLength(2);
+    expect(text.match(/qualitySourceArmHead\(/g)).toBeNull();
+    expect(text.match(/UNION ALL /g)).toBeNull();
+    expect(text).toContain('quality_rd_record_source_visible_records');
     for (const [, , before] of families) expect(text).not.toContain(before);
-    expect(text).toContain('import {qualitySourceArmHead} from "./quality-source-arm-head"');
+    expect(text).not.toContain('quality-source-arm-head');
     expect(text).not.toContain('qualitySourceUnionSelect');
     expect(text).not.toContain('quality-source-union-sql');
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-union-sql.ts'))).toBe(false);
-    expect(read('adapters/quality-source-arm-head.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
   });
   test('the shared head is read-only; locks, descriptor cutover and r1-r19 helpers stay untouched', () => {
-    const helper = read('adapters/quality-source-arm-head.ts');
-    expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
     expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
@@ -56,9 +58,6 @@ describe('quality source projection UNION family dedupe (r20)', () => {
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
-      
-      'quality-source-arm-head': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);

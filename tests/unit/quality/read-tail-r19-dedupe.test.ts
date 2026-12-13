@@ -49,7 +49,6 @@ describe('quality attachment source projection family dedupe (r19)', () => {
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
       
     };
     for (const [name, count] of Object.entries(counts)) {

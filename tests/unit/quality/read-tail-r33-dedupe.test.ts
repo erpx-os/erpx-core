@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -62,16 +63,18 @@ describe('quality read-tail r33 UNION arm head dedupe', () => {
 
   test('record-purchases.ts routes all six arms through the shared head without the retired helper', () => {
     const records = read('adapters/record-purchases.ts');
-    expect(records.match(/qualitySourceArmHead\(/g)).toHaveLength(6);
-    expect(records.match(/UNION ALL /g)).toHaveLength(2);
-    for (const [columns, source] of arms) {
-      expect(records).toContain(`qualitySourceArmHead(${JSON.stringify(columns)},${source.includes('${') ? '`' + source + '`' : JSON.stringify(source)})`);
-    }
+    expect(records.match(/qualitySourceArmHead\(/g)).toBeNull();
+    expect(records.match(/UNION ALL /g)).toBeNull();
+    expect(records).toContain('quality_rd_record_source_visible_staff');
+    expect(records).toContain('quality_rd_record_source_visible_inbox');
+    expect(records).toContain('quality_rd_record_source_visible_records');
+    expect(records).toContain('quality_rd_record_source_relevant_records');
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
     for (const [, , before] of arms) expect(records).not.toContain(before);
     expect(records).not.toContain('qualitySourceUnionSelect');
     expect(records).not.toContain('quality-source-union-sql');
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-union-sql.ts'))).toBe(false);
-    expect(records).toContain('args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]');
+    expect(records).toContain('[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]');
     expect(records).toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
     expect(records).toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
   });

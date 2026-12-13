@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
 import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -105,14 +105,10 @@ describe('quality read-tail r40 source-arm evidence head dedupe', () => {
   });
 
   test('the helper delegates to evidenceHead and owns no inline SELECT', () => {
-    const helper = read('adapters/quality-source-arm-head.ts');
-    expect(helper).toContain('import { evidenceHead } from "./inspection-evidence-source-sql";');
-    expect(helper).toContain('evidenceHead(columns, ` FROM ${source}`, predicate)');
-    expect(helper.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
     const head = read('adapters/inspection-evidence-source-sql.ts');
     expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
     expect(head.match(/SELECT /g)).toHaveLength(1);
-    expect(helper).not.toMatch(writer);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-obligation-fact-arm-sql.ts'))).toBe(false);
   });
@@ -137,7 +133,8 @@ describe('quality read-tail r40 source-arm evidence head dedupe', () => {
 
   test('readers still consume the shared head with no residual inline arms', () => {
     const sites = [
-      ['adapters/record-purchases.ts', 'import {qualitySourceArmHead} from "./quality-source-arm-head";'],
+      ['adapters/record-purchases.ts', 'quality_rd_record_source_visible_records'],
+      ['adapters/record-purchases.ts', 'quality_rd_record_source_relevant_records'],
     ] as const;
     for (const [path, pin] of sites) expect(read(path)).toContain(pin);
     expect(read('adapters/sales-package-sources.ts')).not.toContain('qualityReturnAnchorSql');
@@ -147,7 +144,7 @@ describe('quality read-tail r40 source-arm evidence head dedupe', () => {
     expect(read('adapters/supply-package-obligations.ts')).toContain('quality_rd_supply_package_obligations');
     expect(read('adapters/manufacturing-package-obligations.ts')).toContain('quality_rd_manufacturing_obligations');
     for (const t of arms) {
-      expect(read('adapters/quality-source-arm-head.ts')).not.toContain(t.before);
+      expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
       expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
     }
   });

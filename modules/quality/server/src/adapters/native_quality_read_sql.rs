@@ -744,6 +744,113 @@ const SQL_ATTACHMENT_PURCHASE_GUARD_SPEC_RELEASE: &str = r#"EXISTS(SELECT 1 FROM
     AND iam_role_allows(g.role,g.company_id,'quality.release')
     AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=quality_file_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=quality_file_source.department_id)))"#;
 
+/// Record-source scope fragments retired from record-purchases. The three
+/// closed visible kinds differ only in the outer id/company column references
+/// (staff notifications, inbox events, workspace records); the purchase-source
+/// rows relation, assignment probe and purchase predicate are shared literals
+/// expanded once here so the wrappers cannot drift. Bind order is unchanged:
+/// branch_id twice, then assignment id, user_id and role.
+macro_rules! record_source_visible_sql {
+    ($rows:literal, $assignment:literal, $purchase:literal) => {
+        pub const RD_RECORD_SOURCE_VISIBLE_STAFF: &str = "quality_rd_record_source_visible_staff";
+        const SQL_RECORD_SOURCE_VISIBLE_STAFF: &str = concat!(
+            "EXISTS(WITH quality_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT s.id,s.company_id,s.branch_id,NULL::text department_id,s.kind FROM (",
+            $rows,
+            ") s UNION ALL SELECT a.id,s.company_id,s.branch_id,NULL::text,s.kind FROM inventory_quality_alerts a JOIN (",
+            $rows,
+            ") s ON s.id=a.hold_id UNION ALL SELECT id,company_id,NULL::text,NULL::text,'advanced' FROM inventory_quality_specs) quality_source CROSS JOIN quality_source_clock WHERE quality_source.id=staff_notifications.record_id AND quality_source.company_id=staff_notifications.company_id AND (?::text IS NULL OR quality_source.branch_id IS NULL OR quality_source.branch_id=?) AND ",
+            $assignment,
+            " AND ",
+            $purchase,
+            ")",
+        );
+        pub const RD_RECORD_SOURCE_VISIBLE_INBOX: &str = "quality_rd_record_source_visible_inbox";
+        const SQL_RECORD_SOURCE_VISIBLE_INBOX: &str = concat!(
+            "EXISTS(WITH quality_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT s.id,s.company_id,s.branch_id,NULL::text department_id,s.kind FROM (",
+            $rows,
+            ") s UNION ALL SELECT a.id,s.company_id,s.branch_id,NULL::text,s.kind FROM inventory_quality_alerts a JOIN (",
+            $rows,
+            ") s ON s.id=a.hold_id UNION ALL SELECT id,company_id,NULL::text,NULL::text,'advanced' FROM inventory_quality_specs) quality_source CROSS JOIN quality_source_clock WHERE quality_source.id=e.source_id AND quality_source.company_id=e.company_id AND (?::text IS NULL OR quality_source.branch_id IS NULL OR quality_source.branch_id=?) AND ",
+            $assignment,
+            " AND ",
+            $purchase,
+            ")",
+        );
+        pub const RD_RECORD_SOURCE_VISIBLE_RECORDS: &str = "quality_rd_record_source_visible_records";
+        const SQL_RECORD_SOURCE_VISIBLE_RECORDS: &str = concat!(
+            "EXISTS(WITH quality_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM (SELECT s.id,s.company_id,s.branch_id,NULL::text department_id,s.kind FROM (",
+            $rows,
+            ") s UNION ALL SELECT a.id,s.company_id,s.branch_id,NULL::text,s.kind FROM inventory_quality_alerts a JOIN (",
+            $rows,
+            ") s ON s.id=a.hold_id UNION ALL SELECT id,company_id,NULL::text,NULL::text,'advanced' FROM inventory_quality_specs) quality_source CROSS JOIN quality_source_clock WHERE quality_source.id=workspace_records.id AND quality_source.company_id=workspace_records.company_id AND (?::text IS NULL OR quality_source.branch_id IS NULL OR quality_source.branch_id=?) AND ",
+            $assignment,
+            " AND ",
+            $purchase,
+            ")",
+        );
+    };
+}
+record_source_visible_sql!(
+    r#"WITH RECURSIVE lineage AS (
+ SELECT id hold_id,id root_id,0 depth FROM inventory_quality_holds
+ UNION ALL SELECT walk.hold_id,parent.id,walk.depth+1 FROM lineage walk JOIN inventory_quality_holds child ON child.id=walk.root_id JOIN inventory_quality_holds parent ON parent.company_id=child.company_id AND parent.branch_id=child.branch_id AND parent.warehouse_id=child.warehouse_id AND parent.product_id=child.product_id AND parent.lot_id IS NOT DISTINCT FROM child.lot_id AND parent.created_by=child.created_by AND parent.spec_id IS NOT DISTINCT FROM child.spec_id AND parent.spec_version IS NOT DISTINCT FROM child.spec_version AND parent.source_type IS NOT DISTINCT FROM child.source_type AND parent.status='disposed'
+ JOIN inventory_counts c ON c.id=parent.disposition_count_id AND c.quality_hold_id=parent.id AND c.company_id=parent.company_id AND c.branch_id=parent.branch_id AND c.warehouse_id=parent.warehouse_id AND c.status='posted'
+ JOIN inventory_quality_disposition_events e ON e.hold_id=parent.id AND e.count_id=c.id AND e.action='post'
+ WHERE walk.depth<64 AND child.id=parent.id||'-remaining-'||c.id AND child.source_id=parent.source_id||':remaining:'||c.id AND child.held_quantity_milli=parent.held_quantity_milli-parent.disposition_quantity_milli AND child.held_quantity_milli>0
+ ), roots AS (SELECT DISTINCT ON(hold_id) hold_id,root_id FROM lineage ORDER BY hold_id,depth DESC)
+ SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,
+ COALESCE(origin.kind,'advanced') kind,CASE WHEN origin.kind='customer-return' THEN 'inventory.stock-core' ELSE 'supply.stock' END stock_capability,
+ CASE WHEN origin.kind='customer-return' THEN 'finance.sales-posting' ELSE 'finance.inventory-valuation' END finance_capability,
+ jsonb_build_array(jsonb_build_object('id',h.id,'company',h.company_id,'branch',h.branch_id,'warehouse',h.warehouse_id,'product',h.product_id,'lot',h.lot_id,'sourceType',h.source_type,'sourceId',h.source_id,'spec',h.spec_id,'specVersion',h.spec_version,'creator',h.created_by,'quantity',h.held_quantity_milli),jsonb_build_object('id',root.id,'company',root.company_id,'branch',root.branch_id,'warehouse',root.warehouse_id,'product',root.product_id,'lot',root.lot_id,'sourceType',root.source_type,'sourceId',root.source_id,'spec',root.spec_id,'specVersion',root.spec_version,'creator',root.created_by,'quantity',root.held_quantity_milli),to_jsonb(origin)) witness
+ FROM roots JOIN inventory_quality_holds h ON h.id=roots.hold_id JOIN inventory_quality_holds root ON root.id=roots.root_id
+ LEFT JOIN (SELECT 'receipt'::text kind,a.quality_hold_id hold_id,o.company_id,o.branch_id,o.warehouse_id,ol.product_id,a.lot_id,a.id source_id,o.id owner_id,a.quantity_milli,a.value_minor,NULL::text created_by
+ FROM inventory_fulfillment_lot_allocations a JOIN commerce_fulfillment_lines line ON line.id=a.fulfillment_line_id
+ JOIN commerce_order_lines ol ON ol.id=line.order_line_id AND ol.item_type<>'service'
+ JOIN commerce_fulfillments f ON f.id=line.fulfillment_id JOIN commerce_orders o ON o.id=f.order_id AND o.id=ol.order_id AND o.kind='purchase'
+ WHERE a.quality_hold_id IS NOT NULL AND a.disposition='quarantine' UNION ALL SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,NULL::text lot_id,line.id source_id,r.id owner_id,line.quantity_milli,line.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales'
+ JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id
+ JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
+ JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
+ JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted') AND NOT EXISTS(SELECT 1 FROM commerce_return_lot_allocations allocation WHERE allocation.return_line_id=line.id) UNION ALL SELECT 'customer-return'::text kind,'quality-return-'||receipt.command_id||'-'||line.ordinal::text||'-'||allocation.lot_ordinal::text hold_id,r.company_id,r.branch_id,o.warehouse_id,line.product_id,allocation.lot_id,allocation.id source_id,r.id owner_id,allocation.quantity_milli,allocation.value_minor,r.approved_by created_by FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales'
+ JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id
+ JOIN commerce_return_lines line ON line.return_id=r.id JOIN commerce_fulfillment_lines fl ON fl.id=line.fulfillment_line_id AND fl.fulfillment_id=f.id
+ JOIN commerce_order_lines ol ON ol.id=fl.order_line_id AND ol.order_id=o.id AND ol.product_id=line.product_id AND ol.item_type<>'service'
+ JOIN command_receipts receipt ON receipt.record_id=r.id AND receipt.operation='commerce.return.approve' AND receipt.actor_id=r.approved_by AND receipt.authority_json::jsonb->>'companyId'=r.company_id
+ JOIN (SELECT *,row_number() OVER (PARTITION BY return_line_id ORDER BY id)-1 lot_ordinal FROM commerce_return_lot_allocations) allocation ON allocation.return_line_id=line.id
+ JOIN inventory_fulfillment_lot_allocations original ON original.id=allocation.fulfillment_allocation_id AND original.fulfillment_line_id=fl.id AND original.lot_id=allocation.lot_id
+ WHERE r.kind='customer_return' AND r.status IN ('approved','posted')) origin ON root.spec_id IS NULL AND origin.hold_id=root.id AND origin.company_id=root.company_id AND origin.branch_id=root.branch_id AND origin.warehouse_id=root.warehouse_id AND origin.product_id=root.product_id AND origin.lot_id IS NOT DISTINCT FROM root.lot_id AND origin.quantity_milli=root.held_quantity_milli
+ AND ((origin.kind='receipt' AND root.source_type='goods_receipt') OR (origin.kind='customer-return' AND root.source_type='customer_return' AND origin.source_id=root.source_id AND origin.created_by=root.created_by))"#,
+    r#"EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=quality_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'quality.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=quality_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=quality_source.department_id))"#,
+    r#"((quality_source.kind='advanced' AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply-quality' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='supply' AND parent.package_version IN (1))))) OR (quality_source.kind='receipt' AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))) OR (quality_source.kind='customer-return' AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=quality_source.company_id AND starts_at<=quality_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=quality_source.company_id AND retained_at<=quality_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1)))))"#
+);
+
+/// Record-source relevant arms retired from record-purchases (records surface).
+pub const RD_RECORD_SOURCE_RELEVANT_RECORDS: &str = "quality_rd_record_source_relevant_records";
+const SQL_RECORD_SOURCE_RELEVANT_RECORDS: &str = r#"EXISTS(SELECT 1 FROM inventory_quality_holds actual_hold WHERE actual_hold.id=workspace_records.id) OR EXISTS(SELECT 1 FROM inventory_quality_alerts actual_alert WHERE actual_alert.id=workspace_records.id) OR EXISTS(SELECT 1 FROM inventory_quality_specs actual_spec WHERE actual_spec.id=workspace_records.id)"#;
+
 pub struct QualityReadStatement {
     pub kind: &'static str,
     pub sql: &'static str,
@@ -1044,6 +1151,30 @@ const READ_ATTACHMENT_PURCHASE_GUARD_SPEC_RELEASE: QualityReadStatement = Qualit
     bind_count: 12,
 };
 
+const READ_RECORD_SOURCE_VISIBLE_STAFF: QualityReadStatement = QualityReadStatement {
+    kind: RD_RECORD_SOURCE_VISIBLE_STAFF,
+    sql: SQL_RECORD_SOURCE_VISIBLE_STAFF,
+    bind_count: 5,
+};
+
+const READ_RECORD_SOURCE_VISIBLE_INBOX: QualityReadStatement = QualityReadStatement {
+    kind: RD_RECORD_SOURCE_VISIBLE_INBOX,
+    sql: SQL_RECORD_SOURCE_VISIBLE_INBOX,
+    bind_count: 5,
+};
+
+const READ_RECORD_SOURCE_VISIBLE_RECORDS: QualityReadStatement = QualityReadStatement {
+    kind: RD_RECORD_SOURCE_VISIBLE_RECORDS,
+    sql: SQL_RECORD_SOURCE_VISIBLE_RECORDS,
+    bind_count: 5,
+};
+
+const READ_RECORD_SOURCE_RELEVANT_RECORDS: QualityReadStatement = QualityReadStatement {
+    kind: RD_RECORD_SOURCE_RELEVANT_RECORDS,
+    sql: SQL_RECORD_SOURCE_RELEVANT_RECORDS,
+    bind_count: 0,
+};
+
 /// Resolve one transaction-bound plan kind. The caller executes the returned
 /// statement on its own already-open unit, so the caller's uncommitted state
 /// and locks stay visible. No SQL is accepted from the wire.
@@ -1095,6 +1226,10 @@ pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
         RD_ATTACHMENT_PURCHASE_GUARD_HOLD_RELEASE => Some(&READ_ATTACHMENT_PURCHASE_GUARD_HOLD_RELEASE),
         RD_ATTACHMENT_PURCHASE_GUARD_HOLD_HOLD => Some(&READ_ATTACHMENT_PURCHASE_GUARD_HOLD_HOLD),
         RD_ATTACHMENT_PURCHASE_GUARD_SPEC_RELEASE => Some(&READ_ATTACHMENT_PURCHASE_GUARD_SPEC_RELEASE),
+        RD_RECORD_SOURCE_VISIBLE_STAFF => Some(&READ_RECORD_SOURCE_VISIBLE_STAFF),
+        RD_RECORD_SOURCE_VISIBLE_INBOX => Some(&READ_RECORD_SOURCE_VISIBLE_INBOX),
+        RD_RECORD_SOURCE_VISIBLE_RECORDS => Some(&READ_RECORD_SOURCE_VISIBLE_RECORDS),
+        RD_RECORD_SOURCE_RELEVANT_RECORDS => Some(&READ_RECORD_SOURCE_RELEVANT_RECORDS),
         _ => None,
     }
 }
@@ -1402,6 +1537,33 @@ mod tests {
         assert!(SQL_ATTACHMENT_PURCHASE_GUARD_HOLD_HOLD.contains("iam_role_allows(g.role,g.company_id,'quality.hold')"));
         assert!(SQL_ATTACHMENT_PURCHASE_GUARD_SPEC_RELEASE.contains("'advanced' kind,(to_jsonb(s)-'version'-'updated_at')::text image FROM inventory_quality_specs s"));
         assert!(plan_statement("quality_rd_attachment_purchase_guard_missing").is_none());
+    }
+
+    #[test]
+    fn record_source_scope_fragments_are_exact() {
+        use sha2::{Digest, Sha256};
+        let cases = [
+            (RD_RECORD_SOURCE_VISIBLE_STAFF, 5, "277b90a0eb5f9572e4ee1113a9a79164bbbe1da652081a2fa330e39d91e06441"),
+            (RD_RECORD_SOURCE_VISIBLE_INBOX, 5, "6bfe776725716a1a82d50cde1eb7640ea67e8cef9d29a2c124c37ff560529967"),
+            (RD_RECORD_SOURCE_VISIBLE_RECORDS, 5, "34fd6d3012b5d849a36f5b1a59af783b171f3df9e3e753c2f9c9e747a3b6be16"),
+            (RD_RECORD_SOURCE_RELEVANT_RECORDS, 0, "f8de6e73ff0707f1293a2666674a2141603d9ec981b2ce099e2b212769fd6583"),
+        ];
+        for (kind, binds, hash) in cases {
+            let plan = plan_statement(kind).expect("registered plan kind");
+            assert_eq!(plan.kind, kind);
+            assert_eq!(plan.bind_count, binds, "{kind}");
+            assert_eq!(plan.sql.matches('?').count(), binds, "{kind}");
+            assert!(!plan.sql.contains("FOR UPDATE"), "{kind}");
+            assert!(!plan.sql.contains("LOCK "), "{kind}");
+            assert!(!plan.sql.contains(';'), "{kind}");
+            assert!(data_statement(kind).is_none(), "{kind}");
+            assert_eq!(format!("{:x}", Sha256::digest(plan.sql.as_bytes())), hash, "{kind}");
+        }
+        assert!(SQL_RECORD_SOURCE_VISIBLE_STAFF.contains("quality_source.id=staff_notifications.record_id AND quality_source.company_id=staff_notifications.company_id"));
+        assert!(SQL_RECORD_SOURCE_VISIBLE_INBOX.contains("quality_source.id=e.source_id AND quality_source.company_id=e.company_id"));
+        assert!(SQL_RECORD_SOURCE_VISIBLE_RECORDS.contains("quality_source.id=workspace_records.id AND quality_source.company_id=workspace_records.company_id"));
+        assert!(SQL_RECORD_SOURCE_VISIBLE_STAFF.starts_with("EXISTS(WITH quality_source_clock AS MATERIALIZED "));
+        assert!(plan_statement("quality_rd_record_source_visible_missing").is_none());
     }
 
     #[test]

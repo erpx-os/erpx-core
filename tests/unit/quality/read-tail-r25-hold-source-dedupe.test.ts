@@ -2,7 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -106,10 +107,9 @@ describe('quality hold-source pair head dedupe (r25)', () => {
   test('one shared head emits the identical parameterized template', () => {
     expect(qualitySourceArmHead('a', 'b')).toBe('SELECT a FROM b');
     expect(qualitySourceArmHead('a', 'b', ' WHERE c')).toBe('SELECT a FROM b WHERE c');
-    const head = read('adapters/quality-source-arm-head.ts');
-    expect(head).toContain('evidenceHead(columns, ` FROM ${source}`, predicate)');
-    expect(head.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(head).not.toMatch(/\?|INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
+    expect(read('adapters/inspection-evidence-source-sql.ts')).toContain('export const evidenceHead =');
   });
   test('the retired return-anchor helper is deleted; the shared head remains', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
@@ -148,10 +148,7 @@ const ecommerce = '';
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
-      
-      
-      'quality-lineage-terminal-sql': 0, 'quality-source-arm-head': 0,
+      'quality-lineage-terminal-sql': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);

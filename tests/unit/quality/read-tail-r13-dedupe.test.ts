@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualitySourceArmHead } from '../../../modules/quality/server/src/adapters/quality-source-arm-head';
+import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const source = (path: string) => resolve(process.cwd(), path);
 const read = (path: string) => readFileSync(source(path), 'utf8');
@@ -43,21 +44,21 @@ describe('quality record source id-exists family retirement (r30)', () => {
     const adapter = read('modules/quality/server/src/adapters/record-purchases.ts');
     expect(adapter).not.toContain('quality-record-source-sql');
     expect(adapter).not.toContain('qualitySourceIdExistsSql');
-    expect(adapter.match(/qualitySourceArmHead\(/g)).toHaveLength(6);
+    expect(adapter.match(/qualitySourceArmHead\(/g)).toBeNull();
+    expect(adapter).toContain('quality_rd_record_source_visible_records');
     expect(adapter.match(/nativeQualityReadFirst[<(]/g)).toHaveLength(3);
-    expect(adapter).toContain('qualitySourceArmHead(\'1\',\'inventory_quality_holds actual_hold\',` WHERE actual_hold.id=${id}`)');
+    expect(adapter).toContain('quality_rd_record_source_relevant_records');
     expect(adapter).toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
     expect(adapter).toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
     for (const literal of pre) expect(adapter).not.toContain(literal);
   });
 
   it('prior read families, locks and the read-only head stay independent', () => {
-    const head = read('modules/quality/server/src/adapters/quality-source-arm-head.ts');
-    expect(head).toContain('evidenceHead(columns, ` FROM ${source}`, predicate)');
-    expect(head.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(head).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(source('modules/quality/server/src/adapters/quality-source-arm-head.ts'))).toBe(false);
+    expect(existsSync(source('modules/quality/server/src/adapters/quality-scope-sql.ts'))).toBe(false);
     const adapter = read('modules/quality/server/src/adapters/record-purchases.ts');
-    expect(adapter).toContain('qualityClockCte("quality_source_clock")');
+    expect(adapter).not.toContain('qualityClockCte');
+    expect(adapter).toContain('quality_rd_record_source_visible_staff');
     expect(adapter).toContain('nativeQualityReadFirst<{hold_id:string}>("quality_rd_alert_hold_id",[id],holding)');
     expect(read('modules/quality/server/src/adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     for (const name of ['quality-child-agg-sql', 'quality-receipt-guard-sql', 'quality-source-rows-sql']) {

@@ -137,26 +137,25 @@ describe('quality final canonical head audit', () => {
   test('the head is irreducible: many synchronous builders delegate, none owns a SELECT', () => {
     const consumers = [
       'adapters/quality-lineage-recursion-sql.ts', 'adapters/quality-lineage-terminal-sql.ts',
-      'adapters/quality-scope-sql.ts',
-      'adapters/quality-source-arm-head.ts',
-      'adapters/record-purchases.ts', 'adapters/purchase-sources.ts'];
-    expect(consumers.length).toBeGreaterThanOrEqual(6);
+      'adapters/purchase-sources.ts'];
+    expect(consumers.length).toBeGreaterThanOrEqual(3);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-rows-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-id-source-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/native-source-wrapper-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-child-agg-sql.ts'))).toBe(false);
-    expect(read('adapters/quality-scope-sql.ts')).toContain('evidenceHead(columns');
     for (const path of consumers) {
       expect(read(path)).toContain('evidenceHead(');
       expect(read(path).match(/SELECT /g) ?? []).toHaveLength(0);
     }
-    for (const path of ['adapters/alerts.ts', 'adapters/attachment-read-sources.ts', 'adapters/attachment-read.ts', 'adapters/calendar-quality-facts.ts', 'adapters/executive-main-evidence-sources.ts', 'adapters/executive-metric-projections.ts', 'adapters/product-entry.ts', 'adapters/purchases.ts', 'adapters/supply-package-obligations.ts']) {
+    for (const path of ['adapters/alerts.ts', 'adapters/attachment-read-sources.ts', 'adapters/attachment-read.ts', 'adapters/calendar-quality-facts.ts', 'adapters/executive-main-evidence-sources.ts', 'adapters/executive-metric-projections.ts', 'adapters/product-entry.ts', 'adapters/purchases.ts', 'adapters/supply-package-obligations.ts', 'adapters/record-purchases.ts']) {
       expect(read(path)).not.toContain('evidenceHead(');
       expect(read(path).match(/SELECT /g) ?? []).toHaveLength(0);
     }
     // Static exported SQL strings depend on synchronous head expansion.
     expect(read('adapters/purchase-sources.ts')).toContain('export const qualityPurchaseSourceRows=');
-    expect(read('adapters/quality-source-arm-head.ts')).toContain('export const qualitySourceArmHead =');
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
   });
 
   test('the native read-plan registry is an allow-list of fixed statements, not a head template', () => {

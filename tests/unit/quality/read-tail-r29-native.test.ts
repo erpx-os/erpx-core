@@ -10,7 +10,6 @@ const http = read('modules/quality/server/src/adapters/quality_http.rs');
 const client = read('modules/quality/server/src/adapters/native-quality-read.ts');
 const records = read('modules/quality/server/src/adapters/record-purchases.ts');
 const operational = read('modules/quality/server/src/adapters/attachments-operational-facts.ts');
-const armHead = read('modules/quality/server/src/adapters/quality-source-arm-head.ts');
 
 /** G4 / retire.quality.native-read-r30. The r29 design was measured at 31 but
  * reverted while the tree briefly showed 33. This witness re-pins the closed
@@ -28,7 +27,7 @@ const kinds = [
 
 describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   it('registers seven closed kinds with exact SQL and bind counts', () => {
-    expect(plans.match(/pub const RD_[A-Z_]+: &str = /g)).toHaveLength(49);
+    expect(plans.match(/pub const RD_[A-Z_]+: &str = /g)).toHaveLength(53);
     for (const { kind, const: k, sql, binds } of kinds) {
       expect(plans).toContain(`pub const ${k}: &str = "${kind}";`);
       expect(plans).toContain(`"${sql}"`);
@@ -51,7 +50,8 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
     // Former qualityAttachmentVersionGuardSql(table) output.
     expect(kinds[3].sql).toBe('EXISTS(SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=? AND version=?)');
     // Former aliased output is reproduced byte-for-byte by the shared arm head.
-    expect(armHead).toContain('evidenceHead(columns, ` FROM ${source}`, predicate)');
+    expect(existsSync(resolve(root, 'modules/quality/server/src/adapters/quality-source-arm-head.ts'))).toBe(false);
+    expect(existsSync(resolve(root, 'modules/quality/server/src/adapters/quality-scope-sql.ts'))).toBe(false);
   });
 
   it('exports the kinds and plans guards through the unchanged assertion bridge', () => {
@@ -68,7 +68,8 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   });
 
   it('rewires callers and leaves no TypeScript SQL mirror helper', () => {
-    expect(records.match(/qualitySourceArmHead\(/g)).toHaveLength(6);
+    expect(records.match(/qualitySourceArmHead\(/g)).toBeNull();
+    expect(records).toContain('quality_rd_record_source_visible_records');
     expect(records).toContain('nativeQualityReadFirst("quality_rd_hold_exists",[id],holding)');
     expect(records).toContain('nativeQualityReadFirst("quality_rd_spec_exists",[id],holding)');
     expect(operational).toContain('quality_rd_attach_spec_cas');

@@ -33,7 +33,6 @@ describe('quality customer-return id-source family dedupe (r18)', () => {
     for (const name of [
       'inspection-evidence-source-sql',
       'quality-lineage-recursion-sql', 
-      'quality-scope-sql',
     ]) {
       const expected = name === 'native-source-wrapper-sql' || name === 'quality-source-rows-sql' || name === 'quality-lineage-recursion-sql' || name === 'quality-work-scope-sql' || name === 'quality-child-agg-sql' || name === 'quality-receipt-guard-sql' || name === 'quality-scope-sql' ? 0 : 1;
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(expected);

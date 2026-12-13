@@ -95,10 +95,7 @@ describe('quality read-tail r24 protected families', () => {
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
-      
-      
-      'quality-lineage-terminal-sql': 0, 'quality-source-arm-head': 0,
+      'quality-lineage-terminal-sql': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);

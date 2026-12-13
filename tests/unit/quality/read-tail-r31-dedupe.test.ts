@@ -2,8 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualityClockCte } from '../../../modules/quality/server/src/adapters/quality-scope-sql';
 import { packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
+const qualityClockCte = (name: string) => `WITH ${name} AS MATERIALIZED (SELECT ${packageClockSql} now_ms)`;
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -49,15 +49,10 @@ describe('quality read-tail r31 package-scope head dedupe', () => {
     expect(qualityClockCte('x')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('one owner-local head helper replaces the two inline scope heads', () => {
-    const head = read('adapters/quality-scope-sql.ts');
-    expect(head.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(head).toContain('import {evidenceHead} from "./inspection-evidence-source-sql";');
-    expect(head).not.toContain('export const scopeSql');
-    expect(head).toContain('const scopeSql = (columns:string) => `(${evidenceHead(columns, \'\', \'\')})`');
-    expect(head).toContain('export const withScopeSql = (body:string) => `(${body})`;');
-    expect(head).toContain('${scopeSql(`${packageClockSql} now_ms`)}');
-    expect(head).not.toContain('AS MATERIALIZED (SELECT ${packageClockSql}');
+  test('the retired scope head helper is deleted; the clock CTE lives in the native registry', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
+    expect(read('adapters/native_quality_read_sql.rs')).toContain('WITH quality_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)');
   });
 
   test('call sites keep the same CTE, scope-tuple and guard compositions', () => {
@@ -96,8 +91,9 @@ describe('quality read-tail r31 package-scope head dedupe', () => {
       ['adapters/record-purchases.ts', 'quality_source_clock'],
     ] as const;
     for (const [path, name] of clockSites) {
-      expect(read(path)).toContain(`qualityClockCte("${name}")`);
+      expect(read(path)).not.toContain('qualityClockCte');
       expect(read(path)).not.toContain(`WITH ${name} AS MATERIALIZED (SELECT`);
+      expect(read(path)).toContain('quality_rd_record_source_visible_records');
     }
     expect(read('adapters/calendar-quality-facts.ts')).not.toContain('qualityClockCte');
     expect(read('adapters/native_quality_read_sql.rs')).toContain('WITH quality_calendar_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)');

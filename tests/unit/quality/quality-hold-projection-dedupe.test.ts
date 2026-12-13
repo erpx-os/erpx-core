@@ -17,16 +17,14 @@ describe('quality hold projection dedupe', () => {
       'adapters/inventory-quality-snapshot-sources.ts',
       'adapters/hospitality-owner-projection-sources.ts',
     ]) {
-      expect(read(file)).not.toContain('QUALITY_HOLD_SOURCE_SELECT');
-      expect(read(file)).toContain('export {};');
+      expect(existsSync(resolve(srcRoot, file))).toBe(false);
     }
     expect(read('adapters/native_quality_read_sql.rs')).toContain('FROM inventory_quality_holds');
   });
 
   it('composes every owner projection fact from the single canonical SELECT', () => {
-    expect(read('adapters/inventory-executive-owner-projections.ts')).not.toContain('inventoryExecutiveOwnerProjections');
-    expect(read('adapters/inventory-quality-snapshot-sources.ts')).not.toContain('inventoryQualitySnapshotSources');
-    expect(read('adapters/collaboration-notification-snapshot-sources.ts')).not.toContain('collaborationNotificationSnapshotSources');
-    expect(read('adapters/hospitality-owner-projection-sources.ts')).not.toContain('hospitalityOwnerProjectionSources');
+    for (const file of ['adapters/inventory-executive-owner-projections.ts', 'adapters/inventory-quality-snapshot-sources.ts', 'adapters/collaboration-notification-snapshot-sources.ts', 'adapters/hospitality-owner-projection-sources.ts']) {
+      expect(existsSync(resolve(srcRoot, file))).toBe(false);
+    }
   });
 });

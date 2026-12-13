@@ -21,7 +21,6 @@
     "./adapters/purchase-sources": "./src/adapters/purchase-sources.ts",
     "./adapters/purchases": "./src/adapters/purchases.ts",
     "./adapters/quality": "./src/adapters/quality.ts",
-    "./adapters/quality-scope-sql": "./src/adapters/quality-scope-sql.ts",
     "./adapters/record-purchases": "./src/adapters/record-purchases.ts",
     "./adapters/sales-package-sources": "./src/adapters/sales-package-sources.ts",
     "./adapters/supply-package-obligations": "./src/adapters/supply-package-obligations.ts",

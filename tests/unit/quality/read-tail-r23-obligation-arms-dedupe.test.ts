@@ -92,7 +92,7 @@ describe('quality obligation fact ARM dedupe (r23)', () => {
     expect(supply).not.toContain('quality-obligation-fact-arm-sql');
     expect(manuf).not.toContain('quality-obligation-fact-arm-sql');
     expect(existsSync(resolve(srcRoot, 'adapters/quality-obligation-fact-arm-sql.ts'))).toBe(false);
-    expect(read('adapters/quality-source-arm-head.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
   });
   test('the helper is read-only; locks, native and r1-r22 helpers stay untouched', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-obligation-fact-arm-sql.ts'))).toBe(false);
@@ -105,10 +105,6 @@ describe('quality obligation fact ARM dedupe (r23)', () => {
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
-      'quality-scope-sql': 0,
-      
-      
-      'quality-source-arm-head': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
       expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);
