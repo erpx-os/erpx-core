@@ -283,4 +283,52 @@ describe('task_route native kind census (task_route slice dedupe pins)', () => {
     expect(pub).toContain('execute_decision_notifications');
     expect(pub).toContain('plan_and_execute_decision_notifications');
   });
+
+  it('pins the remaining task_route envelope, duplicate-gate, and department-arm kinds from the same slice', async () => {
+    const [code, planning] = await Promise.all([
+      read('adapters/task_route.rs').then(text => codeOnly(text)),
+      read('public/approval_planning.rs'),
+    ]);
+    // Steps-invalid and self-approval refuse via ::invalid; the
+    // staff-link helper above owns the Conflict envelope.
+    expect(count(code, 'BusinessError::invalid(')).toBe(2);
+    expect(count(code, 'FailureKind::Unavailable')).toBe(1);
+    expect(count(code, 'users.iter().collect::<std::collections::HashSet<_>>().len() != users.len()')).toBe(1);
+    expect(count(code, '!users.is_empty()')).toBe(1);
+    expect(count(code, 'if let Some(reason) = department.blocked_reason')).toBe(1);
+    expect(count(code, 'steps.extend(department.steps)')).toBe(1);
+    expect(count(code, 'checks = department.checks')).toBe(1);
+    expect(count(code, 'blocked_reason: None')).toBe(1);
+    expect(count(code, 'candidate_user_ids: Vec::new()')).toBe(1);
+    expect(count(code, 'Err(PgTransactionError::Business(error))')).toBe(1);
+    expect(count(code, 'async fn task_route_inner<')).toBe(1);
+    // Second registration of the same five names beside the
+    // dedicated public/task_route.rs census above.
+    const block = 'pub use crate::adapters::task_route::{\n    TaskDepartmentRouteFact, TaskDepartmentRoutePort, TaskRoute, TaskRouteScope, task_route,\n};';
+    expect(count(planning, block)).toBe(1);
+  });
+
+  it('censuses the approval-decision-guard error kinds and remaining public names from the same slice', async () => {
+    const [guards, pub] = await Promise.all([
+      read('adapters/approval_decision_guards.rs'),
+      read('public/approval_decision_guards.rs'),
+    ]);
+    const code = codeOnly(guards);
+    expect(count(code, 'APPROVAL_DECISION_GUARD_INPUT_INVALID')).toBe(1);
+    expect(count(code, 'APPROVAL_DECISION_GUARD_UNAVAILABLE')).toBe(3);
+    expect(count(code, 'fn input_invalid(message')).toBe(1);
+    expect(count(code, 'FailureKind::Unavailable')).toBe(3);
+    for (const decl of [
+      'pub struct ApprovalDecisionGuardConditions',
+      'pub struct ApprovalDecisionGuardFacts',
+      'pub trait ApprovalDecisionGuardPort',
+      'pub fn plan_decision_guards',
+      'pub fn plan_decision_notifications',
+      'pub async fn stage_decision_guards',
+      'pub async fn stage_and_execute_decision_guards',
+    ]) {
+      expect(count(code, decl), decl).toBe(1);
+      expect(pub, decl).toContain(decl.split(' ').at(-1));
+    }
+  });
 });
