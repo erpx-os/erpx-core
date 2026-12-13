@@ -4,6 +4,14 @@ const publicReceipt = vi.hoisted(() => ({
   field: vi.fn(), detail: vi.fn(), export: vi.fn(), workContext: vi.fn(),
 }));
 const { receiptHttp } = vi.hoisted(() => ({ receiptHttp: vi.fn() }));
+const { defaultsHeaders } = vi.hoisted(() => ({
+  defaultsHeaders: vi.fn(() => new Headers({
+    host: 'acme.example.com',
+    cookie: '__Host-erpx-product=session',
+    origin: 'https://acme.example.com',
+  })),
+}));
+vi.mock('next/headers', () => ({ headers: defaultsHeaders }));
 vi.mock('../../../modules/finance/ui/src/adapters/server/native-journal-detail', async (original) => ({
   ...await original<typeof import('../../../modules/finance/ui/src/adapters/server/native-journal-detail')>(),
   directHttp: receiptHttp,
@@ -27,6 +35,7 @@ import {
   createStrictNativeSalesReceiptTransport,
   requireNativeSalesReceipt,
 } from '../../../modules/finance/ui/src/adapters/server/native-sales-receipt';
+import {nativeSalesDefaultsWorkspace} from '../../../modules/finance/ui/src/adapters/server/native-sales-defaults';
 import type {NativeJournalPageContext} from '../../../modules/finance/ui/src/adapters/server/native-journal-page';
 
 const config=(overrides:Record<string,unknown>={})=>JSON.stringify({
@@ -268,6 +277,87 @@ describe('strict native Finance sales-receipt transport', () => {
       });
       expect(await exported.text()).toBe('immutable copy');
       expect(publicReceipt.export).toHaveBeenCalledWith(request, actor, 'acme', receipt.id);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('native sales-defaults configuration resolution', () => {
+  const defaultsData = {
+    editions: [{ id: 1 }],
+    options: { charts: [{ id: 2 }], accounts: [{ id: 3 }], parties: [{ id: 4 }] },
+    usableDefaults: ['default-1'],
+    issues: [],
+  };
+  const defaultsOk = () => new Response(JSON.stringify({ context, data: defaultsData }), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+
+  it('uses the journal configuration when the sales-defaults configuration is absent', async () => {
+    receiptHttp.mockReset();
+    receiptHttp.mockResolvedValue(defaultsOk());
+    vi.stubEnv('ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG', undefined);
+    vi.stubEnv('ERPX_NATIVE_FINANCE_JOURNAL_CONFIG', config());
+    try {
+      expect(await nativeSalesDefaultsWorkspace(actor, 'acme')).toEqual(defaultsData);
+      expect(receiptHttp).toHaveBeenCalledTimes(1);
+      const url = receiptHttp.mock.calls[0][0] as URL;
+      expect(url.port).toBe('44993');
+      expect(url.pathname).toBe('/api/v1/holdings/acme/finance/sales/defaults');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('prefers the sales-defaults configuration over the journal configuration', async () => {
+    receiptHttp.mockReset();
+    receiptHttp.mockResolvedValue(defaultsOk());
+    vi.stubEnv('ERPX_NATIVE_FINANCE_JOURNAL_CONFIG', config());
+    vi.stubEnv('ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG', config({ privateBaseUrl: 'http://127.0.0.1:44994' }));
+    try {
+      expect(await nativeSalesDefaultsWorkspace(actor, 'acme')).toEqual(defaultsData);
+      expect(receiptHttp).toHaveBeenCalledTimes(1);
+      expect((receiptHttp.mock.calls[0][0] as URL).port).toBe('44994');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('fails closed when neither configuration is set and never calls transport', async () => {
+    receiptHttp.mockReset();
+    vi.stubEnv('ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG', undefined);
+    vi.stubEnv('ERPX_NATIVE_FINANCE_JOURNAL_CONFIG', undefined);
+    try {
+      await expect(nativeSalesDefaultsWorkspace(actor, 'acme'))
+        .rejects.toMatchObject({ code: 'NATIVE_FINANCE_CONFIGURATION_REQUIRED' });
+      expect(receiptHttp).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not fall back to the journal configuration when the primary configuration is invalid', async () => {
+    receiptHttp.mockReset();
+    vi.stubEnv('ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG', 'not-json');
+    vi.stubEnv('ERPX_NATIVE_FINANCE_JOURNAL_CONFIG', config());
+    try {
+      await expect(nativeSalesDefaultsWorkspace(actor, 'acme'))
+        .rejects.toMatchObject({ code: 'NATIVE_FINANCE_CONFIGURATION_INVALID' });
+      expect(receiptHttp).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('fails closed on a missing actor when configuration is present', async () => {
+    receiptHttp.mockReset();
+    vi.stubEnv('ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG', undefined);
+    vi.stubEnv('ERPX_NATIVE_FINANCE_JOURNAL_CONFIG', config());
+    try {
+      await expect(nativeSalesDefaultsWorkspace(undefined, 'acme'))
+        .rejects.toMatchObject({ code: 'NATIVE_FINANCE_CONTEXT_CHANGED' });
+      expect(receiptHttp).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }

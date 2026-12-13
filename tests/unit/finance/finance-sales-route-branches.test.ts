@@ -43,6 +43,7 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     expect(owner).toContain('pub async fn prepare_sales_defaults(');
     expect(owner).toContain('pub async fn decide_sales_defaults(');
     expect(read('modules/finance/ui/src/adapters/server/native-sales-defaults.ts')).toContain('ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG');
+    expect(read('modules/finance/ui/src/adapters/server/native-sales-defaults.ts')).toContain('ERPX_NATIVE_FINANCE_JOURNAL_CONFIG');
   });
 
   it('has no POST invoices-create or POST receipts-issue handler arms after the gateway pins', () => {

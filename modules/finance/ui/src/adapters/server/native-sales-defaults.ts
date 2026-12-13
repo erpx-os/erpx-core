@@ -212,7 +212,8 @@ export async function nativeSalesDefaultsWorkspace(
   actor: NativeJournalPageContext | undefined,
   holdingSlug: string,
 ): Promise<NativeSalesDefaultsWorkspace | undefined> {
-  const raw = process.env.ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG;
+  const raw = process.env.ERPX_NATIVE_FINANCE_SALES_DEFAULTS_CONFIG
+    ?? process.env.ERPX_NATIVE_FINANCE_JOURNAL_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
   return createNativeSalesDefaultsReader(raw)(await headers(), actor, holdingSlug);
