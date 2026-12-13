@@ -20,7 +20,7 @@ import {
 } from "../../../modules/projects/server/src/adapters/native-lane-27/client";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 
-type ActualsTransport = Parameters<typeof readSelectedProjectWorkLogs>[4];
+type ActualsTransport = NonNullable<Parameters<typeof readSelectedProjectWorkLogs>[4]>;
 
 import { nativeProjectCommand } from "../../../modules/projects/server/src/adapters/native-project-commands";
 import {
