@@ -733,6 +733,26 @@ it('keeps one byte-identical native-source identity probe for the Projects recor
  expect(source).not.toContain('EXISTS(SELECT 1 FROM (${nativeSources}) project_source_identity WHERE project_source_identity.id=${id})');
  expect(source).not.toContain('database.prepare(`SELECT 1 FROM (${nativeSources}) native WHERE id=?`)');
 });
+it('retires the TS record source visibility read for the Rust native kind (R8W297)',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const read=async(name:string)=>readFile(new URL(`../../../modules/projects/server/src/${name}`,import.meta.url),'utf8');
+ const purchases=await read('adapters/record-purchases.ts'),bridge=await read('adapters/native-projects-read.ts'),readsRs=await read('adapters/native_read_sql.rs'),pubRs=await read('public/native_read_sql.rs');
+ const count=(src:string,token:string)=>src.split(token).length-1;
+ // TS copy is gone: no workspace-record visibility function and no SQL
+ // composed on either allowed TS surface; the single-record gate runs
+ // through the Rust kind from the composition consumer.
+ expect(count(purchases,'requireProjectWorkspaceRecordRead')).toBe(0);
+ expect(count(purchases,'project_source_viewer')).toBe(0);
+ expect(purchases.split('SELECT ').length-1).toBe(0);
+ expect(bridge.split('SELECT ').length-1).toBe(0);
+ expect(count(bridge,'projects_rd_record_source_visibility')).toBe(0);
+ // Rust owns the read: kind, seven binds, byte pin and the public port.
+ expect(readsRs).toContain('pub const RD_RECORD_SOURCE_VISIBILITY: &str = "projects_rd_record_source_visibility";');
+ expect(readsRs).toContain('kind: RD_RECORD_SOURCE_VISIBILITY, sql: SQL_RD_RECORD_SOURCE_VISIBILITY, bind_count: 7');
+ expect(readsRs).toContain('fn record_source_visibility_matches_the_retired_render()');
+ expect(readsRs).toContain('assert_eq!(read.sql.len(), 15940);');
+ expect(pubRs).toContain('pub use crate::adapters::native_read_sql::*;');
+});
 it('retires the grouped metric projection family for the Projects executive reads (all-native census dispatch)',async()=>{
  const {readFile}=await import('node:fs/promises');
  const source=await readFile(new URL('../../../modules/projects/server/src/adapters/executive-metric-projections.ts',import.meta.url),'utf8');
