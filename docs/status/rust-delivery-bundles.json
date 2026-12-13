@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38536,
+    "revision": 38582,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r7",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T15:22:45.079Z",
-      "heartbeatAt": "2026-12-13T15:59:14.713Z",
-      "expiresAt": "2026-12-13T16:29:14.713Z",
+      "heartbeatAt": "2026-12-13T16:06:08.285Z",
+      "expiresAt": "2026-12-13T16:36:08.285Z",
       "generation": 355,
       "tokenHash": "5fbb21197e18971208b6d9f00f28174f0cdafdd4450e2083903d3c76bc2092cb"
     },
@@ -19207,8 +19207,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:28.780Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -33787,8 +33787,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:41.609Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": "a8722f1b39d6b0811e2dcb33752e8a82b724c947",
@@ -45638,11 +45638,11 @@
         "resources": [
           "owner:legal"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": "4b1723460963f08f7c236e7fb223b3c1d56d269f",
-        "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "lastPushedSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "rustfmt --edition 2024 (Legal destruction sources)",
@@ -45745,6 +45745,20 @@
             "command": "validate",
             "result": "passed",
             "sourceSha": "be30e2e27851b8c6ee3599d35ca1dd2dacd44ba2"
+          },
+          {
+            "command": "cargo test -p erpx-legal-server --lib destruction",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W20: 30 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- SQL statements in destruction-worker TS files (git grep at base 4b1723460963)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "Lead measure Train2: 21 -> 0 (both worker files deleted)",
+            "before": 21,
+            "after": 0
           }
         ],
         "retainedLegacy": [
@@ -45754,8 +45768,8 @@
             "removalCondition": "Complete native execution unit with current IAM, purchase, source and hold rechecks and Files transaction-bound deletion/sealing, mount worker, native-seed rehearsal and fault/replay/hold tests; then remove TS worker and exports."
           }
         ],
-        "blocker": "released with work preserved",
-        "nextAction": "integrated f0efcf7393a9",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W20 evidence; worker files 2->0 at HEAD. Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -49416,8 +49430,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:34.003Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -50049,18 +50063,11 @@
         "resources": [
           "owner:inventory"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:32.237Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "lastPushedSha": "0169ab515c7c10e7e88f84381aef132d2157d02c",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "bun scripts/testing/test.ts integration --suite=shared.executive.executive-canvas.integration -t 'reconciles inventory shortages'",
@@ -50082,11 +50089,25 @@
             "sourceSha": "dd21deee7821a157528a8d6186deb0539a90cb30",
             "sourceKind": "committed",
             "note": "No external consumer remains; the public fail-closed exports were dropped."
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/inventory/native-lane-18.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W18: 7 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- saveInventoryReorderPolicy|transitionInventoryReorderPolicy refs (executive-canvas test + public file)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W18: 3 at dd21deee78^ -> 0 at HEAD",
+            "before": 3,
+            "after": 0
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "OCW721 slice already implemented at base; close",
+        "nextAction": "Train2 checkpoint: R7W18 evidence at 9b7a5a8 (writer refs 3->0, layers PRESENT, lane-18 unit 7). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -50096,7 +50117,12 @@
           "nextAction": "OCW721 slice already implemented at base; close"
         },
         "procedureRef": "executionPlan.sliceProcedure",
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "migrate.identity_access.directory-operations",
@@ -56254,11 +56280,11 @@
         "resources": [
           "shared-integration"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": "9e3a6cf036f2d864126c1e641b4cd80233a34e4a",
-        "implementedCommit": "181c5478020d6c81b1ed89d48b905702a643e993",
-        "lastPushedSha": "181c5478020d6c81b1ed89d48b905702a643e993",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "bun scripts/testing/ts-sql-execution-audit.ts --check",
@@ -56273,11 +56299,25 @@
             "result": "passed",
             "sourceSha": "a702ba171a1cbfec3215e0de04388fdc2e4ba4c3",
             "note": "The hardened audit fixtures (native-plan sql-value, bare sql, destructured renderer, string arguments) still pass."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts --check",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W11 + lead runs: TS_SQL_EXECUTION_AUDIT:0"
+          },
+          {
+            "command": "retirement:ts-statements -- TS SQL audit sites modules/*/server/src",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W11: 39 at impl 181c547802 -> 0 at HEAD",
+            "before": 39,
+            "after": 0
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "hardened audit committed 181c5478020d6c81b1ed89d48b905702a643e993 (0->39 genuine sites); assign retire slices: finance POS bare one/all (21) first, then ecommerce/PMS/organization/workflow/records sites; decide assertionPlan hardening",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W11 evidence; audit gate now zero. Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -115999,7 +116039,7 @@
           "tests/catalogue/suite-manifest.json"
         ],
         "baseSha": null,
-        "blocker": null,
+        "blocker": "released with work preserved",
         "checks": [
           {
             "command": "validateCatalogue verificationInputs",
@@ -116022,14 +116062,7 @@
             "sourceSha": "b091bb71e0618c71b4e83f68cbe650a090f412ff"
           }
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:30.502Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "claim": null,
         "dependsOn": [],
         "deliverables": [
           "3 dead oracle scripts deleted; their verificationInputs entries removed from the 2 rust-http-parity suites",
@@ -116037,10 +116070,10 @@
         ],
         "goalId": "G4",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:17:10.805Z",
-          "previousStatus": "ready_for_integration",
+          "at": "2026-12-13T16:05:57.739Z",
+          "previousStatus": "integrating",
           "reason": "released with work preserved",
           "nextAction": "verified no-op: generators deleted at 28550f36c3, catalogue clean, parity 12/12; close"
         },
@@ -116058,7 +116091,7 @@
         "retainedLegacy": [],
         "scope": "Retire 3 TS-sourced oracle generators orphaned by cfebf81ad (Field native cutover deleted adapters/purchases.ts + domain/service.ts which the scripts readFileSync + pin by SHA at runtime, so they are already runtime-broken). The rust-http-parity suites execute only .rs files; scripts appear solely as verificationInputs fingerprints. Deletion completes the oracle retirement; no TS authority restored.",
         "scopeRefinementRequired": false,
-        "status": "integrating",
+        "status": "blocked",
         "title": "Retire dead Field TS-oracle scripts (dev blocker)",
         "workflowIds": [],
         "workstream": "S08"
@@ -117197,23 +117230,37 @@
         "resources": [
           "owner:finance"
         ],
-        "status": "integrating",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:31.640Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "f18ba51f403b13a1e80a862bbdb4473e2746d620",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-finance-server --lib attachment_version",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W16: 14 passed"
+          },
+          {
+            "command": "./node_modules/.bin/vitest run --config tests/config/vitest.unit.config.mts tests/unit/finance/native-lane-5.test.ts tests/unit/finance/native-lane-3.test.ts tests/unit/finance/native-finance-read-plan.test.ts tests/unit/finance/finance-company-money.test.ts tests/unit/finance/company-money.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W16: 275 passed"
+          },
+          {
+            "command": "retirement:ts-writes -- dynamic UPDATE writers modules/finance/server/src/adapters/attachments-*.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W16: 2 at 13dd2fd06d^ -> 0 at slice and HEAD",
+            "before": 2,
+            "after": 0
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Test pins landed f18ba51f40, spot 41/41 with maintenance transport. Writers already deleted in prior slices; zero-residual eligible at drained full-pass gate.",
+        "nextAction": "Train2 checkpoint: R7W16 evidence at 9b7a5a8 (UPDATE writers 2->0, cargo 14, vitest 275 batch). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -117221,6 +117268,11 @@
           "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
           "nextAction": "Test pins landed f18ba51f40, spot 41/41 with maintenance transport. Writers already deleted in prior slices; zero-residual eligible at drained full-pass gate."
+        },
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -117409,8 +117461,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:37.035Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -119919,7 +119971,7 @@
         "owner": "crm",
         "title": "Native CRM activity workspace read port (owner-side prep)",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [
@@ -119943,17 +119995,10 @@
         "resources": [
           "owner:crm"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:29.371Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "96068c8f017333b0b90f0c8204a32b20ee604534",
-        "lastPushedSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "cargo check -p erpx-server-crm",
@@ -119986,11 +120031,37 @@
             "result": "passed",
             "sourceSha": "e28f41eee34c6009cd27aa75b6a35a3b766f9b43",
             "note": "Supporting: e28f41eee3 leads template advances presenter/leads remainder; implementedCommit stays 96068c8f01"
+          },
+          {
+            "command": "cargo test -p erpx-crm-server --test crm_activity_workspace",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: 7 passed"
+          },
+          {
+            "command": "cargo test -p erpx-crm-server --test crm_activity_http",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: 5 passed"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/crm/native-crm-activity-workspace.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: strict-client suite PASS (16 tests)"
+          },
+          {
+            "command": "retirement:ts-statements -- SELECT lines crm leads reader (per-sha paths packages/server-crm -> modules/crm/server)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: 16 at aa75c355f1^ (old layout) -> 0 at HEAD; crm_lead_activities 15->12->3 (records witnesses remain)",
+            "before": 16,
+            "after": 0
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "port integrated at 96068c8f01 + parity pins a77c386f33aa; env wiring + dead fixture props are follow-ups",
+        "nextAction": "Train2 checkpoint: R7W12 evidence at 9b7a5a8 (strict client, mount+pins, leads SELECT 16->0). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -119999,7 +120070,12 @@
           "reason": "released with work preserved",
           "nextAction": "port integrated at 96068c8f01 + parity pins a77c386f33aa; env wiring + dead fixture props are follow-ups"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "migrate.pms.refund-command-prep",
@@ -120249,8 +120325,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:32:49.713Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -121586,8 +121662,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:35.867Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -121769,7 +121845,7 @@
         "owner": "commerce",
         "title": "Mount Commerce quality receipt-origin read router",
         "kind": "integration",
-        "status": "integrating",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -121782,9 +121858,9 @@
         "claim": {
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:27.639Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "claimedAt": "2026-12-13T16:06:22.499Z",
+          "heartbeatAt": "2026-12-13T16:06:22.499Z",
+          "expiresAt": "2026-12-13T16:36:22.499Z",
           "generation": 355
         },
         "baseSha": null,
@@ -121812,10 +121888,10 @@
         "blocker": null,
         "nextAction": "integrated efe042661dc850b09848f10917a177ee42945b15; lead closes after suite evidence",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "at": "2026-12-13T06:25:15.152Z",
-          "previousStatus": "ready_for_integration",
+          "at": "2026-12-13T16:06:05.305Z",
+          "previousStatus": "integrating",
           "reason": "released with work preserved",
           "nextAction": "integrated efe042661dc850b09848f10917a177ee42945b15; lead closes after suite evidence"
         },
@@ -121997,8 +122073,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:38.731Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -122941,7 +123017,7 @@
         "owner": "legal",
         "title": "Native legal AI history authority + jobs.ts read retirement",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -122957,17 +123033,10 @@
         "resources": [
           "owner:legal"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:55.371Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "201df6a85ac04e3bdae76f9cd09b4a9838c87cdd",
-        "lastPushedSha": "201df6a85ac04e3bdae76f9cd09b4a9838c87cdd",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-legal/src/**/*.ts'",
@@ -122992,11 +123061,31 @@
             "command": "tsc server-legal",
             "result": "passed",
             "sourceSha": "d4efdbeff"
+          },
+          {
+            "command": "cargo test -p erpx-legal-server --lib auxiliary",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W20: 52 passed"
+          },
+          {
+            "command": "./node_modules/.bin/vitest run --config tests/config/vitest.unit.config.mts tests/unit/legal/legal-ai-history-authority.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W20: 2 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- FROM legal_ai_proposals in jobs.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W20: 2 at c8bca32097^ -> 0 at HEAD",
+            "before": 2,
+            "after": 0
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "integrated 201df6a85ac04e3bdae76f9cd09b4a9838c87cdd; lead verifies suite at HEAD then closes",
+        "nextAction": "Train2 checkpoint: R7W20 evidence at 9b7a5a8 (FROM legal_ai_proposals 2->0, cargo auxiliary 52, witness 2). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -123005,7 +123094,12 @@
           "reason": "released with work preserved",
           "nextAction": "integrated 201df6a85ac04e3bdae76f9cd09b4a9838c87cdd; lead verifies suite at HEAD then closes"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "retire.projects.read-tail-followup",
@@ -153653,8 +153747,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:40.998Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -156760,8 +156854,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:32:50.873Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -158626,7 +158720,7 @@
         "owner": "commercial",
         "title": "commercial native read ports",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -158638,17 +158732,10 @@
         "resources": [
           "owner:commercial"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:28.210Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "efe042661dc850b09848f10917a177ee42945b15",
-        "lastPushedSha": "efe042661dc850b09848f10917a177ee42945b15",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "cargo check -p erpx-server-commercial --all-targets",
@@ -158664,11 +158751,31 @@
             "command": "tsc server-commercial",
             "result": "passed",
             "sourceSha": "2ff5714e6"
+          },
+          {
+            "command": "cargo test -p erpx-commercial-server --lib native_read",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W10: 9 passed"
+          },
+          {
+            "command": "cargo test -p erpx-commercial-server --lib owner_read",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W10: 11 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- SELECT literals commercial server scope",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W10: 40 at 2ff5714e6 (old layout) -> 2 at HEAD (r10/r27 builders only)",
+            "before": 40,
+            "after": 2
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "integrated efe042661dc850b09848f10917a177ee42945b15; lead closes after suite evidence",
+        "nextAction": "Train2 checkpoint: R7W10 evidence at 9b7a5a8 (SELECT 40->2, cargo 9+11). Plan-registry semantics; cutover flags unset. Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -158677,7 +158784,8 @@
           "reason": "released with work preserved",
           "nextAction": "integrated efe042661dc850b09848f10917a177ee42945b15; lead closes after suite evidence"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.commercial.purchase-boundary"
       },
       {
         "id": "retire.legal.read-tail-r16",
@@ -159513,8 +159621,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:56.260Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -162617,8 +162725,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:35.280Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -189374,7 +189482,7 @@
         "owner": "manage_erpx",
         "title": "manage_erpx TS read tail native cutover (r9)",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -189386,21 +189494,29 @@
         "resources": [
           "owner:manage_erpx"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:32:50.302Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "3ce9da1a154af2e7fd116cd51b5d9ddb5af963ad",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-manage-erpx-server --lib native_owner_read",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W22: 9 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- SELECT lines modules/manage-erpx/server/src/**/*.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W22: 4 at 03f5cc584d -> 0 at HEAD",
+            "before": 4,
+            "after": 0
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Landed 3ce9da1a154af2e7fd116cd51b5d9ddb5af963ad (batch E spot pass 110+ tests). Zero-residual eligible at drained gate.",
+        "nextAction": "Train2 checkpoint: R7W22 evidence at 9b7a5a8 (SELECT 4->0, cargo 9). Plan-pattern internal reads; cutover flags unset per packet type. Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -194482,8 +194598,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:29.945Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -198073,8 +198189,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:37.603Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -204404,8 +204520,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:33.399Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -236907,8 +237023,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:39.282Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": "8fbc75ea3410bc411f79d61018c2b308d6d989be",
@@ -237380,7 +237496,7 @@
         "owner": "field_service",
         "title": "field_service read slice",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -237391,13 +237507,20 @@
         "resources": [
           "owner:field_service"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:06:21.929Z",
+          "heartbeatAt": "2026-12-13T16:06:21.929Z",
+          "expiresAt": "2026-12-13T16:36:21.929Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "ebe08961254ae38189a9aae94e9a37c20c10286d",
         "lastPushedSha": "ebe08961254ae38189a9aae94e9a37c20c10286d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "OCW760 verified no-op upstream; close",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -238109,11 +238232,11 @@
           "lane:05",
           "cargo:lane-05"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
-        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "retirement:ts-statements",
@@ -238122,11 +238245,25 @@
             "before": 1701,
             "after": 1693,
             "note": "Owner-batch native cutover integrated; acceptance deferred."
+          },
+          {
+            "command": "./node_modules/.bin/vitest run --config tests/config/vitest.unit.config.mts tests/unit/finance/native-lane-5.test.ts tests/unit/finance/native-lane-3.test.ts tests/unit/finance/native-finance-read-plan.test.ts tests/unit/finance/finance-company-money.test.ts tests/unit/finance/company-money.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W16: 275 passed incl native-lane-5 23/23"
+          },
+          {
+            "command": "retirement:ts-statements -- finance TS statements (recorded pair)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "Ledger recorded 1701 -> 1693 @ dcadc3d57; R7W16 verified mount/layers at HEAD",
+            "before": 1701,
+            "after": 1693
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W16 evidence at 9b7a5a8 (recorded 1701->1693, vitest 275 batch). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -238135,7 +238272,13 @@
           "reason": "released with work preserved",
           "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        },
+        "retireTaskId": "retire.finance.period-close-ts"
       },
       {
         "id": "migrate_rs.lane_06",
@@ -242133,17 +242276,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:06:24.328Z",
+          "heartbeatAt": "2026-12-13T16:06:24.328Z",
+          "expiresAt": "2026-12-13T16:36:24.328Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-subagent",
@@ -242294,17 +242444,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T15:59:45.887Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-agent",
@@ -242547,8 +242704,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:25.365Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -242997,8 +243154,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:34.700Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -243074,8 +243231,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:39.857Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -243776,17 +243933,40 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "7e963f4539abc042dad3ea5df9df99800187a8fb",
-        "lastPushedSha": "7e963f4539abc042dad3ea5df9df99800187a8fb",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/crm/crm-purchase-opportunity-witness-dedupe.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: PASS"
+          },
+          {
+            "command": "retirement:ts-statements -- SELECT 1 FROM literals modules/crm/server/src/adapters/*.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: 2 at 7e963f4539^ -> 1 at HEAD (canonical in read-tail-r42-sql.ts:10)",
+            "before": 2,
+            "after": 1,
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r42-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "canonical SELECT 1 FROM renderer folds into native read plan when r42 family cuts"
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -243806,7 +243986,7 @@
         "resources": [
           "owner:crm"
         ],
-        "nextAction": "integrated 7e963f4539abc042dad3ea5df9df99800187a8fb; 5 pre-existing stale pins (records/workspace-record-source + analytics cutovers) belong to records integration follow-up"
+        "nextAction": "Train2 checkpoint retry: R7W12 evidence + residual classified to retire.crm.read-tail-r42. Migrated."
       },
       {
         "goalId": "G4",
@@ -244112,17 +244292,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T15:59:34.877Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
         "lastPushedSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -247896,8 +248083,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:40.421Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -258686,17 +258873,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:06:23.725Z",
+          "heartbeatAt": "2026-12-13T16:06:23.725Z",
+          "expiresAt": "2026-12-13T16:36:23.725Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-crm",
@@ -261766,17 +261960,32 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "cf56f52bdd7c06d0aa5b27b2cef9b957dbef0b73",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/crm/read-tail-r37-dedupe.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: PASS"
+          },
+          {
+            "command": "retirement:ts-statements -- SQL statements in read-tail-r37-sql.ts (git grep -c SELECT|INSERT|UPDATE|DELETE at 0d0fb22ba3^)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "Lead measure Train2: 1 -> 0 (file deleted)",
+            "before": 1,
+            "after": 0
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -261796,7 +262005,7 @@
         "resources": [
           "owner:crm"
         ],
-        "nextAction": "Landed cf56f52bdd: r37 folded into purchases crmSelectOneSql, read-tail-r37-sql.ts deleted, turbo sweep 21 apps. Docs regen (standard-coverage) deferred to clean-tree rerun. Spot pass."
+        "nextAction": "Train2 checkpoint: R7W12 evidence; file deleted at 0d0fb22ba3. Migrated."
       },
       {
         "goalId": "G4",
@@ -261941,17 +262150,32 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/crm/read-tail-r25-dedupe.test.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: PASS"
+          },
+          {
+            "command": "retirement:ts-statements -- SQL statements in read-tail-r25-sql.ts (git grep -ci at e2d5a649f9^)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "Lead measure Train2: 3 (case-insensitive) -> 0 (file deleted)",
+            "before": 3,
+            "after": 0
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -261971,7 +262195,7 @@
         "resources": [
           "owner:crm"
         ],
-        "nextAction": "Landed 72ab07a14982eb1ccb2db15d02d06c66b667f438 (batch F spot pass). Zero-residual eligible at drained gate."
+        "nextAction": "Train2 checkpoint: R7W12 evidence; file deleted at e2d5a649f9. Migrated."
       },
       {
         "goalId": "G4",
@@ -266357,17 +266581,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:04:29.872Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "8a5de7a365f64efca70b76d475a214f71044adeb",
         "lastPushedSha": "8a5de7a365f64efca70b76d475a214f71044adeb",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -283896,11 +284127,11 @@
         "resources": [
           "crm-oasis-link-quote"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
-        "implementedCommit": "c9c19cef96578791284fa155582fc61ece152df6",
-        "lastPushedSha": "c9c19cef96578791284fa155582fc61ece152df6",
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
         "checks": [
           {
             "command": "Vitest CRM native command transport",
@@ -283932,6 +284163,20 @@
             "before": 1,
             "after": 0,
             "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5"
+          },
+          {
+            "command": "cargo test -p erpx-crm-server --test crm_lead_intake_http",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: 2 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- nativeCrmActivityCommand refs modules/crm/server/src/adapters/native-crm-command.ts",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W12: 4 at ffd4e343bf^ -> 0 at slice and HEAD",
+            "before": 4,
+            "after": 0
           }
         ],
         "retainedLegacy": [
@@ -283941,8 +284186,8 @@
             "removalCondition": "Other retained lead and opportunity branches require their own verified cutovers. The quote-link writer was removed."
           }
         ],
-        "blocker": "released with work preserved",
-        "nextAction": "integrated c9c19cef96578791284fa155582fc61ece152df6; lead closes with suite evidence",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W12 evidence (TS quote writer deleted, native UPDATE executes). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -285178,8 +285423,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:24.810Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
@@ -288437,8 +288682,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:57.557Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -288513,8 +288758,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:38.178Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -294577,7 +294822,7 @@
         "owner": "learning",
         "title": "Native Learning executive metric aggregates",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -294590,21 +294835,35 @@
         "resources": [
           "owner:learning"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:32.796Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": "f0238a1ebdb21b40d3c56d799833d30ad977a21d",
-        "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "lastPushedSha": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-learning-server --lib",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 44 passed"
+          },
+          {
+            "command": "cargo test -p erpx-learning-server --test learning_http",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 5 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- TS SQL lines modules/learning/server/src/**/*.ts (git grep -c SELECT|INSERT|UPDATE|DELETE summed)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: f0238a1e=21 -> HEAD=3 (remainder string-builder fragments, not executed statements)",
+            "before": 21,
+            "after": 3
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "OCW702 verified complete at base, re-verified at HEAD; no edit needed; close",
+        "nextAction": "Train2 checkpoint: R7W19 evidence at 9b7a5a8 (lib 44/44, http 5/5, layers cited). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -294613,7 +294872,13 @@
           "reason": "released with work preserved",
           "nextAction": "OCW702 verified complete at base, re-verified at HEAD; no edit needed; close"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        },
+        "retireTaskId": "retire.learning.course-create"
       },
       {
         "id": "cutover.projects.actuals-cost-sources-composition",
@@ -294716,7 +294981,7 @@
         "owner": "learning",
         "title": "Verify Learning executive aggregates in PostgreSQL",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -294727,13 +294992,20 @@
           "database-browser",
           "heavy-build"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:06:23.147Z",
+          "heartbeatAt": "2026-12-13T16:06:23.147Z",
+          "expiresAt": "2026-12-13T16:36:23.147Z",
+          "generation": 355
+        },
         "baseSha": "f0238a1ebdb21b40d3c56d799833d30ad977a21d",
         "implementedCommit": "740639e59aa9b64c3de92ca447ebef5231c45c26",
         "lastPushedSha": "efe042661dc850b09848f10917a177ee42945b15",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "Stale claim closed at HEAD: bounded slice already committed upstream (see prior nextAction evidence); follow-ups tracked separately",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -295135,7 +295407,7 @@
         "owner": "learning",
         "title": "Native Learning Executive metric source rows",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295151,12 +295423,27 @@
         ],
         "claim": null,
         "baseSha": "f8449ed46b376c53d24b306af8b5dba5749c4b5f",
-        "implementedCommit": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
-        "lastPushedSha": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-learning-server --lib",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 44 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- TS SQL lines modules/learning/server/src/**/*.ts (git grep -c SELECT|INSERT|UPDATE|DELETE summed)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: f8449ed4=21 -> HEAD=3 (remainder string-builder fragments, not executed statements)",
+            "before": 21,
+            "after": 3
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "OCW748 verified complete in-tree at base; close",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W19 evidence at 9b7a5a8 (lib 44/44). No cutover flags: presenter via T1 surface, see report. Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -295165,7 +295452,8 @@
           "reason": "released with work preserved",
           "nextAction": "OCW748 verified complete in-tree at base; close"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.learning.course-create"
       },
       {
         "id": "migrate.pos.stripe-completion-date-owner-command",
@@ -295583,7 +295871,7 @@
         "owner": "learning",
         "title": "Bind Learning metric reads and sources to authenticated Axum",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295599,12 +295887,27 @@
         ],
         "claim": null,
         "baseSha": "580a69473dc96a9c70e972aa046ad82ff0a4ae9f",
-        "implementedCommit": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
-        "lastPushedSha": "71d34f7d037cb604ee5a945ff16726d902a08b24",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-learning-server --test learning_http",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 5 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- TS SQL lines modules/learning/server/src/**/*.ts (git grep -c SELECT|INSERT|UPDATE|DELETE summed)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 21 at 580a6947 -> 3 at HEAD",
+            "before": 21,
+            "after": 3
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Landed 71d34f7d037cb604ee5a945ff16726d902a08b24. PMS blocker resolved by 903 recovery (9879d0caee); test-inventory mismatch recheck at drained gate. Composition compiles.",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W19 evidence (route+pin+auth execution cited). Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -295613,7 +295916,8 @@
           "reason": "released with work preserved",
           "nextAction": "Landed 71d34f7d037cb604ee5a945ff16726d902a08b24. PMS blocker resolved by 903 recovery (9879d0caee); test-inventory mismatch recheck at drained gate. Composition compiles."
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.learning.course-create"
       },
       {
         "id": "cutover.learning.executive-metric-transport-proof",
@@ -295621,7 +295925,7 @@
         "owner": "learning",
         "title": "Test bounded Executive Learning HTTP request parsing",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295633,12 +295937,27 @@
         ],
         "claim": null,
         "baseSha": "580a69473dc96a9c70e972aa046ad82ff0a4ae9f",
-        "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "lastPushedSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "checks": [],
+        "implementedCommit": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "lastPushedSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-learning-server --test learning_http",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 5 passed"
+          },
+          {
+            "command": "retirement:ts-statements -- TS SQL lines modules/learning/server/src/**/*.ts (git grep -c SELECT|INSERT|UPDATE|DELETE summed)",
+            "result": "passed",
+            "sourceSha": "9b7a5a8fd00aa0e58705c2f2ebb6db3898bc8d87",
+            "note": "R7W19: 580a6947=21 -> HEAD=3 (remainder string-builder fragments, not executed statements)",
+            "before": 21,
+            "after": 3
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "integrated f0efcf7393a9",
+        "blocker": null,
+        "nextAction": "Train2 checkpoint: R7W19 evidence at 9b7a5a8 (http 5/5 incl transport proofs). No cutover flags, see report. Migrated.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -295647,7 +295966,8 @@
           "reason": "released with work preserved",
           "nextAction": "integrated f0efcf7393a9"
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.learning.course-create"
       },
       {
         "id": "cutover.learning.executive-signed-postgres-proof",
@@ -302233,17 +302553,24 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "ready_for_integration",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:06:25.715Z",
+          "heartbeatAt": "2026-12-13T16:06:25.715Z",
+          "expiresAt": "2026-12-13T16:36:25.715Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "74a431f4a712bfe585c14357f3259d5147a695ef",
         "lastPushedSha": "74a431f4a712bfe585c14357f3259d5147a695ef",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -302426,8 +302753,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:31.072Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -310730,17 +311057,24 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "ready_for_integration",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T15:59:34.289Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "918bf09569d8a9b297ff4a3468a070f3c7aa4676",
         "lastPushedSha": "918bf09569d8a9b297ff4a3468a070f3c7aa4676",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -310772,8 +311106,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:56.866Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -319566,8 +319900,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:36.452Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -362990,14 +363324,21 @@
         "resources": [
           "owner:inventory-fixture"
         ],
-        "status": "ready_for_integration",
-        "claim": null,
+        "status": "integrating",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:06:25.067Z",
+          "heartbeatAt": "2026-12-13T16:06:25.067Z",
+          "expiresAt": "2026-12-13T16:36:25.067Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "efe042661dc850b09848f10917a177ee42945b15",
         "lastPushedSha": "cf56f52bdd7c06d0aa5b27b2cef9b957dbef0b73",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "OCW908: stale duplicate of fix.files.field-cleanup-scan-errors (verified complete in tree per OCW746); billing target_approve_http.rs landed cf56f52bdd. Close as duplicate at drained gate.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -364959,8 +365300,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:33:09.470Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -365012,8 +365353,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:33:10.062Z",
-          "heartbeatAt": "2026-12-13T15:59:14.713Z",
-          "expiresAt": "2026-12-13T16:29:14.713Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
           "generation": 355
         },
         "baseSha": null,
@@ -365142,6 +365483,44 @@
         "handoff": null,
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "prep.brand.l12-public-mapping",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "brand",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "L12 public-path gateway mapping prep (R7F2)",
+        "scope": "After Train1 mount+pin (ded2452dd4), design the anonymous public URL mapping /api/public/marketing/{holdingSlug}/{formId} -> native marketing public-forms routes (GET presentation, POST submissions) with query-rejection parity vs route.ts. Deliver gateway-code patch draft for scripts/local/dev.ts (lead zone: patch only, do not apply), validation evidence (expand/parity checks), and deletion readiness verdict for patch 03 in R7W07 package. Split from retire.brand.presentation-cutover by r7 lead (that task needs lead ledger surgery).",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "products/forms/ui/src/routes/api/public/marketing/[holdingSlug]/[formId]/**"
+        ],
+        "resources": [
+          "prep:brand-l12"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T16:00:15.864Z",
+          "heartbeatAt": "2026-12-13T16:06:08.285Z",
+          "expiresAt": "2026-12-13T16:36:08.285Z",
+          "generation": 355
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "R7F2: draft+validate public mapping patch; verdict on applying R7W07 patch 03.",
+        "handoff": null,
+        "procedureRef": "executionPlan.sliceProcedure",
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -365150,21 +365529,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3375,
-      "migratedPackets": 2879,
+      "totalPackets": 3376,
+      "migratedPackets": 2896,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 2,
-        "ready_for_integration": 150,
-        "integrating": 29,
-        "migrated": 2879,
-        "blocked": 311,
+        "in_progress": 6,
+        "ready_for_integration": 135,
+        "integrating": 26,
+        "migrated": 2896,
+        "blocked": 309,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T15:59:14.723Z",
+    "updatedAt": "2026-12-13T16:06:25.725Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
