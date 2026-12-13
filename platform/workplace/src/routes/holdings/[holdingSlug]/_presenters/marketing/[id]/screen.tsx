@@ -3,7 +3,6 @@ import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
 import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
-import { marketingDetail } from "@erpx/marketing-server/public/marketing";
 import {
   nativeMarketingLeadDetail,
   nativeMarketingLeadFailure,
@@ -21,14 +20,11 @@ export default async function Page({
   const { holdingSlug, id } = await params,
     a = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(a)),
-    native = await nativeMarketingLeadDetail(await headers(), a, id).catch((e) => {
+    data = await nativeMarketingLeadDetail(await headers(), a, id).catch((e) => {
       const failure = nativeMarketingLeadFailure(e);
       if (failure) throw new ApiError(failure.status, failure.code, failure.message);
       return pageError(e, holdingSlug);
     }),
-    data = (native ?? (await marketingDetail(a, id).catch((e) => pageError(e, holdingSlug)))) as Awaited<
-      ReturnType<typeof marketingDetail>
-    >,
     x = data.candidate;
   return (
     <PageContent as="div" className="ui-page-content">

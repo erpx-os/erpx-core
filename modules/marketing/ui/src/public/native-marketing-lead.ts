@@ -1005,9 +1005,11 @@ export async function nativeMarketingLeadDetail(
   incoming: Pick<Headers, 'get'>,
   actor: NativeMarketingLeadActor,
   candidateId: string,
-): Promise<NativeMarketingLeadDetail | undefined> {
+): Promise<NativeMarketingLeadDetail> {
+  // Selected-candidate read is native-only (fail-closed when unconfigured);
+  // the workspace assets read above keeps its optional fallback.
   const native = client();
-  if (!native) return undefined;
+  if (!native) return failure('NATIVE_MARKETING_LEAD_CONFIGURATION_INVALID');
   const context = nativeMarketingLeadPageContext(actor);
   const input: NativeMarketingLeadInput = {
     holdingSlug: actor.holdingSlug,

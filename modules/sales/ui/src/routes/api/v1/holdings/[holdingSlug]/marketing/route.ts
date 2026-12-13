@@ -6,7 +6,6 @@ import {
   changeMarketing,
   createMarketingAsset,
   createMarketingCandidate,
-  marketingDetail,
   marketingWorkspace,
 } from "@erpx/marketing-server/public/marketing";
 import {changeMarketingCampaign} from "@erpx/marketing-server/public/marketing-campaigns";
@@ -15,6 +14,7 @@ import {
   nativeMarketingLeadAssetReview,
   nativeMarketingLeadCampaignCreate,
   nativeMarketingLeadCandidateCreate,
+  nativeMarketingLeadDetail,
   nativeMarketingLeadFailure,
   nativeMarketingLeadRecordEngagement,
 } from "@erpx/marketing-ui/public/native-marketing-lead";
@@ -32,8 +32,19 @@ export async function GET(r: Request, c: C) {
   try {
     const a = await requireWorkContext((await c.params).holdingSlug),
       id = new URL(r.url).searchParams.get("id");
+    // Selected-candidate read is native-only (fail-closed when the native
+    // lead config is absent). The workspace branch stays on the retained
+    // TS read: no native workspace endpoint exists yet.
+    if (id) {
+      const data = await nativeMarketingLeadDetail(r.headers, a, id).catch((e) => {
+        const failure = nativeMarketingLeadFailure(e);
+        if (failure) throw new ApiError(failure.status, failure.code, failure.message);
+        throw e;
+      });
+      return Response.json(canonicalDestinationLinks({ data }), { headers });
+    }
     return Response.json(
-      canonicalDestinationLinks({ data: id ? await marketingDetail(a, id) : await marketingWorkspace(a) }),
+      canonicalDestinationLinks({ data: await marketingWorkspace(a) }),
       { headers },
     );
   } catch (e) {
