@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39644,
+    "revision": 39647,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:17:32.152Z",
-      "expiresAt": "2026-12-13T21:47:32.152Z",
+      "heartbeatAt": "2026-12-13T21:17:45.930Z",
+      "expiresAt": "2026-12-13T21:47:45.930Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19047,8 +19047,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:16:33.761Z",
-          "heartbeatAt": "2026-12-13T21:17:32.152Z",
-          "expiresAt": "2026-12-13T21:47:32.152Z",
+          "heartbeatAt": "2026-12-13T21:17:45.930Z",
+          "expiresAt": "2026-12-13T21:47:45.930Z",
           "generation": 356
         },
         "baseSha": null,
@@ -50692,8 +50692,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:17:32.152Z",
-          "expiresAt": "2026-12-13T21:47:32.152Z",
+          "heartbeatAt": "2026-12-13T21:17:45.930Z",
+          "expiresAt": "2026-12-13T21:47:45.930Z",
           "generation": 356
         },
         "baseSha": null,
@@ -267671,8 +267671,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:17:32.152Z",
-          "expiresAt": "2026-12-13T21:47:32.152Z",
+          "heartbeatAt": "2026-12-13T21:17:45.930Z",
+          "expiresAt": "2026-12-13T21:47:45.930Z",
           "generation": 356
         },
         "baseSha": null,
@@ -331898,13 +331898,13 @@
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:17:34.307Z",
-          "previousStatus": "integrating",
+          "at": "2026-12-13T21:17:47.120Z",
+          "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "R8W158 evidence stands (imports fixed, seam native); gate rejected migrated — needs KPI sibling ruling."
+          "nextAction": "R8W158: seam native-verified at ed9bf9a9; product-sso-auth imports fixed (commit Train R8-38); arch-check now stops at calendar-api unresolved import (W161 scope). Task stays open: product-sso.integration still red suite-wide. Gate migrated rejected (stale evidence at ed9bf9a9); re-checkpoint after W161 lands."
         },
         "scopeRefinementRequired": false,
-        "nextAction": "R8W158 evidence stands (imports fixed, seam native); gate rejected migrated — needs KPI sibling ruling."
+        "nextAction": "R8W158: seam native-verified at ed9bf9a9; product-sso-auth imports fixed (commit Train R8-38); arch-check now stops at calendar-api unresolved import (W161 scope). Task stays open: product-sso.integration still red suite-wide. Gate migrated rejected (stale evidence at ed9bf9a9); re-checkpoint after W161 lands."
       },
       {
         "id": "cutover.identity_access.legal-portal-quick-access",
@@ -388929,7 +388929,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:17:35.592Z",
+    "updatedAt": "2026-12-13T21:17:47.127Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
