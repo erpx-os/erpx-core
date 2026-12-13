@@ -49,6 +49,6 @@ describe("Finance owner-write receipt envelope ledger", () => {
     expect(client).toContain("sha256(JSON.stringify({");
     expect(client).toContain("recordId,");
     expect(client).toContain("clearWorkflowCommandAssertions(database, key).run()");
-    expect(client).toContain("workflowActiveContext(database, actor)");
+    expect(client).toContain("workflowActiveContext(database, ctx)");
   });
 });
