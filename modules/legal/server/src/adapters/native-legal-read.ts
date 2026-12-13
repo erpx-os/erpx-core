@@ -163,7 +163,8 @@ const OPS_TABLES: readonly string[] = [
 /** Work-purchases id-list slot (retire.legal.work-purchases-inlist): the
  * retired variable-length IN-list is ONE comma-joined text bind at
  * position 1 (`= ANY(string_to_array(?::text,','))`) in all 14 work kinds
- * (TRUE/prod here, built and eng below), so the bind count stays
+ * (prod in WORK_KINDS below, TRUE-sched/built/eng in their own branches),
+ * so the bind count stays
  * arity-invariant (n-vis 8, r-vis 9) for any n>=1. This ANY rewrite is
  * the slot design instead of a moduleCount-style IN expansion: records
  * caps its generated IN-list at 1..128 and regenerates the statement per
@@ -172,14 +173,25 @@ const OPS_TABLES: readonly string[] = [
  * `validIdListText`), mirrored byte-for-byte by `valid_id_list_text` in
  * `native_read_plan.rs`. */
 const WORK_KINDS = new Set([
-  'legal_rd_work_rows_n_enf',
-  'legal_rd_work_rows_n_mgr',
-  'legal_rd_work_rows_r_enf',
-  'legal_rd_work_rows_r_mgr',
   'legal_rd_work_rows_n_enf_prod',
   'legal_rd_work_rows_n_mgr_prod',
   'legal_rd_work_rows_r_enf_prod',
   'legal_rd_work_rows_r_mgr_prod',
+]);
+
+/** Work-rows TRUE kinds (retire.legal.next-read-family-16) embed the
+ * work register purchase tail: the METRIC_PROC purchase EXISTS plus the
+ * scheduled segment scoped to `i.company_id` — or `(scheduled OR
+ * i.kind IN ('rule','template'))` for the manager kinds. The fixed
+ * templates hardcoded that segment as TRUE. They splice one trailing
+ * validated scheduled bind (the id-list slot at position 1 keeps its
+ * token-wise validation), so prod/built/eng scheduled forms splice
+ * byte-exactly like the portal/released-item branches. */
+const WORK_ROWS_SCHED_KINDS = new Set([
+  'legal_rd_work_rows_n_enf',
+  'legal_rd_work_rows_n_mgr',
+  'legal_rd_work_rows_r_enf',
+  'legal_rd_work_rows_r_mgr',
 ]);
 
 function invalid(): never {
@@ -489,6 +501,25 @@ function plannedStatement(
       } else if (!Number.isSafeInteger(value) || value < 0) invalid();
     }
     const sql = template.split('__BUILT_SCHEDULED__').join(scheduled);
+    if (sql.length > MAX_SQL) invalid();
+    return { sql, values: binds };
+  }
+  if (WORK_ROWS_SCHED_KINDS.has(kind)) {
+    const template = statement(KINDS, kind);
+    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
+    const placeholders = (template.match(/\?/g) ?? []).length;
+    if (values.length !== placeholders + 1 || placeholders < 2) invalid();
+    const scheduled = values[placeholders];
+    if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    const binds = values.slice(0, placeholders);
+    if (!validIdListText(binds[1])) invalid();
+    for (const [index, value] of binds.entries()) {
+      if (index === 1 || value === null) continue;
+      if (typeof value === 'string') {
+        if (!value.length || value.length > MAX_VALUE) invalid();
+      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
+    }
+    const sql = template.split('__SCHED__').join(scheduled);
     if (sql.length > MAX_SQL) invalid();
     return { sql, values: binds };
   }

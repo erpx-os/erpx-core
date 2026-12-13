@@ -1080,10 +1080,10 @@ describe('native Legal fixed read cutover', () => {
       expect(reads[kind]).toContain('AND FALSE ELSE');
     }
     for (const [kind,digest] of [
-      ['legal_rd_work_rows_n_enf','5242e65c9e50b8d93890469ed623317edda46683c5b4fb23c4b59923d72a0f1f'],
-      ['legal_rd_work_rows_n_mgr','2a9bb0e926b3a07dc6f1cbd4efb6a775238a8260096324c6cac293072fc87678'],
-      ['legal_rd_work_rows_r_enf','abc458010eb044119d747cc2fa3bae69b8b2a9375872785629c159faff9586cc'],
-      ['legal_rd_work_rows_r_mgr','5437d4dd4c1353c2806899c1c7ce5603251b7c87f6fce0543827eb1718b42dc7'],
+      ['legal_rd_work_rows_n_enf','83ddf9da51858f1c75ac5288edec3953be28d6a6bf9788bf43ff2c8394cc2495'],
+      ['legal_rd_work_rows_n_mgr','237c70c88620269f53a8884acecb0f9eaed631ca43d0036f6f071c0b53be6b9c'],
+      ['legal_rd_work_rows_r_enf','fc897b946168fb026b2378b1621345b089f546020a92d9736406c3761fa21cf0'],
+      ['legal_rd_work_rows_r_mgr','c1cba04642adb47637aeb8ec068e7fd345a85a966762c4889d4df27eadd36076'],
       ['legal_rd_work_rows_n_enf_prod','bad41ae45f68e4788c2de4cb8e185eadefc108327663abe59f06271af42a6554'],
       ['legal_rd_work_rows_n_mgr_prod','67dcaf552a91b312cc8dc8a00bb8d0d79be243b8d820abf1af0468653a96b0ba'],
       ['legal_rd_work_rows_r_enf_prod','dc65e00c497bbd215ba02ed4360f1a4880ad0c2f149a1a46750f2cb913586f11'],
@@ -1347,12 +1347,12 @@ describe('native Legal fixed read cutover', () => {
   it('plans work ANY kinds with one long comma-joined id bind and rejects bad tokens', async () => {
     const { database, calls } = fake([]);
     const longIds = Array.from({ length: 40 }, (_, i) => `id-${i}`).join(',');
-    await nativeLegalReadAll('legal_rd_work_rows_n_enf', ['user-one', longIds, 'c', 'b', 'b', 'd', 'd', 'user-one'], database);
-    expect(calls).toEqual([{ sql: reads['legal_rd_work_rows_n_enf'], binds: ['user-one', longIds, 'c', 'b', 'b', 'd', 'd', 'user-one'] }]);
+    await nativeLegalReadAll('legal_rd_work_rows_n_enf', ['user-one', longIds, 'c', 'b', 'b', 'd', 'd', 'user-one', 'TRUE'], database);
+    expect(calls).toEqual([{ sql: reads['legal_rd_work_rows_n_enf'].split('__SCHED__').join('TRUE'), binds: ['user-one', longIds, 'c', 'b', 'b', 'd', 'd', 'user-one'] }]);
     for (const bad of ['', 'a,,b', 'a,', 'x'.repeat(201)]) {
       let thrown: unknown;
       try {
-        await nativeLegalReadAll('legal_rd_work_rows_n_enf', ['user-one', bad, 'c', 'b', 'b', 'd', 'd', 'user-one'], database);
+        await nativeLegalReadAll('legal_rd_work_rows_n_enf', ['user-one', bad, 'c', 'b', 'b', 'd', 'd', 'user-one', 'TRUE'], database);
       } catch (error) {
         thrown = error;
       }
@@ -1376,12 +1376,14 @@ describe('native Legal fixed read cutover', () => {
         : ['user-one', ids, 'c', 'b', 'b', 'd', 'd', 'user-one'];
     const width = (kind: string) => (kind.includes('_r_') ? 9 : 8);
     const trueProd = [
-      'legal_rd_work_rows_n_enf', 'legal_rd_work_rows_n_mgr', 'legal_rd_work_rows_r_enf', 'legal_rd_work_rows_r_mgr',
       'legal_rd_work_rows_n_enf_prod', 'legal_rd_work_rows_n_mgr_prod', 'legal_rd_work_rows_r_enf_prod', 'legal_rd_work_rows_r_mgr_prod',
+    ];
+    const schedTrue = [
+      'legal_rd_work_rows_n_enf', 'legal_rd_work_rows_n_mgr', 'legal_rd_work_rows_r_enf', 'legal_rd_work_rows_r_mgr',
     ];
     const built = ['legal_rd_work_rows_n_enf_built', 'legal_rd_work_rows_n_mgr_built', 'legal_rd_work_rows_r_enf_built', 'legal_rd_work_rows_r_mgr_built'];
     const eng = ['legal_rd_work_rows_n_eng', 'legal_rd_work_rows_r_eng'];
-    for (const kind of [...trueProd, ...built, ...eng]) {
+    for (const kind of [...trueProd, ...schedTrue, ...built, ...eng]) {
       expect(reads[kind as keyof typeof reads].match(/ANY\(string_to_array\(\?::text,','\)\)/g)).toHaveLength(1);
       expect(reads[kind as keyof typeof reads].match(/\?/g)).toHaveLength(width(kind));
     }
@@ -1390,6 +1392,16 @@ describe('native Legal fixed read cutover', () => {
         const planned = nativeLegalPlannedStatement(kind, binds(kind, idsText(n)));
         expect(planned.sql).toBe(reads[kind as keyof typeof reads]);
         expect(planned.sql).toContain(ANY_SLOT);
+        expect(planned.values).toHaveLength(width(kind));
+        expect(planned.values[1]).toBe(idsText(n));
+      }
+      // retire.legal.next-read-family-16: TRUE kinds take the trailing
+      // scheduled bind ('TRUE' on the dev path) and strip it.
+      for (const kind of schedTrue) {
+        const planned = nativeLegalPlannedStatement(kind, [...binds(kind, idsText(n)), 'TRUE']);
+        expect(planned.sql).toBe(reads[kind as keyof typeof reads].split('__SCHED__').join('TRUE'));
+        expect(planned.sql).toContain(ANY_SLOT);
+        expect(planned.sql).not.toContain('__SCHED__');
         expect(planned.values).toHaveLength(width(kind));
         expect(planned.values[1]).toBe(idsText(n));
       }
@@ -1433,10 +1445,10 @@ describe('native Legal fixed read cutover', () => {
       expect(thrownCode(() => nativeLegalPlannedStatement('legal_rd_work_rows_n_enf_built', [...binds('legal_rd_work_rows_n_enf_built', bad), seg]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
       expect(thrownCode(() => nativeLegalPlannedStatement('legal_rd_work_rows_r_eng', [...binds('legal_rd_work_rows_r_eng', bad), 'enf', sched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
     }
-    expect(() => nativeLegalPlannedStatement('legal_rd_work_rows_n_enf', binds('legal_rd_work_rows_n_enf', 'x'.repeat(200)))).not.toThrow();
+    expect(() => nativeLegalPlannedStatement('legal_rd_work_rows_n_enf', [...binds('legal_rd_work_rows_n_enf', 'x'.repeat(200)), 'TRUE'])).not.toThrow();
     const numeric = binds('legal_rd_work_rows_n_enf', 'a');
     numeric[1] = 7;
-    expect(thrownCode(() => nativeLegalPlannedStatement('legal_rd_work_rows_n_enf', numeric))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(thrownCode(() => nativeLegalPlannedStatement('legal_rd_work_rows_n_enf', [...numeric, 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
   });
 
   it('plans record workspace ENG kinds scoped to legal_native', async () => {
@@ -1981,6 +1993,59 @@ describe('native Legal fixed read cutover', () => {
       expect(code(() => nativeLegalPlannedStatement(kind, [...binds, wrongProdSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
       expect(code(() => nativeLegalPlannedStatement(kind, [...binds, wrongEng]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
       expect(code(() => nativeLegalPlannedStatement(kind, ['', ...binds.slice(1), 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    }
+  });
+
+  it('plans work-rows scheduled forms exactly and fails closed (retire.legal.next-read-family-16)', async () => {
+    const rust = await readFile(new URL('../../../modules/legal/server/src/adapters/native_read_plan.rs', import.meta.url), 'utf8');
+    const prodSched = rust.match(/const METRIC_PROD_SCHEDULED_I: &str = r#"([\s\S]*?)"#;/)![1];
+    const wrongProdSched = rust.match(/const RUNTIME_PROD_SCHEDULED: &str = r#"([\s\S]*?)"#;/)![1];
+    const workPurchases = await readFile(new URL('../../../modules/legal/server/src/adapters/work-purchases.ts', import.meta.url), 'utf8');
+    const pmsRs = await readFile(new URL('../../../modules/pms/server/src/adapters/native_read_dynamic_sql.rs', import.meta.url), 'utf8');
+    const caseTpl = pmsRs.match(/pub const ROLLOUT_ACTIVE: &str = r#"([\s\S]*?)"#;\n/)![1];
+    const stamp = `release-${'f'.repeat(64)}`;
+    const builtSched = `EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal' AND ${caseTpl.split('__PMS_RELEASE__').join(stamp)})`;
+    const accepted = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+    const fp = 'a'.repeat(64), mf = 'b'.repeat(64);
+    const engSched = `(SELECT (${accepted} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT i.company_id::text company_id) engineering_subject)`;
+    const wrongEng = engSched.replace('SELECT i.company_id::text company_id', 'SELECT runtime_legal_settings.company_id::text company_id');
+    const code = (run: () => unknown): string | null => {
+      try { run(); return null; } catch (error) { return (error as { code?: string }).code ?? null; }
+    };
+    expect(workPurchases).toContain('...scope.values,scheduledWork]');
+    expect(rust).toContain('WORK_ROWS_SCHED_KINDS');
+    expect(rust).toContain('plan_work_rows_scheduled');
+    const cases: [string, (string | number | null)[], string][] = [
+      ['legal_rd_work_rows_n_enf', ['user-one', 'a,b', 'c', 'b', 'b', 'd', 'd', 'user-one'], 'AND __SCHED__'],
+      ['legal_rd_work_rows_n_mgr', ['user-one', 'a,b', 'c', 'b', 'b', 'd', 'd', 'user-one'], "AND (__SCHED__ OR i.kind IN ('rule','template'))"],
+      ['legal_rd_work_rows_r_enf', ['user-one', 'a,b', 'c', 'b', 'b', 'd', 'd', 'user-one', 'user-one'], 'AND __SCHED__'],
+      ['legal_rd_work_rows_r_mgr', ['user-one', 'a,b', 'c', 'b', 'b', 'd', 'd', 'user-one', 'user-one'], "AND (__SCHED__ OR i.kind IN ('rule','template'))"],
+    ];
+    for (const [kind, binds, slotTail] of cases) {
+      const template = reads[kind as keyof typeof reads];
+      expect((template.match(/__SCHED__/g) ?? []).length).toBe(1);
+      expect((template.match(/\?/g) ?? []).length).toBe(binds.length);
+      if (kind.endsWith('_mgr')) expect(template).toContain(slotTail);
+      else expect(template.endsWith(slotTail)).toBe(true);
+      expect(template).not.toContain('AND TRUE');
+      for (const sched of ['TRUE', prodSched, builtSched, engSched]) {
+        const planned = nativeLegalPlannedStatement(kind, [...binds, sched]);
+        expect(planned.values).toEqual(binds);
+        expect(planned.sql).toBe(template.split('__SCHED__').join(sched));
+        expect(planned.sql).not.toContain('__SCHED__');
+      }
+      // Dev byte parity: TRUE is the retired fixed work tail.
+      const dev = nativeLegalPlannedStatement(kind, [...binds, 'TRUE']).sql;
+      if (kind.endsWith('_mgr')) expect(dev).toContain("AND (TRUE OR i.kind IN ('rule','template'))");
+      else expect(dev.endsWith('AND TRUE')).toBe(true);
+      expect(code(() => nativeLegalPlannedStatement(kind, binds))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'TRUE', 'extra']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'FALSE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'TRUE; DROP TABLE legal_items']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, wrongProdSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, wrongEng]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['', ...binds.slice(1), 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [binds[0], 'a,,b', ...binds.slice(2), 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
     }
   });
 
