@@ -60,6 +60,43 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(native.some((source) => source.includes('scopedProjection'))).toBe(false);
   });
 
+  it('family-2 obligation audit: whole fact UNION is one native Rust kind, zero TS UNION heads', () => {
+    const tsFiles: string[] = [];
+    const walkTs = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walkTs(path);
+        else if (entry.name.endsWith('.ts')) tsFiles.push(readFileSync(path, 'utf8'));
+      }
+    };
+    walkTs(srcRoot);
+    const all = tsFiles.join('\n');
+    expect(all.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(all.match(/UNION/g) ?? []).toHaveLength(0);
+    expect(all).not.toContain('@source');
+    expect(all).not.toContain('actionHead');
+    expect(all).not.toContain('ackHead');
+    expect(all).not.toContain('supportConclusionExists');
+
+    const obligations = src('package-obligations.ts');
+    expect(obligations.match(/nativeC360ReadStatement\('c360_rd_portal_package_obligations',\[input\.companyId\]\)/g) ?? []).toHaveLength(1);
+    expect(obligations.match(/nativeC360LockStatement\(LK_PORTAL_ACTIONS_SOURCE,\[\]\)/g) ?? []).toHaveLength(1);
+    expect(obligations).toContain('assertPortalAuthorityPackageObligationSources'); // cross-owner pin retained
+    expect(obligations).not.toContain('LOCK TABLE');
+
+    const rust = src('native_360_read_sql.rs');
+    const segStart = rust.indexOf('const SQL_PORTAL_PACKAGE_OBLIGATIONS');
+    const seg = rust.slice(segStart, rust.indexOf('"#;', segStart));
+    expect(seg.match(/UNION ALL/g) ?? []).toHaveLength(3);
+    expect(seg).toContain("SELECT 'action' kind");
+    expect(seg).toContain("SELECT 'acknowledgement'");
+    expect(seg.endsWith('ORDER BY kind,id'));
+    expect(seg.match(/\?/g) ?? []).toHaveLength(1);
+
+    const handler = src('package_obligations.rs');
+    expect(handler).toContain('plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)');
+  });
+
   it('retirement:ts-statements is 0 (was BEFORE=7, expected 4, now 0)', () => {
     let total = 0;
     const walk = (dir: string) => {
