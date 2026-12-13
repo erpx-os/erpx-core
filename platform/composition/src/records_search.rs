@@ -826,6 +826,51 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     );
                                 owner_predicates.push(OwnerPredicate { sql, binds });
                             }
+                            // Enforced people + workforce source scopes
+                            // (B4/B19): people mode only; NOT(actual
+                            // people_payroll source) OR per-kind visible
+                            // unions with directory/lifecycle/workforce
+                            // history, per TS record purchases. Workforce
+                            // binds the no-authority current-assignment
+                            // shape: the search presentation carries no
+                            // session authority revision (NV016 risk 1).
+                            if package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_people_payroll_server::public::people_record_scope::people_source_read_scope_records(
+                                        &erpx_people_payroll_server::public::people_record_scope::PeopleRecordScopeActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                                let iam = &presentation.iam;
+                                let (sql, binds) =
+                                    erpx_people_payroll_server::public::workforce_record_scope::workforce_source_read_scope_records(
+                                        &erpx_people_payroll_server::public::workforce_record_scope::WorkforceRecordScopeActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                            authority: None,
+                                            queued_assignment_version: None,
+                                            role_revision: Some(iam.role_revision),
+                                            identity_version: Some(iam.identity_version),
+                                            emergency_until: iam.emergency_until,
+                                            hr_appointment_version: iam.hr_appointment_version,
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
