@@ -1,4 +1,5 @@
 //! Native customer-portal quick-access HTTP ingress and owner-local router.
 pub use crate::adapters::portal_quick_access_http::{
-    PortalQuickAccessTarget, customer_portal_quick_access_http_router,
+    BINDING_ID_SQL, PortalQuickAccessTarget, customer_portal_quick_access_http_router,
+    holding_binding_id, portal_quick_access_target,
 };

@@ -32,7 +32,7 @@ fn invalid_json() -> BusinessError {
 fn invalid_shortcuts() -> BusinessError {
     invalid("INVALID_SHORTCUTS", "Choose up to six unique shortcuts.")
 }
-fn unavailable() -> BusinessError {
+pub(crate) fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "SESSION_PREFERENCE_UNAVAILABLE",

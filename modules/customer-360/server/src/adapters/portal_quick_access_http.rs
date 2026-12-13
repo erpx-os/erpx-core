@@ -17,6 +17,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -71,7 +72,7 @@ struct PortalQuickAccessHttpState {
     preferences: Arc<dyn PortalQuickAccessPreferences>,
 }
 
-fn configuration_invalid() -> BusinessError {
+pub(crate) fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "CUSTOMER_PORTAL_QUICK_ACCESS_CONFIGURATION_INVALID",
         "Use exact distinct registered portal targets.",
@@ -301,6 +302,74 @@ pub fn customer_portal_quick_access_http_router(
         })))
 }
 
+/// The active Holding binding id on the Control database: the one
+/// `context_key` every quick-access target and verified request is scoped
+/// to (the same row the portal session proof resolves).
+pub const BINDING_ID_SQL: &str =
+    "SELECT id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'";
+
+/// Resolve the active binding id for one registered Holding. A missing or
+/// malformed Holding is a configuration error, never a silent re-scope.
+pub async fn holding_binding_id(
+    connection: &mut PgConnection,
+    holding_id: &str,
+    holding_slug: &str,
+) -> Result<String, BusinessError> {
+    if holding_id.is_empty() || holding_slug.is_empty() {
+        return Err(configuration_invalid());
+    }
+    sqlx::query_scalar::<_, String>(BINDING_ID_SQL)
+        .bind(holding_id)
+        .bind(holding_slug)
+        .fetch_optional(connection)
+        .await
+        .map_err(|_| configuration_invalid())?
+        .ok_or_else(configuration_invalid)
+}
+
+fn resolve_target(
+    host: String,
+    origin: String,
+    holding_slug: String,
+    context_key: String,
+) -> Result<PortalQuickAccessTarget, BusinessError> {
+    if host.is_empty()
+        || context_key.is_empty()
+        || !valid_origin(&origin)
+        || !valid_slug(&holding_slug)
+    {
+        return Err(configuration_invalid());
+    }
+    Ok(PortalQuickAccessTarget {
+        host,
+        origin,
+        holding_slug,
+        context_key,
+    })
+}
+
+/// Build one registered router target: resolve the Holding's active binding
+/// id on the Control connection, then validate the exact target facts the
+/// router enforces. Composition calls this once per registered Host at
+/// assembly time; no target is derived from request input.
+pub async fn portal_quick_access_target(
+    connection: &mut PgConnection,
+    host: String,
+    origin: String,
+    holding_slug: String,
+    holding_id: &str,
+) -> Result<PortalQuickAccessTarget, BusinessError> {
+    if host.is_empty()
+        || holding_id.is_empty()
+        || !valid_origin(&origin)
+        || !valid_slug(&holding_slug)
+    {
+        return Err(configuration_invalid());
+    }
+    let context_key = holding_binding_id(connection, holding_id, &holding_slug).await?;
+    resolve_target(host, origin, holding_slug, context_key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +464,34 @@ mod tests {
             Arc::new(Source),
             Arc::new(Preferences),
         )
+    }
+
+    #[test]
+    fn target_resolution_fails_closed_on_malformed_facts() {
+        assert_eq!(
+            BINDING_ID_SQL,
+            "SELECT id FROM holding_bindings WHERE holding_id=$1 AND slug=$2 AND status='active'"
+        );
+        let resolved = resolve_target(
+            HOST.into(),
+            ORIGIN.into(),
+            SLUG.into(),
+            "binding-1".into(),
+        )
+        .expect("valid target");
+        assert_eq!(resolved, target());
+        for (host, origin, slug, context_key) in [
+            (String::new(), ORIGIN.into(), SLUG.into(), "binding-1".into()),
+            (HOST.into(), "http://acme.example.test".into(), SLUG.into(), "binding-1".into()),
+            (HOST.into(), ORIGIN.into(), "Bad".into(), "binding-1".into()),
+            (HOST.into(), ORIGIN.into(), SLUG.into(), String::new()),
+        ] {
+            let rejected = resolve_target(host, origin, slug, context_key);
+            assert_eq!(
+                rejected.unwrap_err().code,
+                "CUSTOMER_PORTAL_QUICK_ACCESS_CONFIGURATION_INVALID"
+            );
+        }
     }
 
     #[test]

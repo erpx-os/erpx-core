@@ -874,6 +874,7 @@ dependencies = [
 name = "erpx-customer-360-server"
 version = "0.1.0"
 dependencies = [
+ "erpx-identity-access-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "serde",
