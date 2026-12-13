@@ -25,20 +25,24 @@ describe('manage_erpx beta_slots point-read native cutover (r8)', () => {
   it('keeps the retired byte-identical statements only in the Rust registry', async () => {
     const rust = await readFile(adapter('native_owner_read_sql.rs'), 'utf8');
     expect(rust).toContain(`"${OLD_ACTIVE_SLOT}"`);
-    expect(rust).toContain(`"${OLD_ONBOARDING_SLOT}"`);
     expect(rust).toContain('ME_RD_SLOT_ACTIVE');
-    expect(rust).toContain('ME_RD_SLOT_OWNER');
+    // The onboarding slot-owner read executes directly in the Rust onboarding
+    // owner ($1 bind); it carries no command-plan registry kind.
+    expect(rust).not.toContain('pub const ME_RD_SLOT_OWNER');
+    expect(rust).not.toContain('const READ_SLOT_OWNER');
+    const onboarding = await readFile(adapter('onboarding.rs'), 'utf8');
+    expect(onboarding).toContain(OLD_ONBOARDING_SLOT.replace('owner_user_id=?', 'owner_user_id=$1'));
   });
 
-  it('cuts both owner callers to the native client without emitted SQL', async () => {
+  it('cuts the active-slot caller to the native client and drops the deleted entrypoint bridge', async () => {
     const active = await readFile(adapter('runtime-active-slot-source.ts'), 'utf8');
-    const entry = await readFile(adapter('people-app-entrypoint-facts.ts'), 'utf8');
     expect(active).toContain('nativeBetaSlotActive(db, holdingId)');
-    expect(entry).toContain('nativeOwnerOnboardingSlot(db,userId)');
-    for (const text of [active, entry]) {
-      expect(text).not.toContain('betaSlotPointSql');
-      expect(text).not.toMatch(/SELECT .* FROM beta_slots WHERE /);
-    }
+    expect(active).not.toContain('betaSlotPointSql');
+    expect(active).not.toMatch(/SELECT .* FROM beta_slots WHERE /);
+    await expect(access(adapter('people-app-entrypoint-facts.ts'))).rejects.toThrow();
+    const client = await readFile(adapter('native-owner-read.ts'), 'utf8');
+    expect(client).not.toContain('nativeOwnerOnboardingSlot');
+    expect(client).not.toContain('manage_rd_slot_owner');
   });
 
   it('lowers the owner TS SELECT count from the recorded BEFORE=26 baseline', async () => {

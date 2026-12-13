@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { readFile, readdir } from 'node:fs/promises';
+import { access, readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 
 vi.mock('server-only', () => ({}));
@@ -51,11 +51,11 @@ describe('manage_erpx beta_policy Company-limit head family (r16)', () => {
     expect(locks).toContain('LOCK TABLE company_provisioning,company_provisioning_events IN SHARE ROW EXCLUSIVE MODE');
     for (const file of [
       'company-provisioning-attachment-read-sources.ts',
-      'legacy-license-access.ts',
       'native-owner-write.ts',
     ]) {
       expect(await readFile(adapter(file), 'utf8')).not.toContain('LOCK TABLE');
     }
+    await expect(access(adapter('legacy-license-access.ts'))).rejects.toThrow();
     const attachments = await readFile(adapter('attachments-service-facts.ts'), 'utf8');
     expect(attachments).toContain("'manage_rd_beta_policy_point_storage'");
     expect(attachments).not.toContain('ME_RD_BETA_POLICY_POINT_STORAGE');

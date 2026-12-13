@@ -20,7 +20,6 @@ async function tsSources(dir: URL): Promise<string[]> {
 /** Byte-identical retired statements now owned by the Rust registry. */
 const ORACLES = [
   ['manage_rd_slot_active', "SELECT 1 FROM beta_slots WHERE holding_id=? AND state='active'"],
-  ['manage_rd_slot_owner', 'SELECT slug,company_name,branch_name,state FROM beta_slots WHERE owner_user_id=?'],
   ['manage_rd_invitation_by_token', 'SELECT * FROM beta_team_invitations WHERE token_hash=?'],
   ['manage_rd_invitation_accepted_user', 'SELECT accepted_user_id FROM beta_team_invitations WHERE id=?'],
 ] as const;
@@ -33,10 +32,10 @@ describe('manage_erpx beta point-by-key native cutover (r8)', () => {
       expect(rust).toContain(`pub const ${kind.replace('manage_rd_', 'ME_RD_').toUpperCase()}`);
     }
     expect(rust).toContain('READ_SLOT_ACTIVE');
-    expect(rust).toContain('READ_SLOT_OWNER');
     expect(rust).toContain('READ_INVITATION_BY_TOKEN');
     expect(rust).toContain('READ_INVITATION_ACCEPTED_USER');
-    expect(rust.match(/pub const ME_RD_/g)).toHaveLength(18);
+    expect(rust).not.toContain('pub const ME_RD_SLOT_OWNER');
+    expect(rust.match(/pub const ME_RD_/g)).toHaveLength(17);
   });
 
   it('keeps closed native kind constants internal with no statement text in TypeScript', async () => {
@@ -48,6 +47,8 @@ describe('manage_erpx beta point-by-key native cutover (r8)', () => {
       expect(client).toContain(`const ${name} = '${kind}'`);
     }
     expect(client).not.toContain('SELECT ');
+    expect(client).not.toContain('manage_rd_slot_owner');
+    expect(client).not.toContain('nativeOwnerOnboardingSlot');
     expect(client).not.toContain('beta_slots WHERE');
     expect(client).not.toContain('beta_team_invitations WHERE');
   });
@@ -61,7 +62,6 @@ describe('manage_erpx beta point-by-key native cutover (r8)', () => {
   it('cuts every point-by-key caller to the native client without emitted SQL', async () => {
     for (const [file, needle] of [
       ['runtime-active-slot-source.ts', 'nativeBetaSlotActive(db, holdingId)'],
-      ['people-app-entrypoint-facts.ts', 'nativeOwnerOnboardingSlot(db,userId)'],
       ['beta-team.ts', 'nativeBetaInvitationByToken(db,value)'],
       ['beta-team.ts', 'nativeBetaInvitationAcceptedUser(db,id)'],
     ] as const) {
@@ -71,6 +71,7 @@ describe('manage_erpx beta point-by-key native cutover (r8)', () => {
       expect(text).not.toContain('betaInvitationPointSql');
       expect(text).not.toContain('betaPointByKeySql');
     }
+    await expect(access(adapter('people-app-entrypoint-facts.ts'))).rejects.toThrow();
   });
 
 /** Byte-identical retired Company provisioning source image, now Rust-owned. */
@@ -94,6 +95,9 @@ describe('manage_erpx Company provisioning attachment image native cutover', () 
     expect(source).toContain("nativeManageOwnerLockStatement('manage_lock_company_provisioning_share_row_exclusive'");
     expect(source).not.toContain('LOCK TABLE company_provisioning');
     const ownerRead = await import('../../../modules/manage-erpx/server/src/adapters/native-owner-read');
+    expect('nativeOwnerOnboardingSlot' in ownerRead).toBe(false);
+    expect('nativeManageOwnerLock' in ownerRead).toBe(false);
+    expect('nativeBetaSlotActive' in ownerRead).toBe(true);
     expect('ME_RD_COMPANY_PROVISIONING_ATTACHMENT_IMAGE' in ownerRead).toBe(false);
     expect('ME_LK_COMPANY_PROVISIONING_SHARE_ROW_EXCLUSIVE' in ownerRead).toBe(false);
     const lock = await readFile(adapter('native_owner_lock_sql.rs'), 'utf8');
@@ -109,9 +113,15 @@ describe('manage_erpx Company provisioning attachment image native cutover', () 
 });
 
   it('retires both owner lock sites to the native lock-plan kinds', async () => {
-    const legacy = await readFile(adapter('legacy-license-access.ts'), 'utf8');
-    expect(legacy).toContain("nativeManageOwnerLock('manage_lock_beta_policy_share'");
-    expect(legacy).not.toContain('LOCK TABLE');
+    await expect(access(adapter('legacy-license-access.ts'))).rejects.toThrow();
+    const client = await readFile(adapter('native-owner-read.ts'), 'utf8');
+    expect(client).not.toContain('nativeManageOwnerLock(');
+    expect(client).not.toContain("'manage_lock_beta_policy_share'");
+    const lockRust = await readFile(adapter('native_owner_lock_sql.rs'), 'utf8');
+    expect(lockRust).toContain('ME_LK_BETA_POLICY_SHARE');
+    expect(lockRust).toContain('manage_lock_beta_policy_share');
+    const http = await readFile(adapter('owner_write_http.rs'), 'utf8');
+    expect(http).toContain('"manage_lock_beta_policy_share"');
     const reader = await readFile(adapter('company-provisioning-attachment-read.ts'), 'utf8');
     expect(reader).toContain('await companyProvisioningAttachmentReadSourceLocks(database)');
     const ownerRead = await import('../../../modules/manage-erpx/server/src/adapters/native-owner-read');

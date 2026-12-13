@@ -226,15 +226,6 @@ export async function nativeManageOwnerLockStatement(
   return nativeStatement(db, statement);
 }
 
-/** Execute one owner lock immediately on the caller's open unit. */
-export async function nativeManageOwnerLock(
-  kind: string,
-  values: readonly unknown[],
-  db: SqlDatabase,
-): Promise<void> {
-  await (await nativeManageOwnerLockStatement(kind, values, db)).run();
-}
-
 type GuardContext = Readonly<{ holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }>;
 
 /** One owner-planned guard predicate delivered as a native effects descriptor.
@@ -296,7 +287,6 @@ export function nativeManageGuardAssertion(
 /** Closed point-by-key read kinds resolved by the mounted owner plan route.
  * The byte-identical statements live only in the Rust registry. */
 const ME_RD_SLOT_ACTIVE = 'manage_rd_slot_active';
-const ME_RD_SLOT_OWNER = 'manage_rd_slot_owner';
 const ME_RD_INVITATION_BY_TOKEN = 'manage_rd_invitation_by_token';
 const ME_RD_INVITATION_ACCEPTED_USER = 'manage_rd_invitation_accepted_user';
 const ME_RD_COMPANY_PROVISIONING_ATTACHMENT_IMAGE =
@@ -312,13 +302,11 @@ const BIND_COUNTS = new Map<string, number>([
   ['manage_rd_beta_bootstrap_scope', 1],
   ['manage_rd_company_provisioning_attachment_owner', 2],
   [ME_RD_SLOT_ACTIVE, 1],
-  [ME_RD_SLOT_OWNER, 1],
   [ME_RD_INVITATION_BY_TOKEN, 1],
   [ME_RD_INVITATION_ACCEPTED_USER, 1],
   [ME_RD_COMPANY_PROVISIONING_ATTACHMENT_IMAGE, 2],
   ['manage_rd_beta_team_capacity', 2],
   ['manage_rd_beta_ai_usage', 4],
-  ['manage_lock_beta_policy_share', 0],
   ['manage_lock_company_provisioning_share_row_exclusive', 0],
   ['manage_guard_invitation_open', 3],
   ['manage_guard_company_provisioning_version', 3],
@@ -336,12 +324,6 @@ const identifier = (value: unknown): value is string =>
   value.length <= 200 &&
   !/[\u0000-\u001f\u007f/\\]/.test(value);
 
-type SlotRow = {
-  slug: string;
-  company_name: string;
-  branch_name: string;
-  state: string;
-};
 type InvitationRow = {
   id: string;
   email: string;
@@ -357,24 +339,6 @@ type InvitationRow = {
 export async function nativeBetaSlotActive(db: SqlDatabase, holdingId: string): Promise<boolean> {
   if (!identifier(holdingId)) return fail();
   return (await nativeManageOwnerReadFirst(ME_RD_SLOT_ACTIVE, [holdingId], db)) !== null;
-}
-
-/** Native onboarding entrypoint row. The owner owns the projection and key. */
-export async function nativeOwnerOnboardingSlot(
-  db: SqlDatabase,
-  userId: string,
-): Promise<SlotRow | null> {
-  if (!identifier(userId)) return fail();
-  const row = await nativeManageOwnerReadFirst<SlotRow>(ME_RD_SLOT_OWNER, [userId], db);
-  if (row === null) return null;
-  if (
-    !identifier(row.slug) ||
-    !identifier(row.company_name) ||
-    !identifier(row.branch_name) ||
-    !identifier(row.state)
-  )
-    return fail();
-  return row;
 }
 
 /** Native invitation lookup by token hash, with fail-closed row validation. */

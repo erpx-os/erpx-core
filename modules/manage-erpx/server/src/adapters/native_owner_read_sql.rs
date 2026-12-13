@@ -5,9 +5,11 @@
 //! and execute on its own open unit.
 //!
 //! The three beta_policy kinds are the closed projection union admitted by
-//! the owner helper: `*`, `member_limit` and `branch_limit`. The four
+//! the owner helper: `*`, `member_limit` and `branch_limit`. The three
 //! point-by-key kinds are the byte-identical successors of the retired
-//! `beta_slots` and `beta_team_invitations` single-row reads. The Company
+//! `beta_slots` active probe and `beta_team_invitations` single-row reads
+//! (the onboarding slot-owner read executes directly in the Rust onboarding
+//! owner, so it carries no command-plan kind). The Company
 //! provisioning kinds are the byte-identical successors of the retired private
 //! attachment-owner source image and owner row reads. The capacity and AI-usage
 //! kinds own the retired cross-owner member/invitation aggregate and the
@@ -96,17 +98,6 @@ const SQL_SLOT_ACTIVE: &str = "SELECT 1 FROM beta_slots WHERE holding_id=? AND s
 const READ_SLOT_ACTIVE: NativeManageReadStatement = NativeManageReadStatement {
     kind: ME_RD_SLOT_ACTIVE,
     sql: SQL_SLOT_ACTIVE,
-    bind_count: 1,
-};
-
-/// Native successor of the TypeScript `ownerOnboardingSlot` entrypoint read.
-/// The caller binds `[owner_user_id]`.
-pub const ME_RD_SLOT_OWNER: &str = "manage_rd_slot_owner";
-const SQL_SLOT_OWNER: &str =
-    "SELECT slug,company_name,branch_name,state FROM beta_slots WHERE owner_user_id=?";
-const READ_SLOT_OWNER: NativeManageReadStatement = NativeManageReadStatement {
-    kind: ME_RD_SLOT_OWNER,
-    sql: SQL_SLOT_OWNER,
     bind_count: 1,
 };
 
@@ -245,7 +236,6 @@ const STATEMENTS: &[NativeManageReadStatement] = &[
     READ_BETA_BOOTSTRAP_SCOPE,
     READ_COMPANY_PROVISIONING_ATTACHMENT_OWNER,
     READ_SLOT_ACTIVE,
-    READ_SLOT_OWNER,
     READ_INVITATION_BY_TOKEN,
     READ_INVITATION_ACCEPTED_USER,
     READ_COMPANY_PROVISIONING_ATTACHMENT_IMAGE,
@@ -281,7 +271,7 @@ mod tests {
             assert!(sql.starts_with("SELECT "));
             assert!(sql.ends_with(" FROM beta_policy WHERE company_id=?"));
         }
-        assert_eq!(STATEMENTS.len(), 18);
+        assert_eq!(STATEMENTS.len(), 17);
         assert_eq!(
             SQL_BETA_POLICY_POINT_ALL,
             "SELECT * FROM beta_policy WHERE company_id=?"
@@ -302,10 +292,6 @@ mod tests {
             (
                 ME_RD_SLOT_ACTIVE,
                 "SELECT 1 FROM beta_slots WHERE holding_id=? AND state='active'",
-            ),
-            (
-                ME_RD_SLOT_OWNER,
-                "SELECT slug,company_name,branch_name,state FROM beta_slots WHERE owner_user_id=?",
             ),
             (
                 ME_RD_INVITATION_BY_TOKEN,
@@ -330,7 +316,6 @@ mod tests {
     fn point_by_key_reads_are_select_only_without_locks_or_writes() {
         for kind in [
             ME_RD_SLOT_ACTIVE,
-            ME_RD_SLOT_OWNER,
             ME_RD_INVITATION_BY_TOKEN,
             ME_RD_INVITATION_ACCEPTED_USER,
         ] {
@@ -420,6 +405,7 @@ mod tests {
             "manage_rd_beta_policy_point",
             "beta_policy_point_select",
             "manage_rd_slot_active_extra",
+            "manage_rd_slot_owner",
             "manage_rd_invitation_by_email",
             "manage_rd_company_provisioning_attachment_image_extra",
             "manage_rd_company_provisioning_attachment_images",
