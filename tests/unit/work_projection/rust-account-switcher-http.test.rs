@@ -37,6 +37,7 @@ fn work_workspace() -> SwitcherWorkspace {
         },
         purchase_purpose: Some("new-work".into()),
         source_record: false,
+        management: false,
         product_id: "sales".into(),
         company_id: "company-1".into(),
         target: "/holdings/acme/sales/orders".into(),
@@ -59,6 +60,7 @@ fn front_workspace() -> SwitcherWorkspace {
         },
         purchase_purpose: Some("history".into()),
         source_record: true,
+        management: false,
         product_id: "pos".into(),
         company_id: "company-1".into(),
         target: "/acme/pos/counter-1/orders".into(),
@@ -536,7 +538,10 @@ fn role_selection_rejects_changed_account() {
 
 #[test]
 fn provider_cas_fails_before_idempotency_key_validation() {
-    let fake = Fake::new();
+    let fake = Arc::new(Fake {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        provider_denied: false,
+    });
     let state = state(fake.clone());
     // Stale revision + missing key: TS checks CAS first (:86-87).
     let payload = selection("provider", "assignment-provider", 4, json!(HEX64));
