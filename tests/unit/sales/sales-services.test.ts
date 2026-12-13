@@ -457,14 +457,15 @@ test('actual Sales service owner reader retains Department history while origina
  const html=renderToStaticMarkup(createElement(SalesServiceProducts,{base:'/holdings/acme/branches/branch/departments/department',initial:view}));expect(html).toContain('Company service');expect(html).not.toContain('Add service item');expect(html).toContain('authorized product preparer');
 });
 
-test('keeps one native Sales follow-up source plan for the enforced and non-enforced metric readers',async()=>{
+test('keeps binds-only Sales follow-up metric source with no plan for the retired fragment kinds',async()=>{
  const {readFile}=await import('node:fs/promises'),source=await readFile(new URL("../../../modules/sales/server/src/adapters/metric-purchases.ts",import.meta.url),'utf8');
- expect(source).toContain("'sales_rd_followup_metric_projection'");
- expect(source).toContain("'sales_rd_followup_metric_source'");
- expect(source).toContain("const kind=enforced?'sales_rd_followup_metric_source':'sales_rd_followup_metric_projection';");
- expect(source.match(/nativeSalesPlan\(/g)).toHaveLength(1);
+ expect(source).not.toContain("'sales_rd_followup_metric_projection'");
+ expect(source).not.toContain("'sales_rd_followup_metric_source'");
+ expect(source).not.toContain("const kind=enforced?'sales_rd_followup_metric_source':'sales_rd_followup_metric_projection';");
+ expect(source).not.toContain('nativeSalesPlan(');
  expect(source).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");
- expect(source).toContain('return {sql:planned.sql,args:planned.values};');
+ expect(source).toContain('return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
+ expect(source).not.toContain('return {sql:planned.sql,args:planned.values};');
  expect(source).not.toContain('followupSourceSelect=');
  expect(source).not.toContain('${followupMetricPrefix} FROM customer_followups followup JOIN ');
 });

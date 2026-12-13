@@ -81,9 +81,9 @@ describe('native Sales read family-10 retired fragment wire kinds', () => {
   const readsAt = registry.indexOf('const READS');
   const readsSection = registry.slice(readsAt, registry.indexOf('];', readsAt));
 
-  test('READS drops from 71 to 57 with no retired kind registered', () => {
+  test('READS drops from 71 to 55 with no retired kind registered', () => {
     expect(readsAt).toBeGreaterThanOrEqual(0);
-    expect((readsSection.match(/READ_[A-Z0-9_]+,/g) ?? []).length).toBe(57);
+    expect((readsSection.match(/READ_[A-Z0-9_]+,/g) ?? []).length).toBe(55);
     for (const [rd, kind] of retiredKinds) {
       expect(readsSection).not.toContain(`READ_${rd.slice(3)}`);
       expect(registry).toContain(`"${kind}"`);
