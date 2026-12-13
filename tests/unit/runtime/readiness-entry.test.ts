@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// isolated-app-build transitively imports bun-only prepare-pdf-assets
+// (import.meta.dir); stub it so the entry-source assertions run under vitest.
+vi.mock("../../../scripts/assets/prepare-pdf-assets", () => ({ preparePdfAssets: () => undefined }));
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,8 +43,8 @@ describe("isolated app entry readiness proxy", () => {
     try {
       const file = join(dir, "entry.mjs");
       writeFileSync(file, source);
-      const check = Bun.spawnSync([process.execPath, "--check", file]);
-      expect(check.exitCode).toBe(0);
+      const check = spawnSync("node", ["--check", file], { encoding: "utf8" });
+      expect(check.stderr ?? "", String(check.error ?? "")).toBe(""); expect(check.status).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
