@@ -4,7 +4,7 @@ pub use crate::adapters::pms_http::{
     PmsHttpBookingPaymentStatusRequest, PmsHttpBookingReconcileRequest,
     PmsHttpCreateReservationRequest, PmsHttpCreateStripePaymentRequest,
     PmsHttpFrontDeskRequest, PmsHttpFuture, PmsHttpPublicCancelRequest,
-    PmsHttpPublicCatalogRequest, PmsHttpPublicChangeConfirmRequest,
+    PmsHttpPublicCatalogRequest, PmsHttpPublicRateLimitRequest, PmsHttpPublicChangeConfirmRequest,
     PmsHttpPublicChangeQuoteRequest, PmsHttpPublicDocumentRequest, PmsHttpPublicManageRequest,
     PmsHttpPublicOffersRequest,
     PmsHttpPublicQuoteRequest, PmsHttpPublicRecoverRequest, PmsHttpReadRequest,
