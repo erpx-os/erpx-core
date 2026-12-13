@@ -1,7 +1,6 @@
 import 'server-only';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {holdingResources} from '@erpx/platform-runtime-server/public/runtime';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {nativeFilesRead} from './native-files-command';
 type FieldFileResource={kind:'set'|'upload'|'link'|'attachment';id:string};
