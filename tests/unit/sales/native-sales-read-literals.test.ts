@@ -43,7 +43,9 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
   test('calendar, metric and package consumers carry string literals', () => {
     expect(calendar).toContain("'sales_rd_calendar_followups_purchase_read':'sales_rd_calendar_followups_purchase_deny'");
     expect(calendar).toContain("'sales_rd_calendar_followups_true'");
-    expect(metric).toContain("const kind=enforced?'sales_rd_followup_metric_source':'sales_rd_followup_metric_projection';");
+    expect(metric).toContain('return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
+    expect(metric).not.toContain('sales_rd_followup_metric_projection');
+    expect(metric).not.toContain('sales_rd_followup_metric_source');
     expect(metric).toContain("'sales_rd_metric_authority'");
     expect(obligations).toContain("const kind=selection==='ecommerce'?'sales_rd_package_settlement_ecommerce':'sales_rd_package_settlement_sales';");
     expect(obligations).toContain("nativeSalesLock('sales_lock_package_obligations',[],database)");

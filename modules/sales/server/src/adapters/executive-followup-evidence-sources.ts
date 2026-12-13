@@ -8,9 +8,10 @@ import { inputSchema, type FollowupRow, parseFollowupCursor } from '@erpx/platfo
 export function executiveFollowupEvidenceSources(db: SqlDatabase) {
     return { async searchRows1(actor: WorkContext, input: z.infer<typeof inputSchema>, cursor: ReturnType<typeof parseFollowupCursor>, referenceDate: string): Promise<FollowupRow[]> {
             // Owner-local executive search read: salesFollowupMetricSource still runs first
-            // (history gate and enforced bind tuple unchanged; it only reads/plans, never
-            // writes on the caller's unit); its empty args select the projection variant,
-            // otherwise the source variant, exactly as the scope helper does in followups.ts.
+            // (history gate and enforced bind tuple unchanged; it plans and executes
+            // nothing for the retired metric fragment kinds); its empty args select the
+            // projection variant, otherwise the source variant, exactly as the scope
+            // helper does in followups.ts.
             // The native owner executes the registered statement (read-execute) for each
             // query/cursor variant; the final LIMIT bind is input.limit + 1 and the input
             // schema caps limit at 50, so at most 51 rows return. The executive caller

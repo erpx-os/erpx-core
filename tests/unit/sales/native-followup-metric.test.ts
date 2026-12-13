@@ -1,60 +1,35 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import { assignmentReadSql } from '@erpx/identity-access-server/public/record-source-authority';
-import { purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
-import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
-import { crmFinanceCustomerSources } from '@erpx/finance-server/public/crm-purchase-sources';
-const clockNowMs='SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms';
-const followupMetricPrefix='SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind';
 const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const registry = read('native_sales_read_sql.rs');
 const metric = read('metric-purchases.ts');
 const transport = read('native-sales-read.ts');
 const obligations = read('package-obligations.ts');
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
-
-const crmAssignmentExists = (alias = '') => {
-  const p = alias ? `${alias}.` : '';
-  return `EXISTS(SELECT 1 FROM assignments${alias ? ` ${alias}` : ''} WHERE ${p}id=? AND (jsonb_array_length(${p}modules_json::jsonb)=0 OR ${p}modules_json::jsonb @> jsonb_build_array('crm'::text)))`;
-};
-/** Pre-cut renders, recomputed from the deterministic owner SQL ingredients. */
-const followupSourceSelect = `${followupMetricPrefix} FROM customer_followups followup JOIN (${crmCommerceOrderSources}) actual ON actual.id=followup.order_id AND actual.company_id=followup.company_id`;
-const rows = `${followupSourceSelect} JOIN (${crmFinanceCustomerSources}) customer ON customer.id=actual.party_id AND customer.company_id=actual.company_id WHERE actual.kind IN ('sales','quote')`;
-const enforced = `WITH sales_metric_clock AS MATERIALIZED (${clockNowMs}) SELECT sales_metric_owned.* FROM (${rows}) sales_metric_owned CROSS JOIN sales_metric_clock WHERE ${assignmentReadSql('sales_metric_owned', 'commerce.read')} AND ((sales_metric_owned.order_kind='quote' AND ${purchasedCapabilityPredicate('sales_metric_owned.company_id', 'sales.quotes', 'history', 'sales_metric_clock.now_ms')}) OR (sales_metric_owned.order_kind='sales' AND ${purchasedCapabilityPredicate('sales_metric_owned.company_id', 'sales.orders', 'history', 'sales_metric_clock.now_ms')})) AND ${crmAssignmentExists('selected')}`;
-
-const families = [
-  ['projection', 'sales_rd_followup_metric_projection', followupSourceSelect, 0, 'fd7bd6767880d22747f199c82464234a100f0d520a9ddfcaea35aa1b7389953b'],
-  ['enforced', 'sales_rd_followup_metric_source', enforced, 4, 'af6611326cd0f6fccc522166762fc4cb012fdf6e1820495bdfd84174029165e0'],
-] as const;
 
 describe('native Sales followup metric reads', () => {
-  test.each(families)('%s plan is byte-identical in the Rust registry', (_name, kind, sql, binds, hash) => {
-    expect((sql.match(/\?/g) ?? []).length).toBe(binds);
-    expect(sha(sql)).toBe(hash);
-    const escaped = sql.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
-    expect(registry).toContain(`"${kind}"`);
-    expect(registry).toContain(`"${escaped}"`);
-    expect(registry).toContain(`bind_count: ${binds},`);
-    expect(sql).toContain('customer_followups followup');
+  test('retired fragment kinds are gone from the Rust registry', () => {
+    expect(registry).not.toContain('"sales_rd_followup_metric_projection"');
+    expect(registry).not.toContain('"sales_rd_followup_metric_source"');
+    expect(registry).not.toContain('RD_FOLLOWUP_METRIC_PROJECTION');
+    expect(registry).not.toContain('RD_FOLLOWUP_METRIC_SOURCE');
+    expect(registry).toContain('"sales_rd_followup_metric_prefix"');
   });
 
-  test('TS adapter plans in Rust and keeps no SQL mirror', () => {
+  test('TS adapter returns gate-checked binds and plans nothing', () => {
     expect(transport).toContain('export async function nativeSalesPlan(');
     expect(transport).not.toContain('SALES_RD_FOLLOWUP_METRIC_PROJECTION');
     expect(transport).not.toContain('SALES_RD_FOLLOWUP_METRIC_SOURCE');
-    expect(metric).toContain("const kind=enforced?'sales_rd_followup_metric_source':'sales_rd_followup_metric_projection';");
-    expect(metric).toContain('const values=enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[];');
-    expect(metric).toContain('const planned=await nativeSalesPlan(kind,values);');
-    expect(metric).toContain('return {sql:planned.sql,args:planned.values};');
+    expect(metric).not.toContain('nativeSalesPlan');
+    expect(metric).not.toContain('sales_rd_followup_metric_projection');
+    expect(metric).not.toContain('sales_rd_followup_metric_source');
+    expect(metric).toContain('return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
     expect(metric).not.toContain('WITH sales_metric_clock');
     expect(metric).not.toContain('purchasedCapabilityPredicate');
-    expect(metric).not.toContain('followupMetricPrefix');
     expect(metric).toContain("'sales_rd_metric_authority'");
   });
 
