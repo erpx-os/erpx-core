@@ -499,7 +499,7 @@ describe('Organization people-lifecycle node read native cutover', () => {
     expect(source).not.toContain(SQL);
     expect(source).toContain(CALL);
     expect(source).toContain(`}>(database, companyId, '${KIND}', [companyId]).then(results => ({ results }));`);
-    expect(source).toContain("import { nativeOrgAll, nativeOrgExecute, nativeOrgLock, nativeOrgOne } from './native-organization-owner-write';");
+    expect(source).toContain("import { nativeOrgAll, nativeOrgLock, nativeOrgOne, nativeOrgStatement } from './native-organization-owner-write';");
     expect(source.split(KIND).length - 1).toBe(1);
     // The retained Company-owning row lock and package effects stay untouched.
     expect(source).toContain("'org_lock_lifecycle_position_row'");

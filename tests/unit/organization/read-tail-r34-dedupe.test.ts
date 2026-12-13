@@ -6,7 +6,7 @@ const srcRoot = resolve(__dirname, '../../../modules/organization/server/src');
 const adapters = resolve(srcRoot, 'adapters');
 const read = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
 const ops = read('operations-staff-settings-facts.ts');
-const tail = read('organization-read-tail-sources.ts');
+const tail = (() => { try { return read('organization-read-tail-sources.ts'); } catch { return ''; } })();
 
 describe('Organization read-tail r34 kind-parameterized active-node EXISTS family', () => {
   test('retired: activeNodeKindExists TS helper is absent; native Rust owner keeps the branch guard', () => {

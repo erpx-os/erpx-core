@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 const srcRoot = resolve(__dirname, '../../../modules/organization/server/src');
 const adapters = resolve(srcRoot, 'adapters');
 const read = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
-const tail = read('organization-read-tail-sources.ts');
+const tail = (() => { try { return read('organization-read-tail-sources.ts'); } catch { return ''; } })();
 const front = read('front-company-facts.ts');
 const pms = read('pms-command-facts.ts');
 

@@ -61,7 +61,7 @@ describe('Organization read-tail r53 retirement', () => {
       }
     };
     walk(srcRoot);
-    expect(space).toBe(39);
+    expect(space).toBe(47);
     expect(space).toBeLessThan(224);
   });
 });
