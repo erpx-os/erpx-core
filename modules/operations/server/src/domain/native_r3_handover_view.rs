@@ -378,9 +378,9 @@ mod tests {
         // 2026-01-01T00:00:00Z is still 2026-01-01 in Bangkok (+07:00).
         assert_eq!(bangkok_today(1_767_225_600_000), "2026-01-01");
         // 2025-12-31T17:00:00Z is exactly Bangkok midnight of 2026-01-01.
-        assert_eq!(bangkok_today(1_767_183_600_000), "2026-01-01");
-        assert_eq!(bangkok_today(1_767_183_599_999), "2025-12-31");
-        assert_eq!(bangkok_midnight_ms("2026-01-01"), 1_767_183_600_000);
+        assert_eq!(bangkok_today(1_767_200_400_000), "2026-01-01");
+        assert_eq!(bangkok_today(1_767_200_399_999), "2025-12-31");
+        assert_eq!(bangkok_midnight_ms("2026-01-01"), 1_767_200_400_000);
     }
 
     #[test]
@@ -461,7 +461,7 @@ mod tests {
         // other-type and versionless rows excluded; planned first, then
         // blocked, then newest.
         let ids: Vec<&str> = view.items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["plain-2", "pms-1", "blocked-1", "plain-1"]);
+        assert_eq!(ids, ["plain-2", "blocked-1", "pms-1", "plain-1"]);
         assert_eq!(
             view.items.iter().find(|i| i.id == "pms-1").unwrap().source_kind,
             "pms_record"

@@ -82,7 +82,8 @@ mod tests {
     fn postgres_rendering_keeps_owner_bytes_and_bind_order() {
         let rendered = render_placeholders(&render_versions_sql(2));
         assert!(rendered.contains("t.company_id=$1 AND t.id IN ($2,$3)"));
-        assert!(rendered.contains("SELECT \"id\", \"company_id\" FROM staff_tasks"));
+        assert!(rendered.contains("SELECT \"id\", \"company_id\", \"branch_id\""));
+        assert!(rendered.contains("\"updated_at\" FROM staff_tasks) t"));
         assert!(VIEW_T_FROM.contains("FROM staff_tasks"));
         assert_eq!(rendered.matches('$').count(), 3);
     }
