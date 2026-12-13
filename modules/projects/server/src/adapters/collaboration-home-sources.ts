@@ -79,7 +79,16 @@ export async function socialProjectAudienceSource(db:SqlDatabase,actor:StaffActo
     return row.image;
 }
 
-/** Fixed native Social aliases; no caller-provided source label or authority. */
+/** Fixed native Social aliases; no caller-provided source label or authority.
+ * Retained TypeScript fragment: the sole caller (collaboration
+ * `work-social-read-policy.ts` `projectRead`) embeds this predicate text
+ * into a larger native-planned statement, so it cannot be a standalone
+ * planned read. Converting it needs a fragment fetch in that caller plus a
+ * fragment registry entry in the Projects native planner — both outside
+ * this task's allowlist (`native_read_plan.rs`, collaboration adapters).
+ * Exact rendered bytes are pinned in
+ * `tests/unit/projects/read-tail-r25-dedupe.test.ts`; delete this export
+ * only once that caller fetches the fragment natively (zero TS callers). */
 export function socialProjectAudienceReadPredicate(){
     return `(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(${staffProjectByRefHead('1','audience_project','p.audience_id','p.company_id','\n      ')}
       AND ${projectOwnerOrMemberColumnSql('audience_project','social_purchase_actor.user_id','m')}

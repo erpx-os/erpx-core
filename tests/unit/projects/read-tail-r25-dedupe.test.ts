@@ -79,6 +79,55 @@ describe('Projects read-tail r25 byte-identical FROM/JOIN family dedupe', () => 
     expect(native).not.toContain('remains\n/// on the retained TypeScript fallback behind the caller');
   });
 
+  test('collaboration-home census: 28 options + 24 source kinds, home kind and member guard all native (OCW927)', () => {
+    const collab = src('collaboration-home-sources.ts');
+    const native = src('native_read_sql.rs');
+    const plan = src('native_read_plan.rs');
+    const unique = (text: string, stem: string) => new Set(text.match(new RegExp(stem + '[a-z0-9_]+', 'g')) ?? []);
+    // Dispatch census in the TS bridge: 28 options kinds (4 open + 8 TRUE
+    // enforced + 8 prod + 8 ENG) and 24 source kinds (8 TRUE + 8 prod + 8 ENG).
+    expect(unique(collab, 'projects_rd_social_audience_options_').size).toBe(28);
+    expect(unique(collab, 'projects_rd_social_audience_source_').size).toBe(24);
+    // The non-ENG kinds live in the fixed Rust registry; the ENG templates
+    // live in the native planner. Nothing dispatches to a TS statement.
+    const variants = ['', '_hr', '_auth', '_auth_hr', '_noperm', '_noperm_hr', '_noperm_auth', '_noperm_auth_hr'];
+    for (const variant of variants) {
+      expect(native).toContain(`projects_rd_social_audience_options_enf${variant}"`);
+      expect(native).toContain(`projects_rd_social_audience_source_enf${variant}"`);
+    }
+    for (const variant of ['', '_hr', '_auth', '_auth_hr']) {
+      expect(collab).toContain(`projects_rd_social_audience_options_open${variant}'`);
+      expect(native).toContain(`projects_rd_social_audience_options_open${variant}"`);
+    }
+    expect(unique(native, 'projects_rd_social_audience_options_').size).toBe(20);
+    expect(unique(native, 'projects_rd_social_audience_source_').size).toBe(16);
+    expect(unique(plan, 'projects_rd_social_audience_options_').size).toBe(8);
+    expect(unique(plan, 'projects_rd_social_audience_source_').size).toBe(8);
+    // Home projects read: exact native statement and bind order from the TS call.
+    expect(collab).toContain(`'projects_rd_collaboration_home_projects',[companyId,userId,userId2]`);
+    expect(native).toContain('"SELECT p.id,p.title FROM staff_projects p WHERE p.company_id=?\\n      AND (p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?))\\n      ORDER BY p.title,p.id LIMIT 100"');
+    expect(native).toContain('kind: RD_COLLABORATION_HOME_PROJECTS');
+    // Member-scope guard stays native-planned with id/company/owner/member binds.
+    expect(collab.split('projects_guard_member_scope').length - 1).toBe(1);
+    expect(collab).toContain(`nativeProjectGuard('projects_guard_member_scope', key, value, [id, companyId, userId, userId2], db, companyId)`);
+    expect(collab).not.toContain('.prepare(');
+    expect(collab).not.toContain('SELECT ');
+  });
+
+  test('audience read predicate bytes are pinned until the fragment cutover (OCW927)', () => {
+    // Sole caller: collaboration work-social-read-policy.ts projectRead
+    // (embeds this text). Byte-parity target for the follow-up fragment
+    // registry; delete this pin together with the TS export.
+    expect(socialProjectAudienceReadPredicate()).toBe(`(p.audience_kind IS DISTINCT FROM 'project' OR EXISTS(SELECT 1 FROM staff_projects audience_project
+      WHERE audience_project.id=p.audience_id AND audience_project.company_id=p.company_id
+      AND (audience_project.owner_user_id=social_purchase_actor.user_id OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=audience_project.id AND m.user_id=social_purchase_actor.user_id))
+      AND iam_role_allows(social_purchase_actor.role,p.company_id,'records.read')
+      AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=p.company_id AND starts_at<=social_purchase_actor.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=p.company_id AND retained_at<=social_purchase_actor.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='projects' AND purchase.package_version=1)))
+      AND TRUE))`);
+  });
+
   test('retirement:ts-statements is 74 after r40 (BEFORE=81)', () => {
     let total = 0;
     const walk = (dir: string) => {
