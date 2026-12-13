@@ -39,6 +39,7 @@ pub mod native_read_sql;
 pub mod native_read_workspace_sql;
 pub mod pipeline;
 pub mod purchase_row_projection;
+pub mod record_source_scope;
 pub mod pipeline_http;
 pub mod native_lane_29;
 pub mod sales_report;

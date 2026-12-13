@@ -745,6 +745,30 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     );
                                 owner_predicates.push(OwnerPredicate { sql, binds });
                             }
+                            // Enforced CRM source scope (B16): commerce
+                            // mode only; NOT(actual CRM source) OR visible
+                            // (commerce.read + sales.crm history + scoped
+                            // branch/dept or created_by/scoped-lead +
+                            // assignment + guest-link clause), per TS
+                            // crmSourceReadScope (records surface).
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_crm_server::public::record_source_scope::crm_records_source_scope(
+                                        &erpx_crm_server::public::record_source_scope::CrmRecordSourceActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                            modules: actor.modules.clone(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
