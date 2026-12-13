@@ -21,8 +21,10 @@ const literals: Readonly<Record<string, readonly string[]>> = {
   'package-obligations.ts': ['learning_lock_package_obligation_sources', 'learning_rd_package_obligations'],
   'people-evaluation-facts.ts': ['learning_lock_people_evaluation_sources', 'learning_rd_people_evaluation_image_enforced_denied', 'learning_rd_people_evaluation_image_enforced_permitted', 'learning_rd_people_evaluation_image_enforced_prod_denied', 'learning_rd_people_evaluation_image_enforced_prod_permitted', 'learning_rd_people_evaluation_image_open', 'learning_rd_people_evaluation_image_scheduled_built_denied', 'learning_rd_people_evaluation_image_scheduled_built_permitted', 'learning_rd_people_evaluation_image_scheduled_eng_denied', 'learning_rd_people_evaluation_image_scheduled_eng_permitted', 'learning_rd_people_evaluation_rows_enforced_denied', 'learning_rd_people_evaluation_rows_enforced_permitted', 'learning_rd_people_evaluation_rows_enforced_prod_denied', 'learning_rd_people_evaluation_rows_enforced_prod_permitted', 'learning_rd_people_evaluation_rows_open', 'learning_rd_people_evaluation_rows_scheduled_built_denied', 'learning_rd_people_evaluation_rows_scheduled_built_permitted', 'learning_rd_people_evaluation_rows_scheduled_eng_denied', 'learning_rd_people_evaluation_rows_scheduled_eng_permitted'],
   'purchases.ts': ['learning_rd_current_assignment_records_any_permission', 'learning_rd_current_assignment_records_read', 'learning_rd_current_assignment_records_review', 'learning_rd_current_assignment_records_write'],
-  'record-purchases.ts': ['learning_rd_native_source_identity', 'learning_rd_record_read_dev_denied', 'learning_rd_record_read_dev_permitted', 'learning_rd_record_read_prod_denied', 'learning_rd_record_read_prod_permitted', 'learning_rd_record_read_scheduled_eng_denied', 'learning_rd_record_read_scheduled_eng_permitted'],
 };
+// record-purchases.ts formerly carried the retired workspace-record gate
+// kinds below; the gate is deleted, so none may reappear there.
+const retiredRecordKinds = ['learning_rd_native_source_identity', 'learning_rd_record_read_dev_denied', 'learning_rd_record_read_dev_permitted', 'learning_rd_record_read_prod_denied', 'learning_rd_record_read_prod_permitted', 'learning_rd_record_read_scheduled_eng_denied', 'learning_rd_record_read_scheduled_eng_permitted'] as const;
 
 describe('native Learning plan kind literals (lane 622)', () => {
   test('the bridge exports no kind const and every sole consumer carries its exact literals', () => {
@@ -34,5 +36,7 @@ describe('native Learning plan kind literals (lane 622)', () => {
       expect(text).not.toMatch(/LEARNING_(RD|GUARD|WR|LOCK)_[A-Z_]+/);
       for (const kind of kinds) expect(text).toContain(`'${kind}'`);
     }
+    const recordPurchases = src('record-purchases.ts');
+    for (const kind of retiredRecordKinds) expect(recordPurchases).not.toContain(`'${kind}'`);
   });
 });

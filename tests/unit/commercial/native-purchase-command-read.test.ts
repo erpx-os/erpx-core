@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import { nativeCommercialOwnerRead } from '../../../modules/commercial/server/src/adapters/native-owner-read';
@@ -79,5 +79,29 @@ describe('native purchase-command facts read', () => {
     expect(boundary).toContain('readCompanyPurchaseFacts');
     expect(boundary).not.toContain('COALESCE((SELECT jsonb_agg(to_jsonb(g)');
     expect(boundary).not.toContain('nativeCommercialOwnerRead'); // the transport stays behind the adapter
+  });
+
+  it('keeps the retired company-package-lifecycle oracle out of the tree', () => {
+    // The ledger blocker for this task was that the integration oracle and
+    // the two read-tail oracles still imported company-package-lifecycle.ts.
+    // The file is deleted at HEAD (adapters and public), the read-tail
+    // oracles now assert its absence, and the integration oracle reads
+    // purchase facts through the surviving package-grants port instead.
+    expect(existsSync(resolve(__dirname, '../../../modules/commercial/server/src/adapters/company-package-lifecycle.ts'))).toBe(false);
+    expect(existsSync(resolve(__dirname, '../../../modules/commercial/server/src/public/company-package-lifecycle.ts'))).toBe(false);
+    const oracle = readFileSync(
+      resolve(__dirname, '../../integration/commercial/provider-legacy-grants.test.ts'), 'utf8',
+    );
+    expect(oracle).not.toContain('company-package-lifecycle');
+    expect(oracle).not.toContain('companyPackageLifecycle');
+  });
+
+  it('keeps purchase-facts SQL out of both TS purchase-command adapters', () => {
+    for (const name of ['adapters/package-grants.ts', 'adapters/purchase-command-boundary.ts']) {
+      const source = src(name);
+      expect(source, name).not.toContain('FROM company_package_grants');
+      expect(source, name).not.toContain('FROM company_package_history_rights');
+      expect(source, name).not.toContain('jsonb_agg');
+    }
   });
 });

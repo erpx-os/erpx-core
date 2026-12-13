@@ -267,14 +267,6 @@ const literalized533: Array<[string, string, string]> = [
   ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PAYROLL_NOTIFICATION_ADVANCE_DENIED', 'people_payroll_rd_payroll_notification_advance_denied'],
   ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PAYROLL_NOTIFICATION_CORRECTION_AUTHORIZED', 'people_payroll_rd_payroll_notification_correction_authorized'],
   ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PAYROLL_NOTIFICATION_CORRECTION_DENIED', 'people_payroll_rd_payroll_notification_correction_denied'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PAYROLL_RECORD_ACTUAL', 'people_payroll_rd_payroll_record_actual'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PAYROLL_RECORD_ALLOWED_READ_AUTH_FRAG', 'people_payroll_rd_payroll_record_allowed_read_auth_frag'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PAYROLL_RECORD_ALLOWED_READ_DENIED_FRAG', 'people_payroll_rd_payroll_record_allowed_read_denied_frag'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_RECORD_ACTUAL', 'people_payroll_rd_people_record_actual'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_ENFORCED_FRAG', 'people_payroll_rd_people_record_allowed_manage_auth_enforced_frag'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_RECORD_ALLOWED_MANAGE_AUTH_OTHER_FRAG', 'people_payroll_rd_people_record_allowed_manage_auth_other_frag'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_ENFORCED_FRAG', 'people_payroll_rd_people_record_allowed_manage_denied_enforced_frag'],
-  ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_RECORD_ALLOWED_MANAGE_DENIED_OTHER_FRAG', 'people_payroll_rd_people_record_allowed_manage_denied_other_frag'],
   ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_WORK_SOURCE_MANAGE_AUTH_IAM_AUTH_FRAG', 'people_payroll_rd_people_work_source_manage_auth_iam_auth_frag'],
   ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_WORK_SOURCE_MANAGE_AUTH_IAM_DENIED_FRAG', 'people_payroll_rd_people_work_source_manage_auth_iam_denied_frag'],
   ['record-purchases.ts', 'PEOPLE_PAYROLL_RD_PEOPLE_WORK_SOURCE_MANAGE_DENIED_IAM_AUTH_FRAG', 'people_payroll_rd_people_work_source_manage_denied_iam_auth_frag'],
@@ -288,7 +280,6 @@ const literalized533: Array<[string, string, string]> = [
   ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_GUARD_WORKFORCE_FLOW_SOURCE_NOEVIDENCE_NOAUTH_HR', 'pp_guard_workforce_flow_source_noevidence_noauth_nohr'],
   ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_GUARD_WORKFORCE_FLOW_SOURCE_NOEVIDENCE_NOAUTH_NOHR', 'pp_guard_workforce_flow_source_noevidence_noauth_nohr'],
   ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_RD_WORKFORCE_FLOW_ASSIGN_RECEIPT', 'people_payroll_rd_workforce_flow_assign_receipt'],
-  ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_RD_WORKFORCE_RECORD_ACTUAL', 'people_payroll_rd_workforce_record_actual'],
   ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_RD_WORKFORCE_RECORD_LEAVE_PURCHASED_FRAG', 'people_payroll_rd_workforce_record_leave_purchased_frag'],
   ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_RD_WORKFORCE_RECORD_LEAVE_UNPURCHASED_FRAG', 'people_payroll_rd_workforce_record_leave_unpurchased_frag'],
   ['workforce-record-purchases.ts', 'PEOPLE_PAYROLL_RD_WORKFORCE_RECORD_OVERTIME_PURCHASED_FRAG', 'people_payroll_rd_workforce_record_overtime_purchased_frag'],
@@ -306,6 +297,18 @@ describe('People Payroll lane533 literalized read kinds', () => {
       expect(text, `${file} ${name} identifier removed`).not.toMatch(new RegExp(`\\b${name}\\b`));
       expect(bridge, `${name} bridge export removed`).not.toContain(`export const ${name} = '`);
     }
+    // Retired workspace-record gates are deleted (zero prod consumers);
+    // their kind literals remain only in the Rust read registry.
+    for (const kind of [
+      'people_payroll_rd_payroll_record_actual', 'people_payroll_rd_payroll_record_allowed_read_auth_frag', 'people_payroll_rd_payroll_record_allowed_read_denied_frag',
+      'people_payroll_rd_people_record_actual', 'people_payroll_rd_people_record_allowed_manage_auth_enforced_frag', 'people_payroll_rd_people_record_allowed_manage_auth_other_frag',
+      'people_payroll_rd_people_record_allowed_manage_denied_enforced_frag', 'people_payroll_rd_people_record_allowed_manage_denied_other_frag',
+    ]) {
+      expect(src('record-purchases.ts'), kind).not.toContain(`'${kind}'`);
+      expect(src('native_read_sql.rs'), kind).toContain(`"${kind}"`);
+    }
+    expect(src('workforce-record-purchases.ts'), 'people_payroll_rd_workforce_record_actual').not.toContain(`'people_payroll_rd_workforce_record_actual'`);
+    expect(src('native_read_sql.rs'), 'people_payroll_rd_workforce_record_actual').toContain(`"people_payroll_rd_workforce_record_actual"`);
     // lane655: retired r71 wrappers are deleted (zero prod consumers);
     // their kind literals remain only in the Rust read registry.
     for (const kind of [
@@ -590,7 +593,6 @@ const literalized574: Array<[string, string, string]> = [
   ['expense-payment-cancellation.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_PAYMENT_CANCEL_IMAGE_CURRENT', 'people_payroll_rd_expense_payment_cancel_image_current'],
   ['expense-payment-cancellation.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_PAYMENT_CANCEL_VALIDITY_HISTORY', 'people_payroll_rd_expense_payment_cancel_validity_history'],
   ['expense-payment-cancellation.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_PAYMENT_CANCEL_VALIDITY_FINAL', 'people_payroll_rd_expense_payment_cancel_validity_final'],
-  ['expense-record-purchases.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_RECORD_CLAIM_ID', 'people_payroll_rd_expense_record_claim_id'],
   ['expense-record-purchases.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_RECORD_PREFLIGHT', 'people_payroll_rd_expense_record_preflight'],
   ['expense-record-purchases.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_RECORD_CANDIDATES', 'people_payroll_rd_expense_record_candidates'],
   ['expense-record-purchases.ts', 'PEOPLE_PAYROLL_RD_EXPENSE_RECORD_AUTHORITY_PROBE', 'people_payroll_rd_expense_record_authority_probe'],
@@ -616,6 +618,8 @@ describe('People Payroll lane574 literalized read kinds', () => {
       expect(text, `${file} ${name} literal`).toContain(`'${literal}'`);
       expect(text, `${file} ${name} identifier removed`).not.toMatch(new RegExp(`\\b${name}\\b`));
       expect(bridge, `${name} bridge export removed`).not.toMatch(new RegExp(`export const ${name} = '`));
+    expect(src('expense-record-purchases.ts'), 'people_payroll_rd_expense_record_claim_id').not.toContain(`'people_payroll_rd_expense_record_claim_id'`);
+    expect(src('native_read_sql.rs'), 'people_payroll_rd_expense_record_claim_id').toContain(`"people_payroll_rd_expense_record_claim_id"`);
     }
   });
 

@@ -53,18 +53,19 @@ describe('maintenance read-tail r30 alias-row head delegation', () => {
   });
 
   it('leaves locks, native reads and cross-owner consumers untouched', async () => {
-    const names = ['package-obligations.ts', 'asset-settlement-refs.ts', 'calendar-maintenance-facts.ts', 'projection-lookup.ts', 'purchase-sources.ts', 'work.ts'];
+    const names = ['package-obligations.ts', 'asset-settlement-refs.ts', 'calendar-maintenance-facts.ts', 'purchase-sources.ts', 'work.ts'];
     const texts = await Promise.all(names.map(src));
     expect(texts[0]).not.toContain('maintenancePackageSettlementSources');
     expect(texts[1]).not.toContain('settlementRefSource');
     expect(texts[1]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
     expect(texts[2]).toContain('maintenance_rd_calendar_facts_true');
     expect(texts[2]).toContain('nativeMaintenanceReadAll');
-    expect(texts[3]).not.toContain('projectionHead =');
-    expect(texts[3]).not.toContain('existsGuardPrefix =');
-    expect(texts[3]).toContain('export const subqueryHead');
-    expect(texts[4]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
-    expect(texts[5]).not.toContain('SELECT');
+    // r23: projection-lookup.ts / read-head-sources.ts retired (zero callers);
+    // heads are rendered only by the Rust read_head port from the JSON contract.
+    await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[4]).not.toContain('SELECT');
     for (const text of texts) {
       expect(text).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);
     }

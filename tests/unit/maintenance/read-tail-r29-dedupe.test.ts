@@ -22,7 +22,7 @@ describe('maintenance read-tail r29 descriptor-head delegation', () => {
 
   it('leaves the canonical head, retained locks and native Work reads intact', async () => {
     const names = [
-      'asset-settlement-refs.ts', 'projection-lookup.ts', 'work.ts',
+      'asset-settlement-refs.ts', 'work.ts',
       'package-obligations.ts', 'finance-record-sources.ts', 'purchase-sources.ts',
       'calendar-maintenance-facts.ts', 'executive-metric-projections.ts',
     ];
@@ -31,23 +31,23 @@ describe('maintenance read-tail r29 descriptor-head delegation', () => {
     expect(texts[0]).not.toContain('renderHead(heads.settlementRef');
     expect((JSON.parse(await src('read-head-sources.json')) as { settlementRef: string }).settlementRef).toBe('SELECT {columns} FROM {source}{tail}');
     expect(texts[0]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_settlement_refs",[])');
-    for (const symbol of ['projectionHead =', 'projectionLookup =', 'existsGuardPrefix =', 'notExistsGuardPrefix =']) {
-      expect(texts[1]).not.toContain(symbol);
-    }
-    expect(texts[1]).toContain('export const subqueryHead');
-    expect(texts[2]).not.toContain('SELECT');
-    expect(texts[2]).toContain('maintenance_rd_work_downtime');
-    expect(texts[3]).toContain('maintenance_rd_package_facts');
-    expect(texts[3]).not.toContain('export const factRow=');
-    expect(texts[3]).not.toContain('export const scopedSourceCte=');
-    expect(texts[3]).not.toContain('LOCK TABLE');
-    expect(texts[4]).not.toContain('const journalLineSum=');
-    expect(texts[4]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
-    expect(texts[5]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
-    expect(texts[6]).toContain('maintenance_rd_calendar_facts_true');
-    expect(texts[6]).toContain('nativeMaintenanceReadAll');
-    expect(texts[7]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
-    expect(texts[7]).toContain('nativeMaintenancePlan');
+    // r23: projection-lookup.ts / read-head-sources.ts retired (zero callers);
+    // the canonical heads live only in the Rust-owned JSON contract.
+    await expect(src('projection-lookup.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(src('read-head-sources.ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(texts[1]).not.toContain('SELECT');
+    expect(texts[1]).toContain('maintenance_rd_work_downtime');
+    expect(texts[2]).toContain('maintenance_rd_package_facts');
+    expect(texts[2]).not.toContain('export const factRow=');
+    expect(texts[2]).not.toContain('export const scopedSourceCte=');
+    expect(texts[2]).not.toContain('LOCK TABLE');
+    expect(texts[3]).not.toContain('const journalLineSum=');
+    expect(texts[3]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+    expect(texts[4]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
+    expect(texts[5]).toContain('maintenance_rd_calendar_facts_true');
+    expect(texts[5]).toContain('nativeMaintenanceReadAll');
+    expect(texts[6]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
+    expect(texts[6]).toContain('nativeMaintenancePlan');
     for (const text of texts) {
       expect(text).not.toMatch(/INSERT\s+INTO|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);
     }
