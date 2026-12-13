@@ -309,7 +309,7 @@ async fn probe_scanner() -> ScannerRaw {
         definition_updated_at: None,
         error: Some(error.to_owned()),
     };
-    let socket = std::env::var("ERPX_CLAMAV_SOCKET").unwrap_or_default();
+    let socket = std::env::var("ERPX_CLAMD_SOCKET").unwrap_or_default();
     if socket.is_empty() || !Path::new(&socket).is_absolute() {
         return fail("ERPX_CLAMD_SOCKET_REQUIRED");
     }

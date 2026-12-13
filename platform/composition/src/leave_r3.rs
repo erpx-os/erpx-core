@@ -23,6 +23,13 @@
 //! owner ports) alongside Files evidence binding (the Files leave
 //! binder via `LeaveEvidenceFilesBind`), so a decision with draft
 //! evidence sets freezes them in the same unit before the workflow step.
+//! The `leave/admin` router mounts alongside: its six administration
+//! reads run on real People Payroll Pg (`LeaveAdminPorts::with_pg`), but
+//! no Rust `administerLeave` engine exists yet, so `POST` stays
+//! fail-closed (`UnavailableLeaveAdminCommand`, owner `unavailable()`)
+//! and the gateway `POST leave/admin` pin stays unlanded — the retained
+//! TypeScript route keeps serving writes (the `overtime_r3` sequencing
+//! precedent). Only the `GET leave/admin` pin lands with this mount.
 //!
 //! Lead integration line:
 //!
@@ -60,6 +67,10 @@ use erpx_workflow_server::public::approval_planning::{
 use erpx_people_payroll_server::public::native_r3_leave_summary::{
     LeaveSummaryQuery, LeaveSummaryTarget, PgLeaveSummaryRead, leave_summary,
     router_for_holdings_with_mode,
+};
+use erpx_people_payroll_server::public::native_r3_leave_admin::{
+    LeaveAdminActor, LeaveAdminCommandPort, LeaveAdminFuture, LeaveAdminPorts, LeaveAdminTarget,
+    router as leave_admin_router, unavailable as leave_admin_unavailable,
 };
 use erpx_people_payroll_server::public::workforce::WorkforceCommandActor;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
@@ -841,7 +852,24 @@ fn package_mode(_config: &DevelopmentApiConfiguration) -> Result<PackageEnforcem
     Ok(mode)
 }
 
-/// Merge the two native Leave routers. `pools[0]` is the Control pool;
+/// Fail-closed leave-administration command port until the retained
+/// `administerLeave` engine (purchase-cast replay/commit + per-resource
+/// staged writes) lands in Rust (see module docs).
+struct UnavailableLeaveAdminCommand;
+
+impl LeaveAdminCommandPort for UnavailableLeaveAdminCommand {
+    fn administer<'a>(
+        &'a self,
+        _actor: &'a LeaveAdminActor,
+        _body: &'a Value,
+        _key: &'a str,
+    ) -> LeaveAdminFuture<'a, Value> {
+        Box::pin(async move { Err(leave_admin_unavailable()) })
+    }
+}
+
+/// Merge the native Leave routers (summary, admin, requests).
+/// `pools[0]` is the Control pool;
 /// `pools[i + 1]` is the registered Holding pool for `config.holdings[i]`.
 pub fn mount(
     router: Router,
@@ -868,6 +896,29 @@ pub fn mount(
         mode,
     )
     .map_err(|_| "PRIVATE_API_LEAVE_R3_SUMMARY_INVALID")?;
+    // Leave administration: real Pg reads; commands fail closed until
+    // the `administerLeave` engine lands and the POST gateway pin may
+    // land with it (see module docs).
+    let admin = leave_admin_router(
+        targets
+            .iter()
+            .enumerate()
+            .map(|(index, target)| {
+                (
+                    LeaveAdminTarget {
+                        host: target.host.clone(),
+                        holding_slug: target.holding_slug.clone(),
+                        origin: format!("https://{}", target.host),
+                    },
+                    LeaveAdminPorts::with_pg(
+                        pools[index + 1].clone(),
+                        Arc::new(UnavailableLeaveAdminCommand),
+                    ),
+                )
+            })
+            .collect(),
+    )
+    .map_err(|_| "PRIVATE_API_LEAVE_R3_ADMIN_INVALID")?;
     // Register one authorizer-backed backend per Holding with a Company
     // binding (see module docs); `ScopedBackend` consults that registry and
     // fails closed without one. Mount the command router only where a
@@ -890,7 +941,7 @@ pub fn mount(
         })
         .collect();
     if request_targets.is_empty() {
-        return Ok(router.merge(summary));
+        return Ok(router.merge(summary).merge(admin));
     }
     let scoped = Arc::new(ScopedBackend::new(&targets, pools));
     for (index, target) in targets.iter().enumerate() {
@@ -926,7 +977,7 @@ pub fn mount(
     }
     let requests = leave_requests_router(request_targets, scoped)
         .map_err(|_| "PRIVATE_API_LEAVE_R3_REQUESTS_INVALID")?;
-    Ok(router.merge(summary).merge(requests))
+    Ok(router.merge(summary).merge(admin).merge(requests))
 }
 
 #[cfg(test)]
@@ -1004,6 +1055,25 @@ mod tests {
             department: None,
             evidence_reader: false,
         }
+    }
+
+    #[test]
+    fn leave_admin_command_fails_closed_until_engine_lands() {
+        let port = UnavailableLeaveAdminCommand;
+        let error = block_on(port.administer(
+            &LeaveAdminActor {
+                company_id: "acme-co".into(),
+                user_id: "u-1".into(),
+                assignment_id: "a-1".into(),
+                permissions: vec!["leave.policy.manage".into()],
+            },
+            &serde_json::json!({"resource": "calendar"}),
+            "k1",
+        ))
+        .err()
+        .unwrap();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "PEOPLE_PAYROLL_LEAVE_ADMIN_UNAVAILABLE");
     }
 
     #[test]

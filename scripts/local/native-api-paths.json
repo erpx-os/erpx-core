@@ -317,6 +317,10 @@
     },
     {
       "method": "GET",
+      "path": "leave/admin"
+    },
+    {
+      "method": "GET",
       "path": "leave-requests"
     },
     {
