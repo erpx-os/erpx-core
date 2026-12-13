@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40763,
+    "revision": 40771,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:21:27.398Z",
-      "expiresAt": "2026-12-13T23:51:27.398Z",
+      "heartbeatAt": "2026-12-13T23:24:56.912Z",
+      "expiresAt": "2026-12-13T23:54:56.912Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:21:27.398Z",
-          "expiresAt": "2026-12-13T23:51:27.398Z",
+          "heartbeatAt": "2026-12-13T23:24:56.912Z",
+          "expiresAt": "2026-12-13T23:54:56.912Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:21:27.398Z",
-          "expiresAt": "2026-12-13T23:51:27.398Z",
+          "heartbeatAt": "2026-12-13T23:24:56.912Z",
+          "expiresAt": "2026-12-13T23:54:56.912Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:21:27.398Z",
-          "expiresAt": "2026-12-13T23:51:27.398Z",
+          "heartbeatAt": "2026-12-13T23:24:56.912Z",
+          "expiresAt": "2026-12-13T23:54:56.912Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:21:27.398Z",
-          "expiresAt": "2026-12-13T23:51:27.398Z",
+          "heartbeatAt": "2026-12-13T23:24:56.912Z",
+          "expiresAt": "2026-12-13T23:54:56.912Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421661,7 +421661,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:21:27.406Z",
+    "updatedAt": "2026-12-13T23:24:56.921Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
