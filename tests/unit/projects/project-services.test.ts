@@ -729,7 +729,7 @@ it('keeps one byte-identical native-source identity probe for the Projects recor
  const count=(token:string)=>source.split(token).length-1;
  expect(count('const nativeSourceIdentity =')).toBe(1);
  expect(count('nativeSourceIdentity(')).toBe(1);
- expect(count('projects_rd_native_source_identity')).toBe(1);
+ expect(count('projects_rd_native_source_identity')).toBe(0);
  expect(source).not.toContain('EXISTS(SELECT 1 FROM (${nativeSources}) project_source_identity WHERE project_source_identity.id=${id})');
  expect(source).not.toContain('database.prepare(`SELECT 1 FROM (${nativeSources}) native WHERE id=?`)');
 });
