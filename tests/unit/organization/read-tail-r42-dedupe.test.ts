@@ -1,30 +1,40 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { branchOptionalId } from '../../../modules/organization/server/src/adapters/organization-read-tail-sources-r42';
 
 const srcRoot = resolve(__dirname, '../../../modules/organization/server/src');
 const adapters = resolve(srcRoot, 'adapters');
 const read = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
 
-// Replaced literals, recorded verbatim from the pre-r42 (BEFORE=249) source.
-const BRANCH_OPTIONAL_ID: [string, string, string][] = [
-  ['pms-hospitality-setup-facts.ts', branchOptionalId('id,display_name name', ' ORDER BY display_name'), "SELECT id,display_name name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?) ORDER BY display_name"],
-  ['commerce-facts.ts', branchOptionalId('id,display_name', ''), "SELECT id,display_name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?)"],
-];
+// Native Rust owner literals that replaced the r42 branchOptionalId helper.
+const PMS_BRANCH_SQL = "SELECT id,display_name name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?) ORDER BY display_name";
+const COMMERCE_BRANCH_SQL = "SELECT id,display_name FROM organization_nodes WHERE company_id=? AND kind='branch' AND status='active' AND (?::text IS NULL OR id=?)";
 
 describe('Organization read-tail r42 byte-identical families', () => {
-  test('r42 helpers render byte-identical SQL to every replaced literal', () => {
-    for (const [name, group] of [['branchOptionalId', BRANCH_OPTIONAL_ID]] as const) {
-      for (const [site, rendered, oracle] of group) {
-        expect(rendered, `${name} @ ${site}`).toBe(oracle);
+  test('retired: branchOptionalId helper is absent and the native Rust owner keeps both branch literals', () => {
+    expect(existsSync(resolve(adapters, 'organization-read-tail-sources-r42.ts'))).toBe(false);
+    expect(existsSync(resolve(adapters, 'organization-column-alias-families-r27.ts'))).toBe(false);
+    let nativeRs = '';
+    const walkRs = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walkRs(path);
+        else if (entry.name.endsWith('.rs')) nativeRs += readFileSync(path, 'utf8');
       }
-    }
+    };
+    walkRs(srcRoot);
+    expect(nativeRs).toContain(PMS_BRANCH_SQL);
+    expect(nativeRs).toContain(COMMERCE_BRANCH_SQL);
+    expect(nativeRs).toContain('org_read_pms_hospitality_branches');
+    expect(nativeRs).toContain('org_read_branch_nodes_optional');
+    expect(read('pms-hospitality-setup-facts.ts')).toContain("'org_read_pms_hospitality_branches'");
+    expect(read('commerce-facts.ts')).toContain("'org_read_branch_nodes_optional'");
   });
 
   test('retired: deleted TS helpers are absent and the native Rust owner keeps the kinds', () => {
     for (const gone of [
       'adapters/organization-column-alias-families.ts',
+      'adapters/organization-column-alias-families-r27.ts',
       'adapters/organization-column-alias-families-r28.ts',
       'adapters/organization-column-alias-families-r29.ts',
       'adapters/organization-column-alias-families-r30.ts',
@@ -32,6 +42,7 @@ describe('Organization read-tail r42 byte-identical families', () => {
       'adapters/organization-column-alias-families-r37.ts',
       'adapters/organization-read-tail-sources-r40.ts',
       'adapters/organization-read-tail-sources-r41.ts',
+      'adapters/organization-read-tail-sources-r42.ts',
       'adapters/organization-read-tail-sources-r43.ts',
       'adapters/organization-read-tail-sources-r44.ts',
       'adapters/organization-read-tail-sources-r45.ts',

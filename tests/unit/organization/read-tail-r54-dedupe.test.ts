@@ -28,7 +28,8 @@ const read = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
 
 describe('Organization read-tail r54 dedupe', () => {
   test('retired: activeNodeByKind is absent from TS and the native Rust owner keeps the point reads', () => {
-    expect(read('organization-column-alias-families-r27.ts')).not.toContain('activeNodeByKind');
+    expect(existsSync(resolve(adapters, 'organization-column-alias-families-r27.ts'))).toBe(false);
+    expect(existsSync(resolve(adapters, 'organization-read-tail-sources-r42.ts'))).toBe(false);
     // The retired canonical constant is gone from org-sources.
     expect(read('org-sources.ts')).not.toContain('ORG_BRANCH_COMPANY_SOURCE');
   });
@@ -55,6 +56,7 @@ describe('Organization read-tail r54 dedupe', () => {
   test('retired: deleted TS helpers are absent and the native Rust owner keeps the kinds', () => {
     for (const gone of [
       'adapters/organization-column-alias-families.ts',
+      'adapters/organization-column-alias-families-r27.ts',
       'adapters/organization-column-alias-families-r28.ts',
       'adapters/organization-column-alias-families-r29.ts',
       'adapters/organization-column-alias-families-r30.ts',
@@ -62,6 +64,7 @@ describe('Organization read-tail r54 dedupe', () => {
       'adapters/organization-column-alias-families-r37.ts',
       'adapters/organization-read-tail-sources-r40.ts',
       'adapters/organization-read-tail-sources-r41.ts',
+      'adapters/organization-read-tail-sources-r42.ts',
       'adapters/organization-read-tail-sources-r43.ts',
       'adapters/organization-read-tail-sources-r44.ts',
       'adapters/organization-read-tail-sources-r45.ts',
