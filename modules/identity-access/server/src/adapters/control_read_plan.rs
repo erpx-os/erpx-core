@@ -1667,7 +1667,7 @@ pub const SQL_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS: &str = "UPDATE assignments SET 
 pub const PC_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS_PG: &str = "pc_lifecycle_revoke_case_assignments_pg";
 pub const SQL_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS_PG: &str = "UPDATE assignments SET revoked_at=?,version=version+1 WHERE id IN (SELECT assignment_id FROM people_lifecycle_grants WHERE case_id=?) AND revoked_at IS NULL";
 pub const PC_IAM_REVIEW_INSERT: &str = "pc_iam_review_insert";
-pub const SQL_IAM_REVIEW_INSERT: &str = "INSERT INTO iam_reviews(id,company_id,kind,payload,created_by,created_person,created_at,reason) VALUES(?,?,?,?,?,?,?,?)";
+pub const SQL_IAM_REVIEW_INSERT: &str = "INSERT INTO iam_reviews(id,company_id,kind,payload,created_by,created_person,created_at,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8)";
 /// Caller-unit statement twins of the remaining Holding-unit worker
 /// effect kinds (`w_e02e16d099d9`, `w_39048208fdaf`,
 /// `w_worker_effect_revoke`, `w_worker_effect_revoke_cutoff`,
