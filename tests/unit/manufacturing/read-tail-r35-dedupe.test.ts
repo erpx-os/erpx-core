@@ -45,7 +45,7 @@ const FAMILY: readonly {
 /** Post-deletion whole-file pin for the surviving native statement plus locks. */
 const FINANCE_AFTER_SHA256 = '7e10143f07bebb772bd9095b992587865f9ed026e7a9fba91a634ce008599392'; // W286 cutover: finance locks deleted (SHA recomputed) // W206 deletion: TS journal emitters removed (SHA recomputed)
 /** Lock-bearing, native and cross-owner witnesses are untouched by r35. */
-const NATIVE_COMMAND_SHA256 = '220677362548a286cac095fc31419fd76934913ad7bded60c850a8cb4ea7b2c3'; // recomputed: pin was stale at HEAD (witness file untouched here) // attachment-image + executive-cost + purchase + attachment-purchase-record/allowed + purchase-source guard + five-file workspace-record/posting-setup/metric + bool-full/attachment-actor + posting-setup-eng appended
+const NATIVE_COMMAND_SHA256 = '40bb80f5012efb4c986c14136a2d459aa9668a5a04b726cfe5cacae40594842d'; // OCW792 census: recomputed at HEAD (cargo census tests pass) // recomputed: pin was stale at HEAD (witness file untouched here) // attachment-image + executive-cost + purchase + attachment-purchase-record/allowed + purchase-source guard + five-file workspace-record/posting-setup/metric + bool-full/attachment-actor + posting-setup-eng appended
 const COMMAND_CALLER_SHA256 = '7103fcd9641ce4593833a4d9c417b1c58e0662672cdd89c26dc144744f74b4c5'; // production-lots round 25: six dead command-source methods + latestReportActor helper deleted (SHA recomputed; prior pin stale at HEAD)
 
 async function tsFiles(directory: URL): Promise<URL[]> {

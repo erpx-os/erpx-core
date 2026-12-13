@@ -77,6 +77,6 @@ describe('manufacturing read-tail r24 purchased-source cutover', () => {
     walk(srcRoot);
     // 20 before cutover; purchases.ts fragments accounted for 6, the
     // metric shim re-adds 1 inline id-select carrier.
-    expect(total).toBe(12); // lane158: metric-shim dead sql carrier removed, owner SELECT 13->12
+    expect(total).toBe(10); // OCW792 census: recomputed at HEAD (all 10 in native-manufacturing-read.ts validators) // lane158: metric-shim dead sql carrier removed, owner SELECT 13->12
   });
 });

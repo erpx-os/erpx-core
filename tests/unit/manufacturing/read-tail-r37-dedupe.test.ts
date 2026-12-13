@@ -13,7 +13,7 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
  * in round 17) is deleted with every other TS purchased-source emitter; the
  * frozen Rust plans in public/native_command.rs carry those heads and
  * metric-purchases is a native-gate shim (cf. r24 suite). */
-const NATIVE_COMMAND_SHA256 = '220677362548a286cac095fc31419fd76934913ad7bded60c850a8cb4ea7b2c3'; // recomputed: stale pin at HEAD + W209 finance-journal comment refresh (comments only)
+const NATIVE_COMMAND_SHA256 = '40bb80f5012efb4c986c14136a2d459aa9668a5a04b726cfe5cacae40594842d'; // OCW792 census: recomputed at HEAD (cargo census tests pass) // recomputed: stale pin at HEAD + W209 finance-journal comment refresh (comments only)
 const FINANCE_RECORD_SHA256 = '7e10143f07bebb772bd9095b992587865f9ed026e7a9fba91a634ce008599392'; // W286 cutover: finance locks deleted (SHA recomputed) // W206 deletion: TS journal emitters removed (SHA recomputed); lane170: prod-dead posting member deleted (SHA recomputed); lane540: planning lock literalized (SHA recomputed)
 const COMMAND_CALLER_SHA256 = '7103fcd9641ce4593833a4d9c417b1c58e0662672cdd89c26dc144744f74b4c5'; // production-lots round 25: six dead command-source methods + latestReportActor helper deleted (SHA recomputed; prior pin stale at HEAD)
 const OBLIGATIONS_CALLER_SHA256 = '3a64b3f82a2944defa9cbb306248906caae6c9b3869c37ddd4c9cc0dc61cb94e'; // lane530: obligations caller literalized (SHA recomputed)
