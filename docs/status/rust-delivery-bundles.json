@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40496,
+    "revision": 40508,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -415077,7 +415077,7 @@
         "owner": "sales",
         "title": "sales followup filter plan-only reads to native execute",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -415098,9 +415098,16 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 4 filter kinds (sales_rd_followup_filter_purchase_read_sales, sales_rd_followup_filter_purchase_read_nosales, sales_rd_followup_filter_purchase_deny_sales, sales_rd_followup_filter_purchase_deny_nosales) from plan-only to READ_EXECUTE_KINDS. Caller evidence: followup-purchases.ts:52 kind ternary in filterFollowupPurchasedWork (R7T10W29). Evidence precondition (no task exists yet, hence dependsOn empty): producer followup list (B5) gains pagination or hard bound so filter bind ids become <=500-guaranteed. Then bound pin test + caller switch. Scope guard: source-scope clause kinds planned in the same file (C2) are OUT of scope. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "R8W370 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W370/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T22:34:39.106Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W370 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W370/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -415109,7 +415116,7 @@
         "owner": "sales",
         "title": "sales followup recipients and events plan-only reads",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -415130,9 +415137,16 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 2 kinds (sales_rd_followup_recipients at followups.ts:32, sales_rd_followup_events at followups.ts:43) from plan-only to READ_EXECUTE_KINDS. Caller evidence: R7T10W29 fresh grep. Precondition: workspace/history contracts gain pagination or lead-approved transport-cap raise with truncation-safe client contract, plus per-kind bound pin test. Scope guard: followup_list kinds in the same file (followups.ts:27) are OUT of scope; no attribution draft exists for them. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "R8W367 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W367/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T22:34:35.158Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W367 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W367/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -415141,7 +415155,7 @@
         "owner": "sales",
         "title": "sales package settlement plan-only reads to native execute",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -415162,9 +415176,16 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 2 settlement kinds (sales_rd_package_settlement_sales, sales_rd_package_settlement_ecommerce) from plan-only to READ_EXECUTE_KINDS. Caller evidence: package-obligations.ts:15-17 selection ternary, assertActiveTransaction precondition at :11 (R7T10W29). Precondition: commercial/sales redesign reads off the locked settlement transaction plus a row bound or pagination. Then bound pin test + caller switch to nativeSalesReadRows. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "R8W369 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W369/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T22:34:37.774Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W369 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W369/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -415173,7 +415194,7 @@
         "owner": "sales",
         "title": "sales price-list plan-only reads to native execute",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -415194,9 +415215,16 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 2 price-list kinds (sales_rd_price_list_active, sales_rd_price_list_items_active) from plan-only to READ_EXECUTE_KINDS. Caller evidence: commerce-facts.ts:8-9 nativeSalesReadAll (R7T10W29). Cross-owner precondition (sequence first, owned outside this packet): commerce re-binds CommerceSalesFacts port to autocommit reads off the locked editor transaction, and both statements gain a hard <=500 contract or pagination. Sales half: bound pin test + caller switch to nativeSalesReadRows. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "R8W368 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W368/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T22:34:36.442Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W368 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W368/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -415205,7 +415233,7 @@
         "owner": "sales",
         "title": "sales pricing resolver plan-only reads to native execute",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -415226,9 +415254,16 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 3 pricing kinds (sales_rd_pricing_list_active, sales_rd_pricing_list_active_by_id, sales_rd_pricing_items_by_list) from plan-only to READ_EXECUTE_KINDS. Caller evidence: pricing.ts:33-35 nativeSalesReadFirst/All on caller db (R7T10W29). Cross-owner precondition (sequence first, owned outside this packet): commerce re-binds resolveSalesPricing port off the purchased-command transaction unit and item reads gain a hard <=500 contract. Move all 3 kinds together; do not split the LIMIT 1 kind from the sibling items read. Sales half: bound pin test + caller switch. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "R8W359 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W359/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T22:34:32.528Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W359 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W359/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -415347,7 +415382,7 @@
         "owner": "sales",
         "title": "sales followup list plan-only reads to native execute",
         "kind": "migration",
-        "status": "pending",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -415369,9 +415404,16 @@
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 3 list kinds (sales_rd_followup_list_true, sales_rd_followup_list_purchase_read, sales_rd_followup_list_purchase_deny) from plan-only to READ_EXECUTE_KINDS. Caller evidence re-verified at HEAD 1505c8e4a0 (parent anchor 98d534ec30): followups.ts:27 list() ternary and customers.ts:68 followupIds ternary, both sales-owned, both nativeSalesReadAll on caller db; read_execute.rs:326 and :369-371 pin these kinds plan-only today and :430-431 show the statement_for bind-count pin shape. Precondition: workspace list and followupIds contracts gain pagination or a hard row bound (today unbounded, no top-level LIMIT) plus per-kind bound pin test updating the plan-only pins. Scope guard: recipients/events in followups.ts are bound to added retire.sales.plan-followup-history (OUT); filter kinds in followup-purchases.ts are bound to added retire.sales.plan-followup-filter (OUT, evidence-dependent on this bound). Parent residual draft: retire.sales.next-read-family (R7T10W29/R7T10W48).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "R8W360 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W360/REPORT.md.",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T22:34:33.827Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "R8W360 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W360/REPORT.md."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -415753,18 +415795,18 @@
       "totalPackets": 3393,
       "migratedPackets": 3213,
       "statusCounts": {
-        "pending": 10,
+        "pending": 4,
         "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3213,
-        "blocked": 157,
+        "blocked": 163,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:34:09.257Z",
+    "updatedAt": "2026-12-13T22:34:39.116Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
