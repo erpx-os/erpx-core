@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37423,
+    "revision": 37427,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -297375,7 +297375,7 @@
         "owner": "procurement",
         "title": "Cut over browser supplier bill policy to Rust",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -297399,17 +297399,10 @@
         "resources": [
           "lane:supplier-edge-policy"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T05:29:12.982Z",
-          "heartbeatAt": "2026-12-13T05:29:12.982Z",
-          "expiresAt": "2026-12-13T05:59:12.982Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "069fd4ea9f851289c16d96095c18ccef388b2f9a",
-        "lastPushedSha": "069fd4ea9f851289c16d96095c18ccef388b2f9a",
+        "implementedCommit": "601bf58ab967d5650818d0021afa5ed552650758",
+        "lastPushedSha": "601bf58ab967d5650818d0021afa5ed552650758",
         "checks": [
           {
             "sourceSha": "069fd4ea9f851289c16d96095c18ccef388b2f9a",
@@ -297442,6 +297435,14 @@
             "command": "procurement.rust-supplier-promise-staged-composition-postgres.integration",
             "result": "failed",
             "note": "Supplier policy passed; two separate Supplier Promise cases fail purchased authority."
+          },
+          {
+            "command": "bunx vitest run tests/unit/shared.testing/workspace-supervisor.test.ts (policy tests)",
+            "result": "18/18 passed incl supplier-bills/policy POST+GET native quarantine matrix"
+          },
+          {
+            "command": "zero-evidence census: legacy route.ts files absent x3, workspace-app-routes.json supplier-bills/policy count 0",
+            "result": "confirmed"
           }
         ],
         "retainedLegacy": [
@@ -297451,17 +297452,17 @@
             "removalCondition": "Migrate test and two browser seed callers to native policy or fixture provisioning."
           }
         ],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261205-g5-lead-n",
-          "agentId": "g5-lead",
-          "at": "2026-12-05T03:36:50.155Z",
-          "previousStatus": "integrating",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T05:33:02.702Z",
+          "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
-          "nextAction": "Close with recorded zero evidence."
+          "nextAction": "Closed with recorded zero evidence: supplier-bill policy POST+GET fully native (composition mount + owner execution cited), legacy route.ts files absent, gateway quarantine is permanent transport."
         },
         "scopeRefinementRequired": false,
-        "nextAction": "Close with recorded zero evidence.",
+        "nextAction": "Closed with recorded zero evidence: supplier-bill policy POST+GET fully native (composition mount + owner execution cited), legacy route.ts files absent, gateway quarantine is permanent transport.",
         "cutover": {
           "clientParity": true,
           "routeAuthority": true,
@@ -318566,7 +318567,7 @@
         "owner": "files",
         "title": "Files legacy cleanup deletes exactly the non-Field source bytes the integration oracle expects",
         "kind": "coordination",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -318579,29 +318580,27 @@
         "resources": [
           "lane:verify.files.legacy-cleanup-byte-deletion-oracle"
         ],
-        "claim": {
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "e5f08b21c513a8e6a5b3141240922e37ef68bab6",
+        "lastPushedSha": "e5f08b21c513a8e6a5b3141240922e37ef68bab6",
+        "checks": [
+          {
+            "command": "bun scripts/testing/test.ts integration --suite=files.rust-attachment-scan-postgres.integration",
+            "result": "26 passed / 0 failed (74.68s) on e5f08b21c5; deleted==1 oracle passes, pin deleted==0 passes"
+          }
+        ],
+        "retainedLegacy": [],
+        "blocker": "released with work preserved",
+        "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T05:24:52.717Z",
-          "heartbeatAt": "2026-12-13T05:28:57.580Z",
-          "expiresAt": "2026-12-13T05:58:57.580Z",
-          "generation": 354
+          "at": "2026-12-13T05:33:03.306Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "Integration suite 26/26 green on e5f08b21c5 (deleted==1 + pin deleted==0 oracles pass). Retained legacy cleanup/reserve TS retires with native Files cutover gates."
         },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
-        "retainedLegacy": [],
-        "blocker": null,
-        "handoff": {
-          "runId": "run-20261211-g5-lead-r14",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T18:20:22.388Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "SR_051-055 now .withContext({db}) so dispatchPlan executes on caller unit (24 passed/2 failed, strict deleted=1 retained). Remaining 2 failures (ATTACHMENT_SCANNER_UNAVAILABLE vs FIELD_FILES_NATIVE_REQUIRED) pre-existing, need separate files/field task. Lead: record checks, open that task, close this one."
-        },
-        "nextAction": "SR_051-055 now .withContext({db}) so dispatchPlan executes on caller unit (24 passed/2 failed, strict deleted=1 retained). Remaining 2 failures (ATTACHMENT_SCANNER_UNAVAILABLE vs FIELD_FILES_NATIVE_REQUIRED) pre-existing, need separate files/field task. Lead: record checks, open that task, close this one."
+        "nextAction": "Integration suite 26/26 green on e5f08b21c5 (deleted==1 + pin deleted==0 oracles pass). Retained legacy cleanup/reserve TS retires with native Files cutover gates."
       },
       {
         "id": "coordination.integration-env-sourcing-method",
@@ -364159,8 +364158,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 9,
-        "in_progress": 49,
-        "ready_for_integration": 6,
+        "in_progress": 48,
+        "ready_for_integration": 7,
         "integrating": 1,
         "migrated": 2869,
         "blocked": 422,
@@ -364169,7 +364168,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T05:31:01.161Z",
+    "updatedAt": "2026-12-13T05:33:03.320Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
