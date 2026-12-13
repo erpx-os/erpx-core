@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37956,
+    "revision": 37959,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:48:58.311Z",
-      "expiresAt": "2026-12-13T08:18:58.311Z",
+      "heartbeatAt": "2026-12-13T07:53:14.182Z",
+      "expiresAt": "2026-12-13T08:23:14.182Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -33780,8 +33780,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:45:57.311Z",
-          "heartbeatAt": "2026-12-13T07:48:58.311Z",
-          "expiresAt": "2026-12-13T08:18:58.311Z",
+          "heartbeatAt": "2026-12-13T07:53:14.182Z",
+          "expiresAt": "2026-12-13T08:23:14.182Z",
           "generation": 354
         },
         "baseSha": "a8722f1b39d6b0811e2dcb33752e8a82b724c947",
@@ -239539,8 +239539,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:48:58.311Z",
-          "expiresAt": "2026-12-13T08:18:58.311Z",
+          "heartbeatAt": "2026-12-13T07:53:14.182Z",
+          "expiresAt": "2026-12-13T08:23:14.182Z",
           "generation": 354
         },
         "baseSha": null,
@@ -363140,25 +363140,25 @@
         "owner": "pms",
         "title": "PMS night-audit HTTP ingress (owner-local, unmounted)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:47:29.230Z",
-          "heartbeatAt": "2026-12-13T07:48:58.311Z",
-          "expiresAt": "2026-12-13T08:18:58.311Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "a1b9cf3539631d88f126ac8570b7301be0b1e027",
+        "lastPushedSha": "a1b9cf3539631d88f126ac8570b7301be0b1e027",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "released with work preserved",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:54:06.632Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "ingress complete+mounted (native_lane_mounts), gateway path added; route-branches 9 stale pins remain follow-up"
+        },
         "scopeRefinementRequired": false,
         "allowedPaths": [
           "modules/pms/server/src/adapters/night_audit_http.rs",
@@ -363167,7 +363167,7 @@
         "resources": [
           "owner:pms"
         ],
-        "nextAction": "HTTP ingress committed owner-local at e50e11dc70. BLOCKED remainder: composition mount + route template before any ready move."
+        "nextAction": "ingress complete+mounted (native_lane_mounts), gateway path added; route-branches 9 stale pins remain follow-up"
       },
       {
         "id": "migrate.pms.reservation-quote",
@@ -364059,8 +364059,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:46:09.441Z",
-          "heartbeatAt": "2026-12-13T07:48:58.311Z",
-          "expiresAt": "2026-12-13T08:18:58.311Z",
+          "heartbeatAt": "2026-12-13T07:53:14.182Z",
+          "expiresAt": "2026-12-13T08:23:14.182Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364083,8 +364083,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 4,
-        "ready_for_integration": 119,
+        "in_progress": 3,
+        "ready_for_integration": 120,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 365,
@@ -364093,7 +364093,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:49:05.753Z",
+    "updatedAt": "2026-12-13T07:54:06.640Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
