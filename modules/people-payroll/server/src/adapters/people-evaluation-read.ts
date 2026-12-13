@@ -19,6 +19,7 @@ import { type Row, type AssessmentRow } from '@erpx/people-payroll-server/domain
 import { peopleEvaluationWorkflowFacts } from '@erpx/workflow-server/public/people-evaluation-facts';
 
 import{createPeopleEvaluationRead,type PeopleEvaluationReadPorts}from '@erpx/people-payroll-server/application/people-evaluation';
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 export function nativeEvaluationReadRepository(database:SqlDatabase):PeopleEvaluationReadPorts<SqlStatement>['repository']{return{stageEvaluationAuthorityEffect(...args) { return peopleEvaluationWorkflowFacts(database).stageEvaluationAuthorityEffect(...args); },readEvaluationEmployeesRows(companyId: string, userId: string, companyId2: string, companyId3: string, branchId: string | null, branchId2: string | null, departmentId: string | null, departmentId2: string | null, role: string) {
             return nativePeoplePayrollReadAll<Row>('people_payroll_rd_evaluation_employees_rows',[companyId, userId, companyId2, companyId3, branchId, branchId2, departmentId, departmentId2, role],database);
         },readEvaluationDefinitionRow(id: string, kind: "skill" | "benchmark" | "policy" | "role" | "band" | "cycle", companyId: string, value: number[], v: number | undefined) {
@@ -30,7 +31,7 @@ export function nativeEvaluationReadRepository(database:SqlDatabase):PeopleEvalu
                 updated_at: number;
             }>(database, id, kind, companyId, value, v);
         },readEvaluationAssessmentRow(assessmentId: string, companyId: string) { return evaluationAssessmentRow<AssessmentRow>(database, assessmentId, companyId); }};}
-function application(database?:SqlDatabase){return createPeopleEvaluationRead({repository:nativeEvaluationReadRepository(database!),ids:{newId:()=>crypto.randomUUID()},authorize:requirePermission,batch:effects=>database!.batch(effects),purchasedHistory:actor=>fromNative(()=>requirePerformanceHistory(database!,actor)),captureAuthority:(...args)=>fromNative(()=>captureJobAuthority(database!,...args)),authorityGuards:(...args)=>iamMutationGuards(database!,...args)});}
+function application(database?:SqlDatabase){return createPeopleEvaluationRead({repository:nativeEvaluationReadRepository(database!),ids:{newId:()=>crypto.randomUUID()},authorize:requirePermission,batch:(effects,context)=>executeWithNativeEffects(database!,effects,{db:database!, ...context}),purchasedHistory:actor=>fromNative(()=>requirePerformanceHistory(database!,actor)),captureAuthority:(...args)=>fromNative(()=>captureJobAuthority(database!,...args)),authorityGuards:(...args)=>iamMutationGuards(database!,...args)});}
 async function fromNative<Result>(run: () => Promise<Result> | Result): Promise<Result> {
     try {
         return await run();

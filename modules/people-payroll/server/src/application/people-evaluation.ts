@@ -222,7 +222,7 @@ export interface PeopleEvaluationPorts<Effect> {
     prepare(holdingId: string): Promise<void>;
     commands: RosterCommands<Effect>;
     querySchema: ReturnType<typeof createEvaluationQuerySchema>;
-    batch(effects: Effect[]): Promise<unknown>;
+    batch(effects: Effect[], context: {companyId: string; key?: string; now?: number}): Promise<unknown>;
     captureAuthority(actor: WorkContext): Promise<WorkContext>;
     purchasedHistory?(actor:WorkContext):Promise<void>;
     authorityGuards(...args: Tail<Parameters<typeof iamMutationGuards>>): Effect[];
@@ -694,7 +694,7 @@ export function createPeopleEvaluationRead<Effect>(ports:PeopleEvaluationReadPor
         ports.authorize(actor, permission);
         const key = ports.ids.newId();
         try {
-            await ports.batch([...ports.authorityGuards(actor, key), await repository.stageEvaluationAuthorityEffect(key, actor.companyId)]);
+            await ports.batch([...ports.authorityGuards(actor, key), await repository.stageEvaluationAuthorityEffect(key, actor.companyId)], {companyId: actor.companyId, key});
         }
         catch {
             throw new BusinessRuleError(403, "EVALUATION_ACCESS_CHANGED", "Your evaluation access changed. Reload your work role.");
