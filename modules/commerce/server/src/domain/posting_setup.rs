@@ -63,10 +63,15 @@ pub fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
+/// TS zod string length counts UTF-16 code units, not UTF-8 bytes.
+fn js_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
 fn account(raw: &Value, field: &str, err: BusinessError) -> Result<String, BusinessError> {
     let v = raw.get(field).and_then(Value::as_str).ok_or_else(|| err.clone())?;
     let t = v.trim();
-    if t.is_empty() || t.len() > 180 || t.chars().any(char::is_control) {
+    if t.is_empty() || js_len(t) > 180 || t.chars().any(char::is_control) {
         return Err(err);
     }
     Ok(t.to_owned())
@@ -100,7 +105,7 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
     let _ = currency;
     let reason = raw.get("reason").and_then(Value::as_str).ok_or_else(|| err.clone())?;
     let reason = reason.trim();
-    if !(3..=1000).contains(&reason.len()) {
+    if !(3..=1000).contains(&js_len(reason)) {
         return Err(err.clone());
     }
     let mut values = Vec::with_capacity(11);
@@ -139,7 +144,7 @@ pub fn parse_sales_goods_posting_setup(
             let id = d
                 .get("id")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty() && s.len() <= 180)
+                .filter(|s| !s.is_empty() && js_len(s) <= 180)
                 .ok_or_else(|| err.clone())?
                 .to_owned();
             let version = d
@@ -245,6 +250,26 @@ mod tests {
         assert_eq!(parsed.expected_sales_defaults, Some(("d1".into(), 2)));
         v["expectedSalesDefaults"] = json!({"id":"d1","version":0});
         assert!(parse_sales_goods_posting_setup(&v).is_err());
+    }
+
+    #[test]
+    fn lengths_count_utf16_units_like_zod() {
+        // Thai chars are 3 bytes but 1 UTF-16 unit; zod counts units.
+        let mut v = raw();
+        v["reason"] = json!("ก".repeat(1000));
+        assert!(parse_posting_setup(&v).is_ok());
+        v["reason"] = json!("ก".repeat(1001));
+        assert!(parse_posting_setup(&v).is_err());
+        let mut v = raw();
+        v["chartId"] = json!("ก".repeat(180));
+        assert!(parse_posting_setup(&v).is_ok());
+        v["chartId"] = json!("ก".repeat(181));
+        assert!(parse_posting_setup(&v).is_err());
+        let mut w = raw();
+        w["expectedSalesDefaults"] = json!({"id": "ก".repeat(180), "version": 1});
+        assert!(parse_sales_goods_posting_setup(&w).is_ok());
+        w["expectedSalesDefaults"] = json!({"id": "ก".repeat(181), "version": 1});
+        assert!(parse_sales_goods_posting_setup(&w).is_err());
     }
 
     #[test]

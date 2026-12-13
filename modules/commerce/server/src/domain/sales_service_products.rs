@@ -32,10 +32,16 @@ pub fn changed() -> BusinessError {
     )
 }
 
+/// TS zod string length counts UTF-16 code units, not UTF-8 bytes.
+fn js_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
 fn text(raw: &Value, field: &str, min: usize, max: usize) -> Result<String, BusinessError> {
     let v = raw.get(field).and_then(Value::as_str).ok_or_else(invalid)?;
     let t = v.trim();
-    if t.len() < min || t.len() > max || t.chars().any(char::is_control) {
+    let len = js_len(t);
+    if len < min || len > max || t.chars().any(char::is_control) {
         return Err(invalid());
     }
     Ok(t.to_owned())
@@ -240,6 +246,19 @@ mod tests {
         assert_eq!(v.status, "active");
         assert_eq!(v.price_minor, 1230);
         assert_eq!(product_id("k1"), "products-k1");
+    }
+
+    #[test]
+    fn lengths_count_utf16_units_like_zod() {
+        // One Thai char is 3 bytes but 1 zod unit: sku min 2 rejects it.
+        let mut v = raw();
+        v["sku"] = json!("ก");
+        assert!(parse(&v).is_err());
+        let mut v = raw();
+        v["name"] = json!("ก".repeat(160));
+        assert!(parse(&v).is_ok());
+        v["name"] = json!("ก".repeat(161));
+        assert!(parse(&v).is_err());
     }
 
     #[test]
