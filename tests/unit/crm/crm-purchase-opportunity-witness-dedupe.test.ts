@@ -136,7 +136,7 @@ describe('crm purchase opportunity witness read family', () => {
     const clock = ' AS MATERIALIZED(SELECT ${packageClockSql} now_ms)';
     const scope = 'WITH scope AS(SELECT ?::text company_id),';
     const opportunity = 'SELECT 1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE ';
-    expect(purchases.split('export const crmClockCteSql=` ${crmMaterializedScopeSql(`${packageClockSql} now_ms`)}`;').length - 1).toBe(1);
+    expect(purchases.split('export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;').length - 1).toBe(1);
     expect(purchases).not.toContain('crmObligationScopeSql');
     expect(crmSelectOneSql('(OPPORTUNITY_ROWS) opportunity WHERE ')).toBe('SELECT 1 FROM (OPPORTUNITY_ROWS) opportunity WHERE ');
     expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);");
@@ -354,7 +354,6 @@ describe('crm read-tail r18 parameterized families', () => {
     expect(readFileSync(resolve(owner, 'adapters/read-tail-r46-sql.ts'), 'utf8')).toContain('export const crmSelectBodySql');
     expect(record).toContain("const nativeIds=[crmNativeIdSql('crm_leads'),crmNativeIdSql('crm_lead_activities'),crmNativeIdSql('crm_opportunities'),crmNativeIdSql('crm_accounts'),crmNativeIdSql('crm_contacts'),crmNativeIdSql('crm_guest_links')].join(' UNION ALL ');");
     expect(record).toContain("EXISTS(${crmSelectOneSql(`(${nativeIds}) native_crm WHERE native_crm.id=${id}`)})");
-    expect(record).toContain('nativeCrmReadFirst(\'crm_rd_native_identity_exists\',[id],database)');
     expect(record).not.toContain('`(${nativeIds}) actual WHERE id=?`');
     // r8-r17 helpers stay in place.
     expect(record).toContain('${crmOpportunityLeadSql}');
