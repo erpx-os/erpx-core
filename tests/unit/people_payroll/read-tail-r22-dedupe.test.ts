@@ -84,9 +84,10 @@ describe('People Payroll read-tail r22 byte-identical / parameterized family ded
     expect(evaluation).not.toContain('PP_RD22_ENGAGEMENT_VERSION_GUARD');
   });
 
-  test('the shared module declares each retained fragment once and no retired literal', () => {
+  test('the Rust JSON contract owns the retained fragment once and no retired literal', () => {
     const s = src('pp-read-tail-r22-sources.ts');
-    expect(s.split(PP_RD22_LEAVE_REQUESTS_PROJECTION_SQL)).toHaveLength(2);
+    expect(s.split(quoted(PP_RD22_LEAVE_REQUESTS_PROJECTION_SQL))).toHaveLength(1);
+    expect(src('pp-read-tail-r22-sources.json').split(quoted(PP_RD22_LEAVE_REQUESTS_PROJECTION_SQL))).toHaveLength(2);
     for (const literal of [ENGAGEMENT_JSONB_AGG, WORKFORCE_SCOPE, ACTIVE_PERSON_VERSION_GUARD]) {
       expect(s).not.toContain(literal);
     }

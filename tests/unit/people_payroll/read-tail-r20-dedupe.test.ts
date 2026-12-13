@@ -83,9 +83,13 @@ describe('People Payroll read-tail r20 byte-identical dedupe', () => {
     expect(src('identity-snapshot-sources.ts')).toContain('"payroll_owner_facts_hr_engagements_from": PP_RD20_HR_ENGAGEMENTS_FROM_SQL');
   });
 
-  test('the shared module declares each literal exactly once', () => {
-    const s = src('pp-read-tail-r20-sources.ts');
-    for (const literal of literals) expect(s.split(quoted(literal))).toHaveLength(2);
+  test('the Rust JSON contract owns each literal and the TS adapter carries no copy', () => {
+    const ts = src('pp-read-tail-r20-sources.ts');
+    const json = src('pp-read-tail-r20-sources.json');
+    for (const literal of literals) {
+      expect(ts.split(quoted(literal))).toHaveLength(1);
+      expect(json.split(quoted(literal))).toHaveLength(2);
+    }
   });
 
   test('worktree read-only SELECT count is strictly lower than the recorded 1552 r19 baseline', () => {
