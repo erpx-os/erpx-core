@@ -308,6 +308,55 @@ async fn support_sla_policy_attach_drain_acknowledge_and_ticket_clock() {
         assert_eq!(clock_value["state"], "running");
         let due_at = clock_value["dueAt"].as_i64().unwrap();
 
+        // Native-seeded parity for the closed PolicyReviewers,
+        // PolicyUpdated and TicketClockAttached effects: exact
+        // recipient, record type, version and message.
+        let policy_reviewers: (String, String, i64, String) = sqlx::query_as(
+            "SELECT user_id,record_type,record_version,message FROM staff_notifications WHERE id='support-policy-notice-sla-policy-create-fixture-a'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            policy_reviewers,
+            (
+                "fixture-a".to_owned(),
+                "support_policy".to_owned(),
+                1,
+                "Review a proposed working-time resolution policy".to_owned()
+            )
+        );
+        let policy_updated: (String, String, i64, String) = sqlx::query_as(
+            "SELECT user_id,record_type,record_version,message FROM staff_notifications WHERE id='support-policy-notice-sla-policy-approve'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            policy_updated,
+            (
+                "fixture-b".to_owned(),
+                "support_policy".to_owned(),
+                2,
+                "SLA policy reviewed: check its current availability".to_owned()
+            )
+        );
+        let clock_notice: (String, String, i64, String) = sqlx::query_as(
+            "SELECT user_id,record_type,record_version,message FROM staff_notifications WHERE id='support-sla-notice-sla-attach'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            clock_notice,
+            (
+                "fixture-a".to_owned(),
+                "support_ticket".to_owned(),
+                2,
+                "Approved working-time target attached: review the deadline".to_owned()
+            )
+        );
+
         let mut tx = pool.raw().begin().await.unwrap();
         let inserted = drain_support_sla(
             &mut tx,
