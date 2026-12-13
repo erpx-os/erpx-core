@@ -3,11 +3,7 @@ import { requestPublicOrigin } from "@erpx/manage-erpx-server/public/public-orig
 import { z } from "zod";
 import { requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError, errorResponse } from "@erpx/platform-runtime-server/public/http";
-import {
-  saveExpensePayment,
-  revokePaymentSlip,
-  expensePaymentSchema,
-} from "@erpx/people-payroll-server/expense";
+import { revokePaymentSlip } from "@erpx/people-payroll-server/expense";
 import {
   reverseExpense,
   expenseReversalSchema,
@@ -37,15 +33,7 @@ export async function POST(request: Request, context: Context) {
       );
     const input = await request.json();
     let data;
-    if (p.length === 3 && p[1] === "payments")
-      data = await saveExpensePayment(
-        actor,
-        p[2],
-        expensePaymentSchema.parse(input),
-        key,
-        p[0],
-      );
-    else if (
+    if (
       p.length === 6 &&
       p[1] === "payments" &&
       p[3] === "attachments" &&
