@@ -204,6 +204,22 @@ async function nativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSe
   }
   return pending;
 }
+/** Real PDA session for fixture actors: sign-in plus SSO mint against the
+ * spawned test API, with the company/assignment activated through the
+ * native context endpoints. Returns the holding cookie and the minted
+ * selection's revision/assignmentVersion so callers can enrich a
+ * WorkContext from minted facts instead of inventing authority values.
+ * Fails closed when the mint or its context facts are unavailable. */
+export async function fixtureNativeSession(actor: WorkContext): Promise<{ cookie: string; revision: number; assignmentVersion: number }> {
+  const session = await nativeExpenseSession(actor);
+  const cookie = nativeCookieString(new Map([...session.jar].filter(([name, value]) => name === '__Host-erpx-product' && value)));
+  const revision = Number(session.context['x-erpx-context-revision']);
+  const assignmentVersion = Number(session.context['x-erpx-context-assignment-version']);
+  if (!cookie || !Number.isSafeInteger(revision) || !Number.isSafeInteger(assignmentVersion)) {
+    throw nativeExpenseError(503, "NATIVE_FIXTURE_SESSION_CONTEXT_FAILED", "The native fixture session context is unavailable.");
+  }
+  return { cookie, revision, assignmentVersion };
+}
 async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSession> {
   const base = nativeExpenseTransport();
   const target = nativeExpenseHosts[String(actor.holdingId)] ?? nativeExpenseHosts.h001;

@@ -682,6 +682,24 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       companyId: 'acme-co',
     })),
   });
+  // Records detail transport (native-employee-request-detail/client.ts):
+  // without this publication the client fails closed 503 before any fetch
+  // and the ambient .env.local value points at the live dev PDA. The
+  // expense fixture actor carries holdingSlug 'test' for h001 (the proxy
+  // rewrites /holdings/test/ to the manifest slug), so publish that slug
+  // as ERPX_NATIVE_PEOPLE_PAYROLL_CONFIG does above. companyId is the PDA
+  // registered company; after the N488 read relax the header company
+  // selects the Rust scope and this value is only the holdings-table key.
+  process.env.ERPX_NATIVE_RECORDS_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h001' ? 'test' : slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+      companyId: 'acme-co',
+    })),
+  });
   // Migration lock/coverage planning is native-only; publish the loopback
   // proxy so disposable suite databases never depend on the live PDA.
   process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG = JSON.stringify({

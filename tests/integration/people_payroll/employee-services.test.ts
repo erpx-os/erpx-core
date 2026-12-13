@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   expenseDb as db,
   expenseFixture,
+  fixtureNativeSession,
   key,
 } from "../../support/helpers/expense-fixture";
 import type { WorkContext, WorkAssignment } from "@erpx/identity-access-server/public/authorization";
@@ -17,9 +18,41 @@ import { recordsPresentationQueries } from "@erpx/records-server/public/presenta
 /** OC738 successor for the deleted employee-requests-read adapter:
  * recordsPresentationQueries owns getEmployeeRequest/employeeRequestDetail
  * over the native detail transport. The legacy (db, actor, id) call
- * signature is preserved; db is unused (native owner reads by actor). */
-const getEmployeeRequest = async (_db: unknown, actor: WorkContext, id: string) => (await recordsPresentationQueries(actor.holdingId)).getEmployeeRequest(actor, id, null);
-const employeeRequestDetail = async (_db: unknown, actor: WorkContext, id: string) => (await recordsPresentationQueries(actor.holdingId)).employeeRequestDetail(actor, id, null);
+ * signature is preserved; db is unused (native owner reads by actor).
+ * The fixture actor carries only the work scope, so enrich it with the
+ * authority of a real session minted against the spawned test PDA
+ * (fixtureNativeSession) and pass that session's holding cookie instead
+ * of null. iam stays empty: the TS client only presence-checks it and
+ * grants nothing locally; Rust re-derives every permission from the
+ * session. The minted revision/assignmentVersion are the selection the
+ * PDA activated for this actor, not invented values. */
+const enrichedActors = new Map<string, Promise<{ actor: WorkContext; cookie: string }>>();
+function richActor(actor: WorkContext) {
+  const cacheKey = `${actor.userId}:${actor.companyId}:${actor.assignmentId}`;
+  let pending = enrichedActors.get(cacheKey);
+  if (!pending) {
+    pending = fixtureNativeSession(actor)
+      .then(session => ({
+        cookie: session.cookie,
+        actor: {
+          ...actor,
+          authority: { sessionId: `fixture-${actor.userId}`, revision: session.revision, assignmentVersion: session.assignmentVersion },
+          iam: { permissions: [] },
+        } as unknown as WorkContext,
+      }))
+      .catch(error => { enrichedActors.delete(cacheKey); throw error; });
+    enrichedActors.set(cacheKey, pending);
+  }
+  return pending;
+}
+const getEmployeeRequest = async (_db: unknown, actor: WorkContext, id: string) => {
+  const rich = await richActor(actor);
+  return (await recordsPresentationQueries(rich.actor.holdingId)).getEmployeeRequest(rich.actor, id, rich.cookie);
+};
+const employeeRequestDetail = async (_db: unknown, actor: WorkContext, id: string) => {
+  const rich = await richActor(actor);
+  return (await recordsPresentationQueries(rich.actor.holdingId)).employeeRequestDetail(rich.actor, id, rich.cookie);
+};
 import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
 import { serviceAuthoritySnapshot } from "@erpx/support-server/public/service-access";
 import {
