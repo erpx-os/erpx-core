@@ -63,11 +63,11 @@ import {MainContent} from '@erpx/platform-ui/components/main';
 import {ProductLinkEnvironment} from '@erpx/platform-workplace/components/product-link-context';
 import {BookingFlow,type HotelCard} from '@erpx/pms-ui/components/booking-flow';
 import type {FrontCompanyChoice} from '@erpx/work-projection-server/public/front-quick-access';
-const localOwners=vi.hoisted(()=>({links:[] as ComponentProps<typeof NextLink>[],booking:vi.fn(),catalog:vi.fn(),session:vi.fn(),choices:vi.fn(),preferences:vi.fn(),workspaces:vi.fn(),remembered:vi.fn(),refresh:vi.fn(),push:vi.fn(),replace:vi.fn(),buttons:[] as ComponentProps<typeof import("@erpx/platform-ui/components/button").Button>[],localizedTrees:[] as ReactNode[]}));
+const localOwners=vi.hoisted(()=>({links:[] as ComponentProps<typeof NextLink>[],catalog:vi.fn(),session:vi.fn(),choices:vi.fn(),preferences:vi.fn(),workspaces:vi.fn(),remembered:vi.fn(),refresh:vi.fn(),push:vi.fn(),replace:vi.fn(),buttons:[] as ComponentProps<typeof import("@erpx/platform-ui/components/button").Button>[],localizedTrees:[] as ReactNode[]}));
 vi.mock('next/link',async importOriginal=>{const actual=await importOriginal<typeof import('next/link')>();const {createElement}=await import('react');return {...actual,default:function ObservedNextLink(props:ComponentProps<typeof actual.default>){localOwners.links.push(props);return createElement(actual.default,props);}};});
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'pms-dev-erpx.jesadakorn.com'}),cookies:async()=>({get:()=>undefined})}));
 vi.mock('next/navigation',async importOriginal=>({...await importOriginal<typeof import('next/navigation')>(),useRouter:()=>({push:localOwners.push,replace:localOwners.replace,refresh:localOwners.refresh}),usePathname:()=>'/front-access',useSearchParams:()=>new URLSearchParams()}));
-vi.mock("@erpx/pms-server/public/presentation-context-queries",()=>({bookingPresentationQueries:localOwners.booking}));
+vi.mock("@erpx/pms-server/public/pms-booking",()=>({nativePublicCatalogCommand:localOwners.catalog}));
 vi.mock("@erpx/identity-access-server/public/authorization",()=>({currentSession:localOwners.session}));
 vi.mock("@erpx/work-projection-server/public/front-app",()=>({frontCompanyApp:localOwners.remembered}));
 vi.mock("@erpx/work-projection-server/public/front-quick-access",async()=>{const {frontCompanyItems}=await import('@erpx/work-projection-server/domain/front-quick-access');return {frontCompanyItems,frontCompanyChoices:localOwners.choices};});
@@ -77,7 +77,7 @@ const hotels:HotelCard[]=['north','south'].map(id=>({id:`hotel-${id}`,name:`Orig
 const companies:FrontCompanyChoice[]=[{id:'company:acme:north',label:'Authorized north Company',holding:'acme',slug:'north'},{id:'company:other:south',label:'Authorized south Company',holding:'other',slug:'south'}];
 beforeEach(()=>{
  vi.clearAllMocks();localOwners.links.length=0;localOwners.buttons.length=0;localOwners.localizedTrees.length=0;
- localOwners.catalog.mockResolvedValue(hotels);localOwners.booking.mockResolvedValue({bookingCatalog:localOwners.catalog});
+ localOwners.catalog.mockResolvedValue(hotels);
  localOwners.session.mockResolvedValue({session:{user:{id:'original-account'}}});localOwners.choices.mockResolvedValue(companies);
  localOwners.preferences.mockResolvedValue({pinnedIds:[],version:0});localOwners.workspaces.mockResolvedValue([]);
 });
@@ -95,7 +95,7 @@ it('renders the actual Booking directory from one original catalog read with two
  const node=await BookingDirectory({params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({})}),html=renderToStaticMarkup(localProductSurface('booking',node));
  expect(html).toContain('Original north hotel');expect(html).toContain('Original south hotel');
  expect(html).toContain('href="/book/acme/hotel-north"');expect(html).toContain('href="/book/acme/hotel-south"');
- expect(localOwners.booking.mock.calls).toEqual([['acme']]);expect(localOwners.catalog.mock.calls).toEqual([[]]);
+ expect(localOwners.catalog.mock.calls).toHaveLength(1);expect(localOwners.catalog.mock.calls[0][1]).toBe('acme');expect(localOwners.catalog.mock.calls[0][0].get('cookie')).toBeNull();
  expect(localOwners.session).not.toHaveBeenCalled();expect(localOwners.choices).not.toHaveBeenCalled();
  observeLocalLinks('Booking directory',['/book/acme/hotel-north','/book/acme/hotel-south']);
 });
