@@ -118,7 +118,8 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     expect(m).toContain('crm_rd_marketing_package_obligations');
     expect(m).not.toContain('crmSelectOneSql(');
     expect(r).toContain("FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=${crmScalarSubquerySql(");
-    expect(r).toContain("FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`;");
+    expect(r).toContain("FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`);");
+    expect(r).toContain("const recordRows=crmSelectBodySql(`lead.id,'lead' kind,");
   });
 
   test('keeps r8-r43 helpers intact (r47 routes the MATERIALIZED heads; r45 routes the activity NOT EXISTS)', () => {
@@ -151,7 +152,7 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
   });
 
   test('retirement:ts-statements folds the UNION ALL head (38 -> 37)', () => {
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(38);
   });
 });

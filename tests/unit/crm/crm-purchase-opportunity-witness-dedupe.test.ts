@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
+import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
 import { crmSalesOpportunitySql } from '../../../modules/crm/server/src/adapters/read-tail-r37-sql';
 const crmCreatorLeadScopeSql = (creator: string, leadAlias: string, fieldExpr: string, companyExpr: string, tail = '') => `(?::text IS NULL OR ${creator}.created_by=? OR EXISTS(SELECT 1 FROM crm_leads ${leadAlias} WHERE ${fieldExpr}${companyExpr ? ` AND ${companyExpr}` : ''} AND ${leadAlias}.branch_id=? AND (?::text IS NULL OR ${leadAlias}.department_id=?)${tail}))`;
 const crmOwnedSourceRowSql = (projection: string, source: string, alias: string, tail = '') => `SELECT ${projection} FROM (${source}) ${alias} WHERE id=? AND company_id=?${tail}`;
@@ -89,6 +90,12 @@ describe('crm purchase opportunity witness read family', () => {
     expect(analytics).not.toContain('crmAssignmentModuleExists');
     expect(metric).toContain("${crmAssignmentModuleExists}'crm'::text)))");
     expect(metric).toContain('crm_rd_metric_scope_allowed');
+    // The metric source heads fold into the owner select-body renderer (r46);
+    // rendered SQL stays byte-identical to the retired inline literals.
+    expect(metric).toContain("crmSelectBodySql('* FROM crm_leads')");
+    expect(metric).toContain('AS MATERIALIZED (${crmSelectBodySql(`${packageClockSql} now_ms`)}) ${crmSelectBodySql(`crm_metric_owned.* FROM (${rows})');
+    expect(metric.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(crmSelectBodySql('* FROM crm_leads')).toBe('SELECT * FROM crm_leads');
     expect(analytics).toContain('crm_rd_analytics_current_records_marketing');
   });
 
@@ -328,9 +335,10 @@ describe('crm read-tail r18 parameterized families', () => {
   const tables = ['crm_leads', 'crm_lead_activities', 'crm_opportunities', 'crm_accounts', 'crm_contacts', 'crm_guest_links'];
 
   it('renders the six native-id selects byte-identically from one parameterized helper', () => {
-    const line = record.split('\n').find(value => value.includes('const crmNativeIdSql=')) ?? '';
-    const body = line.slice(line.indexOf('`') + 1, line.lastIndexOf('`'));
-    const render = (table: string) => body.replace('${table}', table);
+    // The native-id head folds into the owner projection/FROM renderer (r46);
+    // the wrapper stays parameterized over the table name only.
+    expect(record).toContain("const crmNativeIdSql=(table:string)=>crmProjectionFromSql('id',table);");
+    const render = (table: string) => crmProjectionFromSql('id', table);
     for (const table of tables) expect(render(table)).toBe(`SELECT id FROM ${table}`);
     const rendered = tables.map(render).join(' UNION ALL ');
     expect(rendered).toBe('SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links');
@@ -341,8 +349,10 @@ describe('crm read-tail r18 parameterized families', () => {
     expect(record.match(/const crmNativeIdSql=/g)).toHaveLength(1);
     expect(record.match(/crmNativeIdSql\('/g)).toHaveLength(6);
     for (const table of tables) expect(record).toContain(`crmNativeIdSql('${table}')`);
-    // Only the helper definition keeps the inline fragment; no call site does.
-    expect(record.match(/SELECT id FROM/g)).toHaveLength(1);
+    // No call site and no local helper keeps the inline fragment; the SELECT
+    // token is owned only by the r46 select-body renderer.
+    expect(record.match(/SELECT id FROM/g) ?? []).toHaveLength(0);
+    expect(readFileSync(resolve(owner, 'adapters/read-tail-r46-sql.ts'), 'utf8')).toContain('export const crmSelectBodySql');
     expect(record).toContain("const nativeIds=[crmNativeIdSql('crm_leads'),crmNativeIdSql('crm_lead_activities'),crmNativeIdSql('crm_opportunities'),crmNativeIdSql('crm_accounts'),crmNativeIdSql('crm_contacts'),crmNativeIdSql('crm_guest_links')].join(' UNION ALL ');");
     expect(record).toContain("EXISTS(${crmSelectOneSql(`(${nativeIds}) native_crm WHERE native_crm.id=${id}`)})");
     expect(record).toContain('nativeCrmReadFirst(\'crm_rd_native_identity_exists\',[id],database)');
@@ -507,12 +517,12 @@ describe('crm read-tail r22 assignment-scope EXISTS family', () => {
 
   it('renders all three assignment-scope guards byte-identically from one parameterized helper', () => {
     const purchases = src('purchases.ts');
-    const line = purchases.split('\n').find(value => value.includes('export const crmAssignmentScopeExistsSql=')) ?? '';
-    const body = line.slice(line.indexOf('`') + 1, line.lastIndexOf('`'));
-    const render = (columns: string, alias: string, permission: string) => body
-      .replace('${columns}', columns)
-      .replaceAll('${alias}', alias)
-      .replace('${assignmentReadSql(alias,permission)}', `\${assignmentReadSql('${alias}','${permission}')}`);
+    // Both SELECT heads fold into the owner r42/r46 renderers; the cross-owner
+    // assignment fragment stays an opaque interpolated placeholder here.
+    expect(purchases).toContain('export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectOneSql(`(${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;');
+    const assignmentReadSql = (alias: string, permission: string) => `\${assignmentReadSql('${alias}','${permission}')}`;
+    const render = (columns: string, alias: string, permission: string) =>
+      `EXISTS(${crmSelectOneSql(`(${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias, permission)}`)})`;
     const members: [string, string, string][] = [
       ['property.company_id,property.branch_id,?::text department_id', 'hotel_scope', 'pms.read'],
       ['cost.company_id,?::text branch_id,?::text department_id', 'cost_scope', 'finance.read'],

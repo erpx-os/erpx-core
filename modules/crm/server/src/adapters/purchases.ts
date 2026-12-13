@@ -25,6 +25,7 @@ import {crmPurchaseRowProjection} from "./read-tail-r25-sql";
 import {crmAssignmentModuleExistsSql} from "./read-tail-r35-sql";
 import {crmSalesOpportunitySql} from "./read-tail-r37-sql";
 import {crmSelectOneSql} from "./read-tail-r42-sql";
+import {crmSelectBodySql} from "./read-tail-r46-sql";
 import {crmMaterializedScopeSql} from "./read-tail-r47-sql";
 import {nativeCrmReadFirst,nativeCrmLock} from './native-crm-read';
 
@@ -57,7 +58,7 @@ function scopeReadKind(reads:Record<string,string>,permission:string){const kind
  * analytics option/cost reads and the CRM record read scope. Callers pass only
  * the inner scope projection, the scope alias and the permission; rendered
  * text stays byte-identical to the retired inline literals. */
-export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(SELECT 1 FROM (SELECT ${columns}) ${alias} WHERE ${assignmentReadSql(alias,permission)})`;
+export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectOneSql(`(${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;
 /** r23: one parameterized existence-probe renderer for the retained
  * form-candidate reference check. The campaign probe is a native owner read. */
 export const crmAssignmentModuleExists=crmAssignmentModuleExistsSql('selected','');

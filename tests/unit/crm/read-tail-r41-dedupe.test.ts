@@ -20,6 +20,6 @@ describe('crm read-tail r41 retired to Rust', () => {
     expect(r40).not.toContain('crmScopedDescListSql');
     expect(r40).toContain('crmLeadRowSourceSql');
     expect(readFileSync(resolve(owner, 'adapters/native_read_records_sql.rs'), 'utf8')).toContain('crm_leads');
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
   });
 });

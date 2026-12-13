@@ -91,7 +91,7 @@ describe('crm read-tail r37 byte-identical read heads', () => {
   });
 
   test('retirement:ts-statements folds the option-projection head (31 -> 30)', () => {
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(31);
   });
 });

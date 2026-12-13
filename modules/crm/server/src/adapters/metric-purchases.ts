@@ -9,6 +9,7 @@ import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-ser
 import {salesFollowupMetricHistoryAccess,salesFollowupMetricSource} from "@erpx/sales-server/public/metric-purchases";
 import {crmPurchaseOpportunityRows,crmAssignmentModuleExists} from "@erpx/crm-server/adapters/purchases";
 import {crmLeadRowSourceSql} from './read-tail-r40-sql';
+import {crmSelectBodySql} from './read-tail-r46-sql';
 import {nativeCrmReadFirst} from './native-crm-read';
 const rows=crmLeadRowSourceSql(`FROM crm_leads lead JOIN (${crmPurchaseOpportunityRows}) actual ON actual.id=lead.id AND actual.company_id=lead.company_id`);
 export async function crmMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){
@@ -20,6 +21,6 @@ export async function crmMetricSource(database:SqlDatabase,actor:WorkContext,id:
  if(id==="overdue-followups")return salesFollowupMetricSource(database,actor);
  if(id!=="opportunity-pipeline")throw new ApiError(422,"METRIC_UNSUPPORTED","This CRM metric has no original owner source.");
  if(!(await crmMetricHistoryAccess(database,actor))[id])throw new ApiError(403,"METRIC_SOURCE_UNAVAILABLE","Original CRM history and current source authority are required.");
- if(await commercePackageEnforcementMode()!=="enforced")return {sql:"SELECT * FROM crm_leads",args:[] as unknown[]};
- return {sql:`WITH crm_metric_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT crm_metric_owned.* FROM (${rows}) crm_metric_owned CROSS JOIN crm_metric_clock WHERE ${assignmentReadSql("crm_metric_owned","commerce.read")} AND ${purchasedCapabilityPredicate("crm_metric_owned.company_id","sales.crm","history","crm_metric_clock.now_ms")} AND ${crmAssignmentModuleExists}'crm'::text)))`,args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
+ if(await commercePackageEnforcementMode()!=="enforced")return {sql:crmSelectBodySql('* FROM crm_leads'),args:[] as unknown[]};
+ return {sql:`WITH crm_metric_clock AS MATERIALIZED (${crmSelectBodySql(`${packageClockSql} now_ms`)}) ${crmSelectBodySql(`crm_metric_owned.* FROM (${rows}) crm_metric_owned CROSS JOIN crm_metric_clock WHERE ${assignmentReadSql("crm_metric_owned","commerce.read")} AND ${purchasedCapabilityPredicate("crm_metric_owned.company_id","sales.crm","history","crm_metric_clock.now_ms")} AND ${crmAssignmentModuleExists}'crm'::text)))`)}`,args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
 }

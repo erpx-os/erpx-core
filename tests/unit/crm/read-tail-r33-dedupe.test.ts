@@ -85,7 +85,7 @@ describe('crm read-tail r33 byte-identical clocked-source SELECT-head family', (
   });
 
   test('retirement:ts-statements folds the clocked-source EXISTS head (27 -> 26)', () => {
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(120);
   });
 });

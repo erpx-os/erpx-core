@@ -22,6 +22,6 @@ describe('crm read-tail r36 retired to Rust', () => {
       expect(readFileSync(resolve(owner, String(rel)), 'utf8'), String(rel)).not.toContain('crmOpportunitySourceAnchorSql');
     }
     expect(readFileSync(resolve(owner, 'adapters', 'native_read_records_sql.rs'), 'utf8')).toContain('opportunity.lead_id=lead.id');
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
   });
 });

@@ -113,13 +113,13 @@ describe('crm read-tail r45 byte-identical SELECT 1 probe reuse', () => {
   });
 
   test('reuses the one renderer at every retained call site', () => {
-    expect((src('purchases.ts').match(/crmSelectOneSql\(/g) ?? []).length).toBe(1);
+    expect((src('purchases.ts').match(/crmSelectOneSql\(/g) ?? []).length).toBe(2);
     expect((src('sales-package-obligations.ts').match(/crmSelectOneSql\(/g) ?? []).length).toBe(0);
     expect(src('sales-package-obligations.ts')).toContain('crm_rd_sales_package_obligations');
   });
 
   test('retirement:ts-statements drops from the r44 AFTER=61 to 57', () => {
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(61);
   });
 });

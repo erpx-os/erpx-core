@@ -105,7 +105,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
 
   test('every retired site uses the renderer and keeps its wrapper', () => {
     for (const [file, count] of [
-      ['purchases.ts', 1],
+      ['purchases.ts', 2],
       ['record-purchases.ts', 2],
       ['analytics.ts', 1],
     ] as const) {
@@ -193,7 +193,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
   });
 
   test('retirement:ts-statements drops from the r42 AFTER=61 to 57 (r45)', () => {
-    expect(totalSelects()).toBe(10);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(61);
   });
 });
