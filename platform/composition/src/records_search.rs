@@ -343,6 +343,96 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     });
                                 }
                             }
+                            // Enforced procurement source scope (B6):
+                            // commerce mode only; NOT(actual procurement
+                            // source) OR rfqVisible OR billVisible, with
+                            // per-permission assignment scopes and the
+                            // supply.purchasing history purchase, per TS
+                            // procurementSourceReadScope.
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                use erpx_procurement_server::public::native_procurement_read as procurement_read;
+                                let fragment = |kind: &str| -> Result<String, BusinessError> {
+                                    procurement_read::fragment_statement(kind)
+                                        .map(|statement| statement.sql.to_owned())
+                                        .ok_or_else(unavailable)
+                                };
+                                let purchase = |alias: &str| -> Result<String, BusinessError> {
+                                    let (sql, _) =
+                                        erpx_commercial_server::public::owner_read::plan_dynamic(
+                                            erpx_commercial_server::public::owner_read::PURCHASE_CAPABILITY_PREDICATE_EVAL,
+                                            &[
+                                                serde_json::json!(format!("{alias}.company_id")),
+                                                serde_json::json!("supply.purchasing"),
+                                                serde_json::json!("history"),
+                                                serde_json::json!("procurement_source_clock.now_ms"),
+                                            ],
+                                        )
+                                        .ok_or_else(unavailable)?;
+                                    Ok(format!("EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE {sql})"))
+                                };
+                                let assignment = |alias: &str, permission: &str| {
+                                    format!("EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id={alias}.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'{permission}')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id={alias}.branch_id OR g.scope_kind='department' AND g.scope_node_id={alias}.department_id))")
+                                };
+                                let source_scope = |alias: &str,
+                                                    permission: &str|
+                                 -> Result<(String, Vec<Option<String>>), BusinessError> {
+                                    let permitted = current
+                                        .permissions()
+                                        .iter()
+                                        .any(|value| value == permission);
+                                    if !permitted {
+                                        return Ok(("FALSE".to_owned(), Vec::new()));
+                                    }
+                                    Ok((
+                                        format!(
+                                            "{alias}.company_id=? AND (?::text IS NULL OR {alias}.branch_id=?) AND (?::text IS NULL OR {alias}.department_id=?) AND {} AND {}",
+                                            assignment(alias, permission),
+                                            purchase(alias)?,
+                                        ),
+                                        vec![
+                                            Some(actor.company_id.clone()),
+                                            actor.branch_id.clone(),
+                                            actor.branch_id.clone(),
+                                            actor.department_id.clone(),
+                                            actor.department_id.clone(),
+                                            Some(actor.assignment_id.clone()),
+                                            Some(actor.user_id.clone()),
+                                            Some(selected.assignment().role.clone()),
+                                        ],
+                                    ))
+                                };
+                                let (rfq_where, rfq_args) =
+                                    source_scope("procurement_source", "commerce.read")?;
+                                let rfq_visible = format!(
+                                    "{}workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND {})",
+                                    fragment(procurement_read::FRAG_SOURCE_VISIBLE_RFQ)?,
+                                    rfq_where,
+                                );
+                                let (bill_where, bill_args) =
+                                    source_scope("procurement_bill_source", "finance.read")?;
+                                let bill_visible = format!(
+                                    "{}workspace_records.id AND procurement_bill_source.company_id=workspace_records.company_id AND ({}) AND {})",
+                                    fragment(procurement_read::FRAG_SOURCE_VISIBLE_BILL)?,
+                                    bill_where,
+                                    fragment(
+                                        procurement_read::FRAG_SUPPLIER_BILL_OWNER_BILL_SOURCE
+                                    )?,
+                                );
+                                let mut binds = rfq_args;
+                                binds.extend(bill_args);
+                                owner_predicates.push(OwnerPredicate {
+                                    sql: format!(
+                                        "(NOT(module_id='procurement' AND (EXISTS{}workspace_records.id) OR EXISTS{}workspace_records.id)) OR {} OR {})",
+                                        fragment(procurement_read::FRAG_ACTUAL_SOURCE_RFQ)?,
+                                        fragment(procurement_read::FRAG_ACTUAL_SOURCE_BILL)?,
+                                        rfq_visible,
+                                        bill_visible,
+                                    ),
+                                    binds,
+                                });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
