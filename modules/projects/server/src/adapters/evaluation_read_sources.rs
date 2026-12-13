@@ -115,13 +115,13 @@ mod tests {
         assert!(policy.contains("evaluation-read-sources.json"));
         assert!(policy.contains("contract.nativeSources"));
         assert_eq!(policy.matches("SELECT ").count(), 0);
-        assert!(policy.contains("heads.evaluationCurrent"));
-        assert!(policy.contains("heads.evaluationVisibleHead"));
+        assert!(!policy.contains("heads.evaluationCurrent"));
+        assert!(!policy.contains("heads.evaluationVisibleHead"));
 
         let facts = include_str!("people-evaluation-facts.ts");
         assert!(!facts.contains("SELECT "));
-        assert!(facts.contains("PROJECTS_RD_PEOPLE_EVALUATION_PROJECT_IMAGE_OPEN"));
-        assert!(facts.contains("PROJECTS_RD_PEOPLE_EVALUATION_PROJECT_ROWS_OPEN"));
+        assert!(facts.contains("projects_rd_people_evaluation_project_image_open"));
+        assert!(facts.contains("projects_rd_people_evaluation_project_rows_open"));
         assert!(facts.contains("nativeProjectReadFirst"));
         assert!(facts.contains("nativeProjectReadAll"));
     }
