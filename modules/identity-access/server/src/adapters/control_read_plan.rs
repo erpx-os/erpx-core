@@ -209,6 +209,8 @@ pub const PC_UM_GROUP_TECHNOLOGY: &str = "pc_um_group_technology";
 pub const PC_UM_GROUP_LIFECYCLE: &str = "pc_um_group_lifecycle";
 pub const PC_PROTECTED_PERSON_OWNER: &str = "pc_protected_person_owner";
 pub const PC_PROTECTED_PERSON_GUARD: &str = "pc_protected_person_guard";
+pub const PC_POS_ASSIGNMENT_LOCK: &str = "pc_pos_assignment_lock";
+pub const PC_PMS_HOSPITALITY_ROLES: &str = "pc_pms_hospitality_roles";
 pub const PC_MIGRATION_BATCH_LOCK: &str = "pc_migration_batch_lock";
 pub const PC_FRESH_REVIEWED_CONNECTION: &str = "pc_fresh_reviewed_connection";
 pub const PC_RECOVERY_ADMINISTRATORS: &str = "pc_recovery_administrators";
@@ -1520,6 +1522,15 @@ pub const SQL_PROTECTED_PERSON_OWNER: &str =
     "SELECT 1 FROM assignments a LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id WHERE a.company_id=? AND people_person_user(?,?,a.user_id) AND a.revoked_at IS NULL AND (a.role='holding_owner' OR m.login_policy='emergency')";
 pub const SQL_PROTECTED_PERSON_GUARD: &str =
     "NOT people_person_user(?,?,?) AND NOT EXISTS(SELECT 1 FROM assignments a LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id WHERE a.company_id=? AND people_person_user(?,?,a.user_id) AND a.revoked_at IS NULL AND (a.role='holding_owner' OR m.login_policy='emergency'))";
+/// r47 read-tail retirement: company-scoped assignment reads whose
+/// TypeScript literals were deleted (POS lock read, PMS hospitality
+/// roles). Each caller still opens its own unit, binds in the original
+/// order, and executes the reply there; the FOR SHARE lock travels with
+/// its statement.
+pub const SQL_POS_ASSIGNMENT_LOCK: &str =
+    "SELECT id FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND role=$4 AND revoked_at IS NULL AND valid_from<=$5 AND valid_until>$6 AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$7)) FOR SHARE";
+pub const SQL_PMS_HOSPITALITY_ROLES: &str =
+    "SELECT DISTINCT role,user_id FROM assignments WHERE company_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$3 AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$4))";
 /// r36 read-tail retirement: complete fixed SELECTs whose TypeScript literals
 /// were deleted. Each caller still opens its own unit, binds in the original
 /// order, and executes the reply there; locks travel with their statement.
@@ -2505,6 +2516,22 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
                 Bind::Text,
                 Bind::Text,
             ],
+        ),
+        PC_POS_ASSIGNMENT_LOCK => (
+            SQL_POS_ASSIGNMENT_LOCK,
+            &[
+                Bind::Text,
+                Bind::Text,
+                Bind::Text,
+                Bind::Text,
+                Bind::Int,
+                Bind::Int,
+                Bind::TextOrNull,
+            ],
+        ),
+        PC_PMS_HOSPITALITY_ROLES => (
+            SQL_PMS_HOSPITALITY_ROLES,
+            &[Bind::Text, Bind::Int, Bind::Int, Bind::Text],
         ),
         PC_MIGRATION_BATCH_LOCK => (SQL_MIGRATION_BATCH_LOCK, &[Bind::Text, Bind::Text]),
         PC_FRESH_REVIEWED_CONNECTION => (
@@ -3799,6 +3826,54 @@ mod tests {
         guard[0] = Value::from(7_i64);
         assert!(plan(PC_PROTECTED_PERSON_GUARD, &guard).is_err());
         assert!(plan(PC_UM_GROUP_LIFECYCLE, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn retirement_plans_pin_pos_and_pms_reads() {
+        let cases: [(&str, &str, &str, usize, Vec<Value>); 2] = [
+            (
+                PC_POS_ASSIGNMENT_LOCK,
+                SQL_POS_ASSIGNMENT_LOCK,
+                "eb6a07880e0f49c5671b0d17b5c1213bcfdfa004cefa70dd9e8cdac8f0cf4b3f",
+                227,
+                vec![
+                    Value::from("assignment-1"),
+                    Value::from("user-1"),
+                    Value::from("company-1"),
+                    Value::from("manager"),
+                    Value::from(1_700_000_000_000_i64),
+                    Value::from(1_700_000_001_000_i64),
+                    Value::Null,
+                ],
+            ),
+            (
+                PC_PMS_HOSPITALITY_ROLES,
+                SQL_PMS_HOSPITALITY_ROLES,
+                "1f977359d6f36d2e068fcea4a110f093e53af4bce1e16ca8c35797b05ae2261b",
+                199,
+                vec![
+                    Value::from("company-1"),
+                    Value::from(1_700_000_000_000_i64),
+                    Value::from(1_700_000_001_000_i64),
+                    Value::from("branch-1"),
+                ],
+            ),
+        ];
+        for (kind, sql, sha, bytes, values) in &cases {
+            let planned = plan(kind, values).unwrap();
+            assert_eq!(planned.sql, *sql, "{kind}");
+            assert_eq!(planned.values.len(), values.len(), "{kind}");
+            assert_eq!(planned.sql.len(), *bytes, "{kind}");
+            assert_eq!(sha256(planned.sql), *sha, "{kind}");
+            assert!(planned.sql.starts_with("SELECT "), "{kind}");
+        }
+        let mut lock = cases[0].4.clone();
+        lock[6] = Value::from(7_i64);
+        assert!(plan(PC_POS_ASSIGNMENT_LOCK, &lock).is_err());
+        let mut roles = cases[1].4.clone();
+        roles[1] = Value::from(1.5_f64);
+        assert!(plan(PC_PMS_HOSPITALITY_ROLES, &roles).is_err());
+        assert!(plan(PC_PMS_HOSPITALITY_ROLES, &[Value::from("company-1")]).is_err());
     }
 
     #[test]

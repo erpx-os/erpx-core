@@ -116,6 +116,6 @@ describe('Identity access read-tail r32 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(372);
-    expect(total).toBe(49);
+    expect(total).toBe(47);
   });
 });

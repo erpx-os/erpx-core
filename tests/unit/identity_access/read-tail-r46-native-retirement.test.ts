@@ -517,6 +517,6 @@ describe('Identity access read-tail r46 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(356);
-    expect(total).toBe(49);
+    expect(total).toBe(47);
   });
 });

@@ -71,6 +71,6 @@ describe('Identity access read-tail r25 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(518);
-    expect(total).toBe(49);
+    expect(total).toBe(47);
   });
 });
