@@ -67,7 +67,7 @@ describe('crm read-tail r33 byte-identical clocked-source SELECT-head family', (
     expect(analytics).toContain('crm_rd_analytics_qualification_events');
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
-      ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
+      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
     ] as const) expect(src(file)).toContain(token);
   });
 

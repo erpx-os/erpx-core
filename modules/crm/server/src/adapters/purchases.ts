@@ -21,7 +21,6 @@ import {crmHotelGuestSources,crmHotelReservationSources,crmHotelSourceReadLocks}
 import {crmMarketingSourceReadLocks,marketingCandidateLeadInput,marketingActionSchema} from "@erpx/marketing-server/public/crm-purchase-sources";
 import type {Row} from '@erpx/commerce-server/public/commerce';
 import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
-import {crmPurchaseRowProjection} from "./read-tail-r25-sql";
 import {crmAssignmentModuleExistsSql} from "./read-tail-r35-sql";
 import {crmSelectOneSql} from "./read-tail-r42-sql";
 import {crmSelectBodySql} from "./read-tail-r46-sql";
@@ -62,16 +61,20 @@ export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission
  * form-candidate reference check. The campaign probe is a native owner read. */
 export const crmAssignmentModuleExists=crmAssignmentModuleExistsSql('selected','');
 export const crmClockCteSql=` ${crmMaterializedScopeSql(`${packageClockSql} now_ms`)}`;
-export const crmPurchaseAccountRows=`${crmPurchaseRowProjection('account','NULL::text branch_id','NULL::text department_id')}account.created_by,${accountIdentity} witness FROM crm_accounts account LEFT JOIN (${crmFinanceCustomerSources}) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL`;
-export const crmPurchaseContactRows=`${crmPurchaseRowProjection('contact','NULL::text branch_id','NULL::text department_id')}account.created_by,${contactIdentity} witness FROM crm_contacts contact JOIN (${crmPurchaseAccountRows}) account ON account.id=contact.account_id AND account.company_id=contact.company_id`;
-export const crmPurchaseLeadRows=`${crmPurchaseRowProjection('lead','lead.branch_id','lead.department_id')}
+/** r25/fam11: the purchase-row projection prefix folds into the canonical
+ * r46 select-body renderer at each site below; rendered SQL stays
+ * byte-identical to the retired r25 wrapper (Rust successor:
+ * purchase_row_projection.rs). */
+export const crmPurchaseAccountRows=`${crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')}account.created_by,${accountIdentity} witness FROM crm_accounts account LEFT JOIN (${crmFinanceCustomerSources}) customer ON customer.id=account.finance_party_id AND customer.company_id=account.company_id AND customer.kind='customer' WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL`;
+export const crmPurchaseContactRows=`${crmSelectBodySql('contact.id,contact.company_id,NULL::text branch_id,NULL::text department_id,')}account.created_by,${contactIdentity} witness FROM crm_contacts contact JOIN (${crmPurchaseAccountRows}) account ON account.id=contact.account_id AND account.company_id=contact.company_id`;
+export const crmPurchaseLeadRows=`${crmSelectBodySql('lead.id,lead.company_id,lead.branch_id,lead.department_id,')}
  jsonb_build_object('lead',jsonb_build_array(lead.id,lead.company_id,lead.branch_id,lead.department_id,lead.account_id,lead.contact_id,lead.created_by),'account',${accountIdentity},'contact',${contactIdentity},'customer',jsonb_build_array(customer.id,customer.company_id,customer.kind)) witness
  FROM crm_leads lead JOIN crm_accounts account ON account.id=lead.account_id AND account.company_id=lead.company_id
  JOIN crm_contacts contact ON contact.id=lead.contact_id AND contact.account_id=account.id AND contact.company_id=lead.company_id
  LEFT JOIN (${crmFinanceCustomerSources}) customer ON customer.id=account.finance_party_id AND customer.company_id=lead.company_id AND customer.kind='customer'
  WHERE account.finance_party_id IS NULL OR customer.id IS NOT NULL`;
-export const crmPurchaseActivityRows=`${crmPurchaseRowProjection('activity','lead.branch_id','lead.department_id')}jsonb_build_object('activity',jsonb_build_array(activity.id,activity.company_id,activity.lead_id,activity.created_by),'lead',lead.witness) witness FROM crm_lead_activities activity JOIN (${crmPurchaseLeadRows}) lead ON lead.id=activity.lead_id AND lead.company_id=activity.company_id`;
-export const crmPurchaseOpportunityRows=`${crmPurchaseRowProjection('lead','lead.branch_id','lead.department_id')}jsonb_build_object('lead',lead.witness,'opportunity',jsonb_build_array(opportunity.id,opportunity.lead_id,opportunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),'quote',to_jsonb(quote),'sale',to_jsonb(sale),'reservation',to_jsonb(reservation)) witness
+export const crmPurchaseActivityRows=`${crmSelectBodySql('activity.id,activity.company_id,lead.branch_id,lead.department_id,')}jsonb_build_object('activity',jsonb_build_array(activity.id,activity.company_id,activity.lead_id,activity.created_by),'lead',lead.witness) witness FROM crm_lead_activities activity JOIN (${crmPurchaseLeadRows}) lead ON lead.id=activity.lead_id AND lead.company_id=activity.company_id`;
+export const crmPurchaseOpportunityRows=`${crmSelectBodySql('lead.id,lead.company_id,lead.branch_id,lead.department_id,')}jsonb_build_object('lead',lead.witness,'opportunity',jsonb_build_array(opportunity.id,opportunity.lead_id,opportunity.customer_id,opportunity.currency,opportunity.quote_id,opportunity.sales_id,opportunity.reservation_id),'quote',to_jsonb(quote),'sale',to_jsonb(sale),'reservation',to_jsonb(reservation)) witness
  FROM (${crmPurchaseLeadRows}) lead JOIN crm_leads native ON native.id=lead.id JOIN crm_accounts account ON account.id=native.account_id
  JOIN crm_opportunities opportunity ON opportunity.lead_id=lead.id JOIN (${crmFinanceCustomerSources}) customer ON customer.id=opportunity.customer_id AND customer.company_id=lead.company_id AND customer.kind='customer' AND account.finance_party_id=customer.id AND account.reviewed_by IS NOT NULL
  LEFT JOIN (${crmCommerceOrderSources}) quote ON quote.id=opportunity.quote_id AND quote.company_id=lead.company_id AND quote.branch_id=lead.branch_id AND quote.department_id IS NOT DISTINCT FROM lead.department_id AND quote.party_id=customer.id AND quote.currency=opportunity.currency AND quote.kind='quote'
@@ -83,7 +86,7 @@ export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityR
  * The record-scope and Sales-obligation fact sites pass only their differing
  * tails; rendered SQL stays byte-identical to the pre-dedupe text. */
 export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');
-export const crmPurchaseGuestLinkRows=`${crmPurchaseRowProjection('link','guest.branch_id','NULL::text department_id')}account.created_by,
+export const crmPurchaseGuestLinkRows=`${crmSelectBodySql('link.id,link.company_id,guest.branch_id,NULL::text department_id,')}account.created_by,
  jsonb_build_object('link',jsonb_build_array(link.id,link.company_id,link.contact_id,link.guest_id,link.property_id),'contact',${contactIdentity},'guest',to_jsonb(guest)) witness FROM crm_guest_links link
  JOIN crm_contacts contact ON contact.id=link.contact_id AND contact.company_id=link.company_id
  JOIN crm_accounts account ON account.id=contact.account_id AND account.company_id=link.company_id

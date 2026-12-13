@@ -185,7 +185,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     expect(r).toContain('nativeCrmReadFirst(currentKind,[actor.companyId,actor.branchId,actor.departmentId,...current.args],database)');
     expect(r).not.toContain('SELECT 1 FROM${actorScopeSql}workforce_actor_scope');
     for (const [file, token] of [
-      ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
+      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
     ] as const) expect(src(file)).toContain(token);

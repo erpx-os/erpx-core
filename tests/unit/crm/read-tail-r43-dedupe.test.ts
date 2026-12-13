@@ -122,7 +122,7 @@ describe('crm read-tail r43 byte-identical scalar-subquery reuse', () => {
     expect(src('analytics.ts')).not.toContain('(SELECT MIN(stay.checked_in_at) FROM (${crmHotelAnalyticsStays}) stay');
     expect(src('analytics.ts')).toContain('crm_rd_analytics_base_rows_scoped');
     for (const [file, token] of [
-      ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
+      ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
