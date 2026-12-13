@@ -35,6 +35,8 @@ describe('Agent read-tail r26 dedupe (BEFORE=47)', () => {
     expect(registry).toContain('AG_RD_EXECUTIVE_INVOCATION_ROWS');
     expect(registry).toContain('AG_RD_WORKSPACE_CONVERSATION_TURNS');
     expect(registry).toContain('AG_RD_GUIDED_INTAKE_PREVIOUS');
+    expect(registry).toContain('AG_RD_OWNER_WRITE_NOOP');
+    expect(registry).toContain('const SQL_OWNER_WRITE_NOOP: &str = "SELECT 1";');
   });
 
   it('keeps all nine pre-dedupe renderings byte-for-byte (string, Buffer and SHA-256 oracles)', async () => {
@@ -84,7 +86,8 @@ describe('Agent read-tail r26 dedupe (BEFORE=47)', () => {
     expect(nativeLocks).toContain('SELECT session_id FROM ai_private_session_controls WHERE session_id=? FOR SHARE');
     expect(nativeLocks).toContain('SELECT x.id FROM agent_assignments x JOIN agent_versions v ON v.id=x.agent_version_id JOIN agent_catalog c ON c.id=v.agent_id WHERE x.id=? FOR SHARE OF x,v,c');
     expect(nativeLocks).toContain('SELECT id FROM agent_pools WHERE id=? FOR SHARE');
-    expect(gov).toContain('nativeOwnerWriteNoop');
+    expect(gov).toContain('nativeOwnerWrite(');
+    expect(gov).not.toContain('nativeOwnerWriteNoop');
     expect(gov).not.toContain('.bind(companyId)\n          .all<Row>()).results;},');
 
     const wa = await src('adapters/workspace-assistant.ts');
@@ -94,7 +97,7 @@ describe('Agent read-tail r26 dedupe (BEFORE=47)', () => {
     await expect(src('adapters/operations-guided-intake-facts.ts')).rejects.toThrow();
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 47 to 1', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 47 to 0', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
 });

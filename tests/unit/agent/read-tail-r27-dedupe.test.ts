@@ -69,7 +69,7 @@ describe('Agent read-tail r27 dedupe (BEFORE=44)', () => {
     expect(rt).toContain("'ag_rd_ai_connection'");
     expect(rt).not.toMatch(/FOR (SHARE|UPDATE)/);
     expect(rt).toContain('nativeOwnerWrite(');
-    expect(rt).toContain('nativeOwnerWriteNoop');
+    expect(rt).not.toContain('nativeOwnerWriteNoop');
 
     const gov = await src('adapters/agent-governance.ts');
     const nativeLocks = await src('adapters/native_lock_sql.rs');
@@ -81,7 +81,7 @@ describe('Agent read-tail r27 dedupe (BEFORE=44)', () => {
     expect(nativeLocks).toContain('SELECT id FROM agent_pools WHERE id=? FOR SHARE');
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 44 to 1', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 44 to 0', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
 });

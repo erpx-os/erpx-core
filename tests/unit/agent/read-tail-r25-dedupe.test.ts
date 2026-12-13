@@ -60,7 +60,7 @@ describe('Agent read-tail r25 dedupe (BEFORE=49)', () => {
     expect(gov).toContain("'ag_guard_approved_policy'");
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 49 to 1', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 49 to 0', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { nativeOwnerWrite, nativeOwnerWriteNoop } from './native-owner-write';
+import { nativeOwnerWrite } from './native-owner-write';
 import {nativeAgentGuard,nativeAgentReadAll,nativeAgentReadFirst} from './native-agent-read';
 import 'server-only';
 import { aiGatewayBootstrapSources } from '@erpx/manage-erpx-server/public/ai-gateway-sources';
@@ -371,6 +371,6 @@ export async function aiUsageStatement(
   return nativeOwnerWrite('ag_provider_usage_insert',[
     id,snapshot.companyId,snapshot.connectionId,snapshot.revision,snapshot.model,feature,status,
     inputTokens,outputTokens,Date.now(),branchId,fundingSource,
-  ],`ag-usage:${id}`,{companyId:snapshot.companyId},()=>nativeOwnerWriteNoop(db));
+  ],`ag-usage:${id}`,{companyId:snapshot.companyId},db);
 }
 

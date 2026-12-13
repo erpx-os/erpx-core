@@ -39,15 +39,17 @@ describe('Agent read-tail r7 fixed SQL dedupe', () => {
     expect(assistant).not.toContain('ai_calls WHERE');
   });
 
-  it('shares the canonical native-write no-op statement literal', async () => {
+  it('plans the canonical native-write no-op through the owner registry', async () => {
     const noop = await src('adapters/native-owner-write.ts');
     const governance = await src('adapters/agent-governance.ts');
     const runtime = await src('adapters/ai-runtime.ts');
-    expect(noop.match(/"SELECT 1"/g)).toHaveLength(1);
+    expect(noop.match(/"SELECT 1"/g) ?? []).toHaveLength(0);
+    expect(noop).toContain("'ag_rd_owner_write_noop'");
+    expect(noop).toContain('nativeAgentOwnerWriteNoopStatement');
     expect(governance).not.toContain('"SELECT 1"');
-    expect(governance.match(/nativeOwnerWriteNoop\(db\)/g)).toHaveLength(3);
+    expect(governance.match(/nativeOwnerWriteNoop\(db\)/g) ?? []).toHaveLength(0);
     expect(runtime).not.toContain('"SELECT 1"');
-    expect(runtime.match(/nativeOwnerWriteNoop\(db\)/g)).toHaveLength(1);
+    expect(runtime.match(/nativeOwnerWriteNoop\(db\)/g) ?? []).toHaveLength(0);
   });
 
   /** Verbatim retired records quota count; the native registry now owns it. */
@@ -318,7 +320,8 @@ describe('Agent read-tail r7 fixed SQL dedupe', () => {
     expect(gov).not.toContain('agentActivePrivateSessionSql');
     expect(gov).not.toContain('agentCompanyListSql');
     expect(registry).toContain(poolMemberAccess);
-    expect(await src('adapters/native-owner-write.ts')).toContain('nativeOwnerWriteNoopSql = "SELECT 1"');
+    expect(await src('adapters/native-owner-write.ts')).not.toContain('nativeOwnerWriteNoopSql');
+    expect(await src('adapters/native-owner-write.ts')).toContain("'ag_rd_owner_write_noop'");
     expect(assistant).toContain("'ag_guard_workspace_translation_quota'");
     expect(assistant).toContain("'ag_guard_workspace_translation_quota'");
     expect(assistant).toContain("'ag_rd_workspace_turn_state'");
@@ -394,7 +397,7 @@ describe('Agent read-tail r19 monthly-union count head retired (BEFORE=8)', () =
     await expect(src('adapters/records-ai-quota.ts')).rejects.toThrow();
   });
 
-  it('r19: TS SELECT tokens in modules/agent/server/src drop from 8 to 1', async () => {
+  it('r19: TS SELECT tokens in modules/agent/server/src drop from 8 to 0', async () => {
     let total = 0;
     const walk = async (dir: URL): Promise<void> => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -404,6 +407,6 @@ describe('Agent read-tail r19 monthly-union count head retired (BEFORE=8)', () =
       }
     };
     await walk(new URL('../../../modules/agent/server/src/', import.meta.url));
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

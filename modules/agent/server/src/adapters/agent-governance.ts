@@ -14,7 +14,7 @@ import {sha256} from "@erpx/platform-runtime-server/public/crypto";
 
 
 import {BusinessRuleError} from '@erpx/platform-shared-server/index';
-import {nativeOwnerWrite,nativeOwnerWriteNoop} from './native-owner-write';
+import {nativeOwnerWrite} from './native-owner-write';
 import {createAgentGovernanceApplication,createAssistantGovernanceGuards,type AgentGovernanceRepository} from '@erpx/agent-server/application/governance';
 import type {AssistantGovernance} from '@erpx/agent-server/domain/governance';
 async function exposed<T>(action:()=>Promise<T>){try{return await action();}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}
@@ -28,13 +28,13 @@ lockAssignedPool(poolId:string){return nativeAgentLock(AGENT_LOCK_ASSIGNED_POOL,
 guardApprovedPolicy(key:string,value:"approved-agent",assignmentId:string,companyId:string,assignmentVersion:number | null,agentVersionId:string | null,agentVersionRevision:number | null,catalogVersion:number | null,userId:string,poolId:string | null,poolVersion:number | null){return nativeAgentGuard('ag_guard_approved_policy',key,value,[assignmentId,companyId,assignmentVersion,agentVersionId,agentVersionRevision,catalogVersion,userId,poolId,poolVersion,userId],db,companyId);},
 /** The latest generation read is owned by the native Agent read registry. */
 async latestPrivateSession(companyId:string,userId:string,assignmentId:string,scopeKey:string,conversationKey:string){return nativeAgentReadFirst<{id:string;generation:number;status:string;expires_at:number}>('ag_rd_latest_private_session',[companyId,userId,assignmentId,scopeKey,conversationKey],db);},
-async preparePrivateSession(id:string,companyId:string,userId:string,assignmentId:string,scopeKey:string,conversationKey:string,assignmentId2:string | null,now:number,generation:number){return nativeOwnerWrite('ag_private_session_insert',[id,companyId,userId,assignmentId,scopeKey,conversationKey,assignmentId2,now,now,generation],`ag-session:${id}`,{companyId,now},()=>nativeOwnerWriteNoop(db));},
-async preparePrivateSessionControls(id:string,value:number,now:number){return nativeOwnerWrite('ag_session_controls_insert',[id,value,now,now],`ag-session-controls:${id}`,{now},()=>nativeOwnerWriteNoop(db));},
+async preparePrivateSession(id:string,companyId:string,userId:string,assignmentId:string,scopeKey:string,conversationKey:string,assignmentId2:string | null,now:number,generation:number){return nativeOwnerWrite('ag_private_session_insert',[id,companyId,userId,assignmentId,scopeKey,conversationKey,assignmentId2,now,now,generation],`ag-session:${id}`,{companyId,now},db);},
+async preparePrivateSessionControls(id:string,value:number,now:number){return nativeOwnerWrite('ag_session_controls_insert',[id,value,now,now],`ag-session-controls:${id}`,{now},db);},
 async recordInvocation(value:string,sessionId:string,turnId:string,companyId:string,userId:string,agentVersionId:string | null,value2:string,value3:string,value4:string,value5:string,outcome:"succeeded" | "failed",value6:number | null,value7:number | null,value8:string | null,now:number,value9:string){
     await nativeOwnerWrite('ag_invocation_evidence_insert',[
       value,sessionId,turnId,companyId,userId,agentVersionId,value2,value3,value4,value5,
       outcome,value6,value7,value8,now,value9,
-    ],`ag-invocation:${turnId}`,{companyId,now},()=>nativeOwnerWriteNoop(db));
+    ],`ag-invocation:${turnId}`,{companyId,now},db);
   },
 async batch(effects){await db.batch(effects);}};}
 function application(db?:SqlDatabase){const repositories=new Map<string,Promise<AgentGovernanceRepository<SqlStatement>>>();return createAgentGovernanceApplication({repository:async actor=>{if(db)return bindRepository(db);if(!repositories.has(actor.holdingId))repositories.set(actor.holdingId,holdingResources(actor.holdingId).then(resources=>bindRepository(resources.write)));return repositories.get(actor.holdingId)!;},clock:{now:()=>Date.now()},hash:sha256,authorize:requirePermission});}

@@ -15,7 +15,7 @@ import { workContextGuards, financialConstraintError } from '@erpx/workflow-serv
 import { prepareOwnerCommandStatements } from '@erpx/workflow-server/public/command-policies';
 import { replayCommand } from '@erpx/workflow-server/public/commands';
 import type { CommandActor } from '@erpx/workflow-server/public/native/commands';
-import { isNativeOwnerWriteNoop, nativeOwnerWrite, nativeOwnerWriteNoop } from './native-owner-write';
+import { isNativeOwnerWriteNoop, nativeOwnerWrite } from './native-owner-write';
 
 const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
 
@@ -122,7 +122,7 @@ export async function nativeAgentCommit<Result>(
       [operation, recordId, requestHash, JSON.stringify(result), JSON.stringify(authority), actor.userId, actor.assignmentId],
       key,
       { companyId: actor.companyId, now: Date.now() },
-      () => nativeOwnerWriteNoop(db),
+      db,
     );
   } catch (error) {
     const code = errorCode(error);

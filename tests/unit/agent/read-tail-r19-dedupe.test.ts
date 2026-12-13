@@ -53,13 +53,15 @@ describe('Agent read-tail r19 hospitality projection (BEFORE=2)', () => {
 
   it('keeps the shared noop sentinel and native read transport byte-unchanged', async () => {
     const ownerWrite = await src('adapters/native-owner-write.ts');
-    expect(ownerWrite).toContain('const nativeOwnerWriteNoopSql = "SELECT 1";');
+    expect(ownerWrite).not.toContain('"SELECT 1"');
+    expect(ownerWrite).toContain("'ag_rd_owner_write_noop'");
+    expect(ownerWrite).toContain('nativeAgentOwnerWriteNoopStatement');
     const read = await src('adapters/native-agent-read.ts');
     expect(read).toContain('nativeAgentReadPlan');
     expect(read).not.toMatch(/executeCommand\(/);
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 2 to 1', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 2 to 0', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
 });

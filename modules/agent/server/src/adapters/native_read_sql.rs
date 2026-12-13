@@ -524,6 +524,19 @@ const READ_GATEWAY_RESERVATION_FACTS: NativeReadStatement = NativeReadStatement 
     scope: "holding",
 };
 
+/// Inert one-row placeholder returned after a successful native owner write.
+/// Binds `[]`; the TypeScript write transport plans this kind before the
+/// write crosses the wire and prepares the returned statement on the
+/// caller's unit so existing caller batches keep their shape.
+pub const AG_RD_OWNER_WRITE_NOOP: &str = "ag_rd_owner_write_noop";
+const SQL_OWNER_WRITE_NOOP: &str = "SELECT 1";
+const READ_OWNER_WRITE_NOOP: NativeReadStatement = NativeReadStatement {
+    kind: AG_RD_OWNER_WRITE_NOOP,
+    sql: SQL_OWNER_WRITE_NOOP,
+    bind_count: 0,
+    scope: "holding",
+};
+
 /// Retired hospitality closed workspace-turns projection. Binds `[]`; callers
 /// embedding the projection retain their own guards and filters.
 pub const AG_RD_HOSPITALITY_WORKSPACE_TURNS: &str = "ag_rd_hospitality_workspace_turns";
@@ -584,6 +597,7 @@ const KINDS: &[NativeReadStatement] = &[
     READ_EXEC_METRIC_INVOCATION_STATUS,
     READ_EXEC_METRIC_INVOCATION_MONTH,
     READ_GATEWAY_RESERVATION_FACTS,
+    READ_OWNER_WRITE_NOOP,
     READ_HOSPITALITY_WORKSPACE_TURNS,
 ];
 
@@ -657,6 +671,14 @@ mod tests {
         assert_eq!(
             read_statement(AG_RD_HOME_NAME_HISTORY_EXISTS).unwrap().sql,
             "SELECT 1 FROM ai_home_name_history WHERE company_id=? AND name=?"
+        );
+        assert_eq!(
+            read_statement(AG_RD_OWNER_WRITE_NOOP).unwrap().sql,
+            "SELECT 1"
+        );
+        assert_eq!(
+            read_statement(AG_RD_OWNER_WRITE_NOOP).unwrap().bind_count,
+            0
         );
         assert_eq!(
             read_statement(AG_RD_HOSPITALITY_WORKSPACE_TURNS).unwrap().sql,

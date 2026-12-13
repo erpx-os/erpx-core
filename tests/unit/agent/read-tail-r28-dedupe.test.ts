@@ -62,10 +62,10 @@ describe('Agent read-tail r28 dedupe (BEFORE=43)', () => {
     expect(nativeLocks).toContain('SELECT x.id FROM agent_assignments x JOIN agent_versions v ON v.id=x.agent_version_id JOIN agent_catalog c ON c.id=v.agent_id WHERE x.id=? FOR SHARE OF x,v,c');
     expect(nativeLocks).toContain('SELECT id FROM agent_pools WHERE id=? FOR SHARE');
     expect(gov).toContain('nativeOwnerWrite(');
-    expect(gov).toContain('nativeOwnerWriteNoop');
+    expect(gov).not.toContain('nativeOwnerWriteNoop');
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 43 to 1', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop from 43 to 0', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
 });

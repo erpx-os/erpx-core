@@ -1,28 +1,22 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { Agent, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
 import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { currentHoldingId } from '@erpx/platform-runtime-server/public/runtime/holding-scope';
 
-/** Canonical no-op readback statement returned after a successful native owner
- * write. It keeps existing caller batches in shape without carrying any
- * business SQL; every owner adapter shares this one literal. */
-const nativeOwnerWriteNoopSql = "SELECT 1";
+/** Closed native read kind for the inert placeholder statement returned
+ * after a successful native owner write. The owner registry owns the fixed
+ * statement bytes; this transport only plans the kind and prepares the
+ * returned statement on the caller's unit. Marking the prepared statement
+ * lets the native commit keep every caller guard in TypeScript while
+ * excluding the already committed write placeholders from the guard batch. */
+const AG_RD_OWNER_WRITE_NOOP = 'ag_rd_owner_write_noop';
+
+type NoopDb = { prepare(sql: string): SqlStatement };
 
 const noops = new WeakSet<object>();
-
-/** A no-op statement returned after a native write. The fixed bytes are
- * prepared through the shared native-plan helper, so no owner write transport
- * composes SQL; the caller's unit, batch position and statement shape are
- * unchanged. Marking it lets the native commit keep every caller guard in
- * TypeScript while excluding the already committed write placeholders from the
- * guard batch. */
-export function nativeOwnerWriteNoop(db: { prepare(sql: string): SqlStatement }): SqlStatement {
-  const statement = nativeStatement(db, { sql: nativeOwnerWriteNoopSql, values: [] });
-  noops.add(statement);
-  return statement;
-}
 
 export function isNativeOwnerWriteNoop(value: unknown): boolean {
   return !!value && typeof value === "object" && noops.has(value as object);
@@ -146,20 +140,85 @@ function directHttp(
   });
 }
 
+/** Plan the inert placeholder through the mounted native `agent/read-plan`
+ * route on the already-resolved write configuration and prepare it on the
+ * caller's unit. Only the closed kind and its empty bind list cross the
+ * wire; every malformed or failed reply fails closed. */
+async function planOwnerWriteNoop(db: NoopDb, config: OwnerWriteConfig): Promise<SqlStatement> {
+  const key = 'agent-read-' + createHash('sha256')
+    .update(AG_RD_OWNER_WRITE_NOOP).update('\u0000').update('[]')
+    .digest('hex').slice(0, 32);
+  const url = new URL(
+    `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/agent/read-plan`,
+    config.privateBaseUrl,
+  );
+  const body = JSON.stringify({ kind: AG_RD_OWNER_WRITE_NOOP, values: [] });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+  try {
+    const response = await directHttp(url, {
+      host: new URL(config.origin).host,
+      origin: config.origin,
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'cache-control': 'no-cache',
+      'idempotency-key': key,
+    }, body, controller.signal);
+    if (response.redirected || response.status !== 200 || !response.body) return fail(response.status);
+    const text = await response.text();
+    if (text.length > 16 * 1024) return fail();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      return fail();
+    }
+    const data = record(payload) && record(payload.data) ? payload.data : undefined;
+    const statements = data?.statements;
+    if (!data || data.kind !== AG_RD_OWNER_WRITE_NOOP || !Array.isArray(statements) || statements.length !== 1)
+      return fail();
+    const planned = statements[0];
+    if (
+      !record(planned) ||
+      typeof planned.sql !== 'string' ||
+      planned.sql.length === 0 ||
+      planned.sql.length > 16 * 1024 ||
+      !Array.isArray(planned.values) ||
+      planned.values.length !== 0
+    )
+      return fail();
+    const statement = nativeStatement(db, { sql: planned.sql, values: planned.values });
+    noops.add(statement);
+    return statement;
+  } catch (error) {
+    if (error instanceof NativeOwnerWriteError) throw error;
+    return fail();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Plan the inert placeholder statement with the default write configuration. */
+export async function nativeAgentOwnerWriteNoopStatement(db: NoopDb): Promise<SqlStatement> {
+  return planOwnerWriteNoop(db, configuration(process.env.ERPX_NATIVE_AGENT_OWNER_WRITE_CONFIG));
+}
+
 /** Parsed endpoint shared by owner writes and caller-unit read plans. */
 export function nativeOwnerWriteEndpoint(): OwnerWriteConfig {
   return configuration(process.env.ERPX_NATIVE_AGENT_OWNER_WRITE_CONFIG);
 }
 
 /** Execute one owner write in Rust. `key` is the Idempotency-Key; `now` is the
- * caller's committed timestamp. Returns a no-op statement so existing caller
- * batches keep their shape without carrying any write SQL. */
+ * caller's committed timestamp. Before any write crosses the wire, the inert
+ * placeholder statement is planned by the native owner registry on the same
+ * resolved configuration; it is returned after a successful write so existing
+ * caller batches keep their shape without carrying any write SQL here. */
 export async function nativeOwnerWrite(
   kind: string,
   values: readonly unknown[],
   key: string,
   options: OwnerWriteOptions,
-  noop: () => SqlStatement,
+  db: NoopDb,
 ): Promise<SqlStatement> {
   const holding = currentHoldingId();
   const executiveUsage = process.env.NODE_ENV === 'development' && kind === 'ag_provider_usage_insert' && values[5] === 'executive-canvas';
@@ -176,6 +235,7 @@ export async function nativeOwnerWrite(
     (options.now !== undefined && !Number.isSafeInteger(options.now))
   )
     return fail();
+  const noop = await planOwnerWriteNoop(db, config);
   const suffix = options.control ? 'owner-write-control' : 'owner-write';
   const url = new URL(
     `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/agent/${suffix}`,
@@ -207,7 +267,7 @@ export async function nativeOwnerWrite(
     const payload = JSON.parse(text) as { data?: unknown };
     if (!record(payload) || !record(payload.data) || payload.data.ok !== true || payload.data.kind !== kind)
       return fail();
-    return noop();
+    return noop;
   } catch (error) {
     if (error instanceof NativeOwnerWriteError) throw error;
     return fail();

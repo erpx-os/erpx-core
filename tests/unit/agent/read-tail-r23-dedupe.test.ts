@@ -74,7 +74,7 @@ describe('Agent read-tail r23 dedupe', () => {
     expect(app).toContain('verifyAuthority');
   });
 
-  it('KPI: TS SELECT tokens in modules/agent/server/src stay at the noop sentinel (1)', async () => {
-    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(1);
+  it('KPI: TS SELECT tokens in modules/agent/server/src drop to 0 (noop sentinel retired)', async () => {
+    expect(await agentSelectCount(new URL('../../../modules/agent/server/src/', import.meta.url))).toBe(0);
   });
 });
