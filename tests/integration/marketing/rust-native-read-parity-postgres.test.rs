@@ -19,8 +19,9 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 /// W177 census: the five point-read authorities pinned below were deleted in
 /// 58dac1c709 with native successors (all RETIRE). They stay pinned absent
 /// (see `live_statements_match_typescript_authority`) instead of being read.
-const TS_TAIL: &str =
-    include_str!("../../../modules/marketing/server/src/adapters/read-tail-sql.ts");
+/// OC738 likewise deleted the read-tail helper; the native registry owns the
+/// asset point/list statements it used to emit, pinned byte-identically below.
+const RETIRED_TS_TAIL: &str = "read-tail-sql.ts";
 const RETIRED_TS_LOCAL: &str = "marketing-local-point-read-sql.ts";
 const RETIRED_TS_LIST: &str = "marketing-company-list-sql.ts";
 const RETIRED_TS_OWNER: &str = "owner-point-read-sql.ts";
@@ -108,11 +109,8 @@ INSERT INTO marketing_public_receipts VALUES ('submission-1','candidate-1');";
 /// Live statement literals must stay verbatim against the retained TS source.
 #[test]
 fn live_statements_match_typescript_authority() {
-    // r64 delegates the read-tail selection to the shared owner head; the
-    // table/tail fragments remain caller-owned and emit byte-identical SQL.
-    assert!(TS_TAIL.contains("marketingSelectHeadSql('*', ` FROM ${table}${tail}`)"));
-    assert!(!TS_TAIL.contains("SELECT * FROM ${table}${tail}"));
-    assert!(!TS_TAIL.contains("WHERE ${predicate}"));
+    // OC738 deleted the TS read-tail helper; the native registry now owns
+    // the asset point/list statements, pinned byte-identically below.
     // W177: the five TS point-read authorities were deleted in 58dac1c709;
     // pin their absence and freeze the native successors byte-identically.
     let retired_absent = |file: &str| {
@@ -121,6 +119,7 @@ fn live_statements_match_typescript_authority() {
             .join(file)
             .exists()
     };
+    assert!(retired_absent(RETIRED_TS_TAIL), "{RETIRED_TS_TAIL}");
     assert!(retired_absent(RETIRED_TS_LOCAL), "{RETIRED_TS_LOCAL}");
     assert!(retired_absent(RETIRED_TS_LIST), "{RETIRED_TS_LIST}");
     assert!(retired_absent(RETIRED_TS_OWNER), "{RETIRED_TS_OWNER}");
