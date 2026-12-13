@@ -1,24 +1,28 @@
-//! Native Benefits Records-surface source read scope (enforced mode).
+//! Native Benefits source read scope (enforced mode), all surfaces.
 //!
-//! Rust port of the Records branch of the retained TypeScript
-//! `benefitSourceReadScope` (`adapters/record-purchases.ts`):
-//! `scopeFacts` (lines 20-27) selects the perm / review /
-//! current-assignment shape, `planScopeFragment` (lines 32-39) plans
-//! the fragment through the owner registry, and the enforced branch
-//! of `benefitSourceReadScope` (lines 42-45) returns it as
+//! Rust port of the retained TypeScript `benefitSourceReadScope`
+//! (`adapters/record-purchases.ts`): `scopeFacts` (lines 20-27)
+//! selects the perm / review / current-assignment shape,
+//! `planScopeFragment` (lines 32-39) plans the fragment through the
+//! owner registry, and the enforced branch of
+//! `benefitSourceReadScope` (lines 42-45) returns it as
 //! `{where, args}`. The SQL text itself is the registered owner
-//! literal (`benefits_rd_scope_fragment_records_*` in
-//! `native_owner_read_sql`); this fn ports the fact computation, the
-//! kind selection and the bind order, mirroring the retained
-//! `visible()` order: branch/department, current-assignment args,
-//! role/company, assignment, user, then the review pair.
+//! literal (`benefits_rd_scope_fragment_<surface>_*` in
+//! `native_owner_read_sql`, surfaces `records` / `staff` / `inbox`);
+//! these fns port the fact computation, the kind selection and the
+//! bind order, mirroring the retained `visible()` order:
+//! branch/department, current-assignment args, role/company,
+//! assignment, user, then the review pair. The bind census is
+//! surface-independent; only the registered kind (and therefore
+//! the SQL head/column references) differs per surface.
 //!
-//! Scope limits: this renders only the enforced-mode Records
-//! fragment. The enforcement-mode check and the shadow-mode
-//! `readPurchasedAccess` telemetry read (TS lines 43-44), the
-//! staff/inbox surfaces of `planScopeFragment`, and
-//! `requireBenefitWorkspaceRecordRead` (lines 46-52) stay with the
-//! caller / retained TS.
+//! Scope limits: this renders only the enforced-mode fragment.
+//! The enforcement-mode check and the shadow-mode
+//! `readPurchasedAccess` telemetry read (TS lines 43-44) and
+//! `requireBenefitWorkspaceRecordRead` stay with the caller. The
+//! retained TS `benefitSourceReadScope` remains the caller for the
+//! TS collaboration surfaces until those callers cut over to these
+//! native fns (records search already has).
 //!
 //! `scheduled` is the binding-supplied
 //! `scheduledFeaturePredicate('benefit_source.company_id', 'benefits')`
@@ -117,7 +121,7 @@ fn int_bind(value: Option<i64>) -> Option<String> {
 /// session id, the member-version pin and the emergency window; the
 /// work-authority arm (+6) when an authority is present and the
 /// HR-seat arm (+4) when an HR appointment version is present. The
-/// matching SQL rendering lives in the registered Records templates
+/// matching SQL rendering lives in the registered surface templates
 /// under the `workforce_actor_scope` lateral.
 fn current_assignment_binds(actor: &BenefitSourceReadScopeActor) -> Vec<Option<String>> {
     let assignment_version = actor
@@ -215,14 +219,15 @@ fn scope_facts(actor: &BenefitSourceReadScopeActor) -> Result<ScopeFacts, Busine
     })
 }
 
-/// Enforced Records-surface Benefits source read scope fragment:
-/// the registered `benefits_rd_scope_fragment_records_*` SQL (or its
-/// `..._eng_records_*` template with `scheduled` spliced) and the
-/// TS `scopeFacts` binds in order. Placeholder (`?`) order equals
-/// the returned bind order. Unknown shapes, unregistered kinds,
-/// bind-count mismatches and invalid scheduled fragments fail
-/// closed with `BENEFIT_OWNER_READ_INVALID`.
-pub fn benefit_source_read_scope_records(
+/// Enforced Benefits source read scope fragment for one surface:
+/// the registered `benefits_rd_scope_fragment_<surface>_*` SQL (or
+/// its `..._eng_<surface>_*` template with `scheduled` spliced) and
+/// the TS `scopeFacts` binds in order. Placeholder (`?`) order
+/// equals the returned bind order. Unknown shapes, unregistered
+/// kinds, bind-count mismatches and invalid scheduled fragments
+/// fail closed with `BENEFIT_OWNER_READ_INVALID`.
+fn benefit_source_read_scope_surface(
+    surface: &str,
     actor: &BenefitSourceReadScopeActor,
     scheduled: &str,
 ) -> Result<(String, Vec<Option<String>>), BusinessError> {
@@ -234,7 +239,7 @@ pub fn benefit_source_read_scope_records(
         facts.shape
     );
     if scheduled == "TRUE" {
-        let kind = format!("benefits_rd_scope_fragment_records_{suffix}");
+        let kind = format!("benefits_rd_scope_fragment_{surface}_{suffix}");
         let statement = read_statement(&kind).ok_or_else(invalid)?;
         if statement.bind_count != facts.args.len()
             || statement.sql.matches('?').count() != facts.args.len()
@@ -243,7 +248,7 @@ pub fn benefit_source_read_scope_records(
         }
         return Ok((statement.sql.to_owned(), facts.args));
     }
-    let kind = format!("benefits_rd_scope_fragment_eng_records_{suffix}");
+    let kind = format!("benefits_rd_scope_fragment_eng_{surface}_{suffix}");
     let mut values: Vec<Value> = facts
         .args
         .iter()
@@ -266,6 +271,36 @@ pub fn benefit_source_read_scope_records(
         return Err(invalid());
     }
     Ok((sql, binds))
+}
+
+/// Enforced Records-surface fragment (see the surface fn above).
+pub fn benefit_source_read_scope_records(
+    actor: &BenefitSourceReadScopeActor,
+    scheduled: &str,
+) -> Result<(String, Vec<Option<String>>), BusinessError> {
+    benefit_source_read_scope_surface("records", actor, scheduled)
+}
+
+/// Enforced Staff-surface fragment (collaboration staff notifications):
+/// the registered `benefits_rd_scope_fragment_staff_*` SQL (or its
+/// `..._eng_staff_*` template). Binds are the TS `scopeFacts` binds,
+/// identical in order and census to the Records surface.
+pub fn benefit_source_read_scope_staff(
+    actor: &BenefitSourceReadScopeActor,
+    scheduled: &str,
+) -> Result<(String, Vec<Option<String>>), BusinessError> {
+    benefit_source_read_scope_surface("staff", actor, scheduled)
+}
+
+/// Enforced Inbox-surface fragment (collaboration inbox): the
+/// registered `benefits_rd_scope_fragment_inbox_*` SQL (or its
+/// `..._eng_inbox_*` template). Binds are the TS `scopeFacts` binds,
+/// identical in order and census to the Records surface.
+pub fn benefit_source_read_scope_inbox(
+    actor: &BenefitSourceReadScopeActor,
+    scheduled: &str,
+) -> Result<(String, Vec<Option<String>>), BusinessError> {
+    benefit_source_read_scope_surface("inbox", actor, scheduled)
 }
 
 #[cfg(test)]
@@ -572,5 +607,112 @@ mod tests {
             "workforce_actor_scope.company_id",
         );
         assert!(benefit_source_read_scope_records(&rich(), &wrong_company).is_err());
+    }
+
+    #[test]
+    fn staff_and_inbox_kinds_match_registry_with_records_binds() {
+        // Every perm/rev/current shape: staff/inbox resolve the
+        // registered surface kind, expose the same bind census and
+        // byte-identical binds as records (surface-independent facts).
+        for (auth, hr, norev_total, rev_total) in SHAPES {
+            for rev in [false, true] {
+                let mut value = actor();
+                if auth {
+                    value.authority = Some(BenefitSourceReadScopeAuthority {
+                        session_id: "session-1".into(),
+                        revision: 3,
+                        assignment_version: 7,
+                    });
+                }
+                if hr {
+                    value.hr_appointment_version = Some(19);
+                }
+                value.permissions = vec!["records.read".into()];
+                if rev {
+                    value.permissions.push("benefits.review".into());
+                }
+                for perm in [false, true] {
+                    let mut shaped = value.clone();
+                    if !perm {
+                        shaped.modules.clear();
+                    }
+                    let shape = match (auth, hr) {
+                        (false, false) => "noauth_nohr",
+                        (false, true) => "noauth_hr",
+                        (true, false) => "auth_nohr",
+                        (true, true) => "auth_hr",
+                    };
+                    let suffix = format!(
+                        "{}_{}_{}",
+                        if perm { "perm" } else { "noperm" },
+                        if rev { "rev" } else { "norev" },
+                        shape
+                    );
+                    let (_, record_binds) =
+                        benefit_source_read_scope_records(&shaped, "TRUE").expect("records kind");
+                    assert_eq!(
+                        record_binds.len(),
+                        if rev { rev_total } else { norev_total },
+                        "records {suffix}"
+                    );
+                    for surface in ["staff", "inbox"] {
+                        let kind =
+                            format!("benefits_rd_scope_fragment_{surface}_{suffix}");
+                        let statement =
+                            read_statement(&kind).unwrap_or_else(|| panic!("kind {kind}"));
+                        let (sql, binds) = if surface == "staff" {
+                            benefit_source_read_scope_staff(&shaped, "TRUE")
+                        } else {
+                            benefit_source_read_scope_inbox(&shaped, "TRUE")
+                        }
+                        .expect("registered surface kind");
+                        assert_eq!(sql, statement.sql, "{kind}");
+                        assert_eq!(binds, record_binds, "{kind} binds = records binds");
+                        assert_eq!(sql.matches('?').count(), binds.len(), "{kind}");
+                        assert_eq!(sql.matches('?').count(), statement.bind_count, "{kind}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn staff_and_inbox_scheduled_splice_and_fail_closed() {
+        for surface in ["staff", "inbox"] {
+            let render = |scheduled: &str| {
+                if surface == "staff" {
+                    benefit_source_read_scope_staff(&rich(), scheduled)
+                } else {
+                    benefit_source_read_scope_inbox(&rich(), scheduled)
+                }
+            };
+            let (_, true_binds) = render("TRUE").expect("TRUE kind");
+            // "FALSE" routes through the ENG template like TS.
+            let (sql, binds) = render("FALSE").expect("FALSE eng kind");
+            let eng_kind =
+                format!("benefits_rd_scope_fragment_eng_{surface}_perm_rev_auth_hr");
+            let entry = eng_statement(&eng_kind).expect("eng kind");
+            assert_eq!(
+                sql,
+                entry.statement.sql.replace("__ENG_SCHEDULED__", "FALSE"),
+                "{eng_kind}"
+            );
+            assert_eq!(binds, true_binds, "{surface} FALSE binds");
+            // Valid engineering wrapper splices verbatim.
+            let (sql, binds) = render(ENG_WRAPPER_DB).expect("eng wrapper kind");
+            assert_eq!(
+                sql,
+                entry
+                    .statement
+                    .sql
+                    .replace("__ENG_SCHEDULED__", ENG_WRAPPER_DB),
+                "{eng_kind} wrapper"
+            );
+            assert_eq!(binds, true_binds, "{surface} wrapper binds");
+            assert_eq!(sql.matches('?').count(), binds.len(), "{surface}");
+            for scheduled in ["TRUE; DROP TABLE benefit_plans", "true", ""] {
+                assert!(render(scheduled).is_err(), "{surface} {scheduled:?}");
+            }
+        }
     }
 }

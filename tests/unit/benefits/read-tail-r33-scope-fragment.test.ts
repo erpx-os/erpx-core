@@ -178,4 +178,16 @@ describe('benefits r33 scope-fragment native kinds', () => {
     expect(record).toContain("benefits_rd_scope_fragment_${surface}_");
     expect(record).not.toContain('purchasedCapabilityPredicate');
   });
+
+  test('native Rust scope fn dispatches records/staff/inbox surfaces', () => {
+    const scope = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/adapters/benefit_source_read_scope.rs'), 'utf8');
+    const pubScope = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/public/benefit_source_read_scope.rs'), 'utf8');
+    for (const surface of ['records', 'staff', 'inbox'] as const) {
+      expect(scope).toContain(`pub fn benefit_source_read_scope_${surface}(`);
+      expect(scope).toContain(`benefit_source_read_scope_surface("${surface}", actor, scheduled)`);
+      expect(pubScope).toContain(`benefit_source_read_scope_${surface}`);
+    }
+    expect(scope).toContain('benefits_rd_scope_fragment_{surface}_{suffix}');
+    expect(scope).toContain('benefits_rd_scope_fragment_eng_{surface}_{suffix}');
+  });
 });
