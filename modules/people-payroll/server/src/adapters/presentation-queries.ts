@@ -18,7 +18,7 @@ import { defaultCatalog } from "@erpx/organization-server/public/staff-defaults"
 type ReadArguments<F extends (...args: never[]) => unknown> = Parameters<F> extends [unknown, ...infer Rest] ? Rest : never;
 
 /** Native composition for presentation readers; the supplied Holding connection stays private. */
-export async function peoplePayrollPresentationQueries(holdingId: string) {
+export async function peoplePayrollPresentationQueries(holdingId: string, cookie: string | null = null) {
   const { write } = await holdingResources(holdingId);
   return {
     overtimeSetup: (...args: ReadArguments<typeof overtimeSetup>) => overtimeSetup(write, ...args),
@@ -29,7 +29,7 @@ export async function peoplePayrollPresentationQueries(holdingId: string) {
     peopleLifecycleData: (...args: ReadArguments<typeof peopleLifecycleData>) => peopleLifecycleData(write, ...args),
     personLevelHistory: (...args: ReadArguments<typeof personLevelHistory>) => personLevelHistory(write, ...args),
     companyAuthority: (...args: ReadArguments<typeof companyAuthority>) => companyAuthority(write, ...args),
-    clearanceCase: (...args: ReadArguments<typeof clearanceCase>) => clearanceCase(write, ...args),
+    clearanceCase: (actor: Parameters<typeof clearanceCase>[1], id: Parameters<typeof clearanceCase>[2]) => clearanceCase(write, actor, id, cookie),
     clearanceOwners: (...args: ReadArguments<typeof clearanceOwners>) => clearanceOwners(write, ...args),
     hireHandoffPayGroups: (...args: ReadArguments<typeof hireHandoffPayGroups>) => hireHandoffPayGroups(write, ...args),
     hireHandoffPeople: (...args: ReadArguments<typeof hireHandoffPeople>) => hireHandoffPeople(write, ...args),

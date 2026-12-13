@@ -82,7 +82,7 @@ export async function POST(request: Request, context: Context) {
       throw new ApiError(404, "NOT_FOUND", "Calendar resource not found.");
     const { write } = await holdingResources(actor.holdingId);
     return Response.json(canonicalDestinationLinks({
-      data: await calendarCommand(write as PostgresDatabase, actor, input, key),
+      data: await calendarCommand(write as PostgresDatabase, actor, input, key, request.headers.get("cookie")),
     }));
   } catch (e) {
     return errorResponse(e);

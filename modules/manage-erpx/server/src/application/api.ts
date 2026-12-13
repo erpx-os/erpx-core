@@ -43,7 +43,7 @@ listTasks:WithoutDatabase<typeof listTasks>;
 staffPeople:WithoutDatabase<typeof staffPeople>;
 addBetaBranch:WithoutDatabase<typeof addBetaBranch>;
 inviteMember:WithoutDatabase<typeof inviteMember>;};workspaceBase(actor:WorkContext):string;action(name:string):void;requireCompanyAuthority(actor:WorkContext,roles:string[]):Promise<void>;invitationToken(actor:WorkContext,key:string):Promise<string>;invitationUrl(holdingSlug:string,token:string):string;email(to:string,subject:string,url:string,key:string):Promise<string|null>;billingLink(holdingId:string,slug:string,email:string,action:'checkout'|'portal'):Promise<unknown>;createAiDraft(actor:WorkContext,id:string,input:z.infer<typeof aiRequestSchema>,key:string):Promise<unknown>;}
-export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){const r=ports.repository;return {async handle(actor:WorkContext,resource:string,path:string[],id:string|undefined,holdingSlug:string,method:string,query:URLSearchParams,input:Record<string,unknown>,key:string){let data: unknown;
+export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){const r=ports.repository;return {async handle(actor:WorkContext,resource:string,path:string[],id:string|undefined,holdingSlug:string,method:string,query:URLSearchParams,input:Record<string,unknown>,key:string,cookie:string|null=null){let data: unknown;
 
       if (method === "GET") {
         if (resource === "post") data = await ports.services.postView(actor, id!);
@@ -52,7 +52,7 @@ export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){con
             id!,
             query.getAll("commentId"),
           );
-        else if (path[0] === "suggestions") data = await ports.services.textSuggestions(actor, z.enum(["@", "#"]).parse(query.get("trigger")), z.string().max(160).parse(query.get("q") ?? ""));
+        else if (path[0] === "suggestions") data = await ports.services.textSuggestions(actor, z.enum(["@", "#"]).parse(query.get("trigger")), z.string().max(160).parse(query.get("q") ?? ""), cookie);
         else if (path[0] === "home")
           data = query.get("post")
             ? [await ports.services.postView(actor, query.get("post")!)]
@@ -165,7 +165,7 @@ export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){con
               })
               .parse(input);
           ports.action(command.action);
-          data = await ports.services.postAction(actor, id!, command, key);
+          data = await ports.services.postAction(actor, id!, command, key, cookie);
         }
         else if (path[0] === "agent-replies") data = await ports.services.retryAgentReply(actor, path[1], key);
         else if (path[0] === "drafts")
@@ -175,11 +175,13 @@ export function createBetaApiApplication<Effect>(ports:BetaApiPorts<Effect>){con
                   path[1],
                   z.number().int().positive().parse(input.expectedVersion),
                   key,
+                  cookie,
                 )
               : await ports.services.savePostDraft(actor,
                   path[1] ?? null,
                   ports.schemas.postDraftSchema.parse(input),
                   key,
+                  cookie,
                 );
         else if (path[0] === "feedback") {
           const body = z.string().trim().min(1).max(3000).parse(input.body);

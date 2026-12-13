@@ -64,7 +64,7 @@ export function betaHandler(resource = "beta") {
         actor = await requireWorkContext(holdingSlug),
         { write: db } = await holdingResources(actor.holdingId),
         env = await runtimeEnv();
-      const data=await application(db,env,name=>{actionName=name;}).handle(actor,resource,path,id,holdingSlug,request.method,new URL(request.url).searchParams,request.method==='GET'?{}:await betaBody(request),request.headers.get('Idempotency-Key')??'');
+      const data=await application(db,env,name=>{actionName=name;}).handle(actor,resource,path,id,holdingSlug,request.method,new URL(request.url).searchParams,request.method==='GET'?{}:await betaBody(request),request.headers.get('Idempotency-Key')??'',request.headers.get('cookie'));
       return Response.json(
         canonicalDestinationLinks({ data }),
         { headers: { "Cache-Control": "private, no-store" } },

@@ -31,7 +31,7 @@ type NativeReport = (
  * read through the private loopback route. There is no SQL or JSON SQL mirror
  * here and no fallback: an unconfigured native reader fails closed.
  */
-function workReportUnit(db: SqlDatabase, report?: NativeReport): WorkReportUnit {
+function workReportUnit(db: SqlDatabase, report?: NativeReport, cookie: string | null = null): WorkReportUnit {
   const pending = new Map<string, Promise<NativeWorkReportProjection>>();
   const native = (projection: WorkReportProjection, exportAll: boolean) => {
     if (!report)
@@ -57,7 +57,7 @@ function workReportUnit(db: SqlDatabase, report?: NativeReport): WorkReportUnit 
   };
   return {
         candidates: async (companyId) => (await Promise.all([workReportPeoplePayrollCandidates(db, companyId), workReportRecordsCandidates(db, companyId)])).flat(),
-        access: (actor, kind, id) => requireFlowAccess(actor, kind, id, db), flow: (actor, kind, id) => resolveFlow(db, actor, kind, id),
+        access: (actor, kind, id) => requireFlowAccess(actor, kind, id, db, cookie), flow: (actor, kind, id) => resolveFlow(db, actor, kind, id),
         people: (companyId: string) => workReportPeoplePayrollFacts(db).people(companyId),
         nodes: (companyId: string) => workReportOrganizationFacts(db).nodes(companyId),
         decisions: (companyId: string, ids: string) => workReportWorkflowFacts(db).decisions(companyId, ids),
@@ -72,7 +72,7 @@ function workReportUnit(db: SqlDatabase, report?: NativeReport): WorkReportUnit 
     };
 }
 
-export function workReports(actor: WorkContext, raw: Record<string, unknown>, exportAll = false) {
+export function workReports(actor: WorkContext, raw: Record<string, unknown>, exportAll = false, cookie: string | null = null) {
   return withPolicyReadSnapshot(async () => {
     if (!nativeWorkReportConfigured())
       throw new ApiError(
@@ -106,7 +106,7 @@ export function workReports(actor: WorkContext, raw: Record<string, unknown>, ex
         },
       );
     const service = createWorkReports({
-      resource: async (holdingId) => workReportUnit((await holdingResources(holdingId)).write, report),
+      resource: async (holdingId) => workReportUnit((await holdingResources(holdingId)).write, report, cookie),
       now: Date.now,
       error: (...args) => new ApiError(...args),
       errorStatus: error => error instanceof ApiError ? error.status : undefined,

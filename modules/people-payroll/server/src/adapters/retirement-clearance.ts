@@ -13,7 +13,7 @@ import { retirementClearanceFacts } from '@erpx/identity-access-server/public/re
 import { clearanceDocumentSource } from '@erpx/people-payroll-server/adapters/clearance-document-sources';
 import { createRetirementClearanceApplication, type RetirementClearanceRepository } from '@erpx/people-payroll-server/application/retirement-clearance';
 
-function application(database: SqlDatabase) {
+function application(database: SqlDatabase, cookie: string | null = null) {
     const repository: RetirementClearanceRepository = { eligibleOwner(...args) { return retirementClearanceFacts(database).eligibleOwner(...args); },
         tasks(companyId: string, branchId: string | null, branchId2: string | null, departmentId: string | null, departmentId2: string | null) {
             return clearanceTasks<PreparationTask & {
@@ -69,7 +69,7 @@ function application(database: SqlDatabase) {
         owners(...args) { return retirementClearanceFacts(database).owners(...args); } };
     return createRetirementClearanceApplication({ repository, clock: { now: Date.now }, requireSourceAccess: async (actor, kind, id) => {
             try {
-                return await requireFlowAccess(actor, kind, id);
+                return await requireFlowAccess(actor, kind, id, undefined, cookie);
             }
             catch (error) {
                 if (error instanceof ApiError)
@@ -93,8 +93,8 @@ export async function requireClearanceCompletion(db: SqlDatabase, actor: WorkCon
     status?: string;
     reason?: string;
     references?: ClearanceReference[];
-}) { return invoke(() => application(db).requireClearanceCompletion(actor, task, input)); }
+}, cookie: string | null = null) { return invoke(() => application(db, cookie).requireClearanceCompletion(actor, task, input)); }
 export async function requireClearancePlan(db: SqlDatabase, actor: WorkContext, task: PreparationTask, assigneeId: string | null) { return invoke(() => application(db).requireClearancePlan(actor, task, assigneeId)); }
 export async function retirementWork(db: SqlDatabase, actor: WorkContext) { return filterPeopleLifecycleWork(db,actor,await invoke(() => application(db).retirementWork(actor))); }
-export async function clearanceCase(db: SqlDatabase, actor: WorkContext, id: string) { return withPeoplePurchasedRead(actor,"people.lifecycle",(tx,current)=>invoke(() => application(tx).clearanceCase(current,id)),undefined,db); }
+export async function clearanceCase(db: SqlDatabase, actor: WorkContext, id: string, cookie: string | null = null) { return withPeoplePurchasedRead(actor,"people.lifecycle",(tx,current)=>invoke(() => application(tx, cookie).clearanceCase(current,id)),undefined,db); }
 export async function clearanceOwners(db: SqlDatabase, actor: WorkContext) { return invoke(() => application(db).clearanceOwners(actor)); }

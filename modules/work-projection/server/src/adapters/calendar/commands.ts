@@ -24,7 +24,7 @@ import { withRosterPurchasedTransaction } from "@erpx/people-payroll-server/publ
 import {isManualCalendarCommand,withCalendarPurchasedTransaction} from './purchases';
 import {calendarCommandSchema,type CalendarCommand} from '@erpx/work-projection-server/public/rules/calendar-domain';
 const service = createCalendarCommands<SqlStatement>({ clock: { now: () => Date.now() }, identifiers: { next: () => crypto.randomUUID() }, fail, requirePlacement });
-function calendarCommandsUnit(db: SqlDatabase, roster?: {actor: WorkContext; key: string},people?:{actor:WorkContext;key:string;input:{id:string;action:"task.plan"|"task.complete"}},manual?:{actor:WorkContext;key:string;input:CalendarCommand}): CalendarCommandsUnit<SqlStatement> {
+function calendarCommandsUnit(db: SqlDatabase, roster?: {actor: WorkContext; key: string},people?:{actor:WorkContext;key:string;input:{id:string;action:"task.plan"|"task.complete"}},manual?:{actor:WorkContext;key:string;input:CalendarCommand},cookie: string | null = null): CalendarCommandsUnit<SqlStatement> {
     const commandActor = roster?.actor ?? people?.actor ?? manual?.actor;
     return { reschedule: (...args) => rescheduleRosterShift(db, ...args), read1: facts => nativeCalendarRead.read1(facts),
         read2: facts => calendarCommandsOperationsFacts(db).read2(facts),
@@ -83,17 +83,17 @@ function calendarCommandsUnit(db: SqlDatabase, roster?: {actor: WorkContext; key
         batch: effects => executeWithNativeEffects(db, effects, {db, companyId: commandActor?.companyId}),
         bindAttachments: (...args) => prepareAttachmentBinding(db, ...args),
         clearancePlan: (...args) => requireClearancePlan(db, ...args),
-        clearanceCompletion: (...args) => requireClearanceCompletion(db, ...args),
+        clearanceCompletion: (actor, task, input) => requireClearanceCompletion(db, actor, task, input, cookie),
         publish: input => publishInboxEvent(db, input),
         transaction: callback => roster
-            ? withRosterPurchasedTransaction(db, roster.actor, {key: roster.key, operation: "calendar.shift.reschedule", purpose: "settle-existing"}, tx => callback(calendarCommandsUnit(tx, roster, people, manual)))
-            : people?withPeoplePreparationTransaction(db,people.actor,people.input,people.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual))):manual?withCalendarPurchasedTransaction(db,manual.actor,manual.input,manual.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual))):(db as PostgresDatabase).transaction(tx => callback(calendarCommandsUnit(tx, roster, people, manual))) };
+            ? withRosterPurchasedTransaction(db, roster.actor, {key: roster.key, operation: "calendar.shift.reschedule", purpose: "settle-existing"}, tx => callback(calendarCommandsUnit(tx, roster, people, manual, cookie)))
+            : people?withPeoplePreparationTransaction(db,people.actor,people.input,people.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual, cookie))):manual?withCalendarPurchasedTransaction(db,manual.actor,manual.input,manual.key,tx=>callback(calendarCommandsUnit(tx, roster, people, manual, cookie))):(db as PostgresDatabase).transaction(tx => callback(calendarCommandsUnit(tx, roster, people, manual, cookie))) };
 }
 export function localInterval(db: SqlDatabase, start: string, end: string, zone: string) { return service.localInterval(calendarCommandsUnit(db), start, end, zone); }
-export function calendarCommand(database: PostgresDatabase, actor: WorkContext, raw: unknown, key: string) {
+export function calendarCommand(database: PostgresDatabase, actor: WorkContext, raw: unknown, key: string, cookie: string | null = null) {
     const roster = raw && typeof raw === "object" && "action" in raw && raw.action === "shift.reschedule" ? {actor, key} : undefined;
     const people=raw&&typeof raw==="object"&&"action"in raw&&["task.plan","task.complete"].includes(String(raw.action))&&"id"in raw?{actor,key,input:{id:String(raw.id),action:raw.action as "task.plan"|"task.complete"}}:undefined;
     const input=calendarCommandSchema.parse(raw),manual=isManualCalendarCommand(input)?{actor,key,input}:undefined;
-    return service.calendarCommand(calendarCommandsUnit(database, roster,people,manual), actor, input, key);
+    return service.calendarCommand(calendarCommandsUnit(database, roster,people,manual,cookie), actor, input, key);
 }
 export type { SeriesRow } from "../../domain/calendar/commands";
