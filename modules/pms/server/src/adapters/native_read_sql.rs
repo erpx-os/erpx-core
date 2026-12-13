@@ -1904,6 +1904,87 @@ const GUARD_ATTACHMENT_PROPERTY_VERSION: NativeGuardStatement = NativeGuardState
     condition: r#"EXISTS(SELECT 1 FROM pms_properties WHERE id=? AND company_id=? AND version=?)"#,
     bind_count: 3,
 };
+
+/// A planned caller-unit write statement. `sql` is the exact UPDATE the
+/// retired TypeScript version step rendered for one closed owner target;
+/// the caller executes it on its own already-open unit with the same
+/// `[now, target_id, expected_version]` binds. Writes carry no ledger of
+/// their own: the caller's guard assertion and command receipt/audit/outbox
+/// stay on that unit, and no value is ever interpolated into `sql`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeWriteStatement {
+    pub kind: &'static str,
+    pub sql: &'static str,
+    pub bind_count: usize,
+}
+
+/// Native successors of the `attachments-finance-facts.ts` version-step
+/// UPDATE for each record kind. The target table and kind predicate are
+/// closed literals selected by the kind; `now`, the row id and the expected
+/// version stay positional binds in the retired order.
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_ROOM_TYPE: &str =
+    "pms_wr_attachment_version_step_room_type";
+const SQL_ATTACHMENT_VERSION_STEP_ROOM_TYPE: &str = "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='room_type'";
+const WRITE_ATTACHMENT_VERSION_STEP_ROOM_TYPE: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_ROOM_TYPE,
+    sql: SQL_ATTACHMENT_VERSION_STEP_ROOM_TYPE,
+    bind_count: 3,
+};
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_GUEST: &str = "pms_wr_attachment_version_step_guest";
+const SQL_ATTACHMENT_VERSION_STEP_GUEST: &str = "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='guest'";
+const WRITE_ATTACHMENT_VERSION_STEP_GUEST: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_GUEST,
+    sql: SQL_ATTACHMENT_VERSION_STEP_GUEST,
+    bind_count: 3,
+};
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_RESERVATION: &str =
+    "pms_wr_attachment_version_step_reservation";
+const SQL_ATTACHMENT_VERSION_STEP_RESERVATION: &str = "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='reservation'";
+const WRITE_ATTACHMENT_VERSION_STEP_RESERVATION: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_RESERVATION,
+    sql: SQL_ATTACHMENT_VERSION_STEP_RESERVATION,
+    bind_count: 3,
+};
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_STAY: &str = "pms_wr_attachment_version_step_stay";
+const SQL_ATTACHMENT_VERSION_STEP_STAY: &str = "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='stay'";
+const WRITE_ATTACHMENT_VERSION_STEP_STAY: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_STAY,
+    sql: SQL_ATTACHMENT_VERSION_STEP_STAY,
+    bind_count: 3,
+};
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_TASK: &str = "pms_wr_attachment_version_step_task";
+const SQL_ATTACHMENT_VERSION_STEP_TASK: &str = "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='task'";
+const WRITE_ATTACHMENT_VERSION_STEP_TASK: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_TASK,
+    sql: SQL_ATTACHMENT_VERSION_STEP_TASK,
+    bind_count: 3,
+};
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_LOST: &str = "pms_wr_attachment_version_step_lost";
+const SQL_ATTACHMENT_VERSION_STEP_LOST: &str = "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='lost'";
+const WRITE_ATTACHMENT_VERSION_STEP_LOST: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_LOST,
+    sql: SQL_ATTACHMENT_VERSION_STEP_LOST,
+    bind_count: 3,
+};
+/// Native successor of the version-step UPDATE for the property target
+/// (no kind predicate, exactly as the retired template rendered it).
+pub const PMS_WR_ATTACHMENT_VERSION_STEP_PROPERTY: &str = "pms_wr_attachment_version_step_property";
+const SQL_ATTACHMENT_VERSION_STEP_PROPERTY: &str =
+    "UPDATE pms_properties SET version=version+1,updated_at=? WHERE id=? AND version=?";
+const WRITE_ATTACHMENT_VERSION_STEP_PROPERTY: NativeWriteStatement = NativeWriteStatement {
+    kind: PMS_WR_ATTACHMENT_VERSION_STEP_PROPERTY,
+    sql: SQL_ATTACHMENT_VERSION_STEP_PROPERTY,
+    bind_count: 3,
+};
+const WRITES: &[NativeWriteStatement] = &[
+    WRITE_ATTACHMENT_VERSION_STEP_ROOM_TYPE,
+    WRITE_ATTACHMENT_VERSION_STEP_GUEST,
+    WRITE_ATTACHMENT_VERSION_STEP_RESERVATION,
+    WRITE_ATTACHMENT_VERSION_STEP_STAY,
+    WRITE_ATTACHMENT_VERSION_STEP_TASK,
+    WRITE_ATTACHMENT_VERSION_STEP_LOST,
+    WRITE_ATTACHMENT_VERSION_STEP_PROPERTY,
+];
 pub const PMS_GUARD_COLLABORATION_SOURCE: &str = "pms_guard_collaboration_source";
 const GUARD_COLLABORATION_SOURCE: NativeGuardStatement = NativeGuardStatement {
     kind: PMS_GUARD_COLLABORATION_SOURCE,
@@ -2455,6 +2536,16 @@ pub fn is_guard(kind: &str) -> bool {
 /// Resolve an owner guard kind to its planned boolean condition.
 pub fn guard_statement(kind: &str) -> Option<&'static NativeGuardStatement> {
     GUARDS.iter().find(|guard| guard.kind == kind)
+}
+
+/// Whether a kind is an allow-listed caller-unit write (never a read).
+pub fn is_write(kind: &str) -> bool {
+    write_statement(kind).is_some()
+}
+
+/// Resolve an owner write kind to its planned statement.
+pub fn write_statement(kind: &str) -> Option<&'static NativeWriteStatement> {
+    WRITES.iter().find(|statement| statement.kind == kind)
 }
 
 #[cfg(test)]
@@ -3491,6 +3582,67 @@ ORDER BY id"
         }
         assert!(!is_read("pms_rd_attachment_owner_fact_v2"));
         assert_eq!(READS.len(), 153);
+    }
+
+    #[test]
+    fn attachment_version_step_writes_match_retired_typescript_renderings() {
+        // Byte-for-byte renderings of the retired interpolated template
+        // `UPDATE ${table} SET ${column}=${column}+1,updated_at=? WHERE id=?
+        // AND ${column}=?${extra}` with column `version` for every closed
+        // descriptor; binds stay [now, target_id, expected_version].
+        let cases: [(&str, &str, &str); 7] = [
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_ROOM_TYPE,
+                "pms_wr_attachment_version_step_room_type",
+                "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='room_type'",
+            ),
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_GUEST,
+                "pms_wr_attachment_version_step_guest",
+                "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='guest'",
+            ),
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_RESERVATION,
+                "pms_wr_attachment_version_step_reservation",
+                "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='reservation'",
+            ),
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_STAY,
+                "pms_wr_attachment_version_step_stay",
+                "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='stay'",
+            ),
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_TASK,
+                "pms_wr_attachment_version_step_task",
+                "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='task'",
+            ),
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_LOST,
+                "pms_wr_attachment_version_step_lost",
+                "UPDATE pms_records SET version=version+1,updated_at=? WHERE id=? AND version=? AND kind='lost'",
+            ),
+            (
+                PMS_WR_ATTACHMENT_VERSION_STEP_PROPERTY,
+                "pms_wr_attachment_version_step_property",
+                "UPDATE pms_properties SET version=version+1,updated_at=? WHERE id=? AND version=?",
+            ),
+        ];
+        assert_eq!(WRITES.len(), 7);
+        for (kind, expected_kind, expected_sql) in cases {
+            let statement = write_statement(kind).expect("attachment version-step write");
+            assert_eq!(statement.kind, expected_kind);
+            assert_eq!(statement.sql, expected_sql);
+            assert_eq!(statement.bind_count, 3);
+            assert_eq!(statement.sql.matches('?').count(), 3);
+            assert!(statement.sql.starts_with("UPDATE "));
+            assert!(is_write(statement.kind));
+            assert!(!is_read(statement.kind));
+            assert!(!is_guard(statement.kind));
+            assert!(read_statement(statement.kind).is_none());
+        }
+        assert!(!is_write("pms_wr_attachment_version_step_room"));
+        assert!(!is_write("pms_rd_attachment_owner_fact"));
+        assert!(write_statement("pms_stmt_1").is_none());
     }
 
     #[test]

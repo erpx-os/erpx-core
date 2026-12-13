@@ -2019,7 +2019,7 @@ fn plan_read_command(bytes: &[u8]) -> Result<NativeReadCommand, BusinessError> {
 }
 
 /// Browser-facing caller-unit read/guard plan. The kind is resolved against the
-/// owner's native read and guard registries; the exact SQL (or assertion insert
+/// owner's native read, guard and write registries; the exact SQL (or assertion insert
 /// built from a fixed guard condition) is returned for the caller to prepare and
 /// run on its own already-open unit. No SQL is accepted from the wire, no write
 /// ledger is touched and nothing is executed here.
@@ -2053,6 +2053,14 @@ async fn plan_read(
             values.extend(command.values.iter().cloned());
             return Ok(serde_json::json!({
                 "statements": [{ "sql": format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition), "values": values }]
+            }));
+        }
+        if let Some(statement) = crate::adapters::native_read_sql::write_statement(&command.kind) {
+            if command.values.len() != statement.bind_count {
+                return Err(malformed());
+            }
+            return Ok(serde_json::json!({
+                "statements": [{ "sql": statement.sql, "values": command.values }]
             }));
         }
         if let Some(statement) = crate::adapters::native_read_sql::read_statement(&command.kind) {
