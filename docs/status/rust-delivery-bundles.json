@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38844,
+    "revision": 38859,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -242999,31 +242999,73 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T18:43:08.799Z",
-          "heartbeatAt": "2026-12-13T18:46:38.515Z",
-          "expiresAt": "2026-12-13T19:16:38.515Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
-        "lastPushedSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
-        "checks": [],
-        "retainedLegacy": [],
+        "implementedCommit": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+        "lastPushedSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+        "checks": [
+          {
+            "command": "retirement:ts-statements census: production TS files containing benefitSourceReadScope endpoint (adapter+public+inbox+staff callers)",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Lead git grep at 44395365e2: 4 production files; at HEAD 0 (tests only pin retired contract). Endpoint deleted 0e926f0d3f (R7T10W45)."
+          },
+          {
+            "command": "cargo test -p erpx-benefits-server --lib",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "note": "89 passed incl 3 new route tests (R7T10W45 at identical benefits tree)"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 (R7T10W45 + lead re-runs)"
+          },
+          {
+            "command": "retirement:ts-statements census: production TS files containing benefitSourceReadScope endpoint (adapter+public+inbox+staff callers)",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "before": 4,
+            "after": 0,
+            "residual": [],
+            "note": "Lead git grep at 44395365e2: 4 production files; at HEAD 0 (tests only pin retired contract). Endpoint deleted 0e926f0d3f (R7T10W45)."
+          },
+          {
+            "command": "cargo test -p erpx-benefits-server --lib",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "note": "89 passed incl 3 new route tests (R7T10W45 at identical benefits tree)"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 (R7T10W45 + lead re-runs)"
+          }
+        ],
+        "retainedLegacy": [
+          {
+            "surface": "Test-only TS oracle builders in benefits-read-sql.ts:7 and purchases.ts:18 (patch 05, no production caller)",
+            "removalTaskId": "retire.benefits.test-oracle-builders",
+            "removalCondition": "Builders deleted and 18 dependent test files migrated to native contracts with benefits lane green."
+          }
+        ],
         "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "at": "2026-12-13T18:43:07.588Z",
-          "previousStatus": "integrating",
+          "at": "2026-12-13T18:54:34.856Z",
+          "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Scope widen for collaboration caller cutover (R7T10W26 drafts 01-04): adding modules/collaboration/server/src/adapters/inbox.ts + staff-notifications.ts to allowedPaths; then reclaim and execute editor slice. Remainder after cutover: zero TS fragment-builder callers."
+          "nextAction": "Status recovery: in_progress cannot transition to integrating (INTEGRATION_HANDOFF_REQUIRED); routing via ready_for_integration then claim."
         },
         "scopeRefinementRequired": false,
         "id": "retire.benefits.native-route-read",
@@ -243038,7 +243080,7 @@
         "resources": [
           "owner:benefits"
         ],
-        "nextAction": "Integrating: benefits fragment-builder caller cutover (inbox.ts:140, staff-notifications.ts:105/109 -> native sourceScope branch per R7T10W26 drafts 01-04), then delete TS endpoint record-purchases.ts. Unblocks retire.benefits.exec-metric-engineering-fallback."
+        "nextAction": "Migrated: TS benefitSourceReadScope endpoint retired (production files 4->0, lead git-grep verified); collaboration callers plan via Rust sourceScope (parity OK 48 kinds); cargo benefits lib 89 pass. Patch05 test-oracle builders retained -> retire.benefits.test-oracle-builders. Collaboration SHA pins refresh + live PG bind execution are follow-ups (R7T10W45)."
       },
       {
         "goalId": "G4",
@@ -303349,14 +303391,14 @@
         "claim": {
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:31.072Z",
-          "heartbeatAt": "2026-12-13T18:46:38.515Z",
-          "expiresAt": "2026-12-13T19:16:38.515Z",
+          "claimedAt": "2026-12-13T18:54:34.274Z",
+          "heartbeatAt": "2026-12-13T18:54:34.274Z",
+          "expiresAt": "2026-12-13T19:24:34.274Z",
           "generation": 355
         },
         "baseSha": null,
-        "implementedCommit": "62341264466a9d81dc7e72e61da31a98ace89ce7",
-        "lastPushedSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+        "implementedCommit": "a75604eb9d64a159eecaef664bfdec119627a598",
+        "lastPushedSha": "a75604eb9d64a159eecaef664bfdec119627a598",
         "checks": [
           {
             "command": "cargo test -p erpx-files-server --locked generic_attachment_bind; cargo test -p erpx-files-server --locked attachment_upload",
@@ -303369,26 +303411,38 @@
             "result": "passed",
             "sourceSha": "d0af6d979d15ea4560cf58508adfec2cd93a54d5",
             "note": "OC112 composition wiring at 930b7d2ed4; zero route callers, dead until ports per body"
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition --locked",
+            "result": "passed",
+            "sourceSha": "a75604eb9d64a159eecaef664bfdec119627a598",
+            "note": "lead run at tree identical to a75604eb9d (P02/P03 + Send fixup); L1 ports + L3 gated mount ecommerce_listing/marketing_asset only"
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:08:13.240Z",
-          "previousStatus": "ready_for_integration",
-          "reason": "released with work preserved",
-          "nextAction": "integrated f0efcf7393a9"
+          "at": "2026-12-13T18:54:33.648Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "Status recovery: in_progress cannot transition to integrating (INTEGRATION_HANDOFF_REQUIRED); routing via ready_for_integration then claim."
         },
         "scopeRefinementRequired": false,
         "allowedPaths": [
-          "modules/files/server/src/adapters/attachment_command_postgres.rs"
+          "modules/files/server/src/adapters/attachment_command_postgres.rs",
+          "platform/composition/src/generic_bind_family_versions.rs",
+          "platform/composition/src/lib.rs",
+          "platform/composition/src/field_attachment_link_routing.rs",
+          "platform/composition/src/generic_attachment_bind.rs",
+          "platform/composition/src/files.rs",
+          "platform/composition/src/field_service_reservation_read.rs"
         ],
         "resources": [
           "owner:files"
         ],
-        "nextAction": "Train8 correction: implementedCommit=f0efcf7393 was unrelated runtime commit; real slices 6234126446+4dacbdd4a3 (executor landed, 0 composition callers). Next: lead composition port mounting L0-L4 (R7T8W29/W81), leased PG pair audit before Generic arm flip."
+        "nextAction": "L1 family CAS ports + L3 gated GenericRecord mount landed a75604eb9d (ecommerce_listing+marketing_asset only; composition check passed lead-verified). P01 TS bind-route deletions (17 files) gated on leased parity proof — next editor slice. All other Generic targets remain Retained."
       },
       {
         "id": "cutover.files.attachment-set-bind",
@@ -348649,7 +348703,7 @@
         "owner": "benefits",
         "title": "Benefits engineering scheduled fallback shapes",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -348665,12 +348719,34 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "431bcb2cf5f62c3e4e6f6c658872ecdd61bf6fe8",
-        "lastPushedSha": "431bcb2cf5f62c3e4e6f6c658872ecdd61bf6fe8",
-        "checks": [],
+        "implementedCommit": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+        "lastPushedSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+        "checks": [
+          {
+            "command": "retirement:ts-statements",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Retained-site basis + 66-kind parity per R7T10W02 census; holder native-route-read terminal-closed first (caller cutover 0e926f0d3f)."
+          },
+          {
+            "command": "cargo test -p erpx-benefits-server --lib",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "note": "89 passed (R7T10W45 at identical benefits tree; W02 measured 86 pre-slice)"
+          },
+          {
+            "command": "vitest exec-metric-engineering-fallback (benefits lane)",
+            "result": "passed",
+            "sourceSha": "0e926f0d3fdf2d3716f1e67b9745725276a922bf",
+            "note": "5/5 in benefits lane run (R7T10W45)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "integrated 431bcb2cf5f62c3e4e6f6c658872ecdd61bf6fe8; lead closes",
+        "blocker": null,
+        "nextAction": "Migrated: retirement:ts-statements 1->0 residual [] (R7T10W02 census, 66-kind parity); cargo benefits lib 89 + exec-metric vitest 5/5 at 0e926f0d3f. Holder native-route-read terminal-closed first.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -366757,6 +366833,41 @@
         "nextAction": "Move 3 pricing kinds (sales_rd_pricing_list_active, sales_rd_pricing_list_active_by_id, sales_rd_pricing_items_by_list) from plan-only to READ_EXECUTE_KINDS. Caller evidence: pricing.ts:33-35 nativeSalesReadFirst/All on caller db (R7T10W29). Cross-owner precondition (sequence first, owned outside this packet): commerce re-binds resolveSalesPricing port off the purchased-command transaction unit and item reads gain a hard <=500 contract. Move all 3 kinds together; do not split the LIMIT 1 kind from the sibling items read. Sales half: bound pin test + caller switch. Parent residual draft: retire.sales.next-read-family (R7T10W29).",
         "handoff": null,
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.benefits.test-oracle-builders",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "benefits",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "Retire benefits test-oracle TS builders (patch 05 separable)",
+        "scope": "Delete test-only TS builders in modules/benefits/server/src/adapters/benefits-read-sql.ts:7 and purchases.ts:18 (no production caller) and rewrite the 18 dependent test files to native contracts, per R7T10W45 patch 05 assessment. Retained from retire.benefits.native-route-read close (Train 10).",
+        "dependsOn": [
+          "retire.benefits.native-route-read"
+        ],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/benefits/server/src/adapters/benefits-read-sql.ts",
+          "modules/benefits/server/src/adapters/purchases.ts",
+          "tests/unit/benefits/**"
+        ],
+        "resources": [
+          "owner:benefits-test-oracles"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Editor slice: remove oracle builders + migrate 18 test files; verify benefits lane green.",
+        "handoff": null,
+        "procedureRef": "executionPlan.sliceProcedure",
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -366765,21 +366876,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3384,
-      "migratedPackets": 2948,
+      "totalPackets": 3385,
+      "migratedPackets": 2950,
       "statusCounts": {
-        "pending": 12,
-        "in_progress": 5,
-        "ready_for_integration": 74,
+        "pending": 13,
+        "in_progress": 4,
+        "ready_for_integration": 73,
         "integrating": 19,
-        "migrated": 2948,
+        "migrated": 2950,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T18:47:13.428Z",
+    "updatedAt": "2026-12-13T18:54:45.342Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
