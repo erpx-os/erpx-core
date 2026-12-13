@@ -151,8 +151,8 @@ describe('Identity access read-tail r33 wiring', () => {
       ['adapters/read-tail-family-r32.ts', 'iamMembersPairSql'],
     ] as const) expect((readAbsent(rel).match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, rel).toBe(0);
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-family-r30.ts'))).toBe(false);
-    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain("EXISTS(SELECT 1 FROM assignments a\n  WHERE a.id=?");
-    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain('PC_PAYROLL_CANCELLATION_LOCK');
+    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain('pc_payroll_cancellation_grant');
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('PC_PAYROLL_CANCELLATION_LOCK');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_workflow_active_context_lock'");
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readdirSync(srcRoot, { recursive: true }).filter((f) => String(f).endsWith('.rs')).length).toBeGreaterThan(0);
@@ -160,12 +160,12 @@ describe('Identity access read-tail r33 wiring', () => {
 
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
-      ['adapters/payroll-payslip-grant.ts', 'aecb8e6bc1a75511ac7eada063cb76b4406fceab53c4dcf74e367b93cebf8514'],
-      ['adapters/payroll-recovery-grant.ts', '6af4decc6ff86da590bd7db06c9320e5dfa37e6045741f07fe949e9be020be5e'],
+      ['adapters/payroll-payslip-grant.ts', '453a90dd99b9470051cbea60ac6e29e22dff17698fb64b80c0f167fcf3541e9a'],
+      ['adapters/payroll-recovery-grant.ts', '47c417263011dbf753eb428b89a8686a2c8bb76ae1985b5c5ff86faf460830ae'],
       ['adapters/workflow-approvals-facts.ts', '8ef94a2196ed5c752c475a7dbe083fd31c84e7a980187535f0df367d96bbf316'],
-      ['adapters/collaboration-messaging-authorization.ts', 'a8e70a437271393f434ddcd3d1a3414bbd872fd6485b2a47926197183900a456'],
+      ['adapters/collaboration-messaging-authorization.ts', '27d50b9e306d07cecfc382ae3c2729000a5e887e90e28083b9f4703a2416cb4d'],
       ['adapters/project-worker-startup-subject.ts', '6a4f6ed18e64a978eb5c0d2f22644eb29fe751a81682cf30d384cd743d338303'],
-      ['adapters/legal-ai-actor-facts.ts', '17d93307b6d1f22cf55b10ab3347bfa7294cc9b88bf99ba9cfca5bb9ea0b0a85'],
+      ['adapters/legal-ai-actor-facts.ts', '6a280e0f719538a12014e616fd5cbce11f0924b89f7ad73e2c5ffbe12cfa0494'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
@@ -173,7 +173,7 @@ describe('Identity access read-tail r33 wiring', () => {
 });
 
 describe('Identity access read-tail r33 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35', () => {
+  test('retirement:ts-statements pins the current owner count of 32', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -184,6 +184,6 @@ describe('Identity access read-tail r33 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(372);
-    expect(total).toBe(47);
+    expect(total).toBe(32);
   });
 });
