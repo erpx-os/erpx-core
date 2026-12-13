@@ -721,6 +721,7 @@ mod tests {
                 Ok(Some(PublicationObject {
                     bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
                     media_type: "image/webp".into(),
+                    etag: "\"abc123\"".into(),
                 }))
             })
         }

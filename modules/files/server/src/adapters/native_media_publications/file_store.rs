@@ -455,6 +455,9 @@ impl MinioPublicationFileStore {
         Ok(PublicationObject {
             bytes: response.body,
             media_type: fact.media_type.clone(),
+            // TS `httpEtag` is the quoted manifest digest (`minio.ts:57`),
+            // already verified above to equal SHA-256 of the returned bytes.
+            etag: format!("\"{}\"", fact.sha256),
         })
     }
 

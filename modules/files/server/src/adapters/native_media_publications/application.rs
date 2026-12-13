@@ -36,6 +36,12 @@ pub struct SourceLink {
 pub struct PublicationObject {
     pub bytes: Vec<u8>,
     pub media_type: String,
+    /// Already-quoted HTTP ETag for the wire (`ETag` response header). This
+    /// is the manifest `erpx-sha256` the store read at HEAD, quoted exactly
+    /// as TS `httpEtag` (`minio.ts:57`): `"${etag}"` where `etag` is the
+    /// `erpx-sha256` manifest value, not the S3 object ETag. The S3 ETag
+    /// stays internal to the store's `If-Match` precondition.
+    pub etag: String,
 }
 
 /// Object-store port. `put_once` has the retired `onlyIf.etagDoesNotMatch:"*"`
