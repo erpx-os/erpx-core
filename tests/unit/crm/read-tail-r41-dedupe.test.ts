@@ -20,6 +20,6 @@ describe('crm read-tail r41 retired to Rust', () => {
     expect(readFileSync(resolve(owner, 'adapters/record-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows})");
     expect(readFileSync(resolve(owner, 'adapters/metric-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM crm_leads lead");
     expect(readFileSync(resolve(owner, 'adapters/native_read_records_sql.rs'), 'utf8')).toContain('crm_leads');
-    expect(totalSelects()).toBe(2);
+    expect(totalSelects()).toBe(1);
   });
 });

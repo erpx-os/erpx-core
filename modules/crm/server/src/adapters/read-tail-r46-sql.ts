@@ -4,9 +4,10 @@
  * the body `${projection} FROM ${from}`; keeping a second read literal in this
  * module would duplicate the owner's canonical plan head. `crmProjectionFromSql`
  * therefore folds into `crmSelectBodySql`, preserving projection, FROM text,
- * multiline whitespace and bind order byte-for-byte for every caller. The r42
- * existence renderer, the r44 UNION ALL renderer, locks, command-receipt reads
- * and cross-owner exports are untouched.
+ * multiline whitespace and bind order byte-for-byte for every caller; the
+ * former r42 existence probes compose this renderer with a `1 FROM` prefix.
+ * The r44 UNION ALL renderer, locks, command-receipt reads and cross-owner
+ * exports are untouched.
  */
 
 /** Bare projection/body head owned by the r40 scoped-list, distinct-owner and

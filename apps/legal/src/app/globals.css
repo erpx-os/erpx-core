@@ -466,7 +466,6 @@
 @source "../../../../modules/crm/server/src/adapters/purchases.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r33-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r35-sql.ts";
-@source "../../../../modules/crm/server/src/adapters/read-tail-r42-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r46-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/record-purchases.ts";
 @source "../../../../modules/crm/server/src/application/leads.ts";

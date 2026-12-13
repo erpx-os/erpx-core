@@ -1,7 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
+import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 import { crmClockedSourceScopeSql } from '../../../modules/crm/server/src/adapters/read-tail-r33-sql';
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
@@ -85,7 +86,7 @@ describe('crm read-tail r33 byte-identical clocked-source SELECT-head family', (
   });
 
   test('retirement:ts-statements folds the clocked-source EXISTS head (27 -> 26)', () => {
-    expect(totalSelects()).toBe(2);
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(120);
   });
 });

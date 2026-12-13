@@ -2,7 +2,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { crmOpportunityExistsSql, crmOpportunityLeadSql, crmPurchaseOpportunityRows } from '../../../modules/crm/server/src/adapters/purchases';
-import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
+import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -20,7 +21,7 @@ const totalSelects = () => {
  *  `SELECT ${projection} FROM ${from} WHERE ${tail}` via r46. Its sole
  *  production callers both passed projection `'1'` as prefix fragments for
  *  EXISTS / NOT EXISTS in record-purchases, so they now call the canonical
- *  r42 select-one renderer directly. Rendered bytes are unchanged:
+ *  r46 select-body renderer with a `1 FROM` prefix directly. Rendered bytes are unchanged:
  *  - exists: old `crmSalesOpportunitySql('1', "(${rows}) opportunity", '')`
  *    = `SELECT 1 FROM (${rows}) opportunity WHERE ` (trailing space kept,
  *    completed by `opportunity.id=lead.id ...` at the consumer).
@@ -52,8 +53,8 @@ describe('crm read-tail r37 folded into canonical select-one renderer', () => {
     const purchases = src('purchases.ts');
     expect(purchases).not.toContain('crmSalesOpportunitySql');
     expect(purchases).not.toContain('read-tail-r37-sql');
-    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);");
-    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');");
+    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectBodySql(`1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);");
+    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');");
     expect(src('record-purchases.ts')).not.toContain('crmSalesOpportunitySql(');
     expect(src('native-crm-sales-projection.ts')).not.toContain('crmSalesOpportunitySql(');
   });
@@ -78,13 +79,13 @@ describe('crm read-tail r37 folded into canonical select-one renderer', () => {
     for (const [file, token] of [
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
+      ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
       ['read-tail-r46-sql.ts', 'export const crmSelectBodySql'],
     ] as const) expect(src(file)).toContain(token);
   });
 
-  test('retirement:ts-statements holds at the canonical renderers (2 SELECT tokens)', () => {
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements holds at the canonical renderers (1 SELECT token)', () => {
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(31);
   });
 });

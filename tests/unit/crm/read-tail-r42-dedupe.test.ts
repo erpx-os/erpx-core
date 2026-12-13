@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
+import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
+const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -97,9 +98,10 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('owns exactly one renderer with a single read token', () => {
-    const helper = src('read-tail-r42-sql.ts');
-    expect((helper.match(/crmSelectOneSql =/g) ?? []).length).toBe(1);
+  test('retires the r42 wrapper into the canonical r46 renderer', () => {
+    expect(existsSync(resolve(owner, 'adapters', 'read-tail-r42-sql.ts'))).toBe(false);
+    const helper = src('read-tail-r46-sql.ts');
+    expect((helper.match(/crmSelectBodySql =/g) ?? []).length).toBe(1);
     expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
   });
 
@@ -107,12 +109,14 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     for (const [file, count] of [
       ['purchases.ts', 4],
       ['record-purchases.ts', 2],
-      ['analytics.ts', 1],
     ] as const) {
       const text = src(file);
-      expect(text).toContain("read-tail-r42-sql");
-      expect((text.match(/crmSelectOneSql\(/g) ?? []).length).toBe(count);
+      expect(text).not.toContain("read-tail-r42-sql");
+      expect((text.match(/crmSelectBodySql\(`1 FROM |crmSelectBodySql\('1 FROM /g) ?? []).length).toBe(count);
     }
+    // The analytics reads are native owner reads now.
+    expect(src('analytics.ts')).not.toContain('crmSelectOneSql(');
+    expect(src('analytics.ts')).not.toContain('read-tail-r42-sql');
     // The Marketing and Sales package-obligation scans are native owner reads.
     for (const file of ['marketing-package-obligations.ts', 'sales-package-obligations.ts']) {
       expect(src(file)).not.toContain('crmSelectOneSql(');
@@ -149,23 +153,23 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
       for (const needle of needles) expect(text).not.toContain(needle);
     }
     const p = src('purchases.ts');
-    expect(p).toContain('EXISTS(${crmSelectOneSql(');
-    expect(p).not.toContain('NOT EXISTS(${crmSelectOneSql(');
+    expect(p).toContain('EXISTS(${crmSelectBodySql(`1 FROM ');
+    expect(p).not.toContain('NOT EXISTS(${crmSelectBodySql(`1 FROM ');
     expect(p).not.toContain('crmNativeReadFilter');
     const r = src('record-purchases.ts');
-    expect(r).toContain('nativeCrmReadFirst(\'crm_rd_native_identity_exists\'');
+    expect(r).not.toContain('nativeCrmReadFirst(');
     expect(src('attachments-service-facts.ts')).not.toContain('crmSelectOneSql');
   });
 
   test('keeps every caller bind order unchanged', () => {
     const p = src('purchases.ts'), r = src('record-purchases.ts'), a = src('analytics.ts');
     const s = src('attachments-service-facts.ts'), m = src('marketing-package-obligations.ts'), sales = src('sales-package-obligations.ts');
-    expect(p).not.toContain('(kind===\'lead\'?` AND (NOT EXISTS(${crmSelectOneSql(');
+    expect(p).not.toContain('(kind===\'lead\'?` AND (NOT EXISTS(${crmSelectBodySql(`1 FROM ');
     expect(p).toContain('crm_rd_purchase_opportunity_exists');
     expect(r).toContain('[actor.assignmentId,actor.userId,actor.role,actor.userId,actor.userId,actor.companyId,ids.join(\',\'),...visible.args]');
-    expect(r).toContain('nativeCrmReadFirst<{kind:CRMPurchaseTarget[\'kind\'];target_id:string}>(\'crm_rd_workspace_record_source\',[id,actor.companyId],database)');
+    expect(r).toContain("nativeCrmReadAll<{id:string;kind:string;can_act:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.userId,actor.userId,actor.companyId,ids.join(','),...visible.args],database)");
     expect(r).not.toContain('`)}`).bind(id).first())');
-    expect(r).toContain('nativeCrmReadFirst(\'crm_rd_native_identity_exists\',[id],database)');
+    expect(r).not.toContain('crmSelectOneSql(');
     expect(a).toContain('[...sales.args,...hotel.args,a.companyId,a.branchId,a.branchId,a.departmentId,a.departmentId,f.branchId??null,f.branchId??null,f.ownerId??null,f.ownerId??null,f.propertyId??null,f.propertyId??null,f.campaignId??null,...touch.args,f.campaignId??null,...crm.args]');
     expect(s).toContain('[targetId, companyId, version, actor.userId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId]');
     expect(s).toContain('[targetId, companyId, version, actor.branchId, actor.userId, actor.branchId, actor.departmentId, actor.departmentId]');
@@ -177,7 +181,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     const p = src('purchases.ts'), r = src('attachment-read.ts');
     expect(p).toContain('crm_lock_purchase_sources');
     expect(p).toContain('crm_rd_command_receipt_exists');
-    expect(p).toContain('EXISTS(${crmSelectOneSql(`crm_guest_links guest_link WHERE guest_link.contact_id=');
+    expect(p).toContain('EXISTS(${crmSelectBodySql(`1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=');
     expect(p).not.toContain('crmHotelReservationProbeSql');
     expect(p).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(src('sales-package-obligations.ts')).toContain('crm_rd_sales_package_obligations');
@@ -191,8 +195,8 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     ] as const) expect(src(file)).toContain(token);
   });
 
-  test('retirement:ts-statements drops from the r42 AFTER=61 to 57 (r45)', () => {
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements holds at the canonical renderer (1 SELECT token)', () => {
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(61);
   });
 });

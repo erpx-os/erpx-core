@@ -22,7 +22,6 @@ import {crmMarketingSourceReadLocks,marketingCandidateLeadInput,marketingActionS
 import type {Row} from '@erpx/commerce-server/public/commerce';
 import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
 import {crmAssignmentModuleExistsSql} from "./read-tail-r35-sql";
-import {crmSelectOneSql} from "./read-tail-r42-sql";
 import {crmSelectBodySql} from "./read-tail-r46-sql";
 import {nativeCrmReadFirst,nativeCrmLock} from './native-crm-read';
 
@@ -55,7 +54,7 @@ function scopeReadKind(reads:Record<string,string>,permission:string){const kind
  * analytics option/cost reads and the CRM record read scope. Callers pass only
  * the inner scope projection, the scope alias and the permission; rendered
  * text stays byte-identical to the retired inline literals. */
-export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectOneSql(`(${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;
+export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectBodySql(`1 FROM (${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;
 /** r23: one parameterized existence-probe renderer for the retained
  * form-candidate reference check. The campaign probe is a native owner read. */
 export const crmAssignmentModuleExists=crmAssignmentModuleExistsSql('selected','');
@@ -82,13 +81,13 @@ export const crmPurchaseOpportunityRows=`${crmSelectBodySql('lead.id,lead.compan
  JOIN crm_opportunities opportunity ON opportunity.lead_id=lead.id JOIN (${crmFinanceCustomerSources}) customer ON customer.id=opportunity.customer_id AND customer.company_id=lead.company_id AND customer.kind='customer' AND account.finance_party_id=customer.id AND account.reviewed_by IS NOT NULL
  LEFT JOIN (${crmCommerceOrderSources}) quote ON quote.id=opportunity.quote_id AND quote.company_id=lead.company_id AND quote.branch_id=lead.branch_id AND quote.department_id IS NOT DISTINCT FROM lead.department_id AND quote.party_id=customer.id AND quote.currency=opportunity.currency AND quote.kind='quote'
  LEFT JOIN (${crmCommerceOrderSources}) sale ON sale.id=opportunity.sales_id AND sale.company_id=lead.company_id AND sale.branch_id=lead.branch_id AND sale.department_id IS NOT DISTINCT FROM lead.department_id AND sale.party_id=customer.id AND sale.currency=opportunity.currency AND sale.kind='sales' AND sale.source_id=quote.id
- LEFT JOIN (${crmHotelReservationSources}) reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(${crmSelectOneSql(`crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id`)})
+ LEFT JOIN (${crmHotelReservationSources}) reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(${crmSelectBodySql(`1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id`)})
  WHERE (opportunity.quote_id IS NULL OR quote.id IS NOT NULL) AND (opportunity.sales_id IS NULL OR sale.id IS NOT NULL) AND (opportunity.reservation_id IS NULL OR reservation.id IS NOT NULL)`;
-export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);
+export const crmOpportunityExistsSql=crmSelectBodySql(`1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);
 /** r14: one owner literal for the retained-customer opportunity lead probe.
  * The record-scope and Sales-obligation fact sites pass only their differing
  * tails; rendered SQL stays byte-identical to the pre-dedupe text. */
-export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');
+export const crmOpportunityLeadSql=crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
 export const crmPurchaseGuestLinkRows=`${crmSelectBodySql('link.id,link.company_id,guest.branch_id,NULL::text department_id,')}account.created_by,
  jsonb_build_object('link',jsonb_build_array(link.id,link.company_id,link.contact_id,link.guest_id,link.property_id),'contact',${contactIdentity},'guest',to_jsonb(guest)) witness FROM crm_guest_links link
  JOIN crm_contacts contact ON contact.id=link.contact_id AND contact.company_id=link.company_id

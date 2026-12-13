@@ -139,8 +139,8 @@ describe('crm read-tail r25 purchase row projection folded into canonical select
     }
   });
 
-  test('retirement:ts-statements holds at the canonical renderers (2 SELECT tokens)', () => {
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements holds at the canonical renderers (1 SELECT token)', () => {
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThanOrEqual(99);
     expect(totalSelects()).toBeLessThan(141);
   });

@@ -159,7 +159,7 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
       ['purchases.ts', 'AS MATERIALIZED(${crmSelectBodySql('],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
       ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
-      ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
+      ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
       ['record-purchases.ts', "lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})"],
     ] as const) expect(src(file)).toContain(token);
   });
@@ -173,8 +173,8 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
     expect(`UNION ALL ${crmSelectBodySql(body)}`).toBe(`UNION ALL SELECT ${body}`);
   });
 
-  test('retirement:ts-statements folds the UNION ALL head into r46 (total stays canonical 2)', () => {
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements folds the UNION ALL head into r46 (total stays canonical 1)', () => {
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(38);
   });
 });

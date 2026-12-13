@@ -111,8 +111,8 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
     expect(p).toContain('export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;');
   });
 
-  test('leaves crmSelectOneSql/crmProjectionFromSql, locks and exports untouched', () => {
-    expect(src('read-tail-r42-sql.ts')).toContain('export const crmSelectOneSql = (body: string) => `SELECT 1 FROM ${body}`');
+  test('leaves the canonical r46 renderers, locks and exports untouched', () => {
+    expect(src('read-tail-r46-sql.ts')).toContain('export const crmSelectBodySql = (body: string) => `SELECT ${body}`');
     expect(src('record-purchases.ts')).toContain('UNION ALL ${crmSelectBodySql(`activity.id');
     expect(src('read-tail-r46-sql.ts')).toContain('crmProjectionFromSql = (projection: string, from: string)');
     expect(src('read-tail-r46-sql.ts')).toContain('crmSelectBodySql(`${projection} FROM ${from}`)');
@@ -140,8 +140,8 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
     expect(rust).toContain('candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id');
   });
 
-  test('retirement:ts-statements holds at the canonical renderers (2 SELECT tokens)', () => {
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements holds at the canonical renderers (1 SELECT token)', () => {
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(37);
   });
 });

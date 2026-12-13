@@ -22,6 +22,6 @@ describe('crm read-tail r26 retired to Rust', () => {
       expect(readFileSync(resolve(owner, String(rel)), 'utf8'), String(rel)).not.toContain('crmGuestLinkReservationSourceSql');
     }
     expect(readFileSync(resolve(owner, 'adapters', 'guest_history_postgres.rs'), 'utf8')).toContain('SELECT g.guest_id,r.id reservation_id');
-    expect(totalSelects()).toBe(2);
+    expect(totalSelects()).toBe(1);
   });
 });

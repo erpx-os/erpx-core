@@ -619,9 +619,10 @@ mod tests {
 
     #[test]
     fn lead_select_head_is_the_owner_select_one_plan() {
-        // Canonical native form of the r51 lead-select head: it is the r42
+        // Canonical native form of the r51 lead-select head: it is the canonical
         // select-one plan with the fixed `crm_leads` body. The TS renderer
-        // `crmLeadSelectSql` delegates to `crmSelectOneSql` on this identity.
+        // `crmLeadSelectSql` delegates to the canonical select-body renderer
+        // with a `1 FROM` prefix on this identity.
         let select_one = |body: &str| format!("SELECT 1 FROM {body}");
         let lead_select = |tail: &str| select_one(&format!("crm_leads {tail}"));
         let cases = [

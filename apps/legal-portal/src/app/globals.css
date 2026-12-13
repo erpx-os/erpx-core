@@ -210,7 +210,6 @@
 @source "../../../../modules/crm/server/src/adapters/native-crm-read.ts";
 @source "../../../../modules/crm/server/src/adapters/purchases.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r35-sql.ts";
-@source "../../../../modules/crm/server/src/adapters/read-tail-r42-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r46-sql.ts";
 @source "../../../../modules/crm/server/src/domain/leads.ts";
 @source "../../../../modules/crm/server/src/public/attachment-purchases.ts";

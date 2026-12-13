@@ -133,11 +133,11 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
     expect(a).not.toContain('import {actorScopeSql,');
   });
 
-  test('leaves locks, receipt reads, native kinds, the stay aggregate and r8-r42 helpers untouched (r45 routes the three purchase probes)', () => {
+  test('leaves locks, receipt reads, native kinds, the stay aggregate and r8-r46 helpers untouched (r45 routes the three purchase probes; r42 folds into r46)', () => {
     const p = src('purchases.ts');
     expect(p).toContain('crm_lock_purchase_sources');
     expect(p).toContain('crm_rd_command_receipt_exists');
-    expect(p).toContain('EXISTS(${crmSelectOneSql(`crm_guest_links guest_link WHERE guest_link.contact_id=');
+    expect(p).toContain('EXISTS(${crmSelectBodySql(`1 FROM crm_guest_links guest_link WHERE guest_link.contact_id=');
     expect(p).not.toContain('crmHotelReservationProbeSql');
     expect(p).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(src('record-purchases.ts')).toContain('const nativeIds=[crmNativeIdSql(');
@@ -148,7 +148,7 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
       ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
-      ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
+      ['purchases.ts', "crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=')"],
     ] as const) expect(src(file)).toContain(token);
   });
 
@@ -161,7 +161,7 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
   });
 
   test('retirement:ts-statements folds the scalar-subquery head (33 -> 32)', () => {
-    expect(totalSelects()).toBe(2);
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(33);
   });
 });

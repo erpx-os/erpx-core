@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
+const crmSelectOneSql = (body: string) => crmSelectBodySql(`1 FROM ${body}`);
 import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
 const crmCreatorLeadScopeSql = (creator: string, leadAlias: string, fieldExpr: string, companyExpr: string, tail = '') => `(?::text IS NULL OR ${creator}.created_by=? OR EXISTS(SELECT 1 FROM crm_leads ${leadAlias} WHERE ${fieldExpr}${companyExpr ? ` AND ${companyExpr}` : ''} AND ${leadAlias}.branch_id=? AND (?::text IS NULL OR ${leadAlias}.department_id=?)${tail}))`;
 const crmOwnedSourceRowSql = (projection: string, source: string, alias: string, tail = '') => `SELECT ${projection} FROM (${source}) ${alias} WHERE id=? AND company_id=?${tail}`;
@@ -138,7 +138,7 @@ describe('crm purchase opportunity witness read family', () => {
     expect(purchases.split('export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;').length - 1).toBe(1);
     expect(purchases).not.toContain('crmObligationScopeSql');
     expect(crmSelectOneSql('(OPPORTUNITY_ROWS) opportunity WHERE ')).toBe('SELECT 1 FROM (OPPORTUNITY_ROWS) opportunity WHERE ');
-    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);");
+    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectBodySql(`1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);");
     expect(analytics).not.toContain(clock);
     expect(record).not.toContain(clock);
     expect(record).not.toContain(opportunity);
@@ -210,7 +210,7 @@ describe('crm read-tail r14 parameterized families', () => {
     const purchases = src('purchases.ts'), record = src('record-purchases.ts'), sales = src('sales-package-obligations.ts');
     const prefix = crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');
     expect(prefix).toBe('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
-    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');");
+    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectBodySql('1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');");
     expect(purchases.match(/export const crmOpportunityLeadSql=/g)).toHaveLength(1);
     expect(record.match(/\$\{crmOpportunityLeadSql\}/g)).toHaveLength(1);
     // The Sales obligation scan is native; only the record-scope projection
@@ -352,7 +352,7 @@ describe('crm read-tail r18 parameterized families', () => {
     expect(record.match(/SELECT id FROM/g) ?? []).toHaveLength(0);
     expect(readFileSync(resolve(owner, 'adapters/read-tail-r46-sql.ts'), 'utf8')).toContain('export const crmSelectBodySql');
     expect(record).toContain("const nativeIds=[crmNativeIdSql('crm_leads'),crmNativeIdSql('crm_lead_activities'),crmNativeIdSql('crm_opportunities'),crmNativeIdSql('crm_accounts'),crmNativeIdSql('crm_contacts'),crmNativeIdSql('crm_guest_links')].join(' UNION ALL ');");
-    expect(record).toContain("EXISTS(${crmSelectOneSql(`(${nativeIds}) native_crm WHERE native_crm.id=${id}`)})");
+    expect(record).toContain("EXISTS(${crmSelectBodySql(`1 FROM (${nativeIds}) native_crm WHERE native_crm.id=${id}`)})");
     expect(record).not.toContain('`(${nativeIds}) actual WHERE id=?`');
     // r8-r17 helpers stay in place.
     expect(record).toContain('${crmOpportunityLeadSql}');
@@ -514,9 +514,9 @@ describe('crm read-tail r22 assignment-scope EXISTS family', () => {
 
   it('renders all three assignment-scope guards byte-identically from one parameterized helper', () => {
     const purchases = src('purchases.ts');
-    // Both SELECT heads fold into the owner r42/r46 renderers; the cross-owner
+    // Both SELECT heads fold into the canonical r46 renderer; the cross-owner
     // assignment fragment stays an opaque interpolated placeholder here.
-    expect(purchases).toContain('export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectOneSql(`(${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;');
+    expect(purchases).toContain('export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectBodySql(`1 FROM (${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;');
     const assignmentReadSql = (alias: string, permission: string) => `\${assignmentReadSql('${alias}','${permission}')}`;
     const render = (columns: string, alias: string, permission: string) =>
       `EXISTS(${crmSelectOneSql(`(${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias, permission)}`)})`;

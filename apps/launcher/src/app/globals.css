@@ -580,7 +580,6 @@
 @source "../../../../modules/crm/server/src/adapters/purchases.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r33-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r35-sql.ts";
-@source "../../../../modules/crm/server/src/adapters/read-tail-r42-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/read-tail-r46-sql.ts";
 @source "../../../../modules/crm/server/src/adapters/record-purchases.ts";
 @source "../../../../modules/crm/server/src/application/leads.ts";
@@ -875,7 +874,6 @@
 @source "../../../../modules/finance/server/src/adapters/finance-read-tail-r22-sql.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-read-tail-r23-sql.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts";
-@source "../../../../modules/finance/server/src/adapters/finance-read-tail-r39-sql.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-read-tail-r43-sql.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-read-tail-r44-sql.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-read-tail-r50-sql.ts";
@@ -2804,7 +2802,6 @@
 @source "../../../../modules/pos/server/src/adapters/commerce-attachment-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/executive-evidence-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/executive-metric-projections.ts";
-@source "../../../../modules/pos/server/src/adapters/finance-bank-cash-source.ts";
 @source "../../../../modules/pos/server/src/adapters/finance-record-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/initial-physical-stock-sources.ts";
 @source "../../../../modules/pos/server/src/adapters/metric-purchases.ts";
@@ -2848,7 +2845,6 @@
 @source "../../../../modules/pos/server/src/public/commerce-attachment-sources.ts";
 @source "../../../../modules/pos/server/src/public/executive-evidence-sources.ts";
 @source "../../../../modules/pos/server/src/public/executive-metric-projections.ts";
-@source "../../../../modules/pos/server/src/public/finance-bank-cash-source.ts";
 @source "../../../../modules/pos/server/src/public/finance-record-sources.ts";
 @source "../../../../modules/pos/server/src/public/initial-physical-stock-sources.ts";
 @source "../../../../modules/pos/server/src/public/native-pos-core-statement.ts";
