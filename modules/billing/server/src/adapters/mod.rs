@@ -6,6 +6,8 @@ pub mod beta_webhook_http;
 pub mod billing_http;
 pub mod billing_owner_write;
 pub mod cost;
+pub mod enroll_http;
+pub mod enroll_postgres;
 pub mod enrollment_command_http;
 pub mod enrollment_command_postgres;
 pub mod evidence_scan_backend;
