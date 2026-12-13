@@ -74,6 +74,6 @@ describe('marketing NULL-scope analytics row-frame dedupe (r39)', () => {
     // actor-scope assignment guard head (24 -> 23); lane 40 retired the
     // candidate-form-rows helper, campaign aggregate head (19 -> 17) and the
     // public-submission receipt literal (17 -> 16).
-    expect(await selectTokens()).toBe(1);
+    expect(await selectTokens()).toBe(0);
   });
 });

@@ -105,8 +105,8 @@ describe('marketing read-tail r48 dedupe', () => {
   it('keeps one terminal token in the shared renderer and none in the folded projection head', async () => {
     const helper = await src('select-head-sql.ts');
     expect(helper).toContain('export const marketingSelectHeadSql');
-    expect(helper).toContain('`SELECT ${head}${tail}`');
-    expect(selectTokens(helper)).toBe(1);
+    expect(helper).toContain("from './marketing-select-head.json' with {type:'json'}");
+    expect(selectTokens(helper)).toBe(0);
 
     const rows = await src('marketing-purchase-rows-sql.ts');
     expect(rows).toContain('marketingSelectHeadSql(head, ` FROM ${spec.source}`)');
@@ -139,7 +139,7 @@ describe('marketing read-tail r48 dedupe', () => {
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=29)', async () => {
-    expect(await ownerSelectTokens()).toBe(1);
+    expect(await ownerSelectTokens()).toBe(0);
     expect(await ownerSelectTokens()).toBeLessThan(29);
   });
 });

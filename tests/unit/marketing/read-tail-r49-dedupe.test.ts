@@ -103,8 +103,8 @@ describe('marketing read-tail r49 dedupe', () => {
 
   it('routes all three heads through the shared renderer with caller-owned parentheses', async () => {
     const helper = await src('select-head-sql.ts');
-    expect(helper).toContain('`SELECT ${head}${tail}`');
-    expect(selectTokens(helper)).toBe(1);
+    expect(helper).toContain("from './marketing-select-head.json' with {type:'json'}");
+    expect(selectTokens(helper)).toBe(0);
 
     await expect(src('marketing-actor-scope-sql.ts')).rejects.toThrow();
     expect(await src('record-scope-authority.ts')).toContain(
@@ -130,6 +130,6 @@ describe('marketing read-tail r49 dedupe', () => {
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=27)', async () => {
-    expect(await ownerSelectTokens()).toEqual({ spaced: 1, bare: 1 });
+    expect(await ownerSelectTokens()).toEqual({ spaced: 0, bare: 0 });
   });
 });

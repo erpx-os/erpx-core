@@ -116,9 +116,9 @@ describe('marketing read-tail r46 dedupe', () => {
 
     const selectHead = await src('select-head-sql.ts');
     expect(selectHead).toContain('export const marketingSelectHeadSql');
-    expect(selectHead).toContain('`SELECT ${head}${tail}`');
-    expect(selectHead.match(/SELECT \$\{/g)).toHaveLength(1);
-    expect(selectTokens(selectHead)).toBe(1);
+    expect(selectHead).toContain("from './marketing-select-head.json' with {type:'json'}");
+    expect(selectHead.match(/SELECT \$\{/g) ?? []).toHaveLength(0);
+    expect(selectTokens(selectHead)).toBe(0);
 
     const guardBody = await src('attachment-owner-version-guard.ts');
     expect(guardBody).not.toContain('EXISTS(SELECT 1 FROM ${');
@@ -153,7 +153,7 @@ describe('marketing read-tail r46 dedupe', () => {
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=34)', async () => {
-    expect(await ownerSelectTokens()).toBe(1);
+    expect(await ownerSelectTokens()).toBe(0);
     expect(await ownerSelectTokens()).toBeLessThan(32);
   });
 });

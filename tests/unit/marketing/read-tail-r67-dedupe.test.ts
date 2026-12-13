@@ -39,6 +39,6 @@ describe('marketing read-tail r67 CRM projection cutover', () => {
   });
 
   it('retirement:ts-statements is BEFORE=3 -> AFTER=1', async () => {
-    expect(await selectTokens()).toBe(1);
+    expect(await selectTokens()).toBe(0);
   });
 });

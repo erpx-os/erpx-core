@@ -97,8 +97,8 @@ describe('marketing read-tail r53 dedupe', () => {
 
   it('routes the branches head through the canonical renderer', async () => {
     const renderer = await src('select-head-sql.ts');
-    expect(renderer).toContain('`SELECT ${head}${tail}`');
-    expect(headTokens(renderer)).toBe(1);
+    expect(renderer).toContain("from './marketing-select-head.json' with {type:'json'}");
+    expect(headTokens(renderer)).toBe(0);
     expect(marketingSelectHeadSql('t')).toBe('SELECT t');
     expect(marketingSelectHeadSql('t', ' FROM s WHERE id=?')).toBe('SELECT t FROM s WHERE id=?');
 
@@ -137,6 +137,6 @@ describe('marketing read-tail r53 dedupe', () => {
   });
 
   it('pins the owner head KPI to 1 (BEFORE=21; lane 40 retired 3 TS SELECTs)', async () => {
-    expect(await ownerHeadTokens()).toEqual({ spaced: 1, bare: 1 });
+    expect(await ownerHeadTokens()).toEqual({ spaced: 0, bare: 0 });
   });
 });

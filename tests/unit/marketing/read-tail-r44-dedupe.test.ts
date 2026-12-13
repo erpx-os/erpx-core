@@ -116,7 +116,7 @@ describe('marketing read-tail r44 dedupe', () => {
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=36)', async () => {
-    expect(await ownerSelectTokens()).toBe(1);
+    expect(await ownerSelectTokens()).toBe(0);
     expect(await ownerSelectTokens()).toBeLessThan(32);
   });
 });

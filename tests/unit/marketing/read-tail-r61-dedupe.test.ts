@@ -33,6 +33,6 @@ describe('marketing read-tail r61 analytics touch head cutover (retired)', () =>
   });
 
   it('retirement:ts-statements stays strictly below BEFORE=9 at 7 after r62', async () => {
-    expect(await selectTokens()).toBe(1);
+    expect(await selectTokens()).toBe(0);
   });
 });

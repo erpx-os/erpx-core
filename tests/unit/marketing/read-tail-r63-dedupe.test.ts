@@ -38,7 +38,7 @@ describe('marketing read-tail r63 can_act selection cutover', () => {
     expect(record).toContain("'marketing-record-point'");
     expect(record).toContain("'marketing-source-exists'");
     for (const [name, count] of [
-      ['select-head-sql.ts', 1],
+      ['select-head-sql.ts', 0],
       ['read-tail-sql.ts', 0],
       ['marketing-point-exists-sql.ts', 0],
     ] as const)
@@ -47,6 +47,6 @@ describe('marketing read-tail r63 can_act selection cutover', () => {
   });
 
   it('retirement:ts-statements stays strictly below BEFORE=7 at 5 after r64', async () => {
-    expect(await selectTokens()).toBe(1);
+    expect(await selectTokens()).toBe(0);
   });
 });

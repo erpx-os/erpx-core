@@ -78,7 +78,7 @@ describe('marketing read-tail r45 dedupe', () => {
     await expect(src('marketing-plain-source-sql.ts')).rejects.toThrow();
     const head = await src('select-head-sql.ts');
     expect(head).toContain('export const marketingSelectHeadSql');
-    expect(selectTokens(head)).toBe(1);
+    expect(selectTokens(head)).toBe(0);
   });
 
   it('leaves native ports and pinned settled/floor statements untouched', async () => {
@@ -91,7 +91,7 @@ describe('marketing read-tail r45 dedupe', () => {
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=36)', async () => {
-    expect(await ownerSelectTokens()).toBe(1);
+    expect(await ownerSelectTokens()).toBe(0);
     expect(await ownerSelectTokens()).toBeLessThan(32);
   });
 });

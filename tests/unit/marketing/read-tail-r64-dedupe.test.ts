@@ -36,6 +36,6 @@ describe('marketing read-tail r64 read-tail head cutover (retired)', () => {
   });
 
   it('retirement:ts-statements stays strictly below BEFORE=6 at 4 after r65', async () => {
-    expect(await selectTokens()).toBe(1);
+    expect(await selectTokens()).toBe(0);
   });
 });

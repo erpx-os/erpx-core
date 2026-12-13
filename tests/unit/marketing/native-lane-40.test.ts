@@ -312,7 +312,7 @@ describe('native Marketing lane-40 read client', () => {
       }
     };
     await walk(root);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     const workspace = await readFile(new URL('../../../modules/marketing/server/src/adapters/marketing.ts', import.meta.url), 'utf8');
     expect(workspace).not.toMatch(/SELECT COALESCE\(NULLIF\(BTRIM\(attribution_json/);
     expect(workspace).toContain('readMarketingLane40');

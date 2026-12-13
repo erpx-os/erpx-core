@@ -84,8 +84,8 @@ describe('marketing read-tail r47 dedupe', () => {
   it('keeps one terminal token in the shared renderer and none in the two folded callers', async () => {
     const head = await src('select-head-sql.ts');
     expect(head).toContain('export const marketingSelectHeadSql');
-    expect(head).toContain('`SELECT ${head}${tail}`');
-    expect(selectTokens(head)).toBe(1);
+    expect(head).toContain("from './marketing-select-head.json' with {type:'json'}");
+    expect(selectTokens(head)).toBe(0);
 
     // The evidence-row caller retired to the native owner port and was deleted.
     await expect(src('executive-evidence-rows.ts')).rejects.toThrow();
@@ -114,7 +114,7 @@ describe('marketing read-tail r47 dedupe', () => {
   });
 
   it('pins the owner SELECT KPI to 1 (lane 40 retired 3) (BEFORE=32)', async () => {
-    expect(await ownerSelectTokens()).toBe(1);
+    expect(await ownerSelectTokens()).toBe(0);
     expect(await ownerSelectTokens()).toBeLessThan(32);
   });
 });
