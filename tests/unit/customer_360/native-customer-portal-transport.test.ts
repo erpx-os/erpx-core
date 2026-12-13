@@ -303,6 +303,33 @@ describe('Customer 360 package-obligation native plan', () => {
     }
   });
 
+  it('retired portal-release kinds are no longer admitted by the TS bridge', async () => {
+    const key = 'ERPX_NATIVE_CUSTOMER_360_READ_CONFIG';
+    const previous = process.env[key];
+    process.env[key] = config({
+      privateBaseUrl: 'http://127.0.0.1:44998',
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company' }],
+    });
+    try {
+      const send = async () => new Response(JSON.stringify({
+        data: { statement: { sql: 'x', values: [] } },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      for (const kind of ['c360_rd_portal_release_true', 'c360_rd_portal_release_false', 'c360_rd_portal_release_eng'])
+        await expect(nativeC360ReadStatement(kind, ['company'], send)).rejects.toThrow();
+      const bridge = c360Src('native-customer-360-read.ts');
+      for (const gone of ['RD_PORTAL_RELEASE_TRUE', 'RD_PORTAL_RELEASE_FALSE', 'RD_PORTAL_RELEASE_ENG', 'c360_rd_portal_release_true', 'c360_rd_portal_release_false', 'c360_rd_portal_release_eng'])
+        expect(bridge).not.toContain(gone);
+      // The Rust gate owner executes the release decision natively
+      // (customer-authority portal_binding); the c360 Rust registry is
+      // untouched in this slice.
+      const rust = c360Src('native_360_read_sql.rs');
+      expect(rust).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  });
+
   it('retirement r19:ts-statements is strictly lower than BEFORE=7 (expected 0)', () => {
     let total = 0;
     const walk = (dir: string) => {

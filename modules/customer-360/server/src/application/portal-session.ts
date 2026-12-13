@@ -1,7 +1,6 @@
 import type { HoldingId } from "../../../../../platform/runtime/server/src/public/runtime";
 
 export type CustomerPortalSessionActor = { userId: string; email: string; holdingId?: HoldingId; holdingSlug?: string; holdingName?: string };
-export type CustomerSharedFile = { linkId: string; label: string; previewAvailable: true };
 
 export function createCustomerPortalSessionApplication(ports: { error(status: number, code: string, message: string): Error }) {
   return {
