@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40645,
+    "revision": 40649,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:55:32.488Z",
-      "expiresAt": "2026-12-13T23:25:32.488Z",
+      "heartbeatAt": "2026-12-13T22:56:35.295Z",
+      "expiresAt": "2026-12-13T23:26:35.295Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
+          "heartbeatAt": "2026-12-13T22:56:35.295Z",
+          "expiresAt": "2026-12-13T23:26:35.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -244149,8 +244149,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:10.898Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
+          "heartbeatAt": "2026-12-13T22:56:35.295Z",
+          "expiresAt": "2026-12-13T23:26:35.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258400,8 +258400,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
+          "heartbeatAt": "2026-12-13T22:56:35.295Z",
+          "expiresAt": "2026-12-13T23:26:35.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288657,8 +288657,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
+          "heartbeatAt": "2026-12-13T22:56:35.295Z",
+          "expiresAt": "2026-12-13T23:26:35.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -291020,8 +291020,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:15.449Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
+          "heartbeatAt": "2026-12-13T22:56:35.295Z",
+          "expiresAt": "2026-12-13T23:26:35.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -299537,22 +299537,262 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:53:48.938Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+        "lastPushedSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 29,
+            "after": 29,
+            "sourceSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+            "residual": [
+              {
+                "path": "modules/collaboration/server/src/adapters/field-command-owner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/handover-receipts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-lane-15/field-command-client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-notification-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/social-source-policy.ts",
+                "writes": 3,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-social-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-social-read-policy.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-task-purchase-source.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-task-read-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "W453 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+            "note": "W453 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 29,
+            "after": 29,
+            "sourceSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+            "residual": [
+              {
+                "path": "modules/collaboration/server/src/adapters/field-command-owner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/handover-receipts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-lane-15/field-command-client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-notification-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/social-source-policy.ts",
+                "writes": 3,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-social-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-social-read-policy.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-task-purchase-source.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-task-read-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "W453 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+            "note": "W453 packet; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/collaboration/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 29,
+            "after": 29,
+            "sourceSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+            "residual": [
+              {
+                "path": "modules/collaboration/server/src/adapters/field-command-owner.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/final-root-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/handover-receipts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-lane-15/field-command-client.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/native-notification-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/social-source-policy.ts",
+                "writes": 3,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-social-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-social-read-policy.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-task-purchase-source.ts",
+                "writes": 5,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/adapters/work-task-read-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/collaboration/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.collaboration.native-inbox-read",
+                "removalCondition": "Residual probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "W453 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "08c011563e3c49cbaf0077cdb7e340cf263edd64",
+            "note": "W453 packet; see lane REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -299574,7 +299814,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Cut work-package-obligations facts (234->lower), advisory/FOR UPDATE locks protected; tests"
+        "nextAction": "Checkpointed Train R8-157."
       },
       {
         "goalId": "G4",
@@ -418560,8 +418800,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:55:32.488Z",
-          "expiresAt": "2026-12-13T23:25:32.488Z",
+          "heartbeatAt": "2026-12-13T22:56:35.295Z",
+          "expiresAt": "2026-12-13T23:26:35.295Z",
           "generation": 356
         },
         "baseSha": null,
@@ -418689,20 +418929,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3225,
+      "migratedPackets": 3226,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 7,
+        "in_progress": 6,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3225,
+        "migrated": 3226,
         "blocked": 154,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:55:42.539Z",
+    "updatedAt": "2026-12-13T22:56:37.438Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
