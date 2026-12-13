@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39611,
+    "revision": 39616,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:15:26.445Z",
-      "expiresAt": "2026-12-13T21:45:26.445Z",
+      "heartbeatAt": "2026-12-13T21:15:47.269Z",
+      "expiresAt": "2026-12-13T21:45:47.269Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -50685,8 +50685,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -173298,8 +173298,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:17.480Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -254402,8 +254402,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:06.742Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266968,8 +266968,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -276080,8 +276080,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:04.536Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -330552,8 +330552,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -373280,8 +373280,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:19.629Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -385283,7 +385283,7 @@
         "resources": [
           "owner:records-barrel-cycle"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
         "implementedCommit": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
@@ -385312,11 +385312,275 @@
             "result": "passed",
             "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
             "note": "R8W157 verify."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 51,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              }
+            ],
+            "note": "R8W157: barrel split verified bbcd5e2->7d01b9->03dedd; 29/29."
+          },
+          {
+            "command": "unit native-records-read/detail/context-cutover 29/29",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W157."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 51,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              }
+            ],
+            "note": "R8W157: barrel split verified bbcd5e2->7d01b9->03dedd; 29/29."
+          },
+          {
+            "command": "unit native-records-read/detail/context-cutover 29/29",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W157."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 51,
+            "after": 51,
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when sibling organization retire packet closes this residual."
+              }
+            ],
+            "note": "R8W157: barrel split verified bbcd5e2->7d01b9->03dedd; 29/29."
+          },
+          {
+            "command": "unit native-records-read/detail/context-cutover 29/29",
+            "result": "passed",
+            "sourceSha": "ed9bf9a94ca54af0eeaf91e46ab333010f0a6e16",
+            "note": "R8W157."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Verified by R8W157 (split chain bbcd5e2/7d01b9/03dedd, 29/29) but gate demands migration status; needs lead ruling on done vs migrated for repair kind.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-33 (flatBound).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -385324,7 +385588,8 @@
           "previousStatus": "integrating",
           "reason": "handoff",
           "nextAction": "Verified by R8W157 (split chain bbcd5e2/7d01b9/03dedd, 29/29) but gate demands migration status; needs lead ruling on done vs migrated for repair kind."
-        }
+        },
+        "retireTaskId": "retire.organization.organization"
       },
       {
         "id": "repair.learning.executive-metric-public-import",
@@ -386508,8 +386773,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:16.517Z",
-          "heartbeatAt": "2026-12-13T21:15:26.445Z",
-          "expiresAt": "2026-12-13T21:45:26.445Z",
+          "heartbeatAt": "2026-12-13T21:15:47.269Z",
+          "expiresAt": "2026-12-13T21:45:47.269Z",
           "generation": 356
         },
         "baseSha": null,
@@ -387121,20 +387386,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3075,
+      "migratedPackets": 3076,
       "statusCounts": {
         "pending": 11,
         "in_progress": 8,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3075,
-        "blocked": 295,
+        "migrated": 3076,
+        "blocked": 294,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:15:28.520Z",
+    "updatedAt": "2026-12-13T21:15:49.999Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
