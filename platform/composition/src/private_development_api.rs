@@ -12024,6 +12024,13 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_AGENT_CONFIGURATION_INVALID")?,
             );
         }
+        #[cfg(feature = "existing-business")]
+        if !agent_workspace_targets.is_empty() {
+            router = router.merge(
+                crate::agent_governance::agent_workspace_router(agent_workspace_targets)
+                    .map_err(|_| "PRIVATE_API_AGENT_CONFIGURATION_INVALID")?,
+            );
+        }
         if !ai_provider_targets.is_empty() {
             router = router.merge(
                 erpx_agent_server::public::providers::ai_provider_http_router(ai_provider_targets)
