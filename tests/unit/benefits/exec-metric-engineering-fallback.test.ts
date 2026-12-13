@@ -125,6 +125,38 @@ describe('retire.benefits.exec-metric-engineering-fallback closure', () => {
     expect(rust).toContain('ENG_STATEMENTS.len(), 48');
   });
 
+  test('all 66 TS exec kinds are Rust-registered and command-plan is composition-mounted', () => {
+    const projection = src('executive-metric-projections.ts');
+    const rust = src('native_owner_read_sql.rs');
+    const kinds = [...new Set(projection.match(/benefits_rd_exec_metric_[a-z0-9_]+/g) ?? [])];
+    expect(kinds.length).toBe(66);
+    for (const kind of kinds) {
+      expect(rust, kind).toContain(kind);
+    }
+    expect(rust.match(/NativeBenefitEngStatement \{ statement:/g)?.length).toBe(48);
+    // Owner execution proof (read-only citations): the command-plan route
+    // resolves ENG kinds through plan_eng_statement under the 72-bind cap,
+    // and composition merges the benefits command router for each Holding.
+    const http = src('command_http.rs');
+    expect(http).toContain('/api/v1/holdings/{holding_slug}/benefits/command-plan');
+    expect(http).toContain('is_eng(kind)');
+    expect(http).toContain('plan_eng_statement(kind, values.clone())');
+    expect(http).toContain('values.len() > 72');
+    const composition = readFileSync(
+      resolve(__dirname, '../../../platform/composition/src/private_development_api.rs'),
+      'utf8',
+    );
+    expect(composition).toContain('BenefitsCommandHttpTarget');
+    expect(composition).toContain('benefits_command_http_router(');
+    // Bridge SELECTs are confined to the ENG validator literals at the end
+    // of native-benefit-read.ts; the transport head executes no SQL text.
+    const bridge = src('native-benefit-read.ts');
+    const validatorStart = bridge.indexOf('const ENG_FENCE_MARKER');
+    expect(validatorStart).toBeGreaterThan(0);
+    expect(bridge.slice(0, validatorStart)).not.toMatch(/\bSELECT\b/);
+    expect(bridge.slice(validatorStart)).toMatch(/\bSELECT\b/);
+  });
+
   test('validator accepts workforce wrapper, rejects wrong expr and injection', () => {
     expect(validateEngScheduled('FALSE', 'workforce_actor_scope.company_id')).toBe(true);
     expect(validateEngScheduled('TRUE', 'workforce_actor_scope.company_id')).toBe(true);
