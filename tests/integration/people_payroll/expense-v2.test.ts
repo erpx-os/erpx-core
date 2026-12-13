@@ -5,6 +5,7 @@ import {
   expenseDb as db,
   expenseFixture,
   key,
+  confirmExpensePaymentNative,
 } from "../../support/helpers/expense-fixture";
 import {saveExpense,transitionExpense,postExpense,expenseDetail,revokeExpenseAttachment,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
 import {canEditExpense,canReviewExpense,canPostExpenses,getExpense} from '@erpx/people-payroll-server/public/expense-read';
@@ -16,7 +17,7 @@ import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-
 import {approvalView,prepareDecision} from '@erpx/workflow-server/public/approval-planning';
 import {rerouteApproval} from '@erpx/workflow-server/public/approvals';
 import {commitWorkflowCommand} from "../../support/helpers/native-workflow-commit";
-import {createExpensePayment,confirmExpensePayment} from '@erpx/people-payroll-server/public/expense-payments';
+import {createExpensePayment} from '@erpx/people-payroll-server/public/expense-payments';
 import {settleInvoice} from '@erpx/commerce-server/public/commerce';
 import { bindRecordAttachmentSet } from "@erpx/files-server/public/attachments/service";
 import {nativeExpenseReads} from '@erpx/people-payroll-server/adapters/expense-read';
@@ -286,15 +287,17 @@ it("separates approval from atomic GL posting, preserves partial payments and re
       reference: key(),
     };
   await expect(
-    confirmExpensePayment(f.payer, draftId, input, key()),
+    confirmExpensePaymentNative(f.payer, draftId, input, key()),
   ).rejects.toMatchObject({ code: "PAYMENT_SLIP_REQUIRED" });
   const checksum = key();
   await f.attach(draftId, "expense_payment", checksum);
   const command = key(),
-    paid = await confirmExpensePayment(f.payer, draftId, input, command);
+    paid = await confirmExpensePaymentNative(f.payer, draftId, input, command);
   expect(paid.outstandingMinor).toBe(6700);
-  expect(await confirmExpensePayment(f.payer, draftId, input, command)).toEqual(
-    paid,
+  // Native replay returns the trimmed receipt shape (N398/N399), not the
+  // first-execution body.
+  expect(await confirmExpensePaymentNative(f.payer, draftId, input, command)).toEqual(
+    { id, draftId, version: input.expectedVersion + 1 },
   );
   row = await getExpense(f.payer, id);
   expect(row.status).toBe("posted");
@@ -304,7 +307,7 @@ it("separates approval from atomic GL posting, preserves partial payments and re
   );
   await f.attach(second, "expense_payment", checksum);
   await expect(
-    confirmExpensePayment(
+    confirmExpensePaymentNative(
       f.payer,
       second,
       { ...input, amount: "67", reference: key() },
@@ -316,7 +319,7 @@ it("separates approval from atomic GL posting, preserves partial payments and re
     .bind(second)
     .run();
   await f.attach(second, "expense_payment");
-  await confirmExpensePayment(
+  await confirmExpensePaymentNative(
     f.payer,
     second,
     { ...input, amount: "67", reference: key() },
@@ -674,14 +677,14 @@ it('withdraws only Expenses after independent rejection, cancellation, exact par
  const cancelInput={expectedVersion:Number((await getExpense(f.claimant,cancelled)).version),reason:'Cancelled through the original claimant owner'},cancelKey=key(),cancelledResult=await transitionExpense(f.claimant,cancelled,'cancel',cancelInput,cancelKey);expect(await transitionExpense(f.claimant,cancelled,'cancel',cancelInput,cancelKey)).toEqual(cancelledResult);
  const paidSource=await postExpenseAddonClaim(paidId),reversedSource=await postExpenseAddonClaim(reversedId);
  const payments: {draftId:string;input:{expectedVersion:number;date:string;amount:string;reference:string};command:string;result:Record<string,unknown>}[]=[];
- for(const amount of ['40','67']){const row=await getExpense(f.payer,paidId),draftId=String((await createExpensePayment(f.payer,paidId,Number(row.version),key())).draftId);await f.attach(draftId,'expense_payment');const input={expectedVersion:1,date:'2026-09-03',amount,reference:key()},command=key(),result=await confirmExpensePayment(f.payer,draftId,input,command);expect(await confirmExpensePayment(f.payer,draftId,input,command)).toEqual(result);payments.push({draftId,input,command,result});}
+ for(const amount of ['40','67']){const row=await getExpense(f.payer,paidId),draftId=String((await createExpensePayment(f.payer,paidId,Number(row.version),key())).draftId);await f.attach(draftId,'expense_payment');const input={expectedVersion:1,date:'2026-09-03',amount,reference:key()},command=key();await confirmExpensePaymentNative(f.payer,draftId,input,command);const replay={id:paidId,draftId,version:input.expectedVersion+1};expect(await confirmExpensePaymentNative(f.payer,draftId,input,command)).toEqual(replay);payments.push({draftId,input,command,result:replay});}
  expect((await getExpense(f.claimant,paidId))).toMatchObject({status:'reimbursed',outstanding_minor:0});
  const reverseInput={expectedVersion:Number((await getExpense(f.manager,reversedId)).version),periodId:f.period,entryDate:'2026-09-03',reason:'Independent unpaid claim reversal retains original journals'},reverseKey=key(),reversal=await reverseExpense(f.manager,reversedId,reverseInput,reverseKey);expect(await reverseExpense(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
  const final=await expenseAddonObservation();expect(final.observations.map(row=>[row.moduleId,row.outstanding])).toEqual([['people_payroll',0],['finance',0]]);
  const retained=await expenseAddonImage(),request=await expenseAddonWithdrawal(),preview=await expenseAddonReview(request);expect(await expenseAddonReview(request,true)).toEqual(preview);expect(await expenseAddonReview(request,true)).toEqual(preview);
  // Native committed command replays remain original after the addon becomes
  // inactive; no money, claim, journal or immutable command is applied twice.
- expect(await postExpense(f.manager,paidId,paidSource.input,paidSource.command)).toEqual(paidSource.posted);expect(await postExpense(f.manager,reversedId,reversedSource.input,reversedSource.command)).toEqual(reversedSource.posted);for(const payment of payments)expect(await confirmExpensePayment(f.payer,payment.draftId,payment.input,payment.command)).toEqual(payment.result);expect(await reverseExpense(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
+ expect(await postExpense(f.manager,paidId,paidSource.input,paidSource.command)).toEqual(paidSource.posted);expect(await postExpense(f.manager,reversedId,reversedSource.input,reversedSource.command)).toEqual(reversedSource.posted);for(const payment of payments)expect(await confirmExpensePaymentNative(f.payer,payment.draftId,payment.input,payment.command)).toEqual(payment.result);expect(await reverseExpense(f.manager,reversedId,reverseInput,reverseKey)).toEqual(reversal);
  const after=await expenseAddonImage();for(const field of ['expenses','drafts','payments','allocations','journals','lines','invoices','money','receipts','audit','outbox'] as const)expect(after?.[field]).toEqual(retained?.[field]);expect((await readCompanyPackageGrants(db,f.company)).filter(row=>['people','people-payroll'].includes(row.packageId)).map(row=>row.state)).toEqual(['active','active']);
  }finally{vi.unstubAllEnvs();}
 });
@@ -885,7 +888,7 @@ it('cancelling an abandoned payment preparation leaves its genuine payable due a
  const {cancelExpensePayment}=await import('@erpx/people-payroll-server/public/expense-payments');await expenseAddonGrant('people');await expenseAddonGrant('people-expenses');vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');
  try{const id=await f.claim();await f.throughAccounts(id);await postExpenseAddonClaim(id);const parent=await getExpense(f.payer,id),abandoned=String((await createExpensePayment(f.payer,id,Number(parent.version),key())).draftId),input={expectedVersion:1,expenseVersion:Number(parent.version),reason:'Independent Treasury verified this unused bank preparation',paymentNotExecuted:true as const};await cancelExpensePayment(f.payer,id,abandoned,input,key());
   expect(await getExpense(f.payer,id)).toMatchObject({status:'posted',outstanding_minor:10700,version:parent.version});await expenseAddonGrant('people-expenses','draining');const withdrawal=await expenseAddonWithdrawal();await expect(expenseAddonReview(withdrawal,true)).rejects.toThrow('PACKAGE_OBLIGATIONS_REMAIN');
-  const actual=String((await createExpensePayment(f.payer,id,Number(parent.version),key())).draftId);await f.attach(actual,'expense_payment');await confirmExpensePayment(f.payer,actual,{expectedVersion:1,date:'2026-09-03',amount:'107',reference:key()},key());const current=await getExpense(f.payer,id),before=await expenseAddonImage();await expect(cancelExpensePayment(f.payer,id,actual,{...input,expenseVersion:Number(current.version),expectedVersion:2},key())).rejects.toMatchObject({code:'EXPENSE_PAYMENT_NOT_CANCELLABLE'});expect(await expenseAddonImage()).toEqual(before);expect((await expenseAddonObservation()).total).toBe(0);await expenseAddonReview(await expenseAddonWithdrawal(),true);
+  const actual=String((await createExpensePayment(f.payer,id,Number(parent.version),key())).draftId);await f.attach(actual,'expense_payment');await confirmExpensePaymentNative(f.payer,actual,{expectedVersion:1,date:'2026-09-03',amount:'107',reference:key()},key());const current=await getExpense(f.payer,id),before=await expenseAddonImage();await expect(cancelExpensePayment(f.payer,id,actual,{...input,expenseVersion:Number(current.version),expectedVersion:2},key())).rejects.toMatchObject({code:'EXPENSE_PAYMENT_NOT_CANCELLABLE'});expect(await expenseAddonImage()).toEqual(before);expect((await expenseAddonObservation()).total).toBe(0);await expenseAddonReview(await expenseAddonWithdrawal(),true);
  }finally{vi.unstubAllEnvs();}
 });
 it('payment cancellation checks its exact original parent and child again after deferred effects in enforced and ordinary disabled mode',async()=>{

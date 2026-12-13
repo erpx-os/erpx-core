@@ -5,6 +5,8 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import {saveExpense,transitionExpense,expenseUpdateSchema} from '@erpx/people-payroll-server/public/expenses';
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
+import {request as httpRequest} from 'node:http';
+import {nativeTestPasswordHash} from '../native-account-sso';
 export const expenseDb = env.H001_DB,
   key = () => crypto.randomUUID();
 export async function expenseFixture(mapped = true, withMoneyQuote = true, withFinancialReferences = true) {
@@ -118,4 +120,154 @@ export async function expenseFixture(mapped = true, withMoneyQuote = true, withF
     action,
     throughAccounts,
   };
+}
+
+export type NativeExpenseConfirmInput = { expectedVersion: number; date: string; amount: string; reference: string };
+export type NativeExpenseConfirmResult = { id: string; draftId: string; paymentId?: string; version: number; outstandingMinor?: number };
+
+const nativeExpenseHosts: Record<string, { slug: string; host: string }> = {
+  h001: { slug: "acme", host: "acme.jesadakorn.com" },
+  h002: { slug: "northstar", host: "northstar.jesadakorn.com" },
+  h003: { slug: "erpx", host: "erpx-internal.jesadakorn.com" },
+};
+// Mirrors the verified-account fixture password in helpers/portal-account.ts.
+const nativeExpensePassword = "Fictional-customer-preview-2026!";
+type NativeExpenseSession = { base: string; host: string; jar: Map<string, string>; context: Record<string, string> };
+const nativeExpenseSessions = new Map<string, Promise<NativeExpenseSession>>();
+
+function nativeExpenseError(status: number, code: string, message: string) {
+  const error = new Error(message) as Error & { status: number; code: string };
+  error.status = status;
+  error.code = code;
+  return error;
+}
+function nativeExpenseTransport(): string {
+  const raw = process.env.ERPX_NATIVE_ACCOUNT_SESSION_CONFIG;
+  const base = raw ? String((JSON.parse(raw) as { privateBaseUrl?: unknown }).privateBaseUrl ?? "") : "";
+  if (!base) throw nativeExpenseError(503, "NATIVE_EXPENSE_CONFIRM_UNAVAILABLE", "The native expense confirm transport is unavailable in this suite.");
+  return base;
+}
+function nativeCookieString(jar: Map<string, string>) {
+  return [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+function nativeCaptureCookies(setCookies: string[], jar: Map<string, string>) {
+  for (const raw of setCookies) {
+    const pair = raw.split(";")[0], eq = pair.indexOf("=");
+    if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+}
+async function nativeExpenseHttp(base: string, path: string, opts: { method?: string; host: string; origin: string; cookie?: string; headers?: Record<string, string>; body?: unknown; jar?: Map<string, string> }) {
+  const target = new URL(path, base), payload = opts.body === undefined ? undefined : Buffer.from(JSON.stringify(opts.body));
+  const headers: Record<string, string> = {
+    host: opts.host, origin: opts.origin, accept: "application/json",
+    ...(payload ? { "content-type": "application/json", "content-length": String(payload.length) } : {}),
+    ...(opts.cookie ? { cookie: opts.cookie } : {}), ...opts.headers,
+  };
+  const response = await new Promise<{ status: number; raw: Buffer; setCookie: string[] }>((resolve, reject) => {
+    const req = httpRequest({ host: target.hostname, port: Number(target.port), path: target.pathname + target.search, method: opts.method ?? "GET", headers }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(chunk as Buffer));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, raw: Buffer.concat(chunks), setCookie: (res.headers["set-cookie"] ?? []).map(String) }));
+    });
+    req.once("error", reject);
+    req.end(payload);
+  });
+  if (opts.jar) nativeCaptureCookies(response.setCookie, opts.jar);
+  let json: { data?: unknown; error?: { code?: unknown; message?: unknown } } | null = null;
+  try { json = JSON.parse(response.raw.toString()) as typeof json; } catch { /* surfaced by caller status handling */ }
+  return { status: response.status, json };
+}
+function nativeContextFrom(facts: Record<string, unknown>): Record<string, string> {
+  const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+  const context: Record<string, string> = {};
+  const put = (name: string, value?: string) => { if (value) context[name] = value; };
+  put("x-erpx-context-company", text(facts.companyId));
+  put("x-erpx-context-holding", text(facts.holdingId));
+  put("x-erpx-context-user", text(facts.userId));
+  put("x-erpx-context-assignment", text(facts.assignmentId));
+  if (typeof facts.revision === "number") context["x-erpx-context-revision"] = String(facts.revision);
+  if (typeof facts.assignmentVersion === "number") context["x-erpx-context-assignment-version"] = String(facts.assignmentVersion);
+  put("x-erpx-workspace-branch", text(facts.branchSlug));
+  put("x-erpx-workspace-department", text(facts.departmentSlug));
+  if (Array.isArray(facts.modules)) {
+    const values = (facts.modules as unknown[]).filter((value): value is string => typeof value === "string" && Boolean(value));
+    if (values.length) context["x-erpx-context-modules"] = values.join(",");
+  }
+  return context;
+}
+async function nativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSession> {
+  const cacheKey = `${actor.userId}:${actor.companyId}`;
+  let pending = nativeExpenseSessions.get(cacheKey);
+  if (!pending) {
+    pending = setupNativeExpenseSession(actor).catch(error => { nativeExpenseSessions.delete(cacheKey); throw error; });
+    nativeExpenseSessions.set(cacheKey, pending);
+  }
+  return pending;
+}
+async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSession> {
+  const base = nativeExpenseTransport();
+  const target = nativeExpenseHosts[String(actor.holdingId)] ?? nativeExpenseHosts.h001;
+  const origin = `https://${target.host}`, accountOrigin = "https://account-dev-erpx.jesadakorn.com", productOrigin = "https://people-dev-erpx.jesadakorn.com";
+  process.env.ERPX_ENVIRONMENT = "local";
+  process.env.ERPX_PRODUCT_ENVIRONMENT = "development";
+  process.env.ERPX_PRODUCT_ROUTING = "enabled";
+  process.env.ERPX_PRODUCT_SSO = "enabled";
+  const email = `${actor.userId}@example.test`, now = Date.now();
+  await env.CONTROL_DB.prepare('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,?,?,1,?,?) ON CONFLICT DO NOTHING').bind(actor.userId, actor.name, email, now, now).run();
+  await env.CONTROL_DB.prepare('INSERT INTO account(id,"accountId","providerId","userId",password,issuer,"createdAt","updatedAt") VALUES(?,?,\'credential\',?,?,\'local:credential\',?,?) ON CONFLICT DO NOTHING').bind(key(), actor.userId, actor.userId, await nativeTestPasswordHash(nativeExpensePassword), now, now).run();
+  const { nativeAccountHttp } = await import("@erpx/identity-access-server/public/native-account-http");
+  const { nativeTestSsoRequest } = await import("../native-account-sso");
+  const request = (value: string, path: string, cookie = "", method = "GET", body?: unknown) => new Request(value + path, { method, headers: { host: new URL(value).host, origin: value, cookie, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const cookiesOf = (response: Response) => response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  const fail = (status: number, label: string) => nativeExpenseError(status || 503, "NATIVE_EXPENSE_CONFIRM_SSO_FAILED", `${label} failed: ${status}`);
+  const signIn = await nativeAccountHttp(request(accountOrigin, "/api/auth/sign-in/email", "", "POST", { email, password: nativeExpensePassword }));
+  if (signIn.status !== 200) throw fail(signIn.status, "Native expense confirm sign-in");
+  const start = await nativeTestSsoRequest(request(productOrigin, "/sso/start?next=%2F"), "start");
+  if (start.status !== 303) throw fail(start.status, "Native expense confirm SSO start");
+  const authorizeUrl = new URL(start.headers.get("location")!);
+  const authorize = await nativeTestSsoRequest(request(accountOrigin, authorizeUrl.pathname + authorizeUrl.search, cookiesOf(signIn)), "authorize");
+  if (authorize.status !== 303) throw fail(authorize.status, "Native expense confirm SSO authorize");
+  const callbackUrl = new URL(authorize.headers.get("location")!);
+  const callback = await nativeTestSsoRequest(request(productOrigin, callbackUrl.pathname + callbackUrl.search, cookiesOf(start)), "callback");
+  if (callback.status !== 303) throw fail(callback.status, "Native expense confirm SSO callback");
+  const jar = new Map<string, string>();
+  for (const pair of cookiesOf(callback).split("; ")) {
+    const eq = pair.indexOf("=");
+    if (eq > 0) jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+  }
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}, callOrigin = origin) => {
+    const result = await nativeExpenseHttp(base, path, { method, host: target.host, origin: callOrigin, cookie: nativeCookieString(jar), headers, body, jar });
+    if (result.status < 200 || result.status >= 300) throw nativeExpenseError(result.status || 503, String(result.json?.error?.code ?? "NATIVE_EXPENSE_CONFIRM_FAILED"), String(result.json?.error?.message ?? "Native expense confirm request failed."));
+    return result.json?.data as Record<string, unknown> | undefined;
+  };
+  const slug = actor.holdingSlug;
+  await call("POST", `/api/v1/holdings/${slug}/companies/active`, { companyId: actor.companyId });
+  const facts = await call("GET", `/api/v1/holdings/${slug}/assignments/active`, undefined, { "x-erpx-requested-company": actor.companyId }) ?? {};
+  const options = (Array.isArray(facts.options) ? facts.options : []) as Array<Record<string, unknown>>;
+  const selected = options.find(option => option.id === actor.assignmentId) ?? options.find(option => option.role === "treasury");
+  if (!selected) throw nativeExpenseError(409, "NATIVE_EXPENSE_CONFIRM_CONTEXT_FAILED", "The payer assignment is unavailable in the native context.");
+  await call("POST", `/api/v1/holdings/${slug}/assignments/active`, { assignmentId: selected.id, revision: facts.revision });
+  let context: Record<string, string> = {};
+  try {
+    const data = await call("GET", `/internal/session-context?holding=${target.slug}`, undefined, { "x-erpx-requested-company": actor.companyId }, `http://127.0.0.1:${new URL(base).port}`) ?? {};
+    context = nativeContextFrom(data);
+  } catch { /* assignments facts below carry the same selection when the internal read is unmounted */ }
+  if (!Object.keys(context).length) context = nativeContextFrom({ ...facts, assignmentId: selected.id, assignmentVersion: selected.version, companyId: actor.companyId });
+  return { base, host: target.host, jar, context };
+}
+
+/** Native PDA confirm (gateway pin `expenses/{id}/payments/{paymentId}/confirm`),
+ * proven live in N398/N399. First execution returns paymentId/outstandingMinor;
+ * same-key replay returns the trimmed `{id, draftId, version}` receipt shape. */
+export async function confirmExpensePaymentNative(actor: WorkContext, draftId: string, input: NativeExpenseConfirmInput, command: string): Promise<NativeExpenseConfirmResult> {
+  const session = await nativeExpenseSession(actor);
+  const expenseId = await expenseDb.prepare("SELECT expense_id FROM expense_payment_drafts WHERE id=? AND company_id=?").bind(draftId, actor.companyId).first<string>("expense_id");
+  if (!expenseId) throw nativeExpenseError(404, "PAYMENT_DRAFT_NOT_FOUND", "Payment evidence does not belong to this claim.");
+  const result = await nativeExpenseHttp(session.base, `/api/v1/holdings/${actor.holdingSlug}/expenses/${expenseId}/payments/${draftId}/confirm`, {
+    method: "POST", host: session.host, origin: `https://${session.host}`, cookie: nativeCookieString(session.jar),
+    headers: { ...session.context, "idempotency-key": command }, body: input, jar: session.jar,
+  });
+  const data = result.json?.data as NativeExpenseConfirmResult | undefined;
+  if (result.status < 200 || result.status >= 300 || !data) throw nativeExpenseError(result.status || 503, String(result.json?.error?.code ?? "NATIVE_EXPENSE_CONFIRM_FAILED"), String(result.json?.error?.message ?? "Native expense confirm request failed."));
+  return data;
 }

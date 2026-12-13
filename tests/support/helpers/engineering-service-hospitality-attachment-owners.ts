@@ -1,6 +1,6 @@
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {expenseDb as db,expenseFixture,key} from "./expense-fixture";
+import {expenseDb as db,expenseFixture,key,confirmExpensePaymentNative} from "./expense-fixture";
 import type {AttachmentOwnerTuple,AttachmentOwnerFixture} from "./engineering-finance-people-attachment-owners";
 import { recordsPresentationQueries } from "@erpx/records-server/public/presentation-queries";
 /** OC738 successor for the deleted employee-requests-read adapter:
@@ -22,7 +22,7 @@ import {postExpense} from '@erpx/people-payroll-server/public/expenses';
 import {saveExpenseAccounting} from '@erpx/people-payroll-server/public/expense-workflow';
 import {createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,drainAttachmentScans,bindRecordAttachmentSet} from "@erpx/files-server/public/attachments/service";
 import {env} from "../runtime-env";
-import {createExpensePayment,confirmExpensePayment,expensePaymentSchema} from '@erpx/people-payroll-server/public/expense-payments';
+import {createExpensePayment,expensePaymentSchema} from '@erpx/people-payroll-server/public/expense-payments';
 import {createParty,partySchema,createInvoice,invoiceSchema,postInvoice} from '@erpx/finance-server/public/finance';
 import {settleInvoice,settlementSchema} from '@erpx/commerce-server/public/commerce';
 import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
@@ -46,7 +46,7 @@ export async function serviceHospitalityAttachmentOwner(tuple:AttachmentOwnerTup
   const expense=await f.claim();await nativeReceipt(f,expense);await f.action(f.claimant,expense,"submit");await f.action(f.head,expense,"approve");const accounting=await getExpense(f.reviewer,expense);await saveExpenseAccounting(f.reviewer,expense,{expectedVersion:Number(accounting.version),categoryAccountId:f.accounts.expense,tax:"7",periodId:f.period,entryDate:"2026-09-02",note:reason},key());await f.action(f.reviewer,expense,"approve");await f.action(f.manager,expense,"approve");let current=await getExpense(f.manager,expense);
   await postExpense(f.manager,expense,{expectedVersion:Number(current.version),periodId:f.period,entryDate:"2026-09-02"},key());current=await getExpense(f.payer,expense);
   const draft=await createExpensePayment(f.payer,expense,Number(current.version),key()),pendingDraft=await createExpensePayment(f.payer,expense,Number(current.version),key());
-  return {...standard(String(draft.draftId),"expense_payment_drafts",f.payer),pendingTargetId:String(pendingDraft.draftId),componentRef:"legacy-upload-adapter",bindingType:"expense_payment_confirmation",bindAction:(_set,command)=>confirmExpensePayment(f.payer,String(draft.draftId),expensePaymentSchema.parse({expectedVersion:1,date:"2026-09-05",amount:"107",reference:"SYNTHETIC-PAYMENT-001"}),command)};
+  return {...standard(String(draft.draftId),"expense_payment_drafts",f.payer),pendingTargetId:String(pendingDraft.draftId),componentRef:"legacy-upload-adapter",bindingType:"expense_payment_confirmation",bindAction:(_set,command)=>confirmExpensePaymentNative(f.payer,String(draft.draftId),expensePaymentSchema.parse({expectedVersion:1,date:"2026-09-05",amount:"107",reference:"SYNTHETIC-PAYMENT-001"}),command)};
  }
  if(tuple.targetType==="invoice_payment"){
   const party=await createParty(f.owner,partySchema.parse({kind:"supplier",code:key(),name:"Synthetic evidence supplier",currency:"THB"}),key());

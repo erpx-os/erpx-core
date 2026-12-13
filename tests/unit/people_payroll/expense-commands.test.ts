@@ -38,7 +38,7 @@ function accounting(): ExpenseAccountingPorts {
   return { ...common(), authority: vi.fn(async () => "authority"), expense: vi.fn(async () => row), approval: vi.fn(async () => ({ canDecide: true, instance: { id: "approval" } })), money: value => Number(value) * 100, prepareAccounting: vi.fn(async () => mutation) };
 }
 function payments(): ExpensePaymentPorts {
-  return { ...common(), expense: vi.fn(async () => ({ ...row, workflow_stage: "payment" })), payers: vi.fn(async () => [actor.userId]), preparePayment: vi.fn(async () => mutation), payment: vi.fn(async () => ({ expense: row, draft: { id: "draft", version: 2 } })), payable: vi.fn(async () => ({ id: "invoice" })), paymentEvidence: vi.fn(async () => "bound-evidence"), hasPaymentSlip: vi.fn(async () => false), prepareConfirmation: vi.fn(async () => mutation) };
+  return { ...common(), expense: vi.fn(async () => ({ ...row, workflow_stage: "payment" })), payers: vi.fn(async () => [actor.userId]), preparePayment: vi.fn(async () => mutation) };
 }
 
 describe("Expense application commands with injected semantic ports", () => {
@@ -86,20 +86,6 @@ describe("Expense application commands with injected semantic ports", () => {
     vi.mocked(ports.payers).mockResolvedValue(["another-treasury"]);
     await expect(createExpensePaymentCommands(ports).createExpensePayment(actor, "expense", 4, "payment-key")).rejects.toMatchObject({ code: "TREASURY_REQUIRED" });
     expect(ports.preparePayment).not.toHaveBeenCalled();
-  });
-  it("rejects payment evidence belonging to another claim before reading its payable", async () => {
-    const ports = payments();
-    await expect(createExpensePaymentCommands(ports).confirmExpensePayment(actor, "draft", { expectedVersion: 2, date: "2026-09-02", amount: "107", reference: "bank-ref" }, "payment-key", "foreign-expense")).rejects.toMatchObject({ code: "PAYMENT_DRAFT_NOT_FOUND" });
-    expect(ports.payable).not.toHaveBeenCalled();
-    expect(ports.commit).not.toHaveBeenCalled();
-  });
-  it("commits settlement and slip evidence as one opaque mutation", async () => {
-    const ports = payments(), input = { expectedVersion: 2, date: "2026-09-02", amount: "50", reference: "bank-ref" };
-    await createExpensePaymentCommands(ports).confirmExpensePayment(actor, "draft", input, "payment-key", "expense");
-    expect(ports.hasPaymentSlip).not.toHaveBeenCalled();
-    expect(ports.prepareConfirmation).toHaveBeenCalledWith(actor, "payment-key", "draft", input, row, { id: "draft", version: 2 }, { id: "invoice" }, "bound-evidence");
-    expect(ports.commit).toHaveBeenCalledTimes(1);
-    expect(ports.commit).toHaveBeenCalledWith(actor, "payment-key", "expense.payment.confirm", input, "draft", 3, mutation, expect.objectContaining({ companyId: "company" }));
   });
   it("does not open an approval when submission setup is incomplete", async () => {
     const ports: ExpenseTransitionPorts = {
