@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37962,
+    "revision": 37965,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:55:02.898Z",
-      "expiresAt": "2026-12-13T08:25:02.898Z",
+      "heartbeatAt": "2026-12-13T07:55:48.492Z",
+      "expiresAt": "2026-12-13T08:25:48.492Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -33775,29 +33775,22 @@
         "resources": [
           "owner:workflow"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:45:57.311Z",
-          "heartbeatAt": "2026-12-13T07:55:02.898Z",
-          "expiresAt": "2026-12-13T08:25:02.898Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": "a8722f1b39d6b0811e2dcb33752e8a82b724c947",
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ed4be6622f122b7928d556f94368e7f6414189f9",
+        "lastPushedSha": "ed4be6622f122b7928d556f94368e7f6414189f9",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED: native port incomplete (only task branch in staff_approval.rs); live TS callers remain in operations/legal/records/people_payroll. Lead: dispatch cross-owner caller switches + build native approval-planning vertical for expense/leave/overtime/legal kinds before re-claim.",
+        "blocker": "released with work preserved",
+        "nextAction": "3 sites native closed-set kind; typed producer descriptors follow-up (staff-policy/dept-authority/expense-routing)",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r15",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T20:38:46.596Z",
-          "previousStatus": "in_progress",
-          "reason": "Recovery: Coordinator r15 heartbeat expired (30-min window lapsed, heartbeat stopped 2026-12-10T18:25:56Z). Lead reviewed working-tree WIP (refs/takeover/wip-20261211-r3 = 773c99c) and proceeds with partitioned fresh claims; in-flight slices finish and are re-claimed at completion. Prior coordinator activity already idle (no fresh heartbeat for >30min until re-claim).",
-          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED: native port incomplete (only task branch in staff_approval.rs); live TS callers remain in operations/legal/records/people_payroll. Lead: dispatch cross-owner caller switches + build native approval-planning vertical for expense/leave/overtime/legal kinds before re-claim."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:56:00.776Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "3 sites native closed-set kind; typed producer descriptors follow-up (staff-policy/dept-authority/expense-routing)"
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
@@ -239539,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:55:02.898Z",
-          "expiresAt": "2026-12-13T08:25:02.898Z",
+          "heartbeatAt": "2026-12-13T07:55:48.492Z",
+          "expiresAt": "2026-12-13T08:25:48.492Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364083,8 +364076,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 2,
-        "ready_for_integration": 121,
+        "in_progress": 1,
+        "ready_for_integration": 122,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 365,
@@ -364093,7 +364086,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:55:21.570Z",
+    "updatedAt": "2026-12-13T07:56:00.783Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
