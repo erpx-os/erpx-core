@@ -5,7 +5,6 @@ import{expensePayers,expenseWorkflowFields}from '@erpx/people-payroll-server/ada
 export{expensePayers,expenseWorkflowFields};
 
 import {withExpensePurchasedCommand} from "@erpx/people-payroll-server/adapters/expense-purchases";
-import { hospitalityOwnerProjectionSources as filesProjectionSources } from "@erpx/files-server/public/hospitality-owner-projection-sources";
 import { hospitalityOwnerProjectionSources as identity_accessProjectionSources } from "@erpx/identity-access-server/public/hospitality-owner-projection-sources";
 import { hospitalityOwnerProjectionSources as workflowProjectionSources } from "@erpx/workflow-server/public/hospitality-owner-projection-sources";
 

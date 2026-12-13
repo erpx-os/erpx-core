@@ -182,6 +182,7 @@ describe('Files read-tail r42 byte-oracle dedupe', () => {
       'modules/files/server/src/adapters/pms-command-facts.ts',
       'modules/files/server/src/adapters/read-tail-r29-source-sql.ts',
       'modules/files/server/src/adapters/hospitality-owner-projection-sources.ts',
+      'modules/files/server/src/public/hospitality-owner-projection-sources.ts',
       'modules/files/server/src/adapters/read-tail-r26-source-sql.ts',
       'modules/files/server/src/adapters/runtime-minio-preservation-sources.ts',
       'modules/files/server/src/adapters/marketing-creative.ts',

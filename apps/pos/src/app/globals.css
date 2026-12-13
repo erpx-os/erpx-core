@@ -636,7 +636,6 @@
 @source "../../../../modules/files/server/src/adapters/finance-tax-signatures.ts";
 @source "../../../../modules/files/server/src/adapters/front-logo-facts.ts";
 @source "../../../../modules/files/server/src/adapters/hospitality-attachment-read.ts";
-@source "../../../../modules/files/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/files/server/src/adapters/leave-evidence-sources.ts";
 @source "../../../../modules/files/server/src/adapters/leave-review-evidence-facts.ts";
 @source "../../../../modules/files/server/src/adapters/marketing-creative.ts";
@@ -705,7 +704,6 @@
 @source "../../../../modules/files/server/src/public/finance-review-file-sources.ts";
 @source "../../../../modules/files/server/src/public/finance-tax-signatures.ts";
 @source "../../../../modules/files/server/src/public/front-logo-facts.ts";
-@source "../../../../modules/files/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/files/server/src/public/leave-evidence-sources.ts";
 @source "../../../../modules/files/server/src/public/leave-review-evidence-facts.ts";
 @source "../../../../modules/files/server/src/public/marketing-creative.ts";

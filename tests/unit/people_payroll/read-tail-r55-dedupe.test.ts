@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, type Dirent } from 'node:fs';
-import { hospitalityOwnerProjectionSources as F } from '@erpx/files-server/public/hospitality-owner-projection-sources';
+import { ATTACHMENTS_OWNER_PROJECTION_SQL as A, ATTACHMENT_LINKS_OWNER_PROJECTION_SQL as L, ATTACHMENT_SETS_OWNER_PROJECTION_SQL as S } from '../../../modules/files/server/src/adapters/owner-projection-dedupe-sql';
 
 const src = (name: string) => readFileSync(new URL(`../../../modules/people-payroll/server/src/adapters/${name}`, import.meta.url), 'utf8');
 const flat = (text: string) => text.replace(/\s+/g, ' ');
@@ -10,7 +10,6 @@ const readOnly = (literal: string) => {
   expect(literal).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
 };
 
-const A = F.attachments, L = F.attachment_links, S = F.attachment_sets;
 const MEDIA = "'image/jpeg','image/png','image/webp','application/pdf'";
 
 // Byte oracles copied verbatim from the six pre-r55 inline call sites at HEAD,

@@ -64,12 +64,7 @@ describe('Files owner projections are native-owned', () => {
     expect(src('public/mod.rs')).toContain('pub mod owner_projection_head;');
   });
 
-  test('the projection consumers still read the same three exports', () => {
-    for (const rel of [
-      'adapters/hospitality-owner-projection-sources.ts',
-    ]) {
-      expect(src(rel)).toContain('from "./owner-projection-dedupe-sql"');
-    }
+  test('the retired projection consumers stay absent', () => {
     for (const rel of [
       'adapters/final-root-owner-projection-sources.ts',
       'public/final-root-owner-projection-sources.ts',
@@ -79,6 +74,8 @@ describe('Files owner projections are native-owned', () => {
       'public/commerce-final-owner-projection-sources.ts',
       'public/last-audit-owner-projection-sources.ts',
       'public/finance-owned-snapshot-sources.ts',
+      'adapters/hospitality-owner-projection-sources.ts',
+      'public/hospitality-owner-projection-sources.ts',
     ]) expect(existsSync(resolve(srcRoot, rel))).toBe(false);
   });
 
