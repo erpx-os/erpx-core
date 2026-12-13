@@ -6,7 +6,7 @@ const srcRoot = resolve(__dirname, '../../../modules/manufacturing/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const financeSrc = (name: string) => readFileSync(resolve(__dirname, '../../../modules/finance/server/src/adapters', name), 'utf8');
 const nativeCmd = () => readFileSync(resolve(srcRoot, 'public/native_command.rs'), 'utf8');
-const records = () => readFileSync(resolve(__dirname, '../../../modules/records/server/src/adapters/records.ts'), 'utf8');
+const records = () => readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/native-manufacturing-read.ts'), 'utf8');
 
 /** Cutover lane540: path-resolved census of the remaining bridge-kind prod
  * consumers by distinct deletable const count (records 2; finance-record-
@@ -24,8 +24,8 @@ const records = () => readFileSync(resolve(__dirname, '../../../modules/records/
 describe('manufacturing read-tail r40 literalized bridge kinds (lane540)', () => {
   it('literalizes the Records workspace-record kinds in the prod caller', () => {
     const caller = records();
-    expect(caller).toContain('"purchase-workspace-record"');
-    expect(caller).toContain('"native-production-probe"');
+    expect(caller).toContain("'purchase-workspace-record'");
+    expect(caller).toContain("'native-production-probe'");
     expect(caller).not.toContain('MANUFACTURING_RD_PURCHASE_WORKSPACE_RECORD');
     expect(caller).not.toContain('MANUFACTURING_RD_NATIVE_PRODUCTION_PROBE');
   });
