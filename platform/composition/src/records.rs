@@ -124,7 +124,7 @@ const MODULE_REGISTRY_JSON: &str = include_str!("../../catalogue/src/module-regi
 /// counterpart of TS `findModule` (`platform-catalogue/module-registry`).
 /// TS `assertModule` rejects unknown modules with 404 before any
 /// permission or module-access check; the guards below mirror that order.
-fn known_module(module_id: &str) -> bool {
+pub(crate) fn known_module(module_id: &str) -> bool {
     static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     IDS.get_or_init(|| {
         serde_json::from_str::<Value>(MODULE_REGISTRY_JSON)

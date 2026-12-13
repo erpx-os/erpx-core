@@ -249,7 +249,12 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     .department_id
                                     .as_ref()
                                     .map(|id| id.as_str().to_owned()),
-                                modules: current.modules().to_vec(),
+                                modules: current
+                                    .modules()
+                                    .iter()
+                                    .filter(|module| crate::records::known_module(module))
+                                    .cloned()
+                                    .collect(),
                             };
                             let finance_mode = finance_enforcement_mode()?;
                             let finance_predicate = if actor.modules.iter().any(|module| module == "finance") {
