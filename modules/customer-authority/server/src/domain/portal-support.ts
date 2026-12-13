@@ -1,1 +1,0 @@
-export type PortalSupportThread={requestId:string;requestedAt:number;note:string;response:null|{id:string;version:number;message:string;publishedAt:number};acknowledgedAt:number|null;closedAt:number|null};

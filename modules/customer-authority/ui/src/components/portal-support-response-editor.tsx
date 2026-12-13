@@ -1,5 +1,5 @@
 'use client';
-import type {PortalSupportThread} from '@erpx/customer-authority-server/public/portal-support';
+import type {PortalSupportThread} from '@erpx/customer-authority-ui/lib/portal-display';
 import {CRMForm,CRMCommandState,CRMCommandFeedback,CRMDraftBoundary,useCRMSnapshot} from '@erpx/crm-ui/components/draft-boundary';
 import {useCRMCommand} from '@erpx/crm-ui/components/use-crm-command';
 import {Button,Field,TextArea,Card} from '@erpx/platform-ui/components/foundation';

@@ -21,7 +21,6 @@
     "./adapters/package-obligations": "./src/adapters/package-obligations.ts",
     "./adapters/executive-main-evidence-sources": "./src/adapters/executive-main-evidence-sources.ts",
     "./adapters/portal-source-locks": "./src/adapters/portal-source-locks.ts",
-    "./public/portal-support": "./src/public/portal-support.ts",
     "./public/executive-metric-projections": "./src/public/executive-metric-projections.ts",
     "./public/customer-identity-changes": "./src/public/customer-identity-changes.ts",
     "./public/attachments-portal-facts": "./src/public/attachments-portal-facts.ts",
@@ -40,7 +39,6 @@
     "./application/identity": "./src/application/identity.ts",
     "./application/access": "./src/application/access.ts",
     "./application/duplicates": "./src/application/duplicates.ts",
-    "./domain/portal-support": "./src/domain/portal-support.ts",
     "./domain/portal-invitation": "./src/domain/portal-invitation.ts"
   },
   "scripts": {

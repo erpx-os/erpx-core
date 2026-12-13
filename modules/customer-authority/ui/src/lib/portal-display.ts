@@ -1,6 +1,7 @@
 import type {PortalPurchaseControls} from '@erpx/customer-authority-ui/lib/portal-command-attempt';
 import type {QuickAccessPreference} from '@erpx/work-projection-ui/lib/quick-access';
-import type {PortalSupportThread} from '@erpx/customer-authority-server/public/portal-support';
+/** Wire shape of the native `Thread::wire` portal support projection. */
+export type PortalSupportThread = {requestId:string;requestedAt:number;note:string;response:null|{id:string;version:number;message:string;publishedAt:number};acknowledgedAt:number|null;closedAt:number|null};
 
 export type PortalSupportThreadDisplay = Omit<PortalSupportThread, 'requestedAt'>;
 
