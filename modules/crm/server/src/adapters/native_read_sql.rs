@@ -563,7 +563,7 @@ mod tests {
     fn assignment_module_exists_head_is_the_owner_select_one_plan() {
         // Canonical native form of the r35 assignment-module EXISTS predicate:
         // the inner witness is the r42 select-one plan over the assignments
-        // body. The TS `crmAssignmentModuleExistsSql` delegates on this identity.
+        // body. The TS buyer in purchases.ts composes this identity directly.
         let select_one = |body: &str| format!("SELECT 1 FROM {body}");
         let assignment_exists = |alias: &str, suffix: &str| {
             let q = if alias.is_empty() { String::new() } else { format!("{alias}.") };

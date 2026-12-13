@@ -21,7 +21,6 @@ import {crmHotelGuestSources,crmHotelReservationSources,crmHotelSourceReadLocks}
 import {crmMarketingSourceReadLocks,marketingCandidateLeadInput,marketingActionSchema} from "@erpx/marketing-server/public/crm-purchase-sources";
 import type {Row} from '@erpx/commerce-server/public/commerce';
 import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
-import {crmAssignmentModuleExistsSql} from "./read-tail-r35-sql";
 import {crmSelectBodySql} from "./read-tail-r46-sql";
 import {nativeCrmReadFirst,nativeCrmLock} from './native-crm-read';
 
@@ -57,7 +56,7 @@ function scopeReadKind(reads:Record<string,string>,permission:string){const kind
 export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission:string)=>`EXISTS(${crmSelectBodySql(`1 FROM (${crmSelectBodySql(columns)}) ${alias} WHERE ${assignmentReadSql(alias,permission)}`)})`;
 /** r23: one parameterized existence-probe renderer for the retained
  * form-candidate reference check. The campaign probe is a native owner read. */
-export const crmAssignmentModuleExists=crmAssignmentModuleExistsSql('selected','');
+export const crmAssignmentModuleExists=`EXISTS(${crmSelectBodySql(`1 FROM assignments selected WHERE selected.id=? AND (jsonb_array_length(selected.modules_json::jsonb)=0 OR selected.modules_json::jsonb @> jsonb_build_array(`)}`;
 /** r47/fam12: the MATERIALIZED scope head folds into the canonical r46
  * select-body renderer; rendered SQL stays byte-identical to the retired
  * r47 wrapper (Rust successor: native_read_sql.rs

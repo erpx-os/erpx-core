@@ -25,7 +25,6 @@ import { nativeCrmCollaborationLead } from '../../../modules/crm/server/src/adap
 import { nativeCrmAttachmentAccountPolicy, nativeCrmAttachmentOpportunityPolicy } from '../../../modules/crm/server/src/adapters/native-crm-attachment-policy';
 import { crmAssignmentModuleExists, crmAssignmentScopeExistsSql, crmClockCteSql, crmPurchaseAccountRows, crmPurchaseActivityRows, crmPurchaseContactRows, crmPurchaseGuestLinkRows, crmPurchaseLeadRows, crmPurchaseOpportunityRows, crmOpportunityExistsSql, crmOpportunityLeadSql } from '../../../modules/crm/server/src/adapters/purchases';
 import { commercialOwnerProjectionSources as organizationProjectionSources } from '../../support/organization-commercial-projection-oracle';
-import { crmAssignmentModuleExistsSql } from '../../../modules/crm/server/src/adapters/read-tail-r35-sql';
 import { crmMarketingCandidateSources } from '@erpx/marketing-server/adapters/crm-purchase-sources';
 import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
 import { crmHotelReservationSources } from '@erpx/pms-server/public/crm-purchase-sources';
@@ -505,7 +504,7 @@ const accessLiteral = (suffix: string) =>
 const scopeRead = (alias: string, permission: string, tail = '') =>
   crmCurrentScopeAllowedSql(assignmentReadSql(alias, permission), actorScopeSql, alias, tail);
 const accessReads = [
-  ['METRIC_SCOPE_ALLOWED', 'crm_rd_metric_scope_allowed', 7, scopeRead('crm_metric_scope', 'commerce.read', ` AND ${crmAssignmentModuleExistsSql('', "'crm'::text)))")}`)],
+  ['METRIC_SCOPE_ALLOWED', 'crm_rd_metric_scope_allowed', 7, scopeRead('crm_metric_scope', 'commerce.read', ` AND EXISTS(${crmSelectBodySql(`1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('crm'::text)))`)}`)],
   ['ANALYTICS_CURRENT_COMMERCE_READ', 'crm_rd_analytics_current_commerce_read', 6, scopeRead('report_scope', 'commerce.read')],
   ['ANALYTICS_CURRENT_RECORDS_MARKETING', 'crm_rd_analytics_current_records_marketing', 8, scopeRead('report_scope', 'records.read', ` AND ${crmAssignmentModuleExists}?::text)))`)],
   ['ANALYTICS_CURRENT_PMS_READ', 'crm_rd_analytics_current_pms_read', 6, scopeRead('report_scope', 'pms.read')],
