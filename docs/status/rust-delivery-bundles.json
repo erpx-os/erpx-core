@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39593,
+    "revision": 39597,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:14:13.476Z",
-      "expiresAt": "2026-12-13T21:44:13.476Z",
+      "heartbeatAt": "2026-12-13T21:14:35.720Z",
+      "expiresAt": "2026-12-13T21:44:35.720Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -50685,8 +50685,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -173298,8 +173298,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:17.480Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -254402,8 +254402,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:06.742Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -257178,8 +257178,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:07.374Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266602,8 +266602,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -274103,8 +274103,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:06.049Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -275526,22 +275526,100 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:11:05.357Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+        "lastPushedSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 2,
+            "after": 2,
+            "sourceSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r42-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "Removed when the named sibling crm retire packet closes this residual."
+              },
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "Removed when the named sibling crm retire packet closes this residual."
+              }
+            ],
+            "note": "r40 crmLeadRowSourceSql folded into canonical r46 at sole callers; wrapper deleted; hashes byte-identical."
+          },
+          {
+            "command": "crm tsc (exit 0); vitest scoped (r40 8/8, r41 1/1, r43/r44/r46/native-plan pass; r42 x2 pre-existing identical at baseline)",
+            "result": "passed",
+            "sourceSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+            "note": "R8W147 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 2,
+            "after": 2,
+            "sourceSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r42-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "Removed when the named sibling crm retire packet closes this residual."
+              },
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "Removed when the named sibling crm retire packet closes this residual."
+              }
+            ],
+            "note": "r40 crmLeadRowSourceSql folded into canonical r46 at sole callers; wrapper deleted; hashes byte-identical."
+          },
+          {
+            "command": "crm tsc (exit 0); vitest scoped (r40 8/8, r41 1/1, r43/r44/r46/native-plan pass; r42 x2 pre-existing identical at baseline)",
+            "result": "passed",
+            "sourceSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+            "note": "R8W147 worker."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/crm/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 2,
+            "after": 2,
+            "sourceSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+            "residual": [
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r42-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "Removed when the named sibling crm retire packet closes this residual."
+              },
+              {
+                "path": "modules/crm/server/src/adapters/read-tail-r46-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.crm.read-tail-r42",
+                "removalCondition": "Removed when the named sibling crm retire packet closes this residual."
+              }
+            ],
+            "note": "r40 crmLeadRowSourceSql folded into canonical r46 at sole callers; wrapper deleted; hashes byte-identical."
+          },
+          {
+            "command": "crm tsc (exit 0); vitest scoped (r40 8/8, r41 1/1, r43/r44/r46/native-plan pass; r42 x2 pre-existing identical at baseline)",
+            "result": "passed",
+            "sourceSha": "b20c432a0662fc19e5c8f5d6aa44a57473276745",
+            "note": "R8W147 worker."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -275563,7 +275641,7 @@
         "resources": [
           "owner:crm"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "Checkpointed Train R8-30: crm fam15 landed; stale r40 @source swept. Suggested fam16 = r35."
       },
       {
         "goalId": "G4",
@@ -275576,8 +275654,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:04.536Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -330048,8 +330126,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -372776,8 +372854,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:19.629Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -384784,8 +384862,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.157Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -385986,8 +386064,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:16.517Z",
-          "heartbeatAt": "2026-12-13T21:14:13.476Z",
-          "expiresAt": "2026-12-13T21:44:13.476Z",
+          "heartbeatAt": "2026-12-13T21:14:35.720Z",
+          "expiresAt": "2026-12-13T21:44:35.720Z",
           "generation": 356
         },
         "baseSha": null,
@@ -386599,20 +386677,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3072,
+      "migratedPackets": 3073,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 11,
+        "in_progress": 10,
         "ready_for_integration": 4,
         "integrating": 1,
-        "migrated": 3072,
+        "migrated": 3073,
         "blocked": 294,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:14:14.496Z",
+    "updatedAt": "2026-12-13T21:14:38.906Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
