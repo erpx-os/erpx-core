@@ -154179,7 +154179,11 @@
       "postgres": {
         "mode": "template",
         "slots": [
-          "CONTROL_DB"
+          "CONTROL_DB",
+          "H001_DB",
+          "H001_READ_DB",
+          "H002_DB",
+          "H002_READ_DB"
         ],
         "migratedSlots": [
           "CONTROL_DB"

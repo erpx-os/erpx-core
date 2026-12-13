@@ -1,6 +1,7 @@
 import {beforeAll,expect,it} from 'vitest';
 import {env,applyMigrations} from "../../support/runtime-env";
 import {readWorkspacePreference,readCompanyPreference,rememberWorkspace} from "@erpx/work-projection-server/public/workspace-preferences";
+export const postgresFixtureSlots = ['CONTROL_DB', 'H001_DB', 'H001_READ_DB', 'H002_DB', 'H002_READ_DB'] as const;
 beforeAll(()=>applyMigrations(env.CONTROL_DB,env.CONTROL_TEST_MIGRATIONS));
 it('stores workspace and company by account independently of browser/session',async()=>{
  const db=env.CONTROL_DB,user=crypto.randomUUID(),other=crypto.randomUUID();
