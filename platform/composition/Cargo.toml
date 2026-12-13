@@ -747,3 +747,8 @@ required-features = ["existing-business"]
 name = "media_publications_postgres"
 path = "../../tests/integration/files/rust-media-publications-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "generic_bind_parity_postgres"
+path = "../../tests/integration/files/rust-generic-bind-parity.test.rs"
+required-features = ["existing-business"]
