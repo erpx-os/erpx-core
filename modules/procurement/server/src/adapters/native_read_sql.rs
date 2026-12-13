@@ -1933,6 +1933,16 @@ const FRAGMENT_SOURCE_VISIBLE_BILL: NativeFragmentStatement = NativeFragmentStat
     sql: "EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=",
 };
 
+/// Native successor of the record-purchases supplier-promise source head:
+/// the caller splices `<id> AND procurement_promise_source.company_id=
+/// <company> AND procurement_promise_source.kind='purchase' AND
+/// <scope where>)` after this head.
+pub const FRAG_PROMISE_SOURCE_VISIBLE: &str = "procurement_frag_promise_source_visible";
+const FRAGMENT_PROMISE_SOURCE_VISIBLE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_PROMISE_SOURCE_VISIBLE,
+    sql: "EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=",
+};
+
 /// Native successor of the r39 actual-source witness head for RFQs: the
 /// caller splices `<id>)` after this head.
 pub const FRAG_ACTUAL_SOURCE_RFQ: &str = "procurement_frag_actual_source_rfq";
@@ -1954,6 +1964,7 @@ const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_SUPPLIER_BILL_OWNER_BILL_SOURCE,
     FRAGMENT_SOURCE_VISIBLE_RFQ,
     FRAGMENT_SOURCE_VISIBLE_BILL,
+    FRAGMENT_PROMISE_SOURCE_VISIBLE,
     FRAGMENT_ACTUAL_SOURCE_RFQ,
     FRAGMENT_ACTUAL_SOURCE_BILL,
 ];
@@ -2002,6 +2013,15 @@ mod tests {
                 fragment_statement(FRAG_SOURCE_VISIBLE_BILL).expect("fragment").sql
             ),
             "EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND SCOPE)"
+        );
+        assert_eq!(
+            format!(
+                "{}e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND SCOPE)",
+                fragment_statement(FRAG_PROMISE_SOURCE_VISIBLE)
+                    .expect("fragment")
+                    .sql
+            ),
+            "EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND SCOPE)"
         );
         assert_eq!(
             format!(

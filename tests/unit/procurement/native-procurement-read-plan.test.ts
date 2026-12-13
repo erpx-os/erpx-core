@@ -433,6 +433,12 @@ describe('native Procurement caller-unit read plan', () => {
     expect(source).toContain('procurement_frag_source_visible_bill');
     expect(source).toContain('${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})');
     expect(source).toContain('${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})');
+    // R7T9W27 (retire.procurement.native-read-r46 slice A): the supplier-promise
+    // source head plans as a zero-bind Rust fragment; the caller splices only
+    // id/company/kind/scope-where, byte-identical to the retired TS literal.
+    expect(source).toContain('procurement_frag_promise_source_visible');
+    expect(source).toContain('${promiseHead}${id} AND procurement_promise_source.company_id=${company} AND procurement_promise_source.kind=\'purchase\' AND ${promise.where})');
+    expect(source).not.toContain('EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source');
 
     // Both kinds plan in Rust and execute on the caller's open unit with the
     // same single `[id]` bind; no SQL crosses the wire.

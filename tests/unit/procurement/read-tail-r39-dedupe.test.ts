@@ -55,6 +55,6 @@ describe('Procurement read-tail r39 retired to Rust fragment kinds (native-read-
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(109);
-    expect(total).toBe(3);
+    expect(total).toBe(2);
   });
 });

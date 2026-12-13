@@ -124,8 +124,8 @@ describe('Procurement read-tail r36 calendar snapshot retired to Rust', () => {
     };
     walk(root);
     const total = files.reduce((n, p) => n + count(readFileSync(p, 'utf8'), 'SELECT '), 0);
-    // Residual 3 = record-purchases source predicate (3); OCW956 retired
+    // Residual 2 = record-purchases clock predicate (2; R7T9W27 retired promise-source head to a Rust fragment); OCW956 retired
     // read-tail-r33 quotedProjection (1) to the Rust-owned JSON contract.
-    expect(total).toBe(3);
+    expect(total).toBe(2);
   });
 });

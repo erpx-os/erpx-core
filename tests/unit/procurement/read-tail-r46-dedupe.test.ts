@@ -23,6 +23,10 @@ const FRAGMENTS: ReadonlyArray<readonly [string, string]> = [
     'procurement_frag_source_visible_bill',
     'EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=',
   ],
+  [
+    'procurement_frag_promise_source_visible',
+    'EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=',
+  ],
   ['procurement_frag_actual_source_rfq', '(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id='],
   [
     'procurement_frag_actual_source_bill',
@@ -58,6 +62,7 @@ describe('Procurement native-read r46 fragment retirement', () => {
     for (const kind of [
       'procurement_frag_source_visible_rfq',
       'procurement_frag_source_visible_bill',
+      'procurement_frag_promise_source_visible',
       'procurement_frag_actual_source_rfq',
       'procurement_frag_actual_source_bill',
     ])
@@ -102,6 +107,6 @@ describe('Procurement native-read r46 fragment retirement', () => {
     };
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
-    expect(total).toBe(3); // retire.procurement.native-read-r46 retired bill-source-sql/r23/r25/r39/r50/r52 TS fragments to Rust fragment kinds (8 -> 4); lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8); OCW956 retired r33 quotedProjection to Rust-owned JSON contract (4 -> 3).
+    expect(total).toBe(2); // retire.procurement.native-read-r46 retired bill-source-sql/r23/r25/r39/r50/r52 TS fragments to Rust fragment kinds (8 -> 4); lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8); OCW956 retired r33 quotedProjection to Rust-owned JSON contract (4 -> 3); R7T9W27 retired record-purchases promise-source head to procurement_frag_promise_source_visible (3 -> 2).
   });
 });
