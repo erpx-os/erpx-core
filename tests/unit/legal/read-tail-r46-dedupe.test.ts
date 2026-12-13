@@ -93,6 +93,31 @@ describe('legal read-tail r46 destruction-guard and executive-spine head family'
     expect(evidence.match(/SELECT /g) ?? []).toHaveLength(0);
   });
 
+  it('retire.legal.next-read-family-15: one enrollment gate helper owns share and continuation dispatch', async () => {
+    const [portal, share, continuation, rust] = await Promise.all([
+      src('portal-purchases.ts'), src('legal/enrollment.ts'), src('enrollment-continuation.ts'), src('native_read_plan.rs'),
+    ]);
+    expect(portal).toContain('export async function legalEnrollmentReadPlan(');
+    expect(portal.match(/FROM company_feature_rollouts f WHERE f\.company_id=i\.company_id AND f\.module_id='legal'/g) ?? []).toHaveLength(1);
+    expect(portal.match(/scheduledFeaturePredicate\('i\.company_id','legal'\)/g) ?? []).toHaveLength(2);
+    expect(portal.match(/SELECT /g) ?? []).toHaveLength(0);
+    for (const text of [share, continuation]) {
+      expect(text.match(/FROM company_feature_rollouts/g) ?? []).toHaveLength(0);
+      expect(text.match(/scheduledFeaturePredicate\(|engineeringVerificationPredicate\(|engineeringVerificationContext\(|legalPortalPurchasePredicate\(/g) ?? []).toHaveLength(0);
+      expect(text).toContain('legalEnrollmentReadPlan(');
+      expect(text).toContain('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(text.match(/SELECT /g) ?? []).toHaveLength(0);
+    }
+    for (const kind of ['legal_rd_enrollment_share_open', 'legal_rd_enrollment_share_enf', 'legal_rd_enrollment_share_prod', 'legal_rd_enrollment_share_eng']) {
+      expect(share).toContain(kind);
+      expect(rust).toContain(kind);
+    }
+    for (const kind of ['legal_rd_enrollment_continuation_open', 'legal_rd_enrollment_continuation_enf', 'legal_rd_enrollment_continuation_prod', 'legal_rd_enrollment_continuation_eng']) {
+      expect(continuation).toContain(kind);
+      expect(rust).toContain(kind);
+    }
+  });
+
   it('does not merge the queued-purchases executing-only guard', async () => {
     const [queued, rust] = await Promise.all([
       src('queued-purchases.ts'),

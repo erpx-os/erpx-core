@@ -11,6 +11,7 @@ import {legalPackageEnforcementMode,checkPurchasedCapability,purchaseCommandBoun
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {legalPurchaseClockExistsSql} from './legal-read-tail-r29-sources';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
+import {engineeringVerificationPredicate,engineeringVerificationContext} from "@erpx/platform-administration-server/public/engineering-verification";
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {attachmentPrivateReadSourceLocks} from '@erpx/files-server/public/private-attachment-reads';
 import {nativeLegalLock,LEGAL_LOCK_PORTAL_PURCHASE} from './native-legal-lock';
@@ -19,6 +20,10 @@ export async function legalPortalPurchasePredicate(alias='i',strictHistory=false
  if(!strictHistory&&await legalPackageEnforcementMode()!=='enforced')return 'TRUE';
  const clock='legal_portal_purchase_clock.now_ms';return legalPurchaseClockExistsSql('legal_portal_purchase_clock',`${legalItemPurchasePredicate(alias,'history',clock)} AND ${purchasedCapabilityPredicate(`${alias}.company_id`,'legal.documents','history',clock)} AND ${purchasedCapabilityPredicate(`${alias}.company_id`,'legal.access','history',clock)} AND ${scheduledFeaturePredicate(`${alias}.company_id`,'legal')}`);
 }
+/* retire.legal.next-read-family-15: one gate owns the enrollment share and
+   continuation dispatch formerly copied in both callers; unmatched shapes
+   return null and the caller fails closed. */
+export async function legalEnrollmentReadPlan(kinds:{open:string;enf:string;prod:string;eng:string}){const purchase=await legalPortalPurchasePredicate('i'),scheduled=scheduledFeaturePredicate('i.company_id','legal'),engContext=engineeringVerificationContext();let kind:string|null=null;let extra:string[]=[];if(purchase==='TRUE')kind=kinds.open;else if(scheduled==='TRUE')kind=kinds.enf;else if(process.env.NODE_ENV==='production'&&engineeringVerificationPredicate('engineering_subject.company_id')==='FALSE'&&scheduled.startsWith('EXISTS(')&&scheduled.includes("FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal'")&&purchase.endsWith(`${scheduled})`))kind=kinds.prod;else if(engContext&&scheduled.includes('engineering_verification_contexts')&&purchase.endsWith(`${scheduled})`)){kind=kinds.eng;extra=['enf',scheduled];}return kind?{kind,extra}:null;}
 export async function legalPortalSnapshotSourceImage(database:SqlDatabase,actor:PortalActor,id?:string){
  /* retire.legal.next-read-family-13: the enforced kind splices the scheduled
     segment legalPortalPurchasePredicate rendered inline as a trailing
