@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37980,
+    "revision": 37983,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -364182,6 +364182,48 @@
           "reason": "released with work preserved",
           "nextAction": "suite 14/14; follow-up: gateway pms/stay-room + pms/room-command entries (lead)"
         }
+      },
+      {
+        "id": "cutover.runtime.readiness-scripts",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "runtime readiness scripts cutover (browser-simulation + isolated-app-build)",
+        "scope": "Unblock cutover.runtime.public-operator-readiness remainder: browser-simulation.ts launches server.js directly and isolated-app-build.ts entry.mjs template 404s /api/ready. Rewire both scripts to the native operator readiness process (operator_readiness) so /api/ready serves natively in simulation and isolated builds; run candidate+rollback drill evidence; drop server.js fallback only where proven. Preserve release/standalone behavior.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "scripts/local/browser-simulation.ts",
+          "scripts/local/isolated-app-build.ts",
+          "scripts/local/launch.ts",
+          "scripts/local/build-release.ts",
+          "platform/runtime/server/src/adapters/operator_readiness_main.rs",
+          "platform/runtime/server/src/bin/operator_readiness.rs",
+          "tests/unit/runtime/**"
+        ],
+        "resources": [
+          "owner:runtime-readiness-scripts"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T08:12:40.782Z",
+          "heartbeatAt": "2026-12-13T08:12:40.782Z",
+          "expiresAt": "2026-12-13T08:42:40.782Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim (lead), read dep task cutover.runtime.public-operator-readiness evidence, rewire scripts, run drill, freeze for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -364190,11 +364232,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3365,
+      "totalPackets": 3366,
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 2,
+        "in_progress": 3,
         "ready_for_integration": 124,
         "integrating": 0,
         "migrated": 2869,
@@ -364204,7 +364246,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T08:12:12.651Z",
+    "updatedAt": "2026-12-13T08:12:40.789Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
