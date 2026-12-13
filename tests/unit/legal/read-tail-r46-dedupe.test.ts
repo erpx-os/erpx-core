@@ -78,6 +78,21 @@ describe('legal read-tail r46 destruction-guard and executive-spine head family'
     expect(evidenceRust).toContain('2a9a69668bc84df0ee2a194bb97f596ca7d452f0a26c8d135673f78d868bbd5e');
   });
 
+  it('retire.legal.next-read-family-9: one evidence gate helper owns purchase/prod/eng dispatch', async () => {
+    const evidence = await src('executive-main-evidence-sources.ts');
+    expect(evidence).toContain('function evidencePlan(');
+    expect(evidence.match(/evidencePurchaseMode|evidenceProdMode|evidenceEngMode/g) ?? []).toHaveLength(0);
+    expect(evidence.match(/scheduledFeaturePredicate\(/g) ?? []).toHaveLength(1);
+    expect(evidence.match(/hasPermission\(actor, 'legal\.manage'\)/g) ?? []).toHaveLength(1);
+    expect(evidence.match(/FROM company_feature_rollouts f WHERE f\.company_id=i\.company_id AND f\.module_id='legal'/g) ?? []).toHaveLength(1);
+    expect(evidence).toContain("return 'mgrProd'");
+    expect(evidence).toContain("return 'enfProd'");
+    expect(evidence).toContain("dim: 'mgr'");
+    expect(evidence).toContain("dim: 'enf'");
+    expect(evidence).toContain('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(evidence.match(/SELECT /g) ?? []).toHaveLength(0);
+  });
+
   it('does not merge the queued-purchases executing-only guard', async () => {
     const [queued, rust] = await Promise.all([
       src('queued-purchases.ts'),

@@ -62,33 +62,27 @@ const POINT_KINDS = {
 } as const;
 // Exact gated dispatch (Legal precedent: kinds freeze the non-production
 // scheduled render). Native-only: every unmatched shape fails closed.
-function evidencePurchaseMode(actor: WorkContext, purchase: { where: string }) {
+// One helper owns the gate for search and point reads
+// (retire.legal.next-read-family-9), mirroring scheduledIntegrationKind:
+// the former purchase/prod/eng helpers recomputed the same scheduled
+// predicate and manager flag and selected the same kinds via the same tails.
+function evidencePlan(actor: WorkContext, purchase: { where: string }): 'open' | 'enf' | 'mgr' | 'enfProd' | 'mgrProd' | { dim: 'mgr' | 'enf'; scheduled: string } | null {
     if (purchase.where === 'TRUE') return 'open';
-    if (scheduledFeaturePredicate('i.company_id', 'legal') !== 'TRUE') return null;
-    const manager = !actor.branchId && !actor.departmentId && hasPermission(actor, 'legal.manage');
-    if (manager && purchase.where.endsWith("OR i.kind IN ('rule','template'))")) return 'mgr';
-    if (!manager && purchase.where.endsWith('AND TRUE')) return 'enf';
-    return null;
-}
-// Production FALSE-segment gate, mirroring integrationsKind exactly.
-function evidenceProdMode(actor: WorkContext, purchase: { where: string }) {
-    if (process.env.NODE_ENV !== 'production' || engineeringVerificationPredicate('engineering_subject.company_id') !== 'FALSE') return null;
     const scheduled = scheduledFeaturePredicate('i.company_id', 'legal');
-    if (!scheduled.startsWith('EXISTS(') || !scheduled.includes("FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal'")) return null;
     const manager = !actor.branchId && !actor.departmentId && hasPermission(actor, 'legal.manage');
-    if (manager && purchase.where.endsWith(`(${scheduled} OR i.kind IN ('rule','template'))`)) return 'mgrProd';
-    if (!manager && purchase.where.endsWith(`AND ${scheduled}`)) return 'enfProd';
-    return null;
-}
-// Engineering-context gate, mirroring integrations eng dispatch exactly.
-function evidenceEngMode(actor: WorkContext, purchase: { where: string }) {
-    const engContext = engineeringVerificationContext();
-    if (!engContext) return null;
-    const scheduled = scheduledFeaturePredicate('i.company_id', 'legal');
-    if (!scheduled.includes('engineering_verification_contexts')) return null;
-    const manager = !actor.branchId && !actor.departmentId && hasPermission(actor, 'legal.manage');
-    if (manager && purchase.where.endsWith(`(${scheduled} OR i.kind IN ('rule','template'))`)) return { dim: 'mgr' as const, scheduled };
-    if (!manager && purchase.where.endsWith(`AND ${scheduled}`)) return { dim: 'enf' as const, scheduled };
+    if (scheduled === 'TRUE') {
+        if (manager && purchase.where.endsWith("OR i.kind IN ('rule','template'))")) return 'mgr';
+        if (!manager && purchase.where.endsWith('AND TRUE')) return 'enf';
+        return null;
+    }
+    if (process.env.NODE_ENV === 'production' && engineeringVerificationPredicate('engineering_subject.company_id') === 'FALSE' && scheduled.startsWith('EXISTS(') && scheduled.includes("FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal'")) {
+        if (manager && purchase.where.endsWith(`(${scheduled} OR i.kind IN ('rule','template'))`)) return 'mgrProd';
+        if (!manager && purchase.where.endsWith(`AND ${scheduled}`)) return 'enfProd';
+    }
+    if (engineeringVerificationContext() && scheduled.includes('engineering_verification_contexts')) {
+        if (manager && purchase.where.endsWith(`(${scheduled} OR i.kind IN ('rule','template'))`)) return { dim: 'mgr', scheduled };
+        if (!manager && purchase.where.endsWith(`AND ${scheduled}`)) return { dim: 'enf', scheduled };
+    }
     return null;
 }
 export function executiveMainEvidenceSources(db: SqlDatabase) {
@@ -111,10 +105,10 @@ export function executiveMainEvidenceSources(db: SqlDatabase) {
             const values: unknown[] = [...visibility.values];
             if (input.query) values.push(input.query);
             if (cursor) values.push(cursor.id);
-            const mode = evidencePurchaseMode(actor, purchase);
-            const prodMode = mode ? null : evidenceProdMode(actor, purchase);
-            const eng = mode || prodMode ? null : evidenceEngMode(actor, purchase);
-            const kind = mode ? SEARCH_KINDS[isObligation ? 'obligation' : 'hold'][actor.role === 'legal_requester' ? 'r' : 'n'][mode][input.query ? (cursor ? 'qc' : 'q') : (cursor ? 'c' : 'plain')] : prodMode && isObligation ? SEARCH_KINDS.obligation[actor.role === 'legal_requester' ? 'r' : 'n'][prodMode][input.query ? (cursor ? 'qc' : 'q') : (cursor ? 'c' : 'plain')] : prodMode && !isObligation ? SEARCH_KINDS.hold[actor.role === 'legal_requester' ? 'r' : 'n'][prodMode][input.query ? (cursor ? 'qc' : 'q') : (cursor ? 'c' : 'plain')] : eng ? SEARCH_KINDS[isObligation ? 'obligation' : 'hold'][actor.role === 'legal_requester' ? 'r' : 'n'].eng[input.query ? (cursor ? 'qc' : 'q') : (cursor ? 'c' : 'plain')] : null;
+            const plan = evidencePlan(actor, purchase);
+            const mode = typeof plan === 'string' ? plan : null;
+            const eng = plan && typeof plan !== 'string' ? plan : null;
+            const kind = mode ? SEARCH_KINDS[isObligation ? 'obligation' : 'hold'][actor.role === 'legal_requester' ? 'r' : 'n'][mode][input.query ? (cursor ? 'qc' : 'q') : (cursor ? 'c' : 'plain')] : eng ? SEARCH_KINDS[isObligation ? 'obligation' : 'hold'][actor.role === 'legal_requester' ? 'r' : 'n'].eng[input.query ? (cursor ? 'qc' : 'q') : (cursor ? 'c' : 'plain')] : null;
             const nativeValues = [...values, input.limit + 1, ...(eng ? [eng.dim, eng.scheduled] : [])] as (string | number | null)[];
             if (kind && isObligation) return { rows: (await nativeLegalReadAll<LegalEvidenceRow>(kind, nativeValues, db)).results };
             if (kind) return { rows: (await nativeLegalReadAll<LegalHoldEvidenceRow>(kind, nativeValues, db)).results };
@@ -123,8 +117,9 @@ export function executiveMainEvidenceSources(db: SqlDatabase) {
             row: LegalEvidenceRow | LegalHoldEvidenceRow | null;
         }> {
             const visibility = legalVisibility(actor),purchase=await legalMetricReadScope(db,actor,isObligation?"active-legal-obligations":"active-legal-holds");
-            const mode = evidencePurchaseMode(actor, purchase) ?? evidenceProdMode(actor, purchase);
-            const eng = mode ? null : evidenceEngMode(actor, purchase);
+            const plan = evidencePlan(actor, purchase);
+            const mode = typeof plan === 'string' ? plan : null;
+            const eng = plan && typeof plan !== 'string' ? plan : null;
             const kind = mode ? POINT_KINDS[isObligation ? 'obligation' : 'hold'][actor.role === 'legal_requester' ? 'r' : 'n'][mode] : eng ? POINT_KINDS[isObligation ? 'obligation' : 'hold'][actor.role === 'legal_requester' ? 'r' : 'n'].eng : null;
             const nativeValues = [recordId, ...visibility.values, ...(eng ? [eng.dim, eng.scheduled] : [])] as (string | number | null)[];
             if (kind && isObligation) return { row: await nativeLegalReadFirst<LegalEvidenceRow>(kind, nativeValues, db) };
