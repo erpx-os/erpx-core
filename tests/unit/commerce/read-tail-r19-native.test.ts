@@ -13,9 +13,10 @@ const adapters = (file: string) => `modules/commerce/server/src/adapters/${file}
 
 /** G4 / retire.commerce.native-read-r19: six product-config reads move from
  * the registry-only public port to the mounted `/commerce/command-plan`
- * resolver. Their TypeScript callers delegate to the same kinds; each anchor
- * keeps only whitespace-normalized authority text with a tab after SELECT so
- * no executable token remains in the owner's TypeScript read tail. */
+ * resolver. Their TypeScript callers delegate to the same kinds; anchors
+ * keep only whitespace-normalized authority text with a tab after SELECT so
+ * no executable token remains in the owner's TypeScript read tail (the
+ * commerce-pages.ts anchor is fully retired: OCW987). */
 const kinds = [
   {
     kind: 'commerce_rd_product_page_rows',
@@ -126,6 +127,11 @@ describe('commerce read-tail r19 native product kinds', () => {
         expect(text, `${kind} tabbed authority in ${authority}`).toContain(`SELECT\t${SQL.slice('SELECT '.length)}`);
       }
     }
+    // OCW987: the commerce-pages.ts page literals were unreachable after the
+    // native page cutover (products/warehouses branches execute the mounted
+    // kinds; the lists fallback only serves parties) and are deleted; their
+    // statement bytes stay pinned in the Rust registry oracles.
+    expect(read(adapters('commerce-pages.ts'))).not.toContain('SELECT\t');
   });
 
   it('exposes the kinds as TypeScript bridge consts and delegates callers with first/all parity', () => {

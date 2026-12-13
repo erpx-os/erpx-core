@@ -128,7 +128,7 @@ describe('commerce read-tail r20 native warehouse kinds', () => {
   it('keeps byte parity between the native plans and the retained authority text', () => {
     for (const file of new Set(kinds.map(({ authority }) => authority))) {
       const text = read(adapters(file));
-      if (!text.includes('SELECT\t')) continue; // retired authority text (commerce.ts)
+      if (!text.includes('SELECT\t')) continue; // retired authority text (commerce.ts, commerce-pages.ts)
       for (const { SQL, kind, authority } of kinds.filter(kind => kind.authority === file)) {
         expect(norm(text), `${kind} in ${authority}`).toContain(norm(SQL));
         expect(text, `${kind} executable token in ${authority}`).not.toContain(`'${SQL}'`);

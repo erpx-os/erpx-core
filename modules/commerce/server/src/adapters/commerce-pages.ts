@@ -111,14 +111,14 @@ export async function commercePages(write: SqlDatabase, actor: WorkContext, quer
     const search = query.q ?? '', branchArgs = [actor.companyId, actor.branchId, actor.branchId];
     const partyKind = query.kind === 'customer' || query.kind === 'supplier' ? query.kind : '';
     const orderView = ['sales', 'quote', 'purchase'].includes(query.view);
+    // Products/warehouses page statements are retired: those branches in this
+    // function execute the mounted native page kinds; this fallback only serves parties.
     const lists: Record<string, {
         sql: string;
         args: unknown[];
         descending?: boolean;
     }> = {
-        products: { sql: 'SELECT	*,sku AS page_key FROM commerce_products WHERE company_id=?', args: [actor.companyId] },
         parties: commerceFinancePageSources.parties(actor.companyId, partyKind),
-        warehouses: { sql: 'SELECT	*,name AS page_key FROM commerce_warehouses WHERE company_id=? AND (?::text IS NULL OR branch_id=?)', args: branchArgs },
     };
     const list = orderView ? 'orders' : query.view;
     const pageScope = [actor.companyId, actor.branchId, list, query.view, ...(list === 'parties' ? [partyKind] : []), search, ...(query.status ? [query.status] : []), query.startDate ?? '', query.endDate ?? ''];

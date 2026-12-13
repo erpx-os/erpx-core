@@ -574,22 +574,24 @@ mod tests {
 
     #[test]
     fn byte_parity_with_retained_typescript_statements() {
-        // Retained TS authority text (live literals): only the page reads
-        // in commerce-pages.ts. All other authority text was retired by
-        // the wave14 deletions (settings-dedupe-sql.ts is now a comment
-        // stub; guard/product statement texts were deleted) and the
-        // warehouse-identity text retired with its TS const, so those
-        // statements are pinned to normalized oracle literals: any Rust
-        // SQL drift still fails this test byte-for-byte modulo whitespace
-        // (via `norm`).
-        const RETAINED_TS: &[&str] = &[RD_PRODUCT_PAGE_ROWS, RD_WAREHOUSE_PAGE_ROWS];
+        // Retained TS authority text: none. Every statement text was retired
+        // (settings-dedupe-sql.ts is now a comment stub; guard/product
+        // statement texts were deleted; the two commerce-pages.ts page
+        // literals were unreachable after the r19/r20 native page cutover
+        // and are deleted) and the warehouse-identity text retired with its
+        // TS const, so all statements are pinned to normalized oracle
+        // literals: any Rust SQL drift still fails this test byte-for-byte
+        // modulo whitespace (via `norm`).
+        const RETAINED_TS: &[&str] = &[];
         const RETIRED_ORACLES: &[(&str, &str)] = &[
+            (RD_PRODUCT_PAGE_ROWS, "SELECT*,skuASpage_keyFROMcommerce_productsWHEREcompany_id=?"),
             (RD_PRODUCT_MASTER_ROWS, "SELECT*FROMcommerce_productsWHEREcompany_id=?ORDERBYsku"),
             (RD_PRODUCT_ACTIVE, "SELECT*FROMcommerce_productsWHEREid=?ANDcompany_id=?ANDstatus='active'"),
             (RD_PRODUCT_COMPANY_ACTIVE_GUARD, "EXISTS(SELECT1FROMcommerce_productsWHEREid=?ANDcompany_id=?ANDstatus='active')"),
             (RD_PRODUCT_ACTIVE_OPTIONS, "SELECTid,nameFROMcommerce_productsWHEREcompany_id=?ANDstatus='active'ORDERBYname"),
             (RD_PRODUCT_MASTER_DETAIL, "SELECT*FROMcommerce_productsWHEREid=?ANDcompany_id=?"),
             (RD_PRODUCT_POINT, "SELECTidFROMcommerce_productsWHEREid=?ANDcompany_id=?ANDstatus='active'"),
+            (RD_WAREHOUSE_PAGE_ROWS, "SELECT*,nameASpage_keyFROMcommerce_warehousesWHEREcompany_id=?AND(?::textISNULLORbranch_id=?)"),
             (RD_WAREHOUSE_MASTER_ROWS, "SELECT*FROMcommerce_warehousesWHEREcompany_id=?AND(?::textISNULLORbranch_id=?)ORDERBYname"),
             (RD_WAREHOUSE_ACTIVE, "SELECT*FROMcommerce_warehousesWHEREid=?ANDcompany_id=?ANDstatus='active'AND(?::textISNULLORbranch_id=?)"),
             (RD_WAREHOUSES_ACTIVE, "SELECTid,name,branch_idFROMcommerce_warehousesWHEREcompany_id=?ANDstatus='active'AND(?::textISNULLORbranch_id=?)ORDERBYname"),
@@ -636,9 +638,10 @@ mod tests {
             assert_eq!(entry.binds, &[BindField::CompanyId], "{kind} company scope");
         }
         // r19: these six product-config reads delegate to the mounted
-        // native `commerce_rd_product_*` kinds. PAGE_ROWS keeps its live TS
-        // containment check; the other five statement texts are retired
-        // and pinned by RETIRED_ORACLES above. Bind scopes stay pinned.
+        // native `commerce_rd_product_*` kinds. All six statement texts are
+        // retired (the two commerce-pages.ts literals were unreachable after
+        // the native page cutover) and pinned by RETIRED_ORACLES above.
+        // Bind scopes stay pinned.
         for (kind, source_text) in [
             (RD_PRODUCT_PAGE_ROWS, TS_PAGES),
             (RD_PRODUCT_MASTER_ROWS, TS_UNIT),
@@ -649,12 +652,6 @@ mod tests {
         ] {
             let entry = plan(kind).expect("retained product authority");
             assert_eq!(source(kind), source_text, "{kind} authority source");
-            if kind == RD_PRODUCT_PAGE_ROWS {
-                assert!(
-                    norm(source_text).contains(&norm(entry.sql)),
-                    "{kind}: authority text missing from retained TypeScript source"
-                );
-            }
             assert!(
                 entry.binds == &[BindField::CompanyId]
                     || entry.binds == &[BindField::RecordId, BindField::CompanyId],
