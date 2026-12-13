@@ -4,13 +4,22 @@ import { describe, expect, test } from 'vitest';
 
 const adapters = resolve(__dirname, '../../../modules/talent/server/src/adapters');
 const src = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
-const srcRecords = (name: string) => readFileSync(resolve(__dirname, '../../../modules/records/server/src/adapters', name), 'utf8');
+const recordsAdapters = resolve(__dirname, '../../../modules/records/server/src/adapters');
+const allTs = (d: string): string[] => {
+  const out: string[] = [];
+  for (const e of readdirSync(d, { withFileTypes: true }) as Dirent[]) {
+    const p = resolve(d, e.name);
+    if (e.isDirectory()) out.push(...allTs(p));
+    else if (e.name.endsWith('.ts')) out.push(readFileSync(p, 'utf8'));
+  }
+  return out;
+};
 
 // The r41 subquery head and both TS guard sites are deleted:
-// records.ts routes through the native
-// `RECORDS_RD_TALENT_WORKSPACE_RECORD_READ(_UNPERMITTED)` (bind 10) and
-// `RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE` (bind 1) kinds, and the Rust
-// registry owns the fragments pinned below.
+// the former records.ts TS guard file is gone; the native
+// `talent_rd_workspace_record_read(_unpermitted)` (bind 10) and
+// `talent_rd_workspace_record_source` (bind 1) kinds in the talent Rust
+// registry (and their records successors) own the fragments pinned below.
 
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');
@@ -19,21 +28,22 @@ const readOnly = (sql: string) => {
 
 describe('Talent read-tail r41 subquery-source existence head family', () => {
   test('both former guard sites are absent from TS; native kinds own the fragments', () => {
-    const callsite = srcRecords('records.ts');
-    for (const marker of ['return {where:', 'if(surface==="records")return {where:', 'SELECT 1 FROM (${sources})', 'assignmentReadSql', 'const sources=']) expect(callsite, marker).not.toContain(marker);
-    expect(callsite).toContain('nativeRecordsReadFirst<{ capability: string; company_id: string }>(RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE, [id], actor.companyId, database)');
-    expect(callsite).toContain('permitted ? RECORDS_RD_TALENT_WORKSPACE_RECORD_READ : RECORDS_RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED');
-    expect(callsite).toContain('[id, actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role]');
+    expect(existsSync(resolve(recordsAdapters, 'records.ts'))).toBe(false);
+    const tsText = [...allTs(resolve(__dirname, '../../../modules/talent/server/src')), ...allTs(recordsAdapters)].join('\n');
+    for (const marker of ['talentSourceSubqueryExists', 'talent-read-tail-r41-sources', 'SELECT 1 FROM (${sources})', 'assignmentReadSql']) expect(tsText, marker).not.toContain(marker);
+    const rust = src('native_talent_read_sql.rs');
+    expect(rust).toContain('pub const RD_WORKSPACE_RECORD_SOURCE: &str = "talent_rd_workspace_record_source";');
+    expect(rust).toContain('pub const RD_WORKSPACE_RECORD_READ: &str = "talent_rd_workspace_record_read";');
+    expect(rust).toContain('pub const RD_WORKSPACE_RECORD_READ_UNPERMITTED: &str = "talent_rd_workspace_record_read_unpermitted";');
   });
 
   test('r41 head deleted, both guard sites retired to native kinds, Rust binds own the fragments', () => {
     expect(existsSync(resolve(adapters, 'talent-read-tail-r41-sources.ts'))).toBe(false);
 
-    const callsite = srcRecords('records.ts');
-    expect(callsite.match(/talentSourceSubqueryExists/g) ?? []).toHaveLength(0);
-    expect(callsite.match(/talent-read-tail-r41-sources/g) ?? []).toHaveLength(0);
-    expect(callsite.match(/SELECT 1 FROM \(\$\{sources\}\)/g) ?? []).toHaveLength(0);
-    expect(callsite).not.toMatch(/from ['"]\.\/talent-read-tail-r41-sources['"]/);
+    const tsText = [...allTs(resolve(__dirname, '../../../modules/talent/server/src')), ...allTs(recordsAdapters)].join('\n');
+    expect(tsText.match(/talentSourceSubqueryExists/g) ?? []).toHaveLength(0);
+    expect(tsText.match(/talent-read-tail-r41-sources/g) ?? []).toHaveLength(0);
+    expect(tsText.match(/SELECT 1 FROM \(\$\{sources\}\)/g) ?? []).toHaveLength(0);
 
     const rust = src('native_talent_read_sql.rs');
     expect(rust).toContain(") talent_source CROSS JOIN (SELECT ?::text company_id,?::text branch_id,?::text department_id) talent_viewer CROSS JOIN talent_source_clock WHERE talent_source.id=workspace_records.id");
