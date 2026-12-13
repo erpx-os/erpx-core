@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39503,
+    "revision": 39515,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:03:11.419Z",
-      "expiresAt": "2026-12-13T21:33:11.419Z",
+      "heartbeatAt": "2026-12-13T21:04:12.606Z",
+      "expiresAt": "2026-12-13T21:34:12.606Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19241,14 +19241,14 @@
         ],
         "retainedLegacy": [],
         "blocker": "handoff",
-        "nextAction": "Checkpointed Train R8-18: legal-portal surface landed (alternate evidence). Follow-up: portalContext 404-only gates. [Gate rejected; evidence stands.]",
+        "nextAction": "Restored to blocked: R8W131 alternate evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner legal-portal yet). Bulk-scan re-claim in error.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:02:24.290Z",
-          "previousStatus": "integrating",
+          "at": "2026-12-13T21:04:13.830Z",
+          "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Checkpointed Train R8-18: legal-portal surface landed (alternate evidence). Follow-up: portalContext 404-only gates. [Gate rejected; evidence stands.]"
+          "nextAction": "Restored to blocked: R8W131 alternate evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner legal-portal yet). Bulk-scan re-claim in error."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -19350,14 +19350,14 @@
         ],
         "retainedLegacy": [],
         "blocker": "handoff",
-        "nextAction": "Checkpointed Train R8-18: forms surface verified landed. [Gate rejected; evidence stands.]",
+        "nextAction": "Restored to blocked: R8W130 verified-landed evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner forms yet). Bulk-scan re-claim in error.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:02:22.277Z",
-          "previousStatus": "integrating",
+          "at": "2026-12-13T21:04:13.205Z",
+          "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Checkpointed Train R8-18: forms surface verified landed. [Gate rejected; evidence stands.]"
+          "nextAction": "Restored to blocked: R8W130 verified-landed evidence stands; migrated gate KPI flat 0/0 needs sibling migrated after=0 (none for owner forms yet). Bulk-scan re-claim in error."
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -223932,7 +223932,7 @@
         "owner": "agent",
         "title": "agent read slice",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -223944,7 +223944,14 @@
         "resources": [
           "owner:agent"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:03:55.327Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
         "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
@@ -223965,7 +223972,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "974 re-verified: steps 2-3 lead composition landed/re-checked per report; agent-lane ◆ steps dispatchable after lead review. See OCW974 executable order.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -244286,8 +244293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:52.093Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -245233,8 +245240,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:52.713Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246621,17 +246628,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:03:51.430Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "ccaff7355aa139009d2549801c1c287b95e195ab",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -250392,8 +250406,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:53.389Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259188,17 +259202,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:03:52.073Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-sales",
@@ -262391,8 +262412,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:49.158Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -264027,8 +264048,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266944,8 +266965,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:51.374Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -269460,8 +269481,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:54.048Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -270773,8 +270794,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:49.998Z",
-          "heartbeatAt": "2026-12-13T21:03:11.419Z",
-          "expiresAt": "2026-12-13T21:33:11.419Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
           "generation": 356
         },
         "baseSha": null,
@@ -283565,17 +283586,24 @@
       {
         "goalId": "G3",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:03:52.728Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": "4d3d68b93210340e2501628afe75fea264aa18b0",
         "lastPushedSha": "046a4691c23251924f6e2facd2cd389db1762500",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -308826,7 +308854,7 @@
         "owner": "learning",
         "title": "Prove native Learning metrics with a signed PostgreSQL session",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -308841,13 +308869,20 @@
           "heavy-build",
           "database-browser"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:03:53.369Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "generation": 356
+        },
         "baseSha": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
         "implementedCommit": "befb36494f3763ab9027ff9cbcb1c4654a8fa14d",
         "lastPushedSha": "befb36494f3763ab9027ff9cbcb1c4654a8fa14d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+        "blocker": null,
         "nextAction": "Reviewed befb36494 route proof and live callers. Axum POST learning/executive-metric covers owner metric reads; platform/runtime/server/src/adapters/executive/metrics.ts still binds owner25 and learningMetricHistoryAccess, while learning-evidence.ts separately executes search/open via executiveEvidenceSources and learningExecutiveEvidenceRow. Add a bounded consumer task for current and purchased projections, bind trusted Engineering transport and prove signed same-snapshot parity before deleting replaced projection logic. Keep evidence search/open on its own native cutover task. Shared Apps Executive catch-all has unrelated Ezze WIP; preserve it. No runtime cutover or TS removal observed in this review. 2026-12-10 closure audit: functional evidence is green, but no attributable retirement delta exists for these commits (route count 1225->1225; no TS files deleted), so do NOT close with a successor-before number. Close only at the caller TS-deletion HEAD with retirement numbers recounted at that transition; see .scratch/dev/verify/learning-stale-closure-checks-20261210.md. The owner-local caller adapter landed at 481ff235d; the lead workplace wrapper/metrics binding and same-snapshot parity remain.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -361238,7 +361273,7 @@
         "owner": "operations",
         "title": "Operations record purchases fallback shapes",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -361251,13 +361286,20 @@
         "resources": [
           "owner:operations"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:03:56.068Z",
+          "heartbeatAt": "2026-12-13T21:04:12.606Z",
+          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Removed 3 empty-kind TS fallback planner calls; exact-unmodeled shapes served by Rust FRAG templates, rejection fails closed 503 with unreachability proof. Vitest 163/163 passed. Remaining same-pattern '' fallbacks in staff-task-read.ts/work-task-purchases.ts (outside scope). Lead: review/integrate, record checks in ledger, claim/release task.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
@@ -382449,17 +382491,17 @@
       "migratedPackets": 3059,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 8,
+        "in_progress": 14,
         "ready_for_integration": 5,
         "integrating": 0,
         "migrated": 3059,
-        "blocked": 309,
+        "blocked": 303,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:03:13.147Z",
+    "updatedAt": "2026-12-13T21:04:13.840Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
