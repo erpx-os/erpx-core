@@ -4133,16 +4133,6 @@ pub async fn organization_change_notification_statement(
         ),
         _ => return Err(invalid().into()),
     };
-    let exists: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM organization_node_changes WHERE id=$1 AND company_id=$2",
-    )
-    .bind(change_id)
-    .bind(company.as_str())
-    .fetch_optional(&mut *connection)
-    .await?;
-    if exists.is_none() {
-        return Err(invalid().into());
-    }
     let sql = format!(
         "INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,\
  record_version,message,created_at) SELECT DISTINCT ?||a.user_id,c.company_id,a.user_id,\
