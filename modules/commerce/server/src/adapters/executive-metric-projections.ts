@@ -7,7 +7,7 @@ import { nativeC360TimelineMetricStatement } from "@erpx/customer-360-server/pub
 import { specs } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import type { MetricSnapshot, RawMetricRow } from '@erpx/platform-runtime-server/public/executive/metric-projection-contract';
 import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
-import { nativeCommerceReadPlan, NativeCommerceReadError } from './native-commerce-read';
+import { nativeCommerceReadAll, NativeCommerceReadError } from './native-commerce-read';
 /** Census dispatch (commerce-ten-census-r2 + comfix-census): breakdown
  * collapses exactly as the branches below. sales-fulfillment-rate,
  * sales/purchase-orders, cancellations, cancellation-value and open-po are
@@ -57,12 +57,17 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
         ? await nativeC360TimelineMetricStatement(a, sourceDb, breakdown === "month", Date.parse(f.from), Date.parse(f.to) + 86400000)
         : null;
     const kind = execMetricKind(id, breakdown);
-    const planned = kind ? await nativeCommerceReadPlan(kind, values) : metricPlanned;
+    // Commerce-owned kinds execute natively through the read-execute route
+    // (typed kind + binds only, executed in Rust); only the Customer 360
+    // timeline statement, planned by its owner, still executes as a
+    // caller-unit plan. The dispatcher passes a plain read database (no
+    // open write unit), so pool execution sees the same committed rows.
     // Fail closed (bridge unavailable shape): the executive dispatcher
     // routes only the seven commerce-owned ids here, every one of which
-    // plans above (registered kinds or the Customer 360 planner), so no
+    // resolves above (registered kinds or the Customer 360 planner), so no
     // production caller can reach an unplanned statement.
-    if (!planned) throw new NativeCommerceReadError('COMMERCE_READ_UNAVAILABLE', 503, 'The native Commerce read service is unavailable.');
-    const raw = (await executeNativeAll<RawMetricRow>(sourceDb, planned)).results;
-    return { raw, referenceAtOverride, source: (group, reported) => nativeMetricSources(a, { metric: id, owner: "commerce", kind: kind ?? (breakdown === "month" ? 'c360_rd_timeline_metric_month' : 'c360_rd_timeline_metric_source'), values: [...planned.values], selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported }), watermarks: async () => [] };
+    if (!kind && !metricPlanned) throw new NativeCommerceReadError('COMMERCE_READ_UNAVAILABLE', 503, 'The native Commerce read service is unavailable.');
+    const raw = kind ? await nativeCommerceReadAll<RawMetricRow>(kind, values, sourceDb) : (await executeNativeAll<RawMetricRow>(sourceDb, metricPlanned!)).results;
+    const boundValues = kind ? values : metricPlanned!.values;
+    return { raw, referenceAtOverride, source: (group, reported) => nativeMetricSources(a, { metric: id, owner: "commerce", kind: kind ?? (breakdown === "month" ? 'c360_rd_timeline_metric_month' : 'c360_rd_timeline_metric_source'), values: [...boundValues], selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported }), watermarks: async () => [] };
 }

@@ -229,7 +229,10 @@ describe('native Commerce lane 14 workflow order reads', () => {
     // Recent-customer union (visibility axes + DB support policy) stays in
     // the Customer 360 owner; Commerce only composes its planned statement.
     expect(source).toContain('nativeC360TimelineMetricStatement');
-    expect(source).toContain('nativeCommerceReadPlan');
+    // Commerce metric kinds execute natively (read-execute); only the C360
+    // timeline statement still executes as a caller-unit plan.
+    expect(source).toContain('nativeCommerceReadAll');
+    expect(source).not.toContain('nativeCommerceReadPlan(');
     expect(source).toContain('"commerce_rd_exec_metric_sales_fulfillment_rate_default"');
     expect(source).toContain('"commerce_rd_exec_metric_open_po_receipts_branch"');
   });
