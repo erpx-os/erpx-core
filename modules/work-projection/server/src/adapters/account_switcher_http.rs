@@ -77,6 +77,7 @@ pub struct SwitcherWorkspace {
     pub scope: crate::domain::account_switcher::HoldingWorkspaceScope,
     pub purchase_purpose: Option<String>,
     pub source_record: bool,
+    pub management: bool,
     pub product_id: String,
     pub company_id: String,
     pub target: String,
@@ -377,6 +378,7 @@ fn workspace_json(workspace: &SwitcherWorkspace) -> Value {
         "scope": scope_json(&workspace.scope),
         "purchasePurpose": workspace.purchase_purpose,
         "sourceRecord": workspace.source_record,
+        "management": workspace.management,
         "productId": workspace.product_id,
         "companyId": workspace.company_id,
         "target": workspace.target,
@@ -866,6 +868,7 @@ mod tests {
             },
             purchase_purpose: Some("new-work".into()),
             source_record: false,
+            management: false,
             product_id: product_id.into(),
             company_id: "company-1".into(),
             target: target.into(),
@@ -980,6 +983,7 @@ mod tests {
             },
             purchase_purpose: Some("new-work".into()),
             source_record: false,
+            management: false,
             product_id: "sales".into(),
             company_id: "company-1".into(),
             target: "/holdings/acme/sales/orders".into(),
@@ -1002,6 +1006,7 @@ mod tests {
             },
             purchase_purpose: Some("history".into()),
             source_record: true,
+            management: false,
             product_id: "pos".into(),
             company_id: "company-1".into(),
             target: "/acme/pos/counter-1/orders".into(),
@@ -1014,10 +1019,7 @@ mod tests {
     }
 
     impl AccountSwitcherBackend for PinFake {
-        fn session_user<'a>(
-            &'a self,
-            _: &'a HeaderMap,
-        ) -> AccountSwitcherFuture<'a, SwitcherUser> {
+        fn session_user<'a>(&'a self, _: &'a HeaderMap) -> AccountSwitcherFuture<'a, SwitcherUser> {
             Box::pin(async move {
                 Ok(SwitcherUser {
                     id: "user-1".into(),
@@ -1133,7 +1135,9 @@ mod tests {
             if self.handoff_none {
                 None
             } else {
-                Some(format!("https://{product_id}.example.test/sso/start?next={path}"))
+                Some(format!(
+                    "https://{product_id}.example.test/sso/start?next={path}"
+                ))
             }
         }
     }
@@ -1181,12 +1185,16 @@ mod tests {
     }
 
     async fn pin_body_text(response: Response) -> String {
-        let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+        let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     async fn pin_body_value(response: Response) -> Value {
-        let bytes = body::to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+        let bytes = body::to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
 
@@ -1212,14 +1220,18 @@ mod tests {
             provider_denied: true,
             handoff_none: false,
         }));
-        let response = pin_block_on(state.context(&pin_headers("unknown.test", None, None, None), Some("check=1")));
+        let response = pin_block_on(state.context(
+            &pin_headers("unknown.test", None, None, None),
+            Some("check=1"),
+        ));
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             pin_block_on(pin_body_text(response)),
             r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
         );
 
-        let response = pin_block_on(state.context(&pin_headers(PIN_HOST, None, None, None), Some("check=1")));
+        let response =
+            pin_block_on(state.context(&pin_headers(PIN_HOST, None, None, None), Some("check=1")));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             pin_block_on(pin_body_value(response)),
@@ -1230,7 +1242,7 @@ mod tests {
             "key": "https://sales.example.test/launch?app=sales", "label": "Acme · Acme Co · Sales",
             "kind": "work", "holding": "Acme", "company": "Acme Co", "workspace": "Acme Co",
             "branch": null, "scope": {"kind": "holding", "holdingSlug": "acme"},
-            "purchasePurpose": "new-work", "sourceRecord": false,
+            "purchasePurpose": "new-work", "sourceRecord": false, "management": false,
             "productId": "sales", "companyId": "company-1",
             "target": "/holdings/acme/sales/orders"
         });
@@ -1239,7 +1251,7 @@ mod tests {
             "kind": "front", "holding": "Acme", "company": "Acme Co", "workspace": "Acme Co",
             "branch": null,
             "scope": {"kind": "department", "holdingSlug": "acme", "branchSlug": "pos", "departmentSlug": "counter-1"},
-            "purchasePurpose": "history", "sourceRecord": true,
+            "purchasePurpose": "history", "sourceRecord": true, "management": false,
             "productId": "pos", "companyId": "company-1",
             "target": "/acme/pos/counter-1/orders"
         });
@@ -1261,7 +1273,8 @@ mod tests {
                 .replace('?', "%3F")
                 .replace('=', "%3D")
         );
-        let response = pin_block_on(state.context(&pin_headers(PIN_HOST, None, None, None), Some(&query)));
+        let response =
+            pin_block_on(state.context(&pin_headers(PIN_HOST, None, None, None), Some(&query)));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             pin_block_on(pin_body_value(response)),
@@ -1285,7 +1298,11 @@ mod tests {
         };
 
         let response = pin_block_on(state.select_role(
-            &post(Some("https://evil.test"), Some("application/json"), Some("role-key-123")),
+            &post(
+                Some("https://evil.test"),
+                Some("application/json"),
+                Some("role-key-123"),
+            ),
             Some(&provider),
         ));
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -1330,7 +1347,11 @@ mod tests {
         }))
         .unwrap();
         let response = pin_block_on(state.select_role(
-            &post(Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123")),
+            &post(
+                Some(PIN_ORIGIN),
+                Some("application/json"),
+                Some("role-key-123"),
+            ),
             Some(&changed),
         ));
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -1360,9 +1381,18 @@ mod tests {
             r#"{"error":{"code":"IDEMPOTENCY_KEY_REQUIRED","message":"Use a captured role request key."}}"#
         );
 
-        let unknown = pin_selection("https://unknown.test/launch", "assignment-work", 9, json!(7));
+        let unknown = pin_selection(
+            "https://unknown.test/launch",
+            "assignment-work",
+            9,
+            json!(7),
+        );
         let response = pin_block_on(state.select_role(
-            &post(Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123")),
+            &post(
+                Some(PIN_ORIGIN),
+                Some("application/json"),
+                Some("role-key-123"),
+            ),
             Some(&unknown),
         ));
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -1371,9 +1401,14 @@ mod tests {
             r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your workspace access changed. Review the current choices."}}"#
         );
 
-        let stale_front = pin_selection(&pin_front_workspace().key, "assignment-front", 2, json!(3));
+        let stale_front =
+            pin_selection(&pin_front_workspace().key, "assignment-front", 2, json!(3));
         let response = pin_block_on(state.select_role(
-            &post(Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123")),
+            &post(
+                Some(PIN_ORIGIN),
+                Some("application/json"),
+                Some("role-key-123"),
+            ),
             Some(&stale_front),
         ));
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -1392,7 +1427,12 @@ mod tests {
         let hex = json!("a".repeat(64));
 
         let body = pin_selection("provider", "assignment-provider", 5, hex);
-        let headers = pin_headers(PIN_HOST, Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123"));
+        let headers = pin_headers(
+            PIN_HOST,
+            Some(PIN_ORIGIN),
+            Some("application/json"),
+            Some("role-key-123"),
+        );
         let response = pin_block_on(state.select_role(&headers, Some(&body)));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -1414,7 +1454,12 @@ mod tests {
         );
 
         let body = pin_selection(&pin_work_workspace().key, "assignment-work", 9, json!(7));
-        let headers = pin_headers(PIN_HOST, Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123"));
+        let headers = pin_headers(
+            PIN_HOST,
+            Some(PIN_ORIGIN),
+            Some("application/json"),
+            Some("role-key-123"),
+        );
         let response = pin_block_on(state.select_role(&headers, Some(&body)));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -1435,7 +1480,12 @@ mod tests {
             handoff_none: true,
         }));
         let body = pin_selection("provider", "assignment-provider", 5, json!("a".repeat(64)));
-        let headers = pin_headers(PIN_HOST, Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123"));
+        let headers = pin_headers(
+            PIN_HOST,
+            Some(PIN_ORIGIN),
+            Some("application/json"),
+            Some("role-key-123"),
+        );
         let response = pin_block_on(no_handoff.select_role(&headers, Some(&body)));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -1452,7 +1502,12 @@ mod tests {
         }));
         let body = pin_selection("provider", "assignment-provider", 5, json!("a".repeat(64)));
 
-        let mut headers = pin_headers(PIN_HOST, Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123"));
+        let mut headers = pin_headers(
+            PIN_HOST,
+            Some(PIN_ORIGIN),
+            Some("application/json"),
+            Some("role-key-123"),
+        );
         headers.insert("host", HeaderValue::from_bytes(&[0xff]).unwrap());
         let response = pin_block_on(state.select_role(&headers, Some(&body)));
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1461,7 +1516,12 @@ mod tests {
             r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
         );
 
-        let mut headers = pin_headers(PIN_HOST, Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123"));
+        let mut headers = pin_headers(
+            PIN_HOST,
+            Some(PIN_ORIGIN),
+            Some("application/json"),
+            Some("role-key-123"),
+        );
         headers.insert("origin", HeaderValue::from_bytes(&[0xff]).unwrap());
         let response = pin_block_on(state.select_role(&headers, Some(&body)));
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -1470,7 +1530,12 @@ mod tests {
             r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Select a role in this application."}}"#
         );
 
-        let mut headers = pin_headers(PIN_HOST, Some(PIN_ORIGIN), Some("application/json"), Some("role-key-123"));
+        let mut headers = pin_headers(
+            PIN_HOST,
+            Some(PIN_ORIGIN),
+            Some("application/json"),
+            Some("role-key-123"),
+        );
         headers.insert("content-type", HeaderValue::from_bytes(&[0xff]).unwrap());
         let response = pin_block_on(state.select_role(&headers, Some(&body)));
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
@@ -1484,7 +1549,10 @@ mod tests {
             "workspaceKey": "provider", "assignmentId": "\u{1F600}".repeat(65),
             "revision": 1, "version": "a".repeat(64), "accountKey": "user-1"
         });
-        assert_eq!(parse_role_selection(&value).unwrap_err().code, "VALIDATION_FAILED");
+        assert_eq!(
+            parse_role_selection(&value).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
         value["assignmentId"] = json!("a1");
         value["workspaceKey"] = json!("\u{1F600}".repeat(2048));
         assert!(parse_role_selection(&value).is_ok());

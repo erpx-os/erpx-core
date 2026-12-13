@@ -22,17 +22,23 @@ pub use crate::adapters::account_switcher_http::{
     SwitcherWorkspaceKind, account_switcher_router, front_parts, parse_role_selection, query_param,
 };
 pub use crate::adapters::account_switcher_launcher::{
-    EmptySwitcherLauncherProductsPort, LauncherAccessFacts, LauncherAssignmentFacts,
-    LauncherAssignmentRef, LauncherLandingContext, LauncherLandingDecision, LauncherModuleAccess,
-    LauncherProductDefinition, LauncherPurchaseFacts, LauncherStartupFact,
-    LauncherWorkspaceCandidate, NeverReadySwitcherReadinessPort, NoSwitcherAdminAvailabilityPort,
-    NoSwitcherAdminOriginPort, NoSwitcherModuleAccessPort, NoSwitcherPurchaseFactsPort,
-    NoSwitcherStartupEntriesPort, PgSwitcherLauncher, PgSwitcherLauncherPorts, STARTUP_ENTRY_KINDS,
-    StartupEntryKind, SwitcherAdminAvailabilityPort, SwitcherAdminOriginPort,
-    SwitcherLauncherProductsPort, SwitcherModuleAccessPort, SwitcherPurchaseFactsPort,
-    SwitcherReadinessPort, SwitcherStartupEntriesPort, SwitcherWorkspaceChoicesPort,
+    EmptySwitcherLauncherProductsPort, LauncherAccessFacts, LauncherAdminContext,
+    LauncherAssignmentFacts, LauncherAssignmentRef, LauncherLandingContext,
+    LauncherLandingDecision, LauncherModuleAccess, LauncherProductDefinition,
+    LauncherPurchaseFacts, LauncherStartupFact, LauncherStartupScope, LauncherWorkspaceCandidate,
+    NeverReadySwitcherReadinessPort, NoSwitcherAdminAvailabilityPort, NoSwitcherAdminOriginPort,
+    NoSwitcherModuleAccessPort, NoSwitcherPurchaseFactsPort, NoSwitcherStartupEntriesPort,
+    PgSwitcherLauncher, PgSwitcherLauncherPorts, STARTUP_ENTRY_KINDS, StartupEntryKind,
+    SwitcherAdminAvailabilityPort, SwitcherAdminOriginPort, SwitcherLauncherProductsPort,
+    SwitcherModuleAccessPort, SwitcherPurchaseFactsPort, SwitcherReadinessPort,
+    SwitcherStartupEntriesPort, SwitcherWorkspaceChoicesPort,
     UnavailableSwitcherWorkspaceChoicesPort, admin_choices_for_candidate, choose_landing,
     product_choices_for_candidate, workspace_choices_unavailable,
+};
+pub use crate::adapters::account_switcher_launcher_ports::{
+    CatalogueSwitcherLauncherProductsPort, PgSwitcherAdminAvailabilityPort,
+    PgSwitcherModuleAccessPort, PgSwitcherPurchaseFactsPort, PgSwitcherReadinessPort,
+    PgSwitcherStartupEntriesPort, holding_routing_enabled,
 };
 pub use crate::adapters::account_switcher_postgres::{
     PgAccountSwitcherHolding, PgAccountSwitcherPorts, PolicySwitcherOrigins,

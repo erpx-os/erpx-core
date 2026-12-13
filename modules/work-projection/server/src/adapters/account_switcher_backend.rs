@@ -24,12 +24,12 @@ use crate::adapters::account_switcher_http::{
     SwitcherUser, SwitcherWorkspace, SwitcherWorkspaceKind,
 };
 use crate::application::account_switcher::{
-    front_role_selection, front_role_state, product_handoff, provider_context, provider_selection,
-    session_user, FrontRoleSelection, FrontSelection,
+    FrontRoleSelection, FrontSelection, front_role_selection, front_role_state, product_handoff,
+    provider_context, provider_selection, session_user,
 };
 use crate::domain::account_switcher::{
-    switcher_workspaces, work_roles, AdminLaunchChoice, FrontRoleOption, ProductLaunchChoice,
-    SessionActor, WorkRoleOption,
+    AdminLaunchChoice, FrontRoleOption, ProductLaunchChoice, SessionActor, WorkRoleOption,
+    switcher_workspaces, work_roles,
 };
 use erpx_identity_access_server::public::provider_context::{
     ProviderContextSeed, ProviderContextSelection,
@@ -344,10 +344,16 @@ mod tests {
                         holding: "Acme".into(),
                         company: "Acme Co".into(),
                         workspace: "Acme Co".into(),
+                        branch: None,
+                        scope: crate::domain::account_switcher::HoldingWorkspaceScope::Holding {
+                            holding_slug: "acme".into(),
+                        },
                         company_id: "c1".into(),
                         product_id: "sales".into(),
                         product_label: "Sales".into(),
                         shell_front: false,
+                        purchase_purpose: "new-work".into(),
+                        source_record: false,
                         href: "https://sales.test/sso/start?next=%2Flaunch%3FcompanyId%3Dc1%26next%3D%252Fholdings%252Facme%252Fsales%252Forders".into(),
                     }],
                     vec![],

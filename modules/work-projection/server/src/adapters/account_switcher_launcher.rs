@@ -21,14 +21,14 @@
 //!   modules, `workspace_choices` lineages, `require_current`), exactly
 //!   like the front/work legs of `PgAccountSwitcherPorts`.
 //! - Purchase facts, module access/presentation, module readiness and the
-//!   ten per-product startup entries have no Rust SQL port reachable from
-//!   this crate without a cyclic dependency (commercial finance/people/
-//!   pos/inventory/manufacturing and pms readiness stay owner crates), so
-//!   they are connection-bound nested ports invoked inside the same
-//!   Holding unit, mirroring `ExpenseCreationProbe`. Defaults fail closed:
-//!   no purchases, no module access, never ready, no startup source.
-//!   `for_holdings` stores the owner implementations composition passes
-//!   for these legs and for the product catalogue; it fabricates none.
+//!   ten per-product startup entries are connection-bound nested ports
+//!   invoked inside the same Holding unit, mirroring
+//!   `ExpenseCreationProbe`. Their real implementations live in
+//!   `account_switcher_launcher_ports` (owner planned reads executed on
+//!   the caller's connection plus the pure owner rules ported there);
+//!   the `No*`/`Never*`/`Empty*` defaults here stay fail closed for
+//!   tests. `for_holdings` stores the implementations composition
+//!   passes for these legs and for the product catalogue.
 //! - Product definitions, office landings, startup landing paths, entry
 //!   capabilities and commercial-admission deferral stay with the
 //!   commercial/product-landings catalogue behind
@@ -215,6 +215,7 @@ pub struct LauncherAssignmentRef {
     pub role: String,
     pub version: i64,
     pub modules: Vec<String>,
+    pub scope_kind: String,
 }
 
 /// Module-access facts (TS `accountWorkModuleAccess`): presentation
@@ -229,12 +230,15 @@ pub struct LauncherModuleAccess {
 }
 
 pub trait SwitcherModuleAccessPort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
     fn module_access<'a>(
         &'a self,
         connection: &'a mut PgConnection,
         holding_id: &'a str,
         company_id: &'a str,
         assignment: &'a LauncherAssignmentRef,
+        user_id: &'a str,
+        session_id: Option<&'a str>,
         now: i64,
     ) -> PgWorkFuture<'a, Option<LauncherModuleAccess>, BusinessError>;
 }
@@ -250,6 +254,8 @@ impl SwitcherModuleAccessPort for NoSwitcherModuleAccessPort {
         _holding_id: &'a str,
         _company_id: &'a str,
         _assignment: &'a LauncherAssignmentRef,
+        _user_id: &'a str,
+        _session_id: Option<&'a str>,
         _now: i64,
     ) -> PgWorkFuture<'a, Option<LauncherModuleAccess>, BusinessError> {
         Box::pin(async move { Ok(None) })
@@ -322,10 +328,22 @@ pub struct LauncherStartupFact {
     pub purchase_purpose: String,
 }
 
+/// Candidate workspace scope facts the startup entries gate on (TS
+/// `ProductScope` branch/department ids plus the verified session user).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LauncherStartupScope {
+    pub scope_kind: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub user_id: String,
+    pub session_id: Option<String>,
+}
+
 /// Startup source records on the caller's Holding connection. The owner
 /// port also owns the TS presentation predicate per kind: returning
 /// `None` is the fail-closed answer for every gate in this module.
 pub trait SwitcherStartupEntriesPort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
     fn startup_entry<'a>(
         &'a self,
         connection: &'a mut PgConnection,
@@ -333,6 +351,7 @@ pub trait SwitcherStartupEntriesPort: Send + Sync {
         company_id: &'a str,
         kind: StartupEntryKind,
         assignment: &'a LauncherAssignmentRef,
+        scope: &'a LauncherStartupScope,
         now: i64,
     ) -> PgWorkFuture<'a, Option<LauncherStartupFact>, BusinessError>;
 }
@@ -348,10 +367,23 @@ impl SwitcherStartupEntriesPort for NoSwitcherStartupEntriesPort {
         _company_id: &'a str,
         _kind: StartupEntryKind,
         _assignment: &'a LauncherAssignmentRef,
+        _scope: &'a LauncherStartupScope,
         _now: i64,
     ) -> PgWorkFuture<'a, Option<LauncherStartupFact>, BusinessError> {
         Box::pin(async move { Ok(None) })
     }
+}
+
+/// Verified-session facts the admin availability reader re-derives its
+/// access from inside the Holding unit (TS `adminWorkspaceAvailabilityReader`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LauncherAdminContext {
+    pub user_id: String,
+    pub session_id: Option<String>,
+    pub assignments: Vec<LauncherAssignmentRef>,
+    pub scope_kind: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 /// Admin workspace availability (TS `adminWorkspaceAvailabilityReader`).
@@ -361,6 +393,7 @@ pub trait SwitcherAdminAvailabilityPort: Send + Sync {
         connection: &'a mut PgConnection,
         holding_id: &'a str,
         target: &'a AdminWorkspaceTarget,
+        context: &'a LauncherAdminContext,
         now: i64,
     ) -> PgWorkFuture<'a, bool, BusinessError>;
 }
@@ -374,6 +407,7 @@ impl SwitcherAdminAvailabilityPort for NoSwitcherAdminAvailabilityPort {
         _connection: &'a mut PgConnection,
         _holding_id: &'a str,
         _target: &'a AdminWorkspaceTarget,
+        _context: &'a LauncherAdminContext,
         _now: i64,
     ) -> PgWorkFuture<'a, bool, BusinessError> {
         Box::pin(async move { Ok(false) })
@@ -776,7 +810,7 @@ pub fn workspace_candidates(
 /// Translate Organization plan `?` markers to positional `$N` binds
 /// (the `department_step_eligible`/`feature_availability_pg` precedent).
 /// Plan SQL contains no literal `?` beyond its markers.
-fn positional_sql(sql: &str) -> String {
+pub(crate) fn positional_sql(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 8);
     let mut index = 0usize;
     for ch in sql.chars() {
@@ -791,7 +825,7 @@ fn positional_sql(sql: &str) -> String {
     out
 }
 
-fn plan_args(values: &[Value]) -> Result<PgArguments, BusinessError> {
+pub(crate) fn plan_args(values: &[Value]) -> Result<PgArguments, BusinessError> {
     let mut args = PgArguments::default();
     for value in values {
         match value {
@@ -1764,10 +1798,26 @@ impl PgSwitcherLauncher {
                                 role: assignment.role.clone(),
                                 version: assignment.version,
                                 modules: assignment.modules.clone(),
+                                scope_kind: match assignment.scope_kind {
+                                    erpx_identity_access_server::public::work_context::WorkScopeKind::Holding => "holding",
+                                    erpx_identity_access_server::public::work_context::WorkScopeKind::Branch => "branch",
+                                    erpx_identity_access_server::public::work_context::WorkScopeKind::Department => "department",
+                                }
+                                .to_owned(),
                             };
+                            let session_user = scope.request().user_id.as_str().to_owned();
+                            let session_id = scope.request().session_id.as_str().to_owned();
                             let module_access = ports
                                 .module_access
-                                .module_access(c, &holding_id, &company_key, &reference, now)
+                                .module_access(
+                                    c,
+                                    &holding_id,
+                                    &company_key,
+                                    &reference,
+                                    &session_user,
+                                    Some(&session_id),
+                                    now,
+                                )
                                 .await?;
                             let (presentation_modules, permissions, beta) = match &module_access {
                                 Some(access) => {
@@ -1819,6 +1869,21 @@ impl PgSwitcherLauncher {
                                     ready_modules.insert(module.clone());
                                 }
                             }
+                            let startup_scope = LauncherStartupScope {
+                                scope_kind: scope_kind(&candidate_scope).to_owned(),
+                                branch_id: facts
+                                    .workspace()
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|id| id.as_str().to_owned()),
+                                department_id: facts
+                                    .workspace()
+                                    .department_id
+                                    .as_ref()
+                                    .map(|id| id.as_str().to_owned()),
+                                user_id: session_user,
+                                session_id: Some(session_id),
+                            };
                             let mut startup = BTreeMap::new();
                             for kind in STARTUP_ENTRY_KINDS {
                                 if let Some(fact) = ports
@@ -1829,6 +1894,7 @@ impl PgSwitcherLauncher {
                                         &company_key,
                                         kind,
                                         &reference,
+                                        &startup_scope,
                                         now,
                                     )
                                     .await?
@@ -1854,18 +1920,51 @@ impl PgSwitcherLauncher {
                                 Some(&format!("{base}/{suffix}")),
                             )
                         };
+                        let admin_context = LauncherAdminContext {
+                            user_id: scope.request().user_id.as_str().to_owned(),
+                            session_id: Some(scope.request().session_id.as_str().to_owned()),
+                            assignments: facts
+                                .eligible()
+                                .map(|choice| {
+                                    let a = choice.assignment();
+                                    LauncherAssignmentRef {
+                                        id: a.id.as_str().to_owned(),
+                                        role: a.role.clone(),
+                                        version: a.version,
+                                        modules: a.modules.clone(),
+                                        scope_kind: match a.scope_kind {
+                                            erpx_identity_access_server::public::work_context::WorkScopeKind::Holding => "holding",
+                                            erpx_identity_access_server::public::work_context::WorkScopeKind::Branch => "branch",
+                                            erpx_identity_access_server::public::work_context::WorkScopeKind::Department => "department",
+                                        }
+                                        .to_owned(),
+                                    }
+                                })
+                                .collect(),
+                            scope_kind: scope_kind(&candidate_scope).to_owned(),
+                            branch_id: facts
+                                .workspace()
+                                .branch_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            department_id: facts
+                                .workspace()
+                                .department_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                        };
                         let mut admin_company = false;
                         let mut admin_management = false;
                         if let Some(target) = admin_target("administration") {
                             admin_company = ports
                                 .admin_availability
-                                .admin_available(c, &holding_id, &target, now)
+                                .admin_available(c, &holding_id, &target, &admin_context, now)
                                 .await?;
                         }
                         if let Some(target) = admin_target("erpx-management") {
                             admin_management = ports
                                 .admin_availability
-                                .admin_available(c, &holding_id, &target, now)
+                                .admin_available(c, &holding_id, &target, &admin_context, now)
                                 .await?;
                         }
                         Ok(Some(CandidateUnitFacts {
