@@ -1082,6 +1082,17 @@ const READ_POS_WAREHOUSE_BY_ID_ACTIVE: NativeCommerceReadStatement = NativeComme
     bind_count: 1,
 };
 
+/// Native successor of the POS active-product count read. The caller binds
+/// `[company_id, branch_id, branch_id]`; both branch positions stay distinct
+/// and the three closed POS projection joins stay byte-exact.
+pub const RD_POS_ACTIVE_PRODUCT_COUNT: &str = "commerce_rd_pos_active_product_count";
+const SQL_POS_ACTIVE_PRODUCT_COUNT: &str = "SELECT COUNT(DISTINCT p.id)::int count FROM commerce_products p JOIN (SELECT \"product_id\",\"company_id\",\"barcode\",\"category\",\"kind\",\"station\",\"recipe_json\",\"modifiers_json\",\"tax_inclusive\",\"version\",\"enabled\",\"image_id\" FROM pos_catalog) c ON c.product_id=p.id AND c.enabled=true JOIN (SELECT \"register_id\",\"product_id\",\"enabled\" FROM pos_register_catalog) rc ON rc.product_id=p.id AND rc.enabled=true JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"warehouse_id\",\"name\",\"mode\",\"active\",\"version\" FROM pos_registers) r ON r.id=rc.register_id WHERE p.company_id=? AND p.status='active' AND r.active=true AND (?::text IS NULL OR r.branch_id=?)";
+const READ_POS_ACTIVE_PRODUCT_COUNT: NativeCommerceReadStatement = NativeCommerceReadStatement {
+    kind: RD_POS_ACTIVE_PRODUCT_COUNT,
+    sql: SQL_POS_ACTIVE_PRODUCT_COUNT,
+    bind_count: 3,
+};
+
 /// Native successor of the existing Manufacturing posting confirmation-image
 /// read. The caller binds `[company_id]`; the owner table and `s` alias stay
 /// byte-exact.
@@ -3140,6 +3151,7 @@ const STATEMENTS: &[NativeCommerceReadStatement] = &[
     READ_SERVICE_REFUND_CASH_OWNER_SHAPE,
     READ_POS_WAREHOUSES_ALL,
     READ_POS_WAREHOUSE_BY_ID_ACTIVE,
+    READ_POS_ACTIVE_PRODUCT_COUNT,
     READ_MFG_EXISTING_POSTING_CONFIRMATION_IMAGE,
     READ_SALES_NOTIFICATION_LINES,
     READ_PURCHASE_CONTROL_ORDER,
@@ -4660,7 +4672,7 @@ mod tests {
             );
             assert_eq!(sql.matches('?').count(), bind_count);
         }
-        assert_eq!(STATEMENTS.len(), 239);
+        assert_eq!(STATEMENTS.len(), 240);
     }
 
     /// The posting and flow replay receipts and the posting-absence guard keep
@@ -5046,6 +5058,20 @@ mod tests {
         assert_eq!(plan.bind_count, 3);
         assert_eq!(plan.sql.matches('?').count(), 3);
         assert_eq!(plan.sql.matches("?::text IS NULL OR branch_id=?").count(), 1);
+        assert!(!plan.sql.contains(';'));
+    }
+
+    /// The POS active-product count keeps its distinct-count projection,
+    /// three closed POS projection joins and two branch bind positions
+    /// byte-exact.
+    #[test]
+    fn pos_active_product_count_keeps_its_exact_literal() {
+        let plan = read_statement(RD_POS_ACTIVE_PRODUCT_COUNT).expect("pos active product count");
+        assert_eq!(plan.sql, SQL_POS_ACTIVE_PRODUCT_COUNT);
+        assert_eq!(plan.bind_count, 3);
+        assert_eq!(plan.sql.matches('?').count(), 3);
+        assert_eq!(plan.sql.matches("?::text IS NULL OR r.branch_id=?").count(), 1);
+        assert!(plan.sql.starts_with("SELECT COUNT(DISTINCT p.id)::int count FROM commerce_products p JOIN ("));
         assert!(!plan.sql.contains(';'));
     }
 
@@ -5788,7 +5814,7 @@ mod tests {
             assert_eq!(statement.sql.matches('?').count(), binds, "{kind}");
             assert!(!statement.sql.contains(';'), "{kind}");
         }
-        assert_eq!(STATEMENTS.len(), 239);
+        assert_eq!(STATEMENTS.len(), 240);
     }
     /// The commerce fix wave attachment version-step writes keep their exact
     /// literals (census `.scratch/dev/render/comfix-census.ts`) in the

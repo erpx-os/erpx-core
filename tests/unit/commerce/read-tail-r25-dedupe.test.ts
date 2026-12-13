@@ -113,7 +113,7 @@ describe('Commerce read-tail r25 settlement line-head native fragment cutover', 
     expect(read('commerce.ts')).toContain("COMMERCE_LOCK_RETURN_UPDATE");
     expect(read('commerce-goods-accounting.ts')).toContain('COMMERCE_LOCK_FULFILLMENT_UPDATE');
     expect(read('commerce-goods-accounting.ts')).toContain("'commerce_rd_invoice_goods_carrying'");
-    expect(read('native_commerce_read_sql.rs')).toContain('assert_eq!(STATEMENTS.len(), 239);');
+    expect(read('native_commerce_read_sql.rs')).toContain('assert_eq!(STATEMENTS.len(), 240);');
     // The two source witnesses keep their IN SHARE MODE lock statements byte-for-byte.
     expect(read('sales-package-sources.ts')).toContain('COMMERCE_LOCK_SALES_SETTLEMENT_SOURCES');
     expect(read('supply-package-sources.ts')).toContain('COMMERCE_LOCK_SUPPLY_SETTLEMENT_SOURCES');
@@ -129,7 +129,7 @@ describe('Commerce read-tail r25 settlement line-head native fragment cutover', 
       }
     };
     walk(src);
-    expect(total).toBe(96);
+    expect(total).toBe(95);
     expect((read('sales-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('supply-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect(existsSync(resolve(adapters, 'read-tail-r25-dedupe-sql.ts'))).toBe(false);
@@ -148,7 +148,7 @@ describe('Commerce read-tail r25 settlement line-head native fragment cutover', 
     for (const site of FAMILY) expect(plans).toContain(`"${site.sql}"`);
     expect(plans).toContain('pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[');
     expect(plans).toContain('pub fn source_fragment(kind: &str)');
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 239);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 240);');
     expect(plans).toContain('fn settlement_line_source_fragments_keep_their_exact_literals()');
     expect(read('sales-package-sources.ts')).not.toContain("commerceSettlementLineSql('sales')");
     expect(read('supply-package-sources.ts')).not.toContain("commerceSettlementLineSql('supply')");

@@ -210,13 +210,15 @@ describe('native Commerce lane 14 workflow order reads', () => {
     // templates in executive-metric-projections.ts (registered Rust kinds
     // already owned the SQL; binds only remain).
     // Recounted over adapters/*.ts SELECT-space after wave15 commerce cuts.
+    // -1 since retire.commerce.read-tail-followup: the POS active-product
+    // count in pos-facts.ts now executes through its native read kind.
     const dir = path.join(root, 'modules/commerce/server/src/adapters');
     const files = fs.readdirSync(dir).filter(name => name.endsWith('.ts'));
     let count = 0;
     for (const file of files) {
       count += fs.readFileSync(path.join(dir, file), 'utf8').split('SELECT ').length - 1;
     }
-    expect(count).toBe(96);
+    expect(count).toBe(95);
   });
 
   it('composes executive metrics from registered kinds and the C360 timeline planner', () => {
@@ -246,6 +248,17 @@ describe('native Commerce lane 14 workflow order reads', () => {
     expect(source).toContain("'commerce_rd_orders_page_rows'");
     expect(source).not.toContain('nativeCommerceReadPlan(');
     expect(source).not.toContain('ordersPlan');
+  });
+
+  it('executes the POS active-product count kind natively instead of preparing its literal', () => {
+    const source = fs.readFileSync(
+      path.join(root, 'modules/commerce/server/src/adapters/pos-facts.ts'),
+      'utf8',
+    );
+    expect(source).toContain("nativeCommerceReadFirst<SqlValueRow>('commerce_rd_pos_active_product_count',[facts.company,facts.branch,facts.branch2],db)");
+    expect(source).not.toContain('COUNT(DISTINCT');
+    expect(source).not.toContain('one(db');
+    expect(source).not.toContain('commerceFinalOwnerProjectionSources');
   });
 });
 
