@@ -712,6 +712,10 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(e.deliveries).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.deliveries, orderIds));
     expect(e.deliveryLines).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.deliveryLines, orderIds));
     expect(e.returns).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.returns, orderIds));
+    expect(e.returnLines).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.returnLines, `SELECT id FROM (${e.returns}) source`, 'return_id'));
+    expect(e.returnLots).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.returnLots, `SELECT id FROM (${s.returnLines}) line WHERE line.return_id IN (SELECT id FROM (${e.returns}) source)`, 'return_line_id'));
+    expect(e.goodsValuations).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.goodsValuations, `SELECT id FROM (${e.deliveries}) source`, 'fulfillment_id'));
+    expect(e.invoiceCarrying).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.invoiceCarrying, `SELECT invoice_id FROM (${e.deliveries}) source`, 'invoice_id'));
   });
 
   it('owns byte-identical schema-ready probes as native command-plan kinds', () => {
@@ -746,11 +750,12 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(shared.split('SELECT').length - 1).toBe(1);
 
     const sources = await readFile(adapters('ecommerce-package-sources.ts'), 'utf8');
-    // The four remaining literals are the distinct return/goods/invoice families.
-    expect(sources.split('SELECT native.* FROM (${').length - 1).toBe(4);
+    // All eight restricted fragments share the one helper literal; only the
+    // native.id order-roots join remains inline (distinct roots join).
+    expect(sources.split('SELECT native.* FROM (${').length - 1).toBe(0);
     expect(sources.split('native.order_id IN (${orderIds})').length - 1).toBe(0);
     expect(sources.split('native.id IN (${orderIds})').length - 1).toBe(0);
-    expect(sources.split('COMMERCE_SETTLEMENT_BY_ORDER_SQL').length - 1).toBe(5); // import + four call sites
+    expect(sources.split('COMMERCE_SETTLEMENT_BY_ORDER_SQL').length - 1).toBe(9); // import + eight call sites
     expect(sources).not.toContain('LOCK TABLE');
 
     const mfg = await readFile(adapters('manufacturing-existing-posting-setup.ts'), 'utf8');

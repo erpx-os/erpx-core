@@ -13,9 +13,9 @@ export async function ecommerceCommerceSettlementSourcesAsync(){
  return {...sales,
   orders:COMMERCE_SETTLEMENT_BY_ORDER_SQL(sales.orders,orderIds,'id'),deliveries,
   deliveryLines:COMMERCE_SETTLEMENT_BY_ORDER_SQL(sales.deliveryLines,orderIds),returns,
-  returnLines:`SELECT native.* FROM (${sales.returnLines}) native WHERE native.return_id IN (SELECT id FROM (${returns}) source)`,
-  returnLots:`SELECT native.* FROM (${sales.returnLots}) native WHERE native.return_line_id IN (SELECT id FROM (${sales.returnLines}) line WHERE line.return_id IN (SELECT id FROM (${returns}) source))`,
-  goodsValuations:`SELECT native.* FROM (${sales.goodsValuations}) native WHERE native.fulfillment_id IN (SELECT id FROM (${deliveries}) source)`,
-  invoiceCarrying:`SELECT native.* FROM (${sales.invoiceCarrying}) native WHERE native.invoice_id IN (SELECT invoice_id FROM (${deliveries}) source)`
+  returnLines:COMMERCE_SETTLEMENT_BY_ORDER_SQL(sales.returnLines,`SELECT id FROM (${returns}) source`,'return_id'),
+  returnLots:COMMERCE_SETTLEMENT_BY_ORDER_SQL(sales.returnLots,`SELECT id FROM (${sales.returnLines}) line WHERE line.return_id IN (SELECT id FROM (${returns}) source)`,'return_line_id'),
+  goodsValuations:COMMERCE_SETTLEMENT_BY_ORDER_SQL(sales.goodsValuations,`SELECT id FROM (${deliveries}) source`,'fulfillment_id'),
+  invoiceCarrying:COMMERCE_SETTLEMENT_BY_ORDER_SQL(sales.invoiceCarrying,`SELECT invoice_id FROM (${deliveries}) source`,'invoice_id')
  } as const;
 }

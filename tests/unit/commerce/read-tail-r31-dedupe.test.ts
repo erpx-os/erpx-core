@@ -109,6 +109,6 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(76);
+    expect(count(src, /SELECT /g)).toBe(72);
   });
 });
