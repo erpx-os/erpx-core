@@ -141,8 +141,11 @@ pub fn handover_kind(queue: &str, status: &str, blocker: Option<&str>) -> &'stat
 }
 
 /// One projected handover row. Field order and camelCase names are the exact
-/// `{data}` payload of the retained Next route. `nextAction` and `blocker`
-/// are omitted when absent, mirroring `Response.json` dropping `undefined`.
+/// `{data}` payload of the retained Next route. `nextAction` is omitted
+/// when absent, mirroring `Response.json` dropping `undefined`; `blocker`
+/// is always serialized because both retained snapshot producers
+/// (staff-task `blockedReason`, PMS `taskView`) always set the key,
+/// carrying `null` for unblocked work.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoverViewItem {
@@ -153,7 +156,6 @@ pub struct HandoverViewItem {
     pub href: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_action: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub blocker: Option<String>,
     pub kind: String,
     pub planned: bool,
@@ -507,6 +509,33 @@ mod tests {
         assert_eq!(
             view.reason.as_deref(),
             Some("No readable task work is available for a handover yet.")
+        );
+    }
+
+    #[test]
+    fn wire_shape_keeps_null_blocker_and_omits_absent_next_action() {
+        // Retained producers always set `blocker` (null when unblocked)
+        // and omit `nextAction` when unset, so the wire carries
+        // `"blocker":null` and no `nextAction` key on plain staff work.
+        let mut blocked = item("blocked-1", "staff_task", "open", 10);
+        blocked.blocker = Some("waiting on parts".into());
+        blocked.next_action = Some("do it".into());
+        let view = project(
+            "2026-01-01",
+            "acme:001",
+            "u-1",
+            &[item("plain-1", "staff_task", "open", 30), blocked],
+            &[],
+            &[("plain-1".into(), 2), ("blocked-1".into(), 4)],
+            &[],
+            None,
+            None,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            serde_json::to_string(&view.items).unwrap(),
+            r#"[{"id":"blocked-1","title":"title-blocked-1","status":"open","updatedAt":10,"href":"/staff_task/blocked-1","nextAction":"do it","blocker":"waiting on parts","kind":"blocked","planned":false,"sourceVersion":4,"sourceKind":"staff_task"},{"id":"plain-1","title":"title-plain-1","status":"open","updatedAt":30,"href":"/staff_task/plain-1","blocker":null,"kind":"pending","planned":false,"sourceVersion":2,"sourceKind":"staff_task"}]"#
         );
     }
 
