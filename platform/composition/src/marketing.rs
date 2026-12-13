@@ -323,6 +323,103 @@ impl erpx_marketing_server::public::public_submission::Backend
     }
 }
 
+/// Anonymous public-form presentation backend: the owner load runs on the
+/// caller's connection inside one Holding unit, bracketed by same-unit
+/// purchase admission (new-work) — mirroring
+/// `WitnessedPublicSubmissionBackend` and the retired TypeScript
+/// `checkPurchasedCapability` in `loadPublicMarketingForm`. The bare
+/// pool-backed `PgBackend` performs no admission.
+pub struct WitnessedPublicPresentationBackend {
+    pool: DatabasePool,
+    holding: HoldingId,
+    company: CompanyId,
+}
+
+impl WitnessedPublicPresentationBackend {
+    pub fn new(pool: DatabasePool, holding: HoldingId, company: CompanyId) -> Self {
+        Self {
+            pool,
+            holding,
+            company,
+        }
+    }
+}
+
+impl erpx_marketing_server::public::public_presentation::Backend
+    for WitnessedPublicPresentationBackend
+{
+    fn presentation<'a>(
+        &'a self,
+        form_id: &'a str,
+    ) -> erpx_marketing_server::public::public_presentation::PresentationFuture<'a> {
+        use erpx_marketing_server::public::public_presentation::load_on_connection;
+        let form_id = form_id.to_owned();
+        let pool = self.pool.clone();
+        let holding = self.holding.clone();
+        let company = self.company.clone();
+        Box::pin(async move {
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let form_id = form_id.clone();
+                    Box::pin(async move {
+                        let catalogue =
+                            current_package_catalogue().map_err(PgTransactionError::Business)?;
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        let now = TimestampMillis::new(now_ms);
+                        // Company binding: the mount is keyed on the
+                        // configured company, but the owner derives company
+                        // from the form row. Refuse cross-company form ids
+                        // with the presentation owner's NOT_FOUND.
+                        let form_company = sqlx::query_scalar::<_, String>(
+                            "SELECT company_id::text FROM marketing_assets \
+                             WHERE id=$1 AND kind='form'",
+                        )
+                        .bind(&form_id)
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+                        if form_company.as_deref() != Some(company.as_str()) {
+                            return Err(PgTransactionError::Business(BusinessError::new(
+                                FailureKind::NotFound,
+                                "NOT_FOUND",
+                                "Not found.",
+                            )));
+                        }
+                        let witness = marketing_purchase_witness(
+                            connection,
+                            &holding,
+                            &company,
+                            &catalogue,
+                            CapabilityPurpose::NewWork,
+                            now,
+                        )
+                        .await?;
+                        let value = load_on_connection(connection, &form_id)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                        revalidate_marketing_purchase(
+                            connection,
+                            &holding,
+                            &company,
+                            &catalogue,
+                            &witness,
+                            now,
+                        )
+                        .await?;
+                        Ok(value)
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+}
+
 async fn candidate_source_witness(
     connection: &mut PgConnection,
     actor: &MarketingLeadActor,

@@ -5843,6 +5843,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_public_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_public_presentation_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut talent_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut talent_lifecycle_targets = Vec::new();
@@ -8216,6 +8218,19 @@ async fn assemble_checked(
                         && configured.holding == holding.registration.holding_id
                         && configured.company == *company
                 }) && let holding_id = holding.registration.holding_id.clone() {
+                    marketing_public_presentation_targets.push(
+                        erpx_marketing_server::public::public_presentation::Target {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: Arc::new(
+                                crate::marketing::WitnessedPublicPresentationBackend::new(
+                                    pools[i + 1].clone(),
+                                    holding_id.clone(),
+                                    company.clone(),
+                                ),
+                            ),
+                        },
+                    );
                     marketing_public_targets.push(
                         erpx_marketing_server::public::public_submission::Target {
                             host: holding.host.clone(),
@@ -12602,6 +12617,15 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_marketing_server::public::public_submission::router(marketing_public_targets)
                     .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !marketing_public_presentation_targets.is_empty() {
+            router = router.merge(
+                erpx_marketing_server::public::public_presentation::router(
+                    marketing_public_presentation_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_PUBLIC_PRESENTATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

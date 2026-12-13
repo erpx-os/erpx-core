@@ -21,6 +21,14 @@
     },
     {
       "method": "GET",
+      "path": "marketing/public-forms/{form_id}/presentation"
+    },
+    {
+      "method": "POST",
+      "path": "marketing/public-forms/{form_id}/submissions"
+    },
+    {
+      "method": "GET",
       "path": "stock-transit"
     },
     {
