@@ -98,9 +98,13 @@ export async function nativeWorkAll<T = Record<string, unknown>>(
 const WP_LIST_PAGE_FRAGMENT_MAX_BYTES = 16_000;
 
 /** Validate a server-composed inner fragment for the list-page planner.
- * Guards mirror the Rust planner exactly (non-empty, bounded, no `;`, `--`
- * or `/*`, no marker text); callers that need a retained fallback — instead
- * of this bridge's fail-closed error — pre-check with this predicate. */
+ * These cheap guards are a subset of the Rust planner's: non-empty,
+ * bounded, no `;`, `--` or `/*`, no marker text. The query-shape guard
+ * (query-headed first token, no bare write-capable tokens outside
+ * literals) is enforced authoritatively by the Rust planner, so a
+ * fragment passing here but failing there still fails closed with this
+ * bridge's 503 via `plan()`; callers that need a retained fallback —
+ * instead of that fail-closed error — pre-check with this predicate. */
 export function validListPageFragment(fragment: string): boolean {
   return (
     fragment.trim().length > 0 &&

@@ -6,7 +6,8 @@
 //! on its own open transaction. No caller-supplied SQL is admitted, except the
 //! four list-page fragment kinds: a validated server-composed inner fragment
 //! (never wire-client SQL) is spliced at the registered marker by
-//! `assembled_list_page_plan` after the empty/semicolon/comment guards.
+//! `assembled_list_page_plan` after the empty/semicolon/comment guards and
+//! the query-shape guard (query-headed, no bare write-capable tokens).
 
 use serde_json::Value;
 
@@ -236,6 +237,130 @@ pub fn plan(kind: &str, values: &[Value]) -> Option<Plan> {
 /// list-page dispatch guard; larger fragments keep the retained TS fallback.
 const LIST_PAGE_FRAGMENT_MAX_BYTES: usize = 16_000;
 
+/// Write-capable bare word tokens that must never appear in a list-page
+/// fragment: a data-modifying CTE (`WITH x AS (DELETE ...)`) would
+/// otherwise ride the fixed read template and execute a write on the
+/// caller's read unit. `UPDATE` is excepted only in a locking clause
+/// (`FOR [NO KEY|KEY] [SHARE] UPDATE`) — see
+/// `valid_list_page_fragment_shape`. This shape guard is Rust-authoritative;
+/// the TS bridge pre-check is a strict subset and `plan()` fails closed
+/// for fragments only this guard rejects.
+const WP_LIST_PAGE_WRITE_TOKENS: &[&str] = &[
+    "INSERT", "DELETE", "MERGE", "CREATE", "DROP", "ALTER", "TRUNCATE", "COPY", "GRANT", "REVOKE",
+    "CALL", "DO", "VACUUM", "REINDEX", "CLUSTER", "REFRESH", "LOCK",
+];
+
+/// Word tokens of a fragment outside single-quoted literals, double-quoted
+/// identifiers and dollar-quoted strings, upper-cased. A word is
+/// `[A-Za-z_][A-Za-z0-9_]*`, so `updated_at` is one token and never equals
+/// `UPDATE`; doubled quotes are escapes inside quoted spans.
+fn list_page_fragment_tokens(fragment: &str) -> Vec<String> {
+    let bytes = fragment.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte == b'\'' || byte == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == byte {
+                    if bytes.get(i + 1) == Some(&byte) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if byte == b'$' {
+            // Dollar-quoted string: $tag$...$tag$ with tag following the
+            // identifier rule (empty tag allowed). An unmatched opener
+            // consumes the rest of the fragment.
+            let mut j = i + 1;
+            if bytes.get(j) == Some(&b'$') {
+                j += 1;
+                match find_bytes(bytes, b"$$", j) {
+                    Some(end) => i = end + 2,
+                    None => i = bytes.len(),
+                }
+                continue;
+            }
+            if bytes
+                .get(j)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            {
+                j += 1;
+                while bytes
+                    .get(j)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'$') {
+                    let tag = &bytes[i..=j];
+                    match find_bytes(bytes, tag, j + 1) {
+                        Some(end) => i = end + tag.len(),
+                        None => i = bytes.len(),
+                    }
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push(fragment[start..i].to_ascii_uppercase());
+            continue;
+        }
+        i += 1;
+    }
+    tokens
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() || from > haystack.len() - needle.len() {
+        return None;
+    }
+    (from..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
+}
+
+/// Query-shape guard for a list-page fragment: the first token must head a
+/// query (`SELECT`, `WITH` or `VALUES`) and no bare write-capable token may
+/// appear outside literals. `UPDATE` passes only directly after a locking
+/// predecessor (`FOR`, `NO`, `KEY`, `SHARE`).
+fn valid_list_page_fragment_shape(fragment: &str) -> bool {
+    let tokens = list_page_fragment_tokens(fragment);
+    match tokens.first().map(String::as_str) {
+        Some("SELECT") | Some("WITH") | Some("VALUES") => {}
+        _ => return false,
+    }
+    for (index, token) in tokens.iter().enumerate() {
+        if token == "UPDATE" {
+            let prev = if index == 0 {
+                None
+            } else {
+                Some(tokens[index - 1].as_str())
+            };
+            if matches!(prev, Some("FOR" | "NO" | "KEY" | "SHARE")) {
+                continue;
+            }
+            return false;
+        }
+        if WP_LIST_PAGE_WRITE_TOKENS.contains(&token.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
 fn list_page_template(kind: &str) -> Option<&'static str> {
     match kind {
         WP_RD_LIST_PAGE_NO_CURSOR_ASC => Some(LIST_PAGE_NO_CURSOR_ASC),
@@ -249,9 +374,11 @@ fn list_page_template(kind: &str) -> Option<&'static str> {
 /// Plan one list-page read. `values[0]` carries the validated inner fragment
 /// (server-composed caller SQL, never wire-client text); the remaining values
 /// are the binds in the original caller order (inner binds, cursor binds,
-/// then the limit). Guards mirror the TS bridge: non-empty, bounded, no
-/// `;`, `--` or `/*`, no marker text, a template with exactly one marker,
-/// and bind count == fragment `?` count + template binds.
+/// then the limit). The cheap guards mirror the TS bridge pre-check
+/// (non-empty, bounded, no `;`, `--` or `/*`, no marker text); the
+/// query-shape guard is Rust-authoritative (see
+/// `valid_list_page_fragment_shape`). A template with exactly one marker
+/// and bind count == fragment `?` count + template binds is also required.
 fn assembled_list_page_plan(kind: &str, values: &[Value]) -> Option<Plan> {
     let fragment = values.first()?.as_str()?;
     if fragment.trim().is_empty()
@@ -260,6 +387,7 @@ fn assembled_list_page_plan(kind: &str, values: &[Value]) -> Option<Plan> {
         || fragment.contains("--")
         || fragment.contains("/*")
         || fragment.contains(LIST_PAGE_FRAGMENT_MARKER)
+        || !valid_list_page_fragment_shape(fragment)
     {
         return None;
     }
@@ -470,6 +598,39 @@ mod tests {
             )
             .is_none()
         );
+        // query-shape guard: statement heads and data-modifying CTE bodies
+        // never splice into the fixed read template.
+        for fragment in [
+            "INSERT INTO t VALUES(1)",
+            "DELETE FROM t WHERE id=?",
+            "DROP TABLE t",
+            "TABLE t",
+            "WITH x AS (DELETE FROM t RETURNING id,page_key) SELECT * FROM x",
+            "WITH x AS (UPDATE t SET a=1 RETURNING id,page_key) SELECT * FROM x",
+            "WITH x AS (INSERT INTO t VALUES(1) RETURNING id,page_key) SELECT * FROM x",
+            "SELECT id,page_key FROM t WHERE x=(DELETE FROM u RETURNING id)",
+        ] {
+            let binds = fragment.matches('?').count();
+            let mut values = vec![json!(fragment)];
+            for _ in 0..binds {
+                values.push(json!("b"));
+            }
+            values.push(json!("k"));
+            values.push(json!("i"));
+            values.push(json!(31));
+            assert!(plan(kind, &values).is_none(), "{fragment:?}");
+        }
+        // literals, quoted identifiers and dollar-quoted strings are not
+        // tokens; locking-clause UPDATE is not a write head.
+        for fragment in [
+            "SELECT id,page_key FROM t WHERE status='delete-me'",
+            "SELECT updated_at AS page_key,id FROM t WHERE \"copy\" IS NULL",
+            "SELECT id,page_key FROM t WHERE x=$tag$drop table t$tag$",
+            "SELECT id,page_key FROM t FOR UPDATE",
+            "SELECT id,page_key FROM t FOR NO KEY UPDATE",
+        ] {
+            assert!(valid_list_page_fragment_shape(fragment), "{fragment:?}");
+        }
         // non-string fragment carrier
         assert!(plan(kind, &[json!(7), json!(31)]).is_none());
         // oversize fragment

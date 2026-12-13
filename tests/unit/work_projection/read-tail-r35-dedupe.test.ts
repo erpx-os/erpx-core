@@ -204,4 +204,27 @@ describe('work_projection read-tail r35 fixed caller-unit reads', () => {
     expect(roles).toContain('selectWorkRole');
     expect(await readFile(pub('work-role-store.ts'), 'utf8')).not.toContain('selectNativeWorkRole');
   });
+
+  it('pins TS/Rust plan-kind set parity and the exact fragment write-token set', async () => {
+    const plan = await readFile(src('native-work-plan.ts'), 'utf8');
+    const registry = await readFile(
+      new URL('../../../modules/work-projection/server/src/domain/native_read_registry.rs', import.meta.url),
+      'utf8',
+    );
+    const kinds = (text: string, quote: string) =>
+      [...new Set([...text.matchAll(new RegExp(`${quote}(wp_(?:rd|lock)_[a-z0-9_]+)${quote}`, 'g')).map(m => m[1])])].sort();
+    const tsKinds = kinds(plan, "'");
+    expect(tsKinds).toHaveLength(37);
+    expect(kinds(registry, '"')).toEqual(tsKinds);
+    const tokens = registry.match(/WP_LIST_PAGE_WRITE_TOKENS[\s\S]*?=\s*&\[([\s\S]*?)\];/)?.[1];
+    if (!tokens) throw new Error('missing WP_LIST_PAGE_WRITE_TOKENS');
+    expect([...tokens.matchAll(/"([A-Z]+)"/g)].map(m => m[1])).toEqual([
+      'INSERT', 'DELETE', 'MERGE', 'CREATE', 'DROP', 'ALTER', 'TRUNCATE', 'COPY', 'GRANT', 'REVOKE',
+      'CALL', 'DO', 'VACUUM', 'REINDEX', 'CLUSTER', 'REFRESH', 'LOCK',
+    ]);
+    // UPDATE is special-cased (locking-clause exception), not in the token list;
+    // SELECT INTO needs no token: Postgres rejects it in a subquery/CTE.
+    expect(registry).toContain('token == "UPDATE"');
+    expect(registry).toContain('valid_list_page_fragment_shape(fragment)');
+  });
 });
