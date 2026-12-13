@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38352,
+    "revision": 38357,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -189442,7 +189442,7 @@
         "owner": "support",
         "title": "support TS read tail native cutover (r27)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -189454,13 +189454,20 @@
         "resources": [
           "owner:support"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T11:10:28.763Z",
+          "heartbeatAt": "2026-12-13T11:10:28.763Z",
+          "expiresAt": "2026-12-13T11:40:28.763Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with evidence; claim released",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -242674,17 +242681,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T11:10:21.313Z",
+          "heartbeatAt": "2026-12-13T11:10:21.313Z",
+          "expiresAt": "2026-12-13T11:40:21.313Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-learning",
@@ -265374,17 +265388,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T11:10:29.902Z",
+          "heartbeatAt": "2026-12-13T11:10:29.902Z",
+          "expiresAt": "2026-12-13T11:40:29.902Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261205-g5-lead-m",
           "agentId": "g5-lead",
@@ -287857,8 +287878,15 @@
         "resources": [
           "work-navigation-gateway"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T11:10:14.266Z",
+          "heartbeatAt": "2026-12-13T11:10:14.266Z",
+          "expiresAt": "2026-12-13T11:40:14.266Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "a649e6a6ceeb5dbd0f19791b10ae9f28c3a9f9a9",
         "lastPushedSha": "a649e6a6ceeb5dbd0f19791b10ae9f28c3a9f9a9",
@@ -287876,7 +287904,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-main-ux-runtime",
           "agentId": "codex-lead",
@@ -295448,7 +295476,7 @@
         "owner": "learning",
         "title": "Prove native Learning metrics with a signed PostgreSQL session",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295463,13 +295491,20 @@
           "heavy-build",
           "database-browser"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T11:10:13.515Z",
+          "heartbeatAt": "2026-12-13T11:10:13.515Z",
+          "expiresAt": "2026-12-13T11:40:13.515Z",
+          "generation": 354
+        },
         "baseSha": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
         "implementedCommit": "befb36494f3763ab9027ff9cbcb1c4654a8fa14d",
         "lastPushedSha": "befb36494f3763ab9027ff9cbcb1c4654a8fa14d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Reviewed befb36494 route proof and live callers. Axum POST learning/executive-metric covers owner metric reads; platform/runtime/server/src/adapters/executive/metrics.ts still binds owner25 and learningMetricHistoryAccess, while learning-evidence.ts separately executes search/open via executiveEvidenceSources and learningExecutiveEvidenceRow. Add a bounded consumer task for current and purchased projections, bind trusted Engineering transport and prove signed same-snapshot parity before deleting replaced projection logic. Keep evidence search/open on its own native cutover task. Shared Apps Executive catch-all has unrelated Ezze WIP; preserve it. No runtime cutover or TS removal observed in this review. 2026-12-10 closure audit: functional evidence is green, but no attributable retirement delta exists for these commits (route count 1225->1225; no TS files deleted), so do NOT close with a successor-before number. Close only at the caller TS-deletion HEAD with retirement numbers recounted at that transition; see .scratch/dev/verify/learning-stale-closure-checks-20261210.md. The owner-local caller adapter landed at 481ff235d; the lead workplace wrapper/metrics binding and same-snapshot parity remain.",
         "handoff": {
           "runId": "run-20261202-g5-axum",
@@ -364695,17 +364730,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 25,
+        "in_progress": 29,
         "ready_for_integration": 189,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 286,
+        "blocked": 282,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T11:10:09.066Z",
+    "updatedAt": "2026-12-13T11:10:29.914Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
