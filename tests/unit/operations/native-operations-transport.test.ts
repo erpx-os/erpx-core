@@ -743,6 +743,8 @@ describe('native Operations caller-unit plans',()=>{
     expect(source.split('operations_rd_staff_task_read_row_frag').length-1).toBe(1);
     expect(source.split('operations_rd_staff_task_read_list_frag').length-1).toBe(1);
     expect(adapter('work-task-purchases.ts')).toContain('nativeOperationsFragmentReadSql');
+    expect(adapter('work-task-purchases.ts')).not.toContain("nativeOperationsFragmentReadSql('',");
+    expect(adapter('work-task-purchases.ts')).toContain("new ApiError(503,'OPERATIONS_NATIVE_READ_UNAVAILABLE'");
     expect(adapter('staff-task-read.ts')).toContain('operations_rd_staff_task_read_row_frag');
     expect(adapter('staff-tasks.ts')).toContain('operations_rd_staff_task_read_list_frag');
     expect(adapter('staff-tasks.ts')).toContain('nativeOperationsFragmentReadAll');
