@@ -21,12 +21,26 @@ const OLD_INVITATIONS_FROM =
   'FROM (SELECT "id", "email", "branch_id", "invited_by", "token_hash", "expires_at", "accepted_user_id", "accepted_at", "revoked_at", "created_at", "role" FROM beta_team_invitations) i';
 
 describe('manage_erpx beta_policy projection read family', () => {
+  it('deletes the zero-consumer TypeScript snapshot and hospitality mirrors', async () => {
+    // No production importer referenced manage-erpx-server/public or
+    // /adapters for either surface; only this test and each other did.
+    for (const removed of [
+      'identity-snapshot-sources.ts',
+      'hospitality-owner-projection-sources.ts',
+    ])
+      await expect(readFile(adapter(removed), 'utf8'), removed).rejects.toThrow();
+    for (const removed of [
+      '../../../modules/manage-erpx/server/src/public/identity-snapshot-sources',
+      '../../../modules/manage-erpx/server/src/public/hospitality-owner-projection-sources',
+    ]) {
+      const url = new URL(`${removed}.ts`, import.meta.url);
+      await expect(readFile(url, 'utf8'), removed).rejects.toThrow();
+    }
+  });
+
   it('owns the exact snapshot fragments in the Rust-bound contract only', async () => {
-    const identity = await readFile(adapter('identity-snapshot-sources.ts'), 'utf8');
     const contractText = await readFile(adapter('identity-snapshot-sources.json'), 'utf8');
     const rust = await readFile(adapter('identity_snapshot_sources.rs'), 'utf8');
-    expect(identity).not.toContain('SELECT');
-    expect(identity).toContain('identity-snapshot-sources.json');
     const contract = JSON.parse(contractText) as {
       readonly betaPolicyProjection: string;
       readonly iamApiBetaTeamInvitationsFrom: string;
@@ -46,27 +60,19 @@ describe('manage_erpx beta_policy projection read family', () => {
     expect(rust).toContain('include_str!("identity-snapshot-sources.json")');
     expect(rust).toContain('pub fn beta_policy_projection');
     expect(rust).toContain('pub fn beta_team_invitations_from');
+    expect(rust).not.toContain('include_str!("identity-snapshot-sources.ts")');
   });
 
-  it('keeps the hospitality surface reusing the one canonical declaration', async () => {
-    const hospitality = await readFile(adapter('hospitality-owner-projection-sources.ts'), 'utf8');
-    expect(hospitality).not.toMatch(/SELECT "company_id"/);
-    expect(hospitality).toContain('import { betaPolicyProjection } from "./identity-snapshot-sources"');
-    expect(hospitality).toContain('betaPolicyProjection.replaceAll(", ", ",")');
-  });
-
-  it('preserves the exact query text consumed by both existing callers', async () => {
-    const { betaPolicyProjection, identitySnapshotSources } = await import(
-      '../../../modules/manage-erpx/server/src/adapters/identity-snapshot-sources'
-    );
-    const { hospitalityOwnerProjectionSources } = await import(
-      '../../../modules/manage-erpx/server/src/adapters/hospitality-owner-projection-sources'
-    );
-    expect(identitySnapshotSources().beta_access_beta_policy_from).toBe(OLD_IDENTITY_FROM);
-    expect(identitySnapshotSources().iam_api_beta_team_invitations_i_from).toBe(OLD_INVITATIONS_FROM);
-    expect(hospitalityOwnerProjectionSources.beta_policy).toBe(OLD_HOSPITALITY_SELECT);
-    // Both surfaces trace back to the one canonical projection declaration.
-    expect(identitySnapshotSources().beta_access_beta_policy_from).toContain(betaPolicyProjection);
+  it('preserves the exact retired query text from the Rust contract alone', async () => {
+    const contract = JSON.parse(
+      await readFile(adapter('identity-snapshot-sources.json'), 'utf8'),
+    ) as {
+      readonly betaPolicyProjection: string;
+      readonly iamApiBetaTeamInvitationsFrom: string;
+    };
+    expect(`FROM (${contract.betaPolicyProjection}) beta_policy`).toBe(OLD_IDENTITY_FROM);
+    expect(contract.iamApiBetaTeamInvitationsFrom).toBe(OLD_INVITATIONS_FROM);
+    expect(contract.betaPolicyProjection.replaceAll(', ', ',')).toBe(OLD_HOSPITALITY_SELECT);
   });
 });
 

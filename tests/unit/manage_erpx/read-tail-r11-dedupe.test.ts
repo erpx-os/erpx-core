@@ -121,7 +121,6 @@ describe('manage_erpx beta_bootstrap point-read parameterized family (r13)', () 
       'company-provisioning-attachment-read-sources.ts',
       'native-owner-write.ts',
       'beta-policy-point-sql.ts',
-      'identity-snapshot-sources.ts',
       'attachments-service-facts.ts',
     ];
     for (const file of untouched) {

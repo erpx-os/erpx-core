@@ -1,11 +1,10 @@
 //! Owner-owned static fragments for the supplied IAM statement snapshot.
 //!
 //! The two exact strings were the last complete read literals in the
-//! TypeScript snapshot source. Their bytes now live in this owner's JSON
-//! contract, bound into Rust with `include_str!` and read by the TypeScript
-//! adapter through the same contract import. Callers keep their own statement
-//! tails, predicates, binds and transaction; no statement keyword remains in
-//! the TypeScript snapshot source.
+//! TypeScript snapshot source. Their bytes live in this owner's JSON
+//! contract, bound into Rust with `include_str!`. The TypeScript snapshot
+//! and hospitality projection mirrors were deleted with their last callers;
+//! callers keep their own statement tails, predicates, binds and transaction.
 
 /// Native-owned SQL contract for the two IAM snapshot fragments.
 pub const IDENTITY_SNAPSHOT_SOURCES_JSON: &str = include_str!("identity-snapshot-sources.json");
@@ -66,16 +65,5 @@ mod tests {
             assert!(!sql.contains("FOR UPDATE"));
             assert!(!sql.contains("LOCK "));
         }
-    }
-
-    #[test]
-    fn typescript_snapshot_source_carries_no_statement_keyword() {
-        let helper = include_str!("identity-snapshot-sources.ts");
-        for token in ["SELECT", "INSERT", "DELETE", "UPDATE "] {
-            assert!(!helper.contains(token));
-        }
-        assert!(helper.contains("identity-snapshot-sources.json"));
-        assert!(!helper.contains("prepare("));
-        assert!(!helper.contains(".bind("));
     }
 }
