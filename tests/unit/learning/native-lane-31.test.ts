@@ -473,3 +473,32 @@ describe('native Learning evidence-search SQL/result oracle and cutover KPI', ()
     expect(evidenceSources).toContain('learningMetricSource('); // authority gate retained
   });
 });
+
+describe('overdue executive-metric native read', () => {
+  const projections = readFileSync(
+    resolve(__dirname, '../../../modules/learning/server/src/adapters/executive-metric-projections.ts'),
+    'utf8',
+  );
+
+  it('maps only status, branch and department; every other breakdown keeps the former title (default) branch', () => {
+    expect(projections).toContain("b === 'status' || b === 'branch' || b === 'department' ? b : 'default'");
+  });
+
+  it('reads overdue raw rows from the native route while completions keeps the planned TS execution', () => {
+    expect(projections).toContain("metric: 'overdue-required-learning'");
+    expect(projections).toContain('.executiveMetric(');
+    expect(projections).toContain('id === "overdue-required-learning" ? await overdueRaw(a, breakdown)');
+    expect(projections).toContain('(await executeNativeAll<RawMetricRow>(sourceDb, planned)).results');
+  });
+
+  it('keeps overdue source provenance kinds for the native metric-sources drill-down', () => {
+    for (const kind of [
+      'learning_rd_exec_metric_overdue_open_status',
+      'learning_rd_exec_metric_overdue_enforced_status',
+      'learning_rd_exec_metric_overdue_enforced_prod_status',
+      'learning_rd_exec_metric_overdue_scheduled_eng_status',
+      'learning_rd_exec_metric_overdue_scheduled_built_status',
+      'learning_rd_exec_metric_overdue_open_title',
+    ]) expect(projections).toContain(kind);
+  });
+});
