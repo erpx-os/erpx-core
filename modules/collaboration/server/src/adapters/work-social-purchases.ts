@@ -36,7 +36,6 @@ import { operationalHandoverReceiptPredicate } from '@erpx/collaboration-server/
 import {workTaskSocialAudienceSourceLocks} from '@erpx/collaboration-server/adapters/work-task-purchase-source';
 import {COLLABORATION_LOCK_WORK_SOCIAL_SOURCES,nativeCollaborationLock} from './native-collaboration-lock';
 import {sourceAccessSql} from '@erpx/collaboration-server/public/social-source-policy';
-import {readablePost} from '@erpx/collaboration-server/adapters/social-source';
 import {queuedSocialReplyAuthorityPredicate} from '@erpx/identity-access-server/public/queued-social-source-authority';
 import {socialAiProviderSourceReadLocks,socialAiProviderSourceWitness} from '@erpx/agent-server/public/social-ai-source-locks';
 import {aiSnapshotGuard} from '@erpx/agent-server/public/ai-providers';
@@ -105,14 +104,10 @@ export async function withWorkSocialCommand<Result>(owner:SqlDatabase,actor:Staf
 
 /** This is invoked only by the original Operations typed handover adapter.
  * Freeform Social APIs cannot supply the private marker or mint its receipt. */
-export async function withOperationsHandoverPurchaseUnit<Result extends {id:string;version:number}>(owner:SqlDatabase,actor:StaffActor,input:{date:string;body:string;sources:Array<Source&{sourceVersion:number}>;recipientIds:string[]},key:string,run:(database:SqlDatabase)=>Promise<Result>,recoverable=false):Promise<Result>{
- if((await socialOwnerModes()).disabled&&!recoverable)return run(owner);
+export async function withOperationsHandoverPurchaseUnit<Result extends {id:string;version:number}>(owner:SqlDatabase,actor:StaffActor,input:{date:string;body:string;sources:Array<Source&{sourceVersion:number}>;recipientIds:string[]},key:string,run:(database:SqlDatabase)=>Promise<Result>):Promise<Result>{
+ if((await socialOwnerModes()).disabled)return run(owner);
  return inSocialUnit(owner,actor,async database=>{const unit=units.get(database),sources=input.sources.map(({kind,id})=>({kind,id})),id=`post-post-draft-${key}`;if(!unit||unit.handover)throw new ApiError(503,'WORK_SOCIAL_TRANSACTION_REQUIRED','A fresh original Operations handover unit is required.');unit.handover={key,id,sources};
-  // The new recoverable entry records the complete original input even in
-  // disabled mode. Old entrypoints retain their existing compatibility path.
-  const before=recoverable?await sourceFacts(database,actor.companyId,sources):null,checkKey=`handover-recovery:${randomUUID()}`;if(recoverable)await current(database,actor,checkKey);
   return withWorkSocialCommand(database,actor,{key:`${key}-operations`,operation:'work.handover.publish',type:'post',id,sources,purpose:'new-work'},async tx=>{const result=await run(tx);if(result.id!==id)throw new ApiError(409,'WORK_SOCIAL_SOURCE_CHANGED','The original typed handover identity changed.');await nativeCollaborationCommit(tx,actor,`${key}-operations`,'work.handover.publish',input,id,result.version,{...result,sourceBindings:sources},[]);
-   if(recoverable){const read=()=>image(database,actor,{key,operation:'work.handover.publish',type:'post',id,purpose:'history'}),completed={read,completed:null as string|null};unit.images.push(completed);const receipts=async()=>((await ownerRead(database,actor.companyId,'work_social_receipts_witness',[key,`${key}-publish`,`${key}-operations`]))).first<string>('image'),originalReceipts=await receipts();await readablePost(database,actor,id);unit.checks.push(async()=>{if(before!==await sourceFacts(database,actor.companyId,sources)||completed.completed!==await read()||originalReceipts!==await receipts())throw new ApiError(409,'WORK_SOCIAL_SOURCE_CHANGED','The original recovered handover source or immutable receipt changed during deferred effects.');await current(database,actor,checkKey);await readablePost(database,actor,id);});}
    return result;});
  });
 }
