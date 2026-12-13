@@ -11,6 +11,7 @@ import {
   nativeCrmActivityWork,
   nativeCrmActivityWorkspace,
 } from '../../../modules/crm/server/src/adapters/native-activity-workspace';
+import { crmWork } from '../../../modules/crm/server/src/adapters/leads';
 
 const config = JSON.stringify({
   privateBaseUrl: 'http://127.0.0.1:44997',
@@ -133,10 +134,15 @@ beforeAll(async () => {
     ...JSON.parse(config),
     privateBaseUrl: `http://127.0.0.1:${port}`,
   });
+  process.env.ERPX_NATIVE_CRM_WORK_CONFIG = JSON.stringify({
+    privateBaseUrl: `http://127.0.0.1:${port}`,
+    timeoutMs: 1000,
+  });
 });
 
 afterAll(async () => {
   delete process.env.ERPX_NATIVE_CRM_ACTIVITY_WORKSPACE_CONFIG;
+  delete process.env.ERPX_NATIVE_CRM_WORK_CONFIG;
   server.closeAllConnections?.();
   await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
 });
@@ -209,6 +215,87 @@ describe('native CRM activity workspace strict client', () => {
   });
 });
 
+describe('native CRM work adapter (GET crm/work authority)', () => {
+  const workPayload = [
+    {
+      id: 'lead-1',
+      type: 'crm_lead',
+      title: 'Lead · Deal',
+      detail: 'Brief',
+      href: '/crm/lead-1',
+      status: 'open',
+      updatedAt: 100,
+      queue: 'todo',
+      canAct: true,
+      responsibleQueue: 'Owner Name',
+      nextAction: 'Qualify customer needs or record disqualification',
+      dueAt: 42,
+      blocker: null,
+      relationships: ['assigned'],
+    },
+    {
+      id: 'act-1',
+      type: 'crm_activity',
+      title: 'CRM activity · Call',
+      detail: 'Discuss',
+      href: '/crm/lead-1#crm-activities',
+      status: 'open',
+      updatedAt: 2,
+      queue: 'todo',
+      responsibleQueue: 'Owner Name',
+      nextAction: 'Call',
+      dueAt: 7,
+      blocker: null,
+      relationships: ['assigned'],
+    },
+  ];
+
+  it('requests the native work route and preserves the canAct presence asymmetry', async () => {
+    // GET crm/work returns the bare WorkItem array (no data/context envelope).
+    responder = reply(200, JSON.stringify(workPayload));
+    lastRequest = undefined;
+    const result = await crmWork(actor);
+    expect(result).toHaveLength(2);
+    expect(result[0].canAct).toBe(true);
+    expect('canAct' in result[1]).toBe(false);
+    const url = new URL(lastRequest!.url, 'http://127.0.0.1');
+    expect(url.pathname).toBe('/api/v1/holdings/acme/crm/work');
+    expect(url.search).toBe('');
+    expect(lastRequest!.headers.host).toBe('acme.example.test');
+    expect(lastRequest!.headers.cookie).toBe('__Host-erpx-product=session');
+    expect(lastRequest!.headers['x-erpx-context-company']).toBe('company');
+    expect(lastRequest!.headers['x-erpx-context-revision']).toBe('7');
+  });
+
+  it('rejects an invalid native reply without any TypeScript merge fallback', async () => {
+    responder = reply(200, JSON.stringify([{ ...workPayload[0], unexpected: 1 }]));
+    await expect(crmWork(actor)).rejects.toMatchObject({
+      status: 503,
+      code: 'NATIVE_CRM_WORK_RESPONSE_INVALID',
+    });
+  });
+
+  it('fails closed when the native work configuration is missing', async () => {
+    const valid = process.env.ERPX_NATIVE_CRM_WORK_CONFIG;
+    delete process.env.ERPX_NATIVE_CRM_WORK_CONFIG;
+    try {
+      await expect(crmWork(actor)).rejects.toMatchObject({
+        status: 503,
+        code: 'NATIVE_CRM_WORK_UNAVAILABLE',
+      });
+    } finally {
+      process.env.ERPX_NATIVE_CRM_WORK_CONFIG = valid;
+    }
+  });
+
+  it('returns an empty queue without a native request when commerce.read is absent', async () => {
+    lastRequest = undefined;
+    const denied = { ...actor, iam: { permissions: [] as string[] } };
+    await expect(crmWork(denied as any)).resolves.toEqual([]);
+    expect(lastRequest).toBeUndefined();
+  });
+});
+
 /** Retirement guard for the integrated activity-workspace port. The five owner
  *  SELECTs now live only in the Rust adapter (byte-pinned by the
  *  crm_activity_workspace unit test); the replaced TS reader and its transport
@@ -228,10 +315,15 @@ describe('CRM activity workspace TS authority retirement', () => {
     expect(existsSync(resolve(owner, 'adapters', 'activity_workspace.rs'))).toBe(true);
     expect(transport).toContain('export async function nativeCrmActivityWorkspace(');
     expect(transport).toContain('export async function nativeCrmActivityWork(');
-    expect(src('leads.ts')).toContain(
-      "import { nativeCrmActivityWork } from './native-activity-workspace'",
-    );
-    expect(src('leads.ts')).toContain('activityWork:async()=>nativeCrmActivityWork(a)');
+    // The combined work queue is native GET crm/work authority now: the
+    // TypeScript merge (lead items + activity work) is deleted from both
+    // leads adapters, so neither file references the activity supply port.
+    expect(src('leads.ts')).not.toContain('activityWork:async()=>nativeCrmActivityWork(a)');
+    expect(src('leads.ts')).toContain('ERPX_NATIVE_CRM_WORK_CONFIG');
+    expect(src('leads.ts')).toContain('/crm/work');
+    expect(
+      readFileSync(resolve(owner, 'application', 'leads.ts'), 'utf8'),
+    ).not.toContain('activityWork');
   });
 
   it('exports only the prod-called workspace surface', () => {

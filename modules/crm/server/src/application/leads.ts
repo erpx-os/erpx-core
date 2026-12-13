@@ -1,7 +1,7 @@
 import type {Clock} from "@erpx/platform-shared-server/index";
 import {BusinessRuleError} from "@erpx/platform-shared-server/index";
 import type {Row} from '@erpx/commerce-server/public/commerce';
-import {crmLeadSchema,crmLeadChangeSchema,crmOpportunitySchema,crmLeadWorkItems,type CRMLeadInput,type CRMLeadChange,type CRMOpportunityChange} from "@erpx/crm-server/domain/leads";
+import {crmLeadSchema,crmLeadChangeSchema,crmOpportunitySchema,type CRMLeadInput,type CRMLeadChange,type CRMOpportunityChange} from "@erpx/crm-server/domain/leads";
 type Common={id:string;key:string;operation:string;now:number};
 export type CRMMutation=Common&({action:"create";input:CRMLeadInput;accountId:string;contactId:string}|{action:"lead";input:CRMLeadChange;record:Row}|{action:"opportunity";input:CRMOpportunityChange;record:Row;opportunityId:string;stage:string});
 export interface CRMRepository{
@@ -9,7 +9,7 @@ export interface CRMRepository{
  replay<Result=Record<string,unknown>>(key:string,operation:string,id:string,input:unknown):Promise<Result|null>;
  commit<Result>(mutation:CRMMutation,result:Result):Promise<Result>;
 }
-export function createCRMApplication(ports:{actorId:string;canRead:boolean;canSales:boolean;canApprove:boolean;clock:Clock;authorize(permission:"commerce.read"|"commerce.sales"|"commerce.approve"):void;repository():Promise<CRMRepository>;activityWork():Promise<import("@erpx/work-projection-ui/lib/work-item").WorkItem[]>}){
+export function createCRMApplication(ports:{actorId:string;canApprove:boolean;clock:Clock;authorize(permission:"commerce.read"|"commerce.sales"|"commerce.approve"):void;repository():Promise<CRMRepository>}){
  async function getLead(id:string){const repository=await ports.repository();ports.authorize("commerce.read");const row=(await repository.records(id))[0];if(!row)throw new BusinessRuleError(404,"CRM_LEAD_NOT_FOUND","Lead not found in this scope.");return row;}
  return {
   getLead,
@@ -39,6 +39,5 @@ export function createCRMApplication(ports:{actorId:string;canRead:boolean;canSa
    if(input.action==="negotiate"&&!record.quote_id)throw new BusinessRuleError(409,"CRM_QUOTATION_REQUIRED","Link an approved quotation before negotiation.");
    return repository.commit({action:"opportunity",input,id,key,operation,now,record,opportunityId,stage},{id,version:input.expectedVersion+1,leadVersion:input.leadVersion+1,stage});
   },
-  async work(){if(!ports.canRead)return [];const repository=await ports.repository();ports.authorize("commerce.read");return [...crmLeadWorkItems(await repository.records(),ports.actorId,ports.canSales),...await ports.activityWork()];},
  };
 }
