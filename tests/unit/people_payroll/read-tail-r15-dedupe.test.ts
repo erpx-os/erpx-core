@@ -36,7 +36,11 @@ describe('People Payroll read-tail r15 byte-identical dedupe', () => {
     expect(src('package-obligations.ts'), 'package-obligations.ts').not.toContain('PP_RD15_PEOPLE_SNAPSHOT_SQL');
     expect(src('package-obligations.ts'), 'package-obligations.ts').not.toContain('peoplePackageSettlementSources');
     const s = src('pp-read-tail-r15-sources.ts');
-    expect(s.split(SNAPSHOT)).toHaveLength(2);
+    expect(s).not.toContain(SNAPSHOT);
+    expect(s.split(SNAPSHOT)).toHaveLength(1);
+    // The exact bytes now live once in the Rust-owned JSON contract.
+    const contract = JSON.parse(src('pp-read-tail-r15-sources.json')) as { ppRd15PeopleSnapshot: string };
+    expect(contract.ppRd15PeopleSnapshot).toBe(SNAPSHOT);
   });
 
   test('the retired final-pay validity read is one owner-native kind, not TS SQL', () => {

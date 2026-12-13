@@ -39,6 +39,7 @@ pub mod native_command_http;
 
 pub mod finance_journal_names;
 pub mod finance_record_sources;
+pub mod pp_read_tail_r15_sources;
 
 pub mod field_service_worker;
 

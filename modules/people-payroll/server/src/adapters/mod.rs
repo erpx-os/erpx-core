@@ -42,6 +42,7 @@ pub(crate) mod workforce_reference;
 
 pub(crate) mod finance_journal_names;
 pub(crate) mod finance_record_sources;
+pub(crate) mod pp_read_tail_r15_sources;
 
 pub(crate) mod field_service_worker;
 
