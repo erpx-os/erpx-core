@@ -111,11 +111,17 @@ function settings(raw: string): Config {
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs as number, holdings };
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 /** Resolve exactly one registered Holding. No default: an actor must name a
  * registered (holdingId, holdingSlug) and a legacy caller must present an
  * exact registered Host. A configured companyId additionally pins the actor. */
 async function targetFor(config: Config, actor?: DescriptorActor): Promise<Holding> {
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const host = incoming?.get('host') ?? null;
   if (actor) {
     const target = config.holdings.find(
@@ -154,7 +160,7 @@ async function nativeAttachmentDescriptor(
     'cache-control': 'no-cache',
     'x-erpx-context-company': companyId,
   });
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const cookie = incoming?.get('cookie');
   if (cookie) {
     if (new TextEncoder().encode(cookie).length > 8192)

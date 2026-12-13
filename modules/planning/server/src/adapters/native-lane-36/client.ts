@@ -93,9 +93,15 @@ export function nativePlanningLane36Configured(
   return environment[ENV] !== undefined;
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 /** Resolve exactly one registered Holding by exact incoming Host. No default. */
 async function targetFor(config: Config): Promise<Holding> {
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const host = incoming?.get('host') ?? null;
   const target = host === null ? undefined : config.holdings.find(holding => holding.host === host);
   if (!target) return fail('WORK_CONTEXT_CHANGED', 409);
