@@ -122,7 +122,7 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     expect(r).toContain("const recordRows=crmSelectBodySql(`lead.id,'lead' kind,");
   });
 
-  test('keeps r8-r43 helpers intact (r47 routes the MATERIALIZED heads; r45 routes the activity NOT EXISTS)', () => {
+  test('keeps r8-r43 helpers intact (r47/fam12 folds the MATERIALIZED clock head into r46; r45 routes the activity NOT EXISTS)', () => {
     const s = src('sales-package-obligations.ts'), m = src('marketing-package-obligations.ts'), r = src('record-purchases.ts');
     expect(s).not.toContain("SELECT 'lead' kind,l.id,to_jsonb(l) fact");
     expect(s).not.toContain('crmMaterializedScopeSql(');
@@ -134,6 +134,8 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     expect(r).toContain("].join(' UNION ALL ')");
     for (const [file, token] of [
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
+      ['purchases.ts', "crmSelectBodySql(`${packageClockSql} now_ms`)"],
+      ['purchases.ts', 'AS MATERIALIZED(${crmSelectBodySql('],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],

@@ -1,9 +1,9 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { crmClockCteSql } from '../../../modules/crm/server/src/adapters/purchases';
 import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
-import { crmMaterializedScopeSql } from '../../../modules/crm/server/src/adapters/read-tail-r47-sql';
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -18,12 +18,16 @@ const totalSelects = () => {
 
 const clock = 'floor(extract(epoch FROM clock_timestamp())*1000)::bigint';
 
-/** Retired inline heads and the exact text each one rendered at the r46
- *  AFTER=54 baseline. Expected strings are written out, not derived from the
- *  helper, so a head, tail, bind or whitespace regression fails the byte
- *  oracle. The renderers only move the shared MATERIALIZED CTE and owned-source
- *  SELECT/FROM/WHERE scaffolds; every body, ORDER tail and bind stays at its
- *  call site. */
+/** SHA-256 of `crmClockCteSql` as rendered before the fam12 fold (captured
+ *  at base 259a9e92 by importing the constant under vitest). The fold must
+ *  not change a byte. */
+const beforeClockHash = 'd075d284e8cd31577fa3e7eb30390816efa3b5abac4a7815d7f5c5a5927f875d';
+
+/** Retired inline heads and the exact text each one rendered. Expected
+ *  strings are written out, not derived from the retired helper, so a head,
+ *  tail, bind or whitespace regression fails the byte oracle. The marketing
+ *  and sales MATERIALIZED scopes are native owner reads now; their cases
+ *  below pin the canonical select-body composition that produced them. */
 const retired = [
   {
     name: 'purchases MATERIALIZED clock CTE head',
@@ -32,12 +36,12 @@ const retired = [
   },
   {
     name: 'marketing MATERIALIZED candidate scope head',
-    rendered: crmMaterializedScopeSql('candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id'),
+    rendered: `AS MATERIALIZED(${crmSelectBodySql('candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id')})`,
     sql: 'AS MATERIALIZED(SELECT candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id)',
   },
   {
     name: 'sales MATERIALIZED lead scope head',
-    rendered: crmMaterializedScopeSql('l.* FROM crm_leads l,scope WHERE l.company_id=scope.company_id'),
+    rendered: `AS MATERIALIZED(${crmSelectBodySql('l.* FROM crm_leads l,scope WHERE l.company_id=scope.company_id')})`,
     sql: 'AS MATERIALIZED(SELECT l.* FROM crm_leads l,scope WHERE l.company_id=scope.company_id)',
   },
   {
@@ -52,31 +56,51 @@ const retired = [
   },
 ] as const;
 
-describe('crm read-tail r47 byte-identical MATERIALIZED and owned-source heads', () => {
+/** Family-12 (retire.crm.next-read-family-12): the r47 wrapper
+ *  `crmMaterializedScopeSql(body)` existed only to render
+ *  `AS MATERIALIZED(SELECT ${body})` via r46. Its sole production caller was
+ *  the `crmClockCteSql` constant in purchases.ts (the marketing and sales
+ *  scope heads it once served are native owner reads already), so that site
+ *  now calls the canonical r46 select-body renderer directly. Rendered
+ *  bytes are unchanged, pinned by the retired table and the before-hash
+ *  above. Executable clocked reads already run as native Rust statements
+ *  embedding the same MATERIALIZED head; the Rust owner crate
+ *  (native_read_sql.rs) owns the byte-identical renderer in its
+ *  materialized-scope test. The composed TS clock string remains only as a
+ *  scope fragment for the record-purchases consumers. */
+describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body renderer', () => {
   test.each(retired)('$name reproduces its retired inline literal byte-for-byte', ({ rendered, sql }) => {
     expect(rendered).toBe(sql);
     expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('the owner renderer owns no read token after the MATERIALIZED fold', () => {
-    const helper = src('read-tail-r47-sql.ts');
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
-    expect(helper.match(/crmMaterializedScopeSql =/g)).toHaveLength(1);
-    expect(helper).not.toContain('crmOwnedListSql');
-    expect(crmMaterializedScopeSql('now_ms')).toBe('AS MATERIALIZED(SELECT now_ms)');
-    expect(crmProjectionFromSql('id', '(ROWS) actual WHERE id=? AND company_id=?')).toBe(
-      'SELECT id FROM (ROWS) actual WHERE id=? AND company_id=?',
-    );
+  test('the composed clock constant is byte-identical to the pre-fold render', () => {
+    expect(createHash('sha256').update(crmClockCteSql).digest('hex')).toBe(beforeClockHash);
+    expect(crmClockCteSql).toBe(` AS MATERIALIZED(${crmSelectBodySql(`${clock} now_ms`)})`);
+    expect(crmClockCteSql.startsWith(' AS MATERIALIZED(SELECT ')).toBe(true);
   });
 
-  test('consumer sites route their former inline heads through the two renderers', () => {
+  test('retires the r47 wrapper module with zero production callers', () => {
+    expect(existsSync(resolve(owner, 'adapters', 'read-tail-r47-sql.ts'))).toBe(false);
+    const purchases = src('purchases.ts');
+    expect(purchases).not.toContain('crmMaterializedScopeSql(');
+    expect(purchases).not.toContain('read-tail-r47-sql');
+    expect(purchases).toContain('crmSelectBodySql(`${packageClockSql} now_ms`)');
+    // No remaining TS production caller imports the retired wrapper.
+    for (const rel of readdirSync(owner, { recursive: true })) {
+      if (!String(rel).endsWith('.ts')) continue;
+      const text = readFileSync(resolve(owner, String(rel)), 'utf8');
+      expect(text, String(rel)).not.toContain("from './read-tail-r47-sql'");
+      expect(text, String(rel)).not.toContain('from "./read-tail-r47-sql"');
+    }
+  });
+
+  test('consumer sites route the former inline heads through the canonical renderer', () => {
     const p = src('purchases.ts');
     const m = src('marketing-package-obligations.ts');
     const s = src('sales-package-obligations.ts');
     expect(p).not.toContain('read-tail-r37-sql');
     expect(p).not.toContain('crmSalesOpportunitySql(');
-    expect(p).toContain('read-tail-r47-sql');
-    expect(p).toContain('crmMaterializedScopeSql(');
     expect(p).not.toContain('AS MATERIALIZED(SELECT ');
     // The Marketing and Sales package-obligation scans are native owner reads.
     expect(m).toContain('crm_rd_marketing_package_obligations');
@@ -84,7 +108,7 @@ describe('crm read-tail r47 byte-identical MATERIALIZED and owned-source heads',
     expect(m).not.toContain('crmMaterializedScopeSql(');
     expect(s).not.toContain('crmMaterializedScopeSql(');
     expect(p).not.toContain('crmOwnedListSql(');
-    expect(p).toContain('export const crmClockCteSql=` ${crmMaterializedScopeSql(`${packageClockSql} now_ms`)}`;');
+    expect(p).toContain('export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;');
   });
 
   test('leaves crmSelectOneSql/crmUnionAllSql/crmProjectionFromSql, locks and exports untouched', () => {
@@ -97,6 +121,7 @@ describe('crm read-tail r47 byte-identical MATERIALIZED and owned-source heads',
     expect(src('purchases.ts')).toContain('crm_rd_command_receipt_exists');
     expect(src('purchases.ts')).toContain('@erpx/pms-server/public/crm-purchase-sources');
     expect(src('marketing-package-obligations.ts')).toContain('@erpx/marketing-server/public/package-obligations');
+    expect(src('record-purchases.ts')).toContain(',crmClockCteSql,');
   });
 
   test.each([
@@ -104,11 +129,18 @@ describe('crm read-tail r47 byte-identical MATERIALIZED and owned-source heads',
     'candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id',
     'l.* FROM crm_leads l,scope WHERE l.company_id=scope.company_id',
   ])('the MATERIALIZED head folds into the owner select-body plan for %#', (body) => {
-    expect(crmMaterializedScopeSql(body)).toBe(`AS MATERIALIZED(${crmSelectBodySql(body)})`);
-    expect(crmMaterializedScopeSql(body)).toBe(`AS MATERIALIZED(SELECT ${body})`);
+    expect(`AS MATERIALIZED(${crmSelectBodySql(body)})`).toBe(`AS MATERIALIZED(SELECT ${body})`);
   });
 
-  test('retirement:ts-statements folds the MATERIALIZED head (37 -> 36)', () => {
+  test('rust successor owns the r47 MATERIALIZED renderer', () => {
+    const rust = src('native_read_sql.rs');
+    expect(rust).toContain('fn materialized_scope_head_is_the_owner_select_body_plan');
+    expect(rust).toContain('fn select_body_sql');
+    expect(rust).toContain('AS MATERIALIZED(SELECT {body})');
+    expect(rust).toContain('candidate.* FROM (CANDIDATES) candidate,scope WHERE candidate.company_id=scope.company_id');
+  });
+
+  test('retirement:ts-statements holds at the canonical renderers (2 SELECT tokens)', () => {
     expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(37);
   });

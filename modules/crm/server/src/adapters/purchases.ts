@@ -24,7 +24,6 @@ import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
 import {crmAssignmentModuleExistsSql} from "./read-tail-r35-sql";
 import {crmSelectOneSql} from "./read-tail-r42-sql";
 import {crmSelectBodySql} from "./read-tail-r46-sql";
-import {crmMaterializedScopeSql} from "./read-tail-r47-sql";
 import {nativeCrmReadFirst,nativeCrmLock} from './native-crm-read';
 
 type CRMPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
@@ -60,7 +59,11 @@ export const crmAssignmentScopeExistsSql=(columns:string,alias:string,permission
 /** r23: one parameterized existence-probe renderer for the retained
  * form-candidate reference check. The campaign probe is a native owner read. */
 export const crmAssignmentModuleExists=crmAssignmentModuleExistsSql('selected','');
-export const crmClockCteSql=` ${crmMaterializedScopeSql(`${packageClockSql} now_ms`)}`;
+/** r47/fam12: the MATERIALIZED scope head folds into the canonical r46
+ * select-body renderer; rendered SQL stays byte-identical to the retired
+ * r47 wrapper (Rust successor: native_read_sql.rs
+ * materialized_scope_head_is_the_owner_select_body_plan). */
+export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;
 /** r25/fam11: the purchase-row projection prefix folds into the canonical
  * r46 select-body renderer at each site below; rendered SQL stays
  * byte-identical to the retired r25 wrapper (Rust successor:
