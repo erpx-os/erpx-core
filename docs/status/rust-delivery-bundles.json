@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37873,
+    "revision": 37875,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -115978,7 +115978,7 @@
           "tests/catalogue/suite-manifest.json"
         ],
         "baseSha": null,
-        "blocker": null,
+        "blocker": "released with work preserved",
         "checks": [
           {
             "command": "validateCatalogue verificationInputs",
@@ -116001,14 +116001,7 @@
             "sourceSha": "b091bb71e0618c71b4e83f68cbe650a090f412ff"
           }
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:11:18.204Z",
-          "heartbeatAt": "2026-12-13T07:14:38.912Z",
-          "expiresAt": "2026-12-13T07:44:38.912Z",
-          "generation": 354
-        },
+        "claim": null,
         "dependsOn": [],
         "deliverables": [
           "3 dead oracle scripts deleted; their verificationInputs entries removed from the 2 rust-http-parity suites",
@@ -116016,18 +116009,18 @@
         ],
         "goalId": "G4",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r14",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T18:53:48.121Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Verified no-op: scripts deleted in ancestor 28550f36c; 0 manifest refs; parity suites list only .rs files; inputsExist true, oracleRefs 0. validateCatalogue TEST_INVENTORY_MISMATCH is unrelated other-writer drift. Lead: retire/complete in ledger; no code change required."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:17:10.805Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "verified no-op: generators deleted at 28550f36c3, catalogue clean, parity 12/12; close"
         },
         "id": "retire.field_service.http-oracle-scripts",
-        "implementedCommit": null,
+        "implementedCommit": "28550f36c3a21967a12cb73e98d1c3de64e57d28",
         "kind": "migration",
-        "lastPushedSha": null,
-        "nextAction": "Verified no-op: scripts deleted in ancestor 28550f36c; 0 manifest refs; parity suites list only .rs files; inputsExist true, oracleRefs 0. validateCatalogue TEST_INVENTORY_MISMATCH is unrelated other-writer drift. Lead: retire/complete in ledger; no code change required.",
+        "lastPushedSha": "4708513c58e3a163cdbcbba1c607bfb665be0936",
+        "nextAction": "verified no-op: generators deleted at 28550f36c3, catalogue clean, parity 12/12; close",
         "owner": "field_service",
         "planRef": "docs/production-plan.md#rust-migration-current",
         "requiredPorts": [],
@@ -116037,7 +116030,7 @@
         "retainedLegacy": [],
         "scope": "Retire 3 TS-sourced oracle generators orphaned by cfebf81ad (Field native cutover deleted adapters/purchases.ts + domain/service.ts which the scripts readFileSync + pin by SHA at runtime, so they are already runtime-broken). The rust-http-parity suites execute only .rs files; scripts appear solely as verificationInputs fingerprints. Deletion completes the oracle retirement; no TS authority restored.",
         "scopeRefinementRequired": false,
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "title": "Retire dead Field TS-oracle scripts (dev blocker)",
         "workflowIds": [],
         "workstream": "S08"
@@ -364117,8 +364110,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 20,
-        "ready_for_integration": 96,
+        "in_progress": 19,
+        "ready_for_integration": 97,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 364,
@@ -364127,7 +364120,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:16:55.659Z",
+    "updatedAt": "2026-12-13T07:17:10.847Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
