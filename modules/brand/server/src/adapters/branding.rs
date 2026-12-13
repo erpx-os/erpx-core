@@ -1041,7 +1041,9 @@ impl BrandingPorts for PgBranding<'_> {
     }
 
     fn assert_media_writable(&self) -> Result<(), BusinessError> {
-        if std::env::var("ERPX_ATTACHMENTS_READ_ONLY").ok().as_deref() == Some("true") {
+        if std::env::var("ERPX_ATTACHMENTS_V2").ok().as_deref() != Some("true")
+            && std::env::var("ERPX_ATTACHMENTS_READ_ONLY").ok().as_deref() == Some("true")
+        {
             return Err(BusinessError::new(
                 FailureKind::Unavailable,
                 "ATTACHMENTS_READ_ONLY",
