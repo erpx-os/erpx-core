@@ -237,6 +237,8 @@
     "@erpx/people-payroll-server": "workspace:*",
     "@erpx/pms-server": "workspace:*",
     "@erpx/records-server": "workspace:*",
+    "@erpx/platform-administration-server": "workspace:*",
+    "@erpx/platform-catalogue": "workspace:*",
     "@erpx/platform-runtime-server": "workspace:*",
     "@erpx/platform-shared-server": "workspace:*",
     "@erpx/workflow-server": "workspace:*",
