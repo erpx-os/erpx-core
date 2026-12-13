@@ -1,11 +1,10 @@
 import 'server-only';
+import contract from './pp-read-tail-r22-sources.json' with { type: 'json' };
 /** Canonical byte-identical SELECT-only owner fragments shared across People Payroll
- * adapters (G4 read-tail r22): jsonb_agg projections, snapshot projection tails,
- * workforce scope variants with different extra columns and id/version/status
- * guards not covered by r21. Each constant owns one literal copied verbatim from
- * its former inline copies; consumers import it and keep no local copy. All are
- * pure reads: no INSERT, UPDATE, DELETE, LOCK TABLE, FOR UPDATE/SHARE or advisory lock. */
-/** leave_requests snapshot projection tail shared by owner projection sources */
-export const PP_RD22_LEAVE_REQUESTS_PROJECTION_SQL =
-  'SELECT "id","number","employee_id","company_id","branch_id","start_date","days","handover_note","state","version","created_by","prepared_by","decided_by","decision_note","last_command_id","created_at","updated_at","department_id","person_id","engagement_id","leave_type_id","end_date","start_segment","end_segment","policy_version_id","calculated_units","calculation_snapshot","cancellation_state","evidence_policy_snapshot","evidence_due_at","evidence_version","submitted_at" FROM leave_requests';
-
+ * adapters (G4 read-tail r22): the literals' exact bytes now live in the Rust-owned
+ * `pp-read-tail-r22-sources.json` contract (`pp_read_tail_r22_sources`); this adapter
+ * carries no statement token and keeps the export shape unchanged. Consumers embed the
+ * text inside composite snapshot/projection reads, so they cannot move to a native
+ * point-read transport without a composition-mounted owner port (outside this scope).
+ * Pure reads: no writes, locks or binds. */
+export const PP_RD22_LEAVE_REQUESTS_PROJECTION_SQL = contract.ppRd22LeaveRequestsProjection;
