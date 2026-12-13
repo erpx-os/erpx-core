@@ -218,6 +218,26 @@ async fn signed_learning_executive_reads_persisted_metrics_and_confines_sources(
             json!([{"label": "Synthetic training", "value": "1"}]),
         );
 
+        let mut overdue_access = overdue.clone();
+        overdue_access["accessOnly"] = json!(true);
+        let (status, payload) = send(&router, Some(&cookie), "company", "7", ORIGIN, &overdue_access).await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert_eq!(payload["data"], json!({"available": true}));
+
+        let mut overdue_drill = overdue.clone();
+        overdue_drill["source"] = json!({"label": "Synthetic training", "page": 1});
+        let (status, payload) = send(&router, Some(&cookie), "company", "7", ORIGIN, &overdue_drill).await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert_eq!(payload["data"], json!({
+            "rows": [{
+                "id": "learning-own",
+                "facts": {"id": "learning-own", "due_date": "2025-01-01", "status": "assigned", "version": 1, "created_at": 0, "updated_at": 0},
+                "owner_id": "learning-own", "owner_kind": "learning_assignment", "owner_args": null
+            }],
+            "page": 1,
+            "hasNext": false,
+        }));
+
         for (credential, company, revision, origin, expected) in [
             (None, "company", "7", ORIGIN, StatusCode::UNAUTHORIZED),
             (Some(cookie.as_str()), "company", "6", ORIGIN, StatusCode::CONFLICT),

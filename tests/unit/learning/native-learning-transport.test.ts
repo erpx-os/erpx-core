@@ -12,7 +12,9 @@ import {
   nativeLearningFailure,
   NativeLearningError,
 } from '../../../modules/learning/server/src/public/native-learning';
+import {readExecutiveMetricProjection, learningMetricHistoryAccess, completionsMetricBreakdown, overdueMetricBreakdown} from '../../../modules/learning/server/src/adapters/executive-metric-projections';
 import {readFileSync} from 'node:fs';
+import {createServer} from 'node:http';
 import {resolve} from 'node:path';
 import {nativeLearningCommandRoute} from '../../../products/learn/ui/src/lib/native-learning-command';
 import {nativeLearningDetailPage,nativeLearningProjectDetail,nativeLearningProjectWorkspace,nativeLearningWorkspacePage} from '../../../platform/workplace/src/lib/native-learning';
@@ -412,6 +414,62 @@ describe('native Learning transport',()=>{
     holdings:[{origin:'http://acme.example.com',holdingSlug:'acme',holdingId:'h001'}],
   })),vi.fn())).toThrow();
   expect(()=>nativeLearningConfiguration('{not-json')).toThrow();
+ });
+
+ it('reads Learning executive aggregates, source pages and history access from the native route',async()=>{
+  expect(completionsMetricBreakdown('default')).toBe('month');
+  expect(completionsMetricBreakdown('status')).toBe('month');
+  expect(completionsMetricBreakdown('branch')).toBe('branch');
+  expect(overdueMetricBreakdown('month')).toBe('default');
+  expect(overdueMetricBreakdown('status')).toBe('status');
+  const row={id:'assignment-1',facts:{id:'assignment-1',due_date:'2026-12-01',status:'assigned',version:1,created_at:0,updated_at:1},owner_id:'assignment-1',owner_kind:'learning_assignment',owner_args:null};
+  type Body={metric?:string,accessOnly?:boolean,source?:{page:number}}&Record<string,unknown>;
+  const requests:{body:Body,revision:string}[]=[];
+  const server=createServer((req,res)=>{
+   let text='';req.setEncoding('utf8');
+   req.on('data',(chunk:string)=>{text+=chunk;});
+   req.on('end',()=>{
+    const body=JSON.parse(text) as Body;
+    requests.push({body,revision:req.headers['x-erpx-context-revision'] as string});
+    const reply=(status:number,data:unknown)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify({data,context}));};
+    if(body.accessOnly&&body.metric==='learning-completions'){res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'METRIC_SOURCE_UNAVAILABLE',message:'This Learning metric requires its purchased history and current source authority.'}}));return;}
+    if(body.accessOnly){reply(200,{available:true});return;}
+    if(body.source){reply(200,{rows:[row],page:body.source.page,hasNext:false});return;}
+    if(body.metric==='learning-completions'){reply(200,[{label:'2026-01',value:'2'}]);return;}
+    reply(200,[{label:'Training',value:'1'}]);
+   });
+  });
+  await new Promise<void>((resolve)=>server.listen(44993,'127.0.0.1',resolve));
+  try{
+   process.env.ERPX_NATIVE_LEARNING_CONFIG=config();
+   nextHeaders.current=incoming();
+   const filters={from:'2026-01-01',to:'2026-01-31',currency:'THB'};
+   const completions=await readExecutiveMetricProjection({} as never,actor as never,'learning-completions',filters,'default');
+   expect(completions.raw).toEqual([{label:'2026-01',value:'2'}]);
+   expect(requests[0].body).toEqual({metric:'learning-completions',breakdown:'month',from:Date.parse('2026-01-01'),toExclusive:Date.parse('2026-01-31')+86400000});
+   expect(requests[0].revision).toBe('7');
+   const source=await completions.source({label:'2026-01',page:1},'2');
+   expect(source.row).toEqual({name:'2026-01',reported_total:'2',description:'Completion event time (UTC) · 2026-01-01 to 2026-01-31 · THB'});
+   expect(source.rows).toEqual([row]);expect(source.page).toBe(1);expect(source.hasNext).toBe(false);
+   expect(requests[1].body).toEqual({metric:'learning-completions',breakdown:'month',from:Date.parse('2026-01-01'),toExclusive:Date.parse('2026-01-31')+86400000,source:{label:'2026-01',page:1}});
+   const overdue=await readExecutiveMetricProjection({} as never,actor as never,'overdue-required-learning',filters,'status');
+   expect(overdue.raw).toEqual([{label:'Training',value:'1'}]);
+   expect(requests[2].body).toEqual({metric:'overdue-required-learning',breakdown:'status'});
+   await expect(readExecutiveMetricProjection({} as never,actor as never,'headcount',filters,'default')).rejects.toMatchObject({status:422,code:'METRIC_UNSUPPORTED'});
+   await expect(learningMetricHistoryAccess(actor as never)).resolves.toEqual({'learning-completions':false,'overdue-required-learning':true});
+   const access=requests.slice(3);
+   expect(access).toHaveLength(2);
+   expect(access.map((entry)=>entry.body)).toEqual(expect.arrayContaining([
+    {metric:'learning-completions',breakdown:'default',from:0,toExclusive:1,accessOnly:true},
+    {metric:'overdue-required-learning',breakdown:'default',accessOnly:true},
+   ]));
+   delete process.env.ERPX_NATIVE_LEARNING_CONFIG;
+   const before=requests.length;
+   await expect(readExecutiveMetricProjection({} as never,actor as never,'overdue-required-learning',filters,'default')).rejects.toMatchObject({status:503,code:'NATIVE_LEARNING_UNAVAILABLE'});
+   expect(requests).toHaveLength(before);
+  }finally{
+   await new Promise<void>((resolve)=>server.close(()=>resolve()));
+  }
  });
 
  it('retires the TypeScript executive-metric builders in favour of the native owner',()=>{

@@ -44,7 +44,7 @@ export type NativeLearningReadInput = Readonly<{
   }>;
 }>;
 
-type NativeLearningExecutiveMetric = (
+export type NativeLearningExecutiveMetric = (
   | { metric: 'learning-completions'; breakdown: 'default' | 'month' | 'branch' | 'department'; from: number; toExclusive: number }
   | { metric: 'overdue-required-learning'; breakdown: 'default' | 'status' | 'branch' | 'department' }
 ) & (
@@ -52,10 +52,10 @@ type NativeLearningExecutiveMetric = (
   | { source?: never; accessOnly: true }
 );
 
-type NativeLearningMetricAccess = { available: true };
+export type NativeLearningMetricAccess = { available: true };
 
-type NativeLearningMetricRow = { label: string; value: string };
-type NativeLearningMetricSourceFacts = {
+export type NativeLearningMetricRow = { label: string; value: string };
+export type NativeLearningMetricSourceFacts = {
   id: string;
   due_date: string;
   status: string;
@@ -63,7 +63,7 @@ type NativeLearningMetricSourceFacts = {
   created_at: number;
   updated_at: number;
 };
-type NativeLearningMetricSourcePage = {
+export type NativeLearningMetricSourcePage = {
   rows: { id: string; facts: NativeLearningMetricSourceFacts; owner_id: string; owner_kind: 'learning_assignment'; owner_args: null }[];
   page: number;
   hasNext: boolean;
