@@ -60,7 +60,7 @@ describe('Planning r28 calendar/guard SELECT head retirement', () => {
     expect(src('scenarios.ts')).toContain('function planningContextGuards(');
     expect(existsSync(resolve(srcRoot, 'adapters/planning-guard-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-command-guard-sql.ts'))).toBe(false);
-    expect(src('native-planning-read.ts')).not.toContain('PLANNING_GUARD_CALENDAR_VERSION'); expect(src('native-planning-read.ts')).toContain("'resources.guard-calendar-version'");
+    expect(src('native-planning-read.ts')).not.toContain('PLANNING_GUARD_CALENDAR_VERSION'); expect(src('native-planning-read.ts')).not.toContain("'resources.guard-calendar-version'");
   });
 
   test('retirement:ts-statements drops 12 -> 11', () => {

@@ -54,7 +54,6 @@ const GUARDS = new Set<string>([
   'resources.guard-resource-version',
   'resources.guard-no-active-allocation',
   'resources.guard-active-resource-version',
-  'resources.guard-calendar-version',
   'resources.guard-released-capacity',
   'resources.guard-allocated-resource-version',
   'resources.guard-allocated-calendar-version',

@@ -51,7 +51,7 @@ describe('Planning read-tail r8 parameterized branch-scoped list family', () => 
     expect(existsSync(resolve(srcRoot, 'adapters/planning-attachment-target-sql.ts'))).toBe(false);
     expect(src('executive-metric-projections.ts')).not.toContain('planningBranchDisplayLabelSql');
     expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
-    expect(src('native-planning-read.ts')).toContain('resources.guard-calendar-version');
+    expect(src('native-planning-read.ts')).not.toContain('resources.guard-calendar-version');
     expect(src('scenarios.ts')).toContain('function planningCommandSources');
     expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
     expect(src('scenarios.ts')).toContain('NATIVE_PLANNING_REQUIRED');

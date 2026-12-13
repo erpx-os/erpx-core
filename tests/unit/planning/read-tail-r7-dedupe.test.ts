@@ -45,7 +45,7 @@ describe('Planning read-tail r7 parameterized command-source guard family', () =
   test('r4/r5/r6 helpers and all lock statements stay untouched', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/planning-guard-sql.ts'))).toBe(false);
     expect(readdirSync(resolve(srcRoot, 'adapters'))).not.toContain('planning-guard-sql.ts');
-    expect(src('native-planning-read.ts')).toContain('resources.guard-calendar-version');
+    expect(src('native-planning-read.ts')).not.toContain('resources.guard-calendar-version');
     expect(src('executive-metric-projections.ts')).not.toContain('planningBranchDisplayLabelSql');
     expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
     expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
