@@ -303,6 +303,46 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     ],
                                 });
                             }
+                            // Enforced quality source scope (B9):
+                            // commerce mode only; department-scoped or
+                            // non-quality.read actors see NOT(relevant),
+                            // others NOT(relevant) OR visible (branch x2,
+                            // assignment, user, role binds), per TS
+                            // qualitySourceReadScope.
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let relevant = erpx_quality_server::public::native_quality_read::plan_statement(
+                                    erpx_quality_server::public::native_quality_read::RD_RECORD_SOURCE_RELEVANT_RECORDS,
+                                )
+                                .ok_or_else(unavailable)?;
+                                let restricted = actor.department_id.is_some()
+                                    || !current
+                                        .permissions()
+                                        .iter()
+                                        .any(|permission| permission == "quality.read");
+                                if restricted {
+                                    owner_predicates.push(OwnerPredicate {
+                                        sql: format!("NOT ({})", relevant.sql),
+                                        binds: Vec::new(),
+                                    });
+                                } else {
+                                    let visible = erpx_quality_server::public::native_quality_read::plan_statement(
+                                        erpx_quality_server::public::native_quality_read::RD_RECORD_SOURCE_VISIBLE_RECORDS,
+                                    )
+                                    .ok_or_else(unavailable)?;
+                                    owner_predicates.push(OwnerPredicate {
+                                        sql: format!("(NOT ({}) OR {})", relevant.sql, visible.sql),
+                                        binds: vec![
+                                            actor.branch_id.clone(),
+                                            actor.branch_id.clone(),
+                                            Some(actor.assignment_id.clone()),
+                                            Some(actor.user_id.clone()),
+                                            Some(selected.assignment().role.clone()),
+                                        ],
+                                    });
+                                }
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
