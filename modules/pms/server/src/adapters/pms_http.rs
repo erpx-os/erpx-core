@@ -122,6 +122,18 @@ pub struct PmsHttpPublicCatalogRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+/// One unauthenticated public-booking rate-limit check. Transport facts
+/// only: the registered Holding target, the caller's bounded bucket `key`
+/// (existing route keying such as `public:catalog:<ip>`; hashed by the
+/// backend owner, never stored raw) and the explicit `limit` the retained
+/// route passed to the TS limiter.
+pub struct PmsHttpPublicRateLimitRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub key: String,
+    pub limit: i64,
+}
 /// One unauthenticated public-booking access recovery. Transport
 /// facts only: the registered Holding target and the trimmed, bounded
 /// booking `number` and guest `email` (already capped at the retained
@@ -463,6 +475,20 @@ pub trait PmsHttpBackend: Send + Sync {
             ))
         })
     }
+    /// Public-booking rate-limit check. Composition opts in explicitly;
+    /// the default fails closed until a backend does so.
+    fn booking_rate_limit<'a>(
+        &'a self,
+        _request: PmsHttpPublicRateLimitRequest<'a>,
+    ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PMS_BOOKING_RATE_LIMIT_UNAVAILABLE",
+                "The native public booking rate limit is unavailable.",
+            ))
+        })
+    }
     /// Public-booking access recovery. Composition opts in explicitly
     /// by binding the owner unit, the booking-mail config and cipher;
     /// the default fails closed until a backend does so.
@@ -731,7 +757,11 @@ fn status(kind: FailureKind) -> StatusCode {
 }
 fn error_response(error: BusinessError) -> Response {
     (
-        status(error.kind),
+        if error.code == "PMS_RATE_LIMIT" {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            status(error.kind)
+        },
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response()
@@ -1122,6 +1152,37 @@ fn public_offers_malformed() -> BusinessError {
     )
 }
 
+fn booking_rate_limit_malformed() -> BusinessError {
+    BusinessError::invalid(
+        "PMS_BOOKING_RATE_LIMIT_REQUEST_INVALID",
+        "Use one bounded public booking rate-limit request.",
+    )
+}
+
+/// Bounded transport parser for the public-booking rate-limit ingress,
+/// mirroring the retained `{key, limit}` call shape: `key` is capped at
+/// 512 scalars and `limit` must be an integer in `1..=100000` (the route
+/// sends 5/60/100/1000; the retained explicit-0 refusal is unreachable
+/// from the route and stays rejected here).
+pub fn parse_booking_rate_limit_command(bytes: &[u8]) -> Result<(String, i64), BusinessError> {
+    if bytes.is_empty() || bytes.len() > BODY_LIMIT {
+        return Err(booking_rate_limit_malformed());
+    }
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| booking_rate_limit_malformed())?;
+    let key = value
+        .get("key")
+        .and_then(|raw| raw.as_str())
+        .filter(|key| !key.is_empty() && cp_len(key) <= 512)
+        .ok_or_else(booking_rate_limit_malformed)?
+        .to_owned();
+    let limit = value
+        .get("limit")
+        .and_then(|raw| raw.as_i64())
+        .filter(|limit| (1..=100_000).contains(limit))
+        .ok_or_else(booking_rate_limit_malformed)?;
+    Ok((key, limit))
+}
 /// Bounded transport parser for the public-booking offers ingress,
 /// mirroring the retained `{search, propertyId?}` shape: `search` is
 /// forwarded untouched for the backend search schema and `propertyId`
@@ -2239,6 +2300,10 @@ pub fn pms_http_router(targets: Vec<PmsHttpTarget>) -> Result<Router, BusinessEr
             get(public_catalog_read),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/pms/public-booking/rate-limit",
+            post(booking_rate_limit_command),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/pms/public-booking/document",
             post(public_document_command),
         )
@@ -2592,6 +2657,39 @@ async fn public_offers_command(
     }
 }
 
+async fn booking_rate_limit_command(
+    State(state): State<Arc<PmsHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let target = target(&state, request.headers(), &slug)?;
+        public_booking_json_origin(request.headers(), target, booking_rate_limit_malformed)?;
+        if request.uri().query().is_some() {
+            return Err(booking_rate_limit_malformed());
+        }
+        let headers = request.headers().clone();
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| booking_rate_limit_malformed())?;
+        let (key, limit) = parse_booking_rate_limit_command(&bytes)?;
+        target
+            .backend
+            .booking_rate_limit(PmsHttpPublicRateLimitRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                key,
+                limit,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
 async fn create_reservation_command(
     State(state): State<Arc<PmsHttpState>>,
     Path(slug): Path<String>,

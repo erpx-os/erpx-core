@@ -271,6 +271,27 @@ function createNativePublicBookingCommandClient(
         return entry;
       });
     },
+    async bookingRateLimit(
+      incoming: Pick<Headers, 'get'>,
+      holdingSlug: string,
+      key: string,
+      limit: number,
+    ): Promise<Readonly<Record<string, unknown>>> {
+      if (
+        !slug(holdingSlug) ||
+        !text(key, 512) ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 100_000
+      )
+        invalid('Use one bounded public booking rate-limit request.');
+      const data = await call(incoming, holdingSlug, 'rate-limit', {
+        method: 'POST',
+        body: { key, limit },
+      });
+      if (!record(data)) return unavailable('NATIVE_PMS_PUBLIC_BOOKING_RESPONSE_INVALID');
+      return data;
+    },
     /**
      * Settle one booking payment attempt by payment id (POS Stripe drain
      * caller, which holds the Holding id, not the slug: the slug/origin
@@ -549,6 +570,16 @@ export async function nativePublicCatalogCommand(
 }
 
 /** Env-bound booking-payment reconcile entry: native-only; no TS fallback. */
+/** Env-bound rate-limit entry: native-only; no TS fallback. */
+export async function nativeBookingRateLimitCommand(
+  incoming: Pick<Headers, 'get'>,
+  holdingSlug: string,
+  key: string,
+  limit: number,
+): Promise<Readonly<Record<string, unknown>>> {
+  return envClient().bookingRateLimit(incoming, holdingSlug, key, limit);
+}
+
 export async function nativeReconcileBookingCommand(
   incoming: Pick<Headers, 'get'>,
   holdingId: string,

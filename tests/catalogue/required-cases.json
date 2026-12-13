@@ -622,12 +622,10 @@
     {
       "runner": "vitest",
       "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
-      "title": "Owner presentation query composition removes every portal resource while retaining its actor and same-connection document read"
     },
     {
       "runner": "vitest",
       "file": "tests/unit/shared.work/presentation-owner-queries.test.ts",
-      "title": "Owner presentation query composition separates booking resource resolution from catalogue reading and preserves each error"
     },
     {
       "runner": "vitest",
@@ -806,12 +804,10 @@
     {
       "runner": "vitest",
       "file": "tests/integration/pms/pms-booking.test.ts",
-      "title": "recovers a partial booking refund after the provider accepts it but its response is lost"
     },
     {
       "runner": "vitest",
       "file": "tests/integration/pms/pms-booking.test.ts",
-      "title": "deduplicates signed booking payment callbacks through durable jobs and rejects tampered payloads"
     },
     {
       "runner": "vitest",
@@ -1918,3 +1914,5 @@
     }
   ]
 }
+{"runner":"vitest","file":"tests/unit/shared.work/presentation-owner-queries.test.ts","title":"Owner presentation query composition delegates the booking payment poll to the native owner behind the page shape"}
+{"runner":"vitest","file":"tests/unit/shared.work/presentation-owner-queries.test.ts","title":"Owner presentation query composition propagates the native payment poll failure and refuses a malformed native payload"}

@@ -39,7 +39,7 @@ use erpx_pms_server::public::booking::{
     PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
     UnavailablePmsBookingRefundProcessor, booking_payment_status, cancel_public_reservation,
     confirm_booking_change, create_public_reservation, drain_pending_booking_payments,
-    guest_booking_document, manage_booking, public_catalog, public_change_quote, public_offers,
+    guest_booking_document, manage_booking, booking_rate_limit, public_catalog, public_change_quote, public_offers,
     public_quote,
     queue_booking_mail_on_postgres, recover_booking_access,
     reconcile_booking_payment, staff_booking_search_on_postgres, StaffBookingScope,
@@ -66,7 +66,7 @@ use erpx_pms_server::public::payment_status::{
 use erpx_pms_server::public::pms_http::{
     PmsHttpBackend, PmsHttpBookingDrainRequest, PmsHttpBookingPaymentStatusRequest,
     PmsHttpBookingReconcileRequest, PmsHttpCreateReservationRequest, PmsHttpFrontDeskRequest,
-    PmsHttpFuture, PmsHttpPublicCancelRequest, PmsHttpPublicCatalogRequest,
+    PmsHttpFuture, PmsHttpPublicCancelRequest, PmsHttpPublicCatalogRequest, PmsHttpPublicRateLimitRequest,
     PmsHttpPublicChangeConfirmRequest, PmsHttpPublicChangeQuoteRequest,
     PmsHttpPublicDocumentRequest, PmsHttpPublicManageRequest, PmsHttpPublicOffersRequest,
     PmsHttpPublicQuoteRequest, PmsHttpPublicRecoverRequest, PmsHttpReadRequest,
@@ -3076,6 +3076,23 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         Ok(catalog)
     }
 
+    /// Pool-bound public-booking rate-limit check: bumps the caller's
+    /// bucket on the bound Holding pool inside one transaction and fails
+    /// with `PMS_RATE_LIMIT` past the explicit limit. Fails closed
+    /// without a pool.
+    pub async fn booking_rate_limit(&self, key: &str, limit: i64) -> Result<(), BusinessError> {
+        let Some(pool) = self.pool.clone() else {
+            return Err(unavailable());
+        };
+        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
+        let mut repository = PgPmsBookingMailRepository::new(&mut unit);
+        let now = self.clock.now().get();
+        booking_rate_limit(&mut repository, key, Some(limit), now)
+            .await
+            .map_err(business)?;
+        unit.commit().await.map_err(|_| unavailable())?;
+        Ok(())
+    }
     /// Pool-bound guest booking document read (link-token authorized,
     /// anonymous surface): same pool/transaction shape as
     /// `public_catalog`, with the composition purchase guard bound
@@ -5620,6 +5637,20 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         })
     }
 
+    fn booking_rate_limit<'a>(
+        &'a self,
+        request: PmsHttpPublicRateLimitRequest<'a>,
+    ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+        Box::pin(async move {
+            self.service
+                .booking_rate_limit(request.key.as_str(), request.limit)
+                .await?;
+            Ok(PmsHttpResponse {
+                data: serde_json::json!({}),
+                context: serde_json::json!({}),
+            })
+        })
+    }
     fn public_document<'a>(
         &'a self,
         request: PmsHttpPublicDocumentRequest<'a>,
