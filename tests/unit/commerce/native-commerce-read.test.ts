@@ -414,7 +414,10 @@ describe('commerce read-tail r11 warehouse/product guard dedupe', () => {
       expect(text.split('COMMERCE_POSTING_MAPPING_STATE_SQL').length - 1, file).toBe(0);
       expect(text.split('SELECT ${fields.map(').length - 1, file).toBe(0);
     }
-    expect(await readFile(adapters('manufacturing-posting-setup.ts'), 'utf8')).not.toContain('RD_POSTING_MAPPING_STATE');
+    // The TS manufacturing posting-setup adapter is retired (native
+    // posting_setup.rs owns initialize); its mapping-state caller is
+    // manufacturing-posting-setup-sources.ts, asserted in the loop above.
+    expect(existsSync(adapters('manufacturing-posting-setup.ts'))).toBe(false);
     // Lane472 P1 cutover round4: posting-setup.ts carries the exact wire
     // literal now; Lane560 retired the bridge const for its last callers.
     expect(await readFile(adapters('posting-setup.ts'), 'utf8')).toContain("'commerce_rd_posting_mapping_state'");
@@ -534,7 +537,8 @@ describe('commerce read-tail r13 posting receipt native cutover', () => {
     expect(await readFile(adapters('sales-goods-posting-setup.ts'), 'utf8')).toContain(
       "nativeCommerceReadFirst('commerce_rd_posting_receipt',[key,operation,actor.userId,actor.companyId],database)",
     );
-    expect(await readFile(adapters('manufacturing-posting-setup.ts'), 'utf8')).not.toContain('RD_POSTING_RECEIPT_RECORD');
+    expect(existsSync(adapters('manufacturing-posting-setup.ts'))).toBe(false);
+    expect(await readFile(adapters('manufacturing-posting-setup-sources.ts'), 'utf8')).not.toContain('RD_POSTING_RECEIPT_RECORD');
     expect(await readFile(adapters('pos-posting-setup.ts'), 'utf8')).toContain(
       "nativeCommerceReadFirst('commerce_rd_posting_receipt_record',[key,operation,actor.companyId,actor.userId,actor.companyId],database)",
     );
@@ -559,7 +563,7 @@ describe('commerce read-tail r13 posting receipt native cutover', () => {
     // Lane472 P1 cutover round4: posting-setup.ts carries the guard wire
     // literal. Lane731 P1 cutover: the bridge const is retired entirely.
     expect(await readFile(adapters('posting-setup.ts'), 'utf8'), 'posting-setup.ts absent kind').toContain("'commerce_rd_guard_posting_absent'");
-    expect(await readFile(adapters('manufacturing-posting-setup.ts'), 'utf8'), 'manufacturing-posting-setup.ts absent guard').not.toContain('nativeCommerceGuard(database,');
+    expect(await readFile(adapters('manufacturing-posting-setup-sources.ts'), 'utf8'), 'manufacturing-posting-setup-sources.ts absent guard').not.toContain('nativeCommerceGuard(database,');
   });
 });
 
@@ -1141,7 +1145,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 6);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 28);');
     // Deletion is blocked: the cross-owner consumers embed these strings.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('commerce_order_lines: "SELECT');
