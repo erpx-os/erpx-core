@@ -10,6 +10,7 @@ import {destinationProduct} from '@erpx/platform-contracts/product-registry';
 import {productPageAllowed} from '@erpx/platform-runtime-ui/lib/product-route-policy';
 import {productEntryCapability} from '@erpx/commercial-server/public/rules/product-entry-capability';
 import {productNavigationHref} from '@erpx/work-projection-ui/lib/product-navigation';
+import {customerFollowupChangeInput,customerFollowupCreateInput,NativeFollowupError} from '../../../modules/sales/ui/src/public/native-sales-followups';
 const recordDrawerHarness=vi.hoisted(()=>({active:false,states:[] as unknown[],stateCursor:0,refs:[] as {current:unknown}[],refCursor:0,effects:[] as (()=>void|(()=>void))[],contentNode:undefined as unknown}));
 vi.mock('react',async importOriginal=>{
  const actual=await importOriginal<typeof import('react')>();
@@ -41,6 +42,7 @@ vi.mock("@erpx/platform-ui/components/dialog",()=>({Dialog:(props:{children?:unk
 vi.mock("@erpx/platform-ui/components/button",()=>({Button:(props:{children?:unknown})=>props.children}));
 vi.mock("@erpx/platform-ui/components/record-context",()=>({EmbeddedRecord:(props:{children?:unknown})=>props.children}));
 vi.mock("@erpx/work-projection-ui/lib/context-switch",()=>({registerUnsavedWork:()=>()=>{}}));
+vi.mock('server-only',()=>({}));
 import {RecordDrawer} from '@erpx/records-ui/components/record-drawer';
 const base='/holdings/acme';
 it('opens a quotation in the selected Company and preserves the exact public list return',()=>{
@@ -107,6 +109,37 @@ it('wires the quoted-order CTA to a scoped, hydrated follow-up creation drawer',
  expect(view).toContain('newForm = query.new === "1" && (data.canCreateFollowup || linkedSource)');
  expect(view).toContain('showCreate && <HubCreate');
  expect(view).toMatch(/<CustomerFollowupForm base=\{base\} order=\{source\.order\}[^\n]*inlineCreate \/>/);
+});
+
+it('accepts a versioned source order on create only with new-record expectedVersion 1',()=>{
+ const create={orderId:'quote-1',expectedVersion:1,ownerId:'owner-1',dueDate:'2026-09-22',nextAction:'Call the customer about installation requirements'};
+ expect(customerFollowupCreateInput(create)).toEqual(create);
+ // A signed/confirmed quotation is version >= 2; sending that source version
+ // as the create expectedVersion is rejected by the TS ingress here and by
+ // the Rust domain contract below, byte-for-byte, before any write.
+ for(const sourceVersion of [2,3,7]){
+  let error:unknown;
+  try{customerFollowupCreateInput({...create,expectedVersion:sourceVersion});}catch(caught){error=caught;}
+  expect(error,`source version ${sourceVersion}`).toBeInstanceOf(NativeFollowupError);
+  expect((error as NativeFollowupError).code).toBe('CUSTOMER_FOLLOWUP_REQUEST_INVALID');
+  expect((error as NativeFollowupError).status).toBe(422);
+ }
+ // Change actions are the opposite: the existing follow-up row version is real
+ // optimistic-concurrency state, so version 2 is accepted there.
+ expect(customerFollowupChangeInput({action:'complete',expectedVersion:2,reason:'Recorded outcome'})).toEqual({action:'complete',expectedVersion:2,reason:'Recorded outcome'});
+ const rustDomain=readFileSync('modules/sales/server/src/domain/followups.rs','utf8');
+ expect(rustDomain).toContain('self.expected_version != 1');
+});
+
+it('BLOCKER customer-followups.tsx:46 sends expectedVersion 1 on create, not the source order version',()=>{
+ const form=readFileSync('modules/customer-360/ui/src/components/customer-followups.tsx','utf8');
+ // Create branch only. The three change branches must keep the existing
+ // follow-up row version, and the draft boundary must keep tracking the
+ // source order version; only the create command version is the sentinel.
+ expect(form).not.toContain('expectedVersion: Number(order.version)');
+ expect(form).toMatch(/orderId: order\.id,\s+expectedVersion: 1,/);
+ expect(form.match(/expectedVersion: Number\(detail\.row\.version\)/g)).toHaveLength(3);
+ expect(form).toContain('props.detail?.row.version??props.order?.version');
 });
 
 it('opens distinct Support cases from the product entry and returns to its original filters',()=>{

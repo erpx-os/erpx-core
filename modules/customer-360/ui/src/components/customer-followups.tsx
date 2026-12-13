@@ -43,7 +43,7 @@ export function CustomerFollowupForm(props:FollowupProps){
               const f = new FormData(e.currentTarget);
               void send({
                 orderId: order.id,
-                expectedVersion: Number(order.version),
+                expectedVersion: 1,
                 ownerId: f.get("owner"),
                 dueDate: f.get("due"),
                 nextAction: f.get("next"),
