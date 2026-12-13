@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37953,
+    "revision": 37956,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:47:17.560Z",
-      "expiresAt": "2026-12-13T08:17:17.560Z",
+      "heartbeatAt": "2026-12-13T07:48:58.311Z",
+      "expiresAt": "2026-12-13T08:18:58.311Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -33780,8 +33780,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:45:57.311Z",
-          "heartbeatAt": "2026-12-13T07:47:17.560Z",
-          "expiresAt": "2026-12-13T08:17:17.560Z",
+          "heartbeatAt": "2026-12-13T07:48:58.311Z",
+          "expiresAt": "2026-12-13T08:18:58.311Z",
           "generation": 354
         },
         "baseSha": "a8722f1b39d6b0811e2dcb33752e8a82b724c947",
@@ -239539,8 +239539,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:47:17.560Z",
-          "expiresAt": "2026-12-13T08:17:17.560Z",
+          "heartbeatAt": "2026-12-13T07:48:58.311Z",
+          "expiresAt": "2026-12-13T08:18:58.311Z",
           "generation": 354
         },
         "baseSha": null,
@@ -362917,25 +362917,25 @@
         "owner": "people_payroll",
         "title": "Bind leave workflow approval port (preview tail landed, approval port still fail-closed)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:33:48.386Z",
-          "heartbeatAt": "2026-12-13T07:47:17.560Z",
-          "expiresAt": "2026-12-13T08:17:17.560Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "c191631de7a55bf1a6047099a876a0dd2ec8f439",
+        "lastPushedSha": "c191631de7a55bf1a6047099a876a0dd2ec8f439",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "released with work preserved",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:49:05.746Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "composition bind landed 06ed39ad29; proof tests added; cargo 41 pass"
+        },
         "scopeRefinementRequired": false,
         "allowedPaths": [
           "modules/people-payroll/server/src/adapters/native_r3_leave_requests/**"
@@ -362943,7 +362943,7 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "nextAction": "Preview HR tail bound via PgLeaveRoutePort at 20d7589cee. BLOCKED remainder: bind real LeaveWorkflowApprovalPort (NoLeaveWorkflowApprovalPort still wired in backend.rs) plus evidence bind and write-path purchase gating per 20d7589cee body."
+        "nextAction": "composition bind landed 06ed39ad29; proof tests added; cargo 41 pass"
       },
       {
         "id": "migrate.commerce.sales-service-posting-setup",
@@ -363148,8 +363148,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:47:29.230Z",
-          "heartbeatAt": "2026-12-13T07:47:29.230Z",
-          "expiresAt": "2026-12-13T08:17:29.230Z",
+          "heartbeatAt": "2026-12-13T07:48:58.311Z",
+          "expiresAt": "2026-12-13T08:18:58.311Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364059,8 +364059,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:46:09.441Z",
-          "heartbeatAt": "2026-12-13T07:47:17.560Z",
-          "expiresAt": "2026-12-13T08:17:17.560Z",
+          "heartbeatAt": "2026-12-13T07:48:58.311Z",
+          "expiresAt": "2026-12-13T08:18:58.311Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364083,8 +364083,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 5,
-        "ready_for_integration": 118,
+        "in_progress": 4,
+        "ready_for_integration": 119,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 365,
@@ -364093,7 +364093,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:47:29.239Z",
+    "updatedAt": "2026-12-13T07:49:05.753Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
