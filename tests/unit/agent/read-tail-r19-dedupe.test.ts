@@ -42,15 +42,12 @@ describe('Agent read-tail r19 hospitality projection (BEFORE=2)', () => {
     expect(ownerRead).toContain('AG_RD_HOSPITALITY_WORKSPACE_TURNS');
   });
 
-  it('retires the TypeScript hospitality surfaces to empty stubs', async () => {
+  it('retires the TypeScript hospitality surfaces: both files are deleted', async () => {
     for (const file of [
       'adapters/hospitality-owner-projection-sources.ts',
       'public/hospitality-owner-projection-sources.ts',
     ]) {
-      const text = await src(file);
-      expect(text, file).not.toContain('FROM ai_workspace_turns');
-      expect(text, file).not.toContain('hospitalityOwnerProjectionSources');
-      expect(text, file).toContain('export {};');
+      await expect(src(file), file).rejects.toThrow();
     }
   });
 
