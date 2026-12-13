@@ -131,3 +131,151 @@ async fn reconcile_is_projected_natively_and_a_ts_ai_family_is_never_claimed() {
     })
     .await;
 }
+
+async fn seed_with_aggregate(
+    pool: &DatabasePool,
+    id: &str,
+    event_type: &str,
+    aggregate_id: &str,
+    created_at: i64,
+) {
+    sqlx::query(
+        "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,\
+         aggregate_version,payload_json,created_at,attempts,next_attempt_at) \
+         VALUES($1,$2,$3,'synthetic',$4,1,'{}',$5,0,0)",
+    )
+    .bind(id)
+    .bind(format!("command-{id}"))
+    .bind(event_type)
+    .bind(aggregate_id)
+    .bind(created_at)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+/// The mounted `ProjectionSideEffects` retry arm runs before the generic
+/// receipt: a synthetic notice completes (unclaimable notices are owner
+/// no-ops) instead of failing like an unmounted stub. One pass claims one
+/// event per Holding, so queue and retry each get their own case.
+#[tokio::test]
+async fn customer_notification_retry_arm_completes_through_trait_mount() {
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read).await;
+            seed_with_aggregate(
+                &write,
+                "retry",
+                "commerce.customer-notification.retry",
+                "notice-1",
+                10,
+            )
+            .await;
+
+            let report = run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW)))
+                .await
+                .unwrap();
+            assert_eq!(report.completed, 1);
+            assert_eq!(report.retried, 0);
+            assert_eq!(report.rejected, 0);
+
+            let receipt: Option<i64> = sqlx::query_scalar(
+                "SELECT applied_at FROM projection_receipts WHERE event_id='retry'",
+            )
+            .fetch_optional(read.raw())
+            .await
+            .unwrap();
+            assert!(receipt.is_some(), "retry receipt written after effect");
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Queue arm: fulfillment→notice lookup through the trait, then receipt.
+#[tokio::test]
+async fn customer_notification_queue_arm_completes_through_trait_mount() {
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read).await;
+            seed_with_aggregate(
+                &write,
+                "queue",
+                "commerce.customer-notification.queue",
+                "fulfillment-1",
+                10,
+            )
+            .await;
+
+            let report = run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW)))
+                .await
+                .unwrap();
+            assert_eq!(report.completed, 1);
+            assert_eq!(report.retried, 0);
+            assert_eq!(report.rejected, 0);
+
+            let receipt: Option<i64> = sqlx::query_scalar(
+                "SELECT applied_at FROM projection_receipts WHERE event_id='queue'",
+            )
+            .fetch_optional(read.raw())
+            .await
+            .unwrap();
+            assert!(receipt.is_some(), "queue receipt written after effect");
+        })
+        .await;
+    })
+    .await;
+}
+
+/// Effect-before-receipt ordering through the real mount: with no provider
+/// config the request-ai drain fails closed, so the event is retried and
+/// never receipted (the pre-refactor silent-ack trap cannot return).
+#[tokio::test]
+async fn request_ai_effect_failure_never_receipts_or_completes() {
+    // The fail-closed drain requires absent provider config; the boot
+    // runner strips AI_* ambient keys, so a configured environment skips
+    // instead of mutating process env (unsafe-code is denied here).
+    let provider_configured = ["AI_BASE_URL", "AI_API_KEY", "AI_MODEL"]
+        .iter()
+        .any(|key| std::env::var(key).is_ok_and(|value| !value.is_empty()));
+    if provider_configured {
+        eprintln!("skipping request-ai failure case: provider env configured");
+        return;
+    }
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read).await;
+            seed_with_aggregate(
+                &write,
+                "request-ai",
+                "request.ai.prepare",
+                "request-1",
+                10,
+            )
+            .await;
+
+            let report = run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW)))
+                .await
+                .unwrap();
+            assert_eq!(report.completed, 0);
+            assert!(report.retried >= 1, "failed effect is retried, not acked");
+
+            let processed: Option<i64> =
+                sqlx::query_scalar("SELECT processed_at FROM outbox_events WHERE id='request-ai'")
+                    .fetch_one(write.raw())
+                    .await
+                    .unwrap();
+            assert!(processed.is_none(), "failed effect never completes the event");
+
+            let receipt: Option<i64> = sqlx::query_scalar(
+                "SELECT applied_at FROM projection_receipts WHERE event_id='request-ai'",
+            )
+            .fetch_optional(read.raw())
+            .await
+            .unwrap();
+            assert!(receipt.is_none(), "failed effect never writes a receipt");
+        })
+        .await;
+    })
+    .await;
+}

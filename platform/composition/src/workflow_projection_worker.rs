@@ -20,11 +20,12 @@ use erpx_platform_runtime_server::public::postgres::{
     PersistenceError, REQUEST_AI_PREPARE, WorkerFuture, WorkerOutcome, attest_outbox_holding,
     record_outbox_attestation, run_outbox_supervisor, worker_failure,
 };
-use erpx_platform_shared_server::public::Clock;
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use erpx_workflow_server::public::job_projector::{
     EventMessage, EventPayload, PMS_SOCIAL_EVENTS, PmsSocialFuture, PmsSocialNotice,
     PmsSocialOriginal, PmsSocialPorts, PmsSocialPost, PmsSocialSource, ProjectionOwnerSources,
-    ProjectionResult, ProjectionSource, ProjectionSourceFuture, project_event, project_pms_social,
+    ProjectionSideEffects, ProjectionResult, ProjectionSource, ProjectionSourceFuture,
+    SideEffectFuture, project_message, project_pms_social, run_side_effects,
 };
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::Arc;
@@ -114,6 +115,103 @@ impl ProjectionOwnerSources for OwnerSources<'_> {
                     .await?
                     .map(people_fact),
             )
+        })
+    }
+}
+
+/// Composition mount of the Workflow owner side-effect drains. Only the
+/// customer-notification queue/retry and request-ai families are claimed by
+/// the native predicate; the remaining arms fail closed (never a silent
+/// `Ok`) until their native owner drains exist and the predicate widens.
+struct CompositionEffects {
+    write: DatabasePool,
+    holding_slug: String,
+    now: i64,
+}
+
+fn effect_error(code: &'static str) -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        code,
+        "The Workflow projection owner drain failed.",
+    )
+}
+
+impl ProjectionSideEffects for CompositionEffects {
+    fn customer_notification_queue<'a>(
+        &'a mut self,
+        fulfillment_id: &'a str,
+    ) -> SideEffectFuture<'a> {
+        Box::pin(async move {
+            // Retained `workflowCustomerNotificationId` statement: the queue
+            // event carries the fulfillment, not the notice.
+            let notification_id: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM commerce_customer_notifications WHERE fulfillment_id=$1",
+            )
+            .bind(fulfillment_id)
+            .fetch_optional(self.write.raw())
+            .await
+            .map_err(|_| effect_error("SALES_NOTIFICATION_SOURCE_UNAVAILABLE"))?;
+            if let Some(notification_id) = notification_id {
+                crate::sales_notification_worker::deliver_notification_now(
+                    self.write.clone(),
+                    &notification_id,
+                    self.now,
+                )
+                .await
+                .map_err(effect_error)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn customer_notification_retry<'a>(
+        &'a mut self,
+        notification_id: &'a str,
+    ) -> SideEffectFuture<'a> {
+        Box::pin(async move {
+            crate::sales_notification_worker::deliver_notification_now(
+                self.write.clone(),
+                notification_id,
+                self.now,
+            )
+            .await
+            .map_err(effect_error)?;
+            Ok(())
+        })
+    }
+
+    fn legal_ai<'a>(&'a mut self) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("LEGAL_AI_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn executive_generation<'a>(&'a mut self) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("EXECUTIVE_GENERATION_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn social_agent<'a>(&'a mut self, _post_id: &'a str) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("SOCIAL_AGENT_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn expense_ai<'a>(&'a mut self, _claim_id: &'a str) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("EXPENSE_AI_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn finance_ai<'a>(&'a mut self) -> SideEffectFuture<'a> {
+        Box::pin(async move { Err(effect_error("FINANCE_AI_DRAIN_UNAVAILABLE")) })
+    }
+
+    fn request_ai<'a>(&'a mut self, request_id: &'a str) -> SideEffectFuture<'a> {
+        Box::pin(async move {
+            crate::records_request_ai::drain_request_ai_for_event(
+                &self.write,
+                &self.holding_slug,
+                request_id,
+                self.now,
+            )
+            .await
+            .map_err(effect_error)?;
+            Ok(())
         })
     }
 }
@@ -356,57 +454,41 @@ async fn project_generic(
     Ok(())
 }
 
-impl WorkflowProjectionHandler {
-    async fn run_side_effect(&self, job: &OutboxJob, now: i64) -> Result<(), &'static str> {
-        match job.event_type.as_str() {
-            CUSTOMER_NOTIFICATION_QUEUE => {
-                // Retained `workflowCustomerNotificationId` statement: the
-                // queue event carries the fulfillment, not the notice.
-                let notification_id: Option<String> = sqlx::query_scalar(
-                    "SELECT id FROM commerce_customer_notifications WHERE fulfillment_id=$1",
-                )
-                .bind(&job.aggregate_id)
-                .fetch_optional(self.write.raw())
-                .await
-                .map_err(|_| "SALES_NOTIFICATION_SOURCE_UNAVAILABLE")?;
-                if let Some(notification_id) = notification_id {
-                    crate::sales_notification_worker::deliver_notification_now(
-                        self.write.clone(),
-                        &notification_id,
-                        now,
-                    )
-                    .await?;
-                }
-            }
-            CUSTOMER_NOTIFICATION_RETRY => {
-                crate::sales_notification_worker::deliver_notification_now(
-                    self.write.clone(),
-                    &job.aggregate_id,
-                    now,
-                )
-                .await?;
-            }
-            REQUEST_AI_PREPARE => {
-                crate::records_request_ai::drain_request_ai_for_event(
-                    &self.write,
-                    &self.holding_slug,
-                    &job.aggregate_id,
-                    now,
-                )
-                .await?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
 impl OutboxJobHandler for WorkflowProjectionHandler {
     fn handle<'a>(&'a self, _write: &'a PgPool, job: &'a OutboxJob, now: i64) -> WorkerFuture<'a> {
         Box::pin(async move {
             if generic_projection_event(&job.event_type) {
-                if let Err(code) = self.run_side_effect(job, now).await {
-                    return Ok(WorkerOutcome::Fail(code));
+                // Effects read only event_type/aggregate_id; the strict payload
+                // parse stays on the work-projection branch below so the
+                // legacy reconcile seed (`payload_json='{}'`) still receipts.
+                let message = EventMessage {
+                    holding_id: self.holding_id.clone(),
+                    id: job.id.clone(),
+                    event_type: job.event_type.clone(),
+                    aggregate_id: job.aggregate_id.clone(),
+                    aggregate_version: job.aggregate_version,
+                    payload: EventPayload {
+                        id: job.aggregate_id.clone(),
+                        state: None,
+                        version: job.aggregate_version,
+                        company_id: String::new(),
+                        branch_id: None,
+                        department_id: None,
+                    },
+                };
+                let mut effects = CompositionEffects {
+                    write: self.write.clone(),
+                    holding_slug: self.holding_slug.clone(),
+                    now,
+                };
+                if let Err(error) = run_side_effects(
+                    &mut effects,
+                    &message,
+                    crate::sales_notification_worker::production(),
+                )
+                .await
+                {
+                    return Ok(WorkerOutcome::Fail(error.code));
                 }
                 // Projection receipts/checkpoints live in the Holding read
                 // database; the outbox claim and owner sources stay on write.
@@ -493,7 +575,22 @@ impl OutboxJobHandler for WorkflowProjectionHandler {
                     .begin()
                     .await
                     .map_err(|_| worker_failure("PROJECTION_DB_UNAVAILABLE"))?;
-                match project_event(&mut unit, &mut sources, &message, now).await {
+                let mut effects = CompositionEffects {
+                    write: self.write.clone(),
+                    holding_slug: self.holding_slug.clone(),
+                    now,
+                };
+                match project_message(
+                    &mut unit,
+                    &mut sources,
+                    &mut effects,
+                    &message,
+                    true,
+                    crate::sales_notification_worker::production(),
+                    now,
+                )
+                .await
+                {
                     Ok(ProjectionResult::Projected) => {
                         unit.commit()
                             .await
