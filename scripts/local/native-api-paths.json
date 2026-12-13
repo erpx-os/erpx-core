@@ -1137,6 +1137,14 @@
     },
     {
       "method": "POST",
+      "path": "pms/stay-room"
+    },
+    {
+      "method": "POST",
+      "path": "pms/room-command"
+    },
+    {
+      "method": "POST",
       "path": "pms/stripe-refunds"
     },
     {

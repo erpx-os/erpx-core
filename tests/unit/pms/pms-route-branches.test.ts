@@ -87,9 +87,10 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     // Landed reality: no TS dispatch helper for stay ops exists in the
     // route (or anywhere in TS); browser stay.assign/stay.move calls reach
     // the TS pmsCommand fallback and the retained engine cases below.
-    // The Rust router is mounted on its own subpath (proof below) but the
-    // gateway has no pms/stay-room entry, and the bare workspace_command
-    // dispatch flips only reservation.create (platform/composition/src/pms.rs).
+    // The Rust router is mounted on its own subpath and the gateway
+    // has a pms/stay-room entry (proof below), but no TS/UI caller uses
+    // the subpath yet; the bare workspace_command dispatch flips only
+    // reservation.create (platform/composition/src/pms.rs).
     expect(source).not.toContain('nativePmsStayRoom');
     expect(source).not.toContain('"stay.assign"');
     expect(source).not.toContain('"stay.move"');
@@ -97,7 +98,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
       holdingPaths: Array<{ method: string; path: string }>;
     };
-    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms/stay-room')).toBe(false);
+    expect(gateway.holdingPaths.some((entry) => entry.method === 'POST' && entry.path === 'pms/stay-room')).toBe(true);
     const engine = read('modules/pms/ui/src/lib/pms-engine.ts');
     expect(engine).toContain('case "stay.assign":');
     expect(engine).toContain('case "stay.move":');
@@ -119,9 +120,10 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     // Landed reality: the TS route declares no room-command operation set
     // and no dispatch helper; the 12 ops reach the TS pmsCommand fallback
     // and the retained engine cases below. The Rust router is mounted on
-    // its own subpath (proof below) but the gateway has no
-    // pms/room-command entry, and bare workspace_command flips only
-    // reservation.create. task.complete (13th family op) is row 6.
+    // its own subpath and the gateway has a pms/room-command entry
+    // (proof below), but no TS/UI caller uses the subpath yet; bare
+    // workspace_command flips only reservation.create. task.complete
+    // (13th family op) is row 6.
     expect(source).not.toContain('nativePmsRoomCommand');
     expect(source).not.toContain('"room_type.save"');
     expect(source).not.toContain('"task.complete"');
@@ -129,7 +131,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
       holdingPaths: Array<{ method: string; path: string }>;
     };
-    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms/room-command')).toBe(false);
+    expect(gateway.holdingPaths.some((entry) => entry.method === 'POST' && entry.path === 'pms/room-command')).toBe(true);
     const engine = read('modules/pms/ui/src/lib/pms-engine.ts');
     for (const engineCase of ['case "room_type.save":', 'case "room.save":', 'case "task.create":', 'case "block.create":'])
       expect(engine, engineCase).toContain(engineCase);
