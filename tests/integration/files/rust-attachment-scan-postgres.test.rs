@@ -365,6 +365,210 @@ async fn non_field_scan_claim_excludes_field_lineage_and_rejects_a_stale_lease()
 }
 
 #[tokio::test]
+async fn non_field_scan_unfiltered_claim_skips_field_and_settles_clean_retention() {
+    fixture::with_database(2, |pool| async move {
+        facts::migrate(&pool).await;
+        // Both jobs have created_at=0; the Field job id sorts first, so an
+        // unfiltered worker claim must skip it by persisted lineage, not by
+        // a caller filter or cursor.
+        let field = facts::seed_source(
+            &pool,
+            "nf-unfiltered-field",
+            facts::TestOrigin::ManagedField,
+            "text/csv",
+            facts::bytes(),
+        )
+        .await;
+        let other = facts::seed_managed(&pool, "nf-unfiltered-other").await;
+        let clock = facts::TestClock::new(1000);
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let claim = claim_non_field_attachment_scan(&mut tx, &facts::scope(), None, &clock, &mut facts::Ids)
+            .await
+            .unwrap()
+            .expect("the earliest eligible non-Field job must be claimed");
+        assert_eq!(claim.source_id(), other.as_str());
+        let prepared = Arc::new(prepare_current_attachment_scan(&mut tx, claim, &clock).await.unwrap());
+        tx.commit().await.unwrap();
+        assert_eq!(prepared.claim().attempt(), 1);
+
+        let p = prepared.clone();
+        let now = clock.clone();
+        PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |c| {
+                let p = p.clone();
+                let now = now.clone();
+                Box::pin(async move {
+                    retain(c, &p, &now).await?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+
+        let states: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT a.id,a.source_state,u.status,j.state,
+             (SELECT count(*) FROM attachment_events e WHERE e.attachment_id=a.id AND e.action LIKE 'scan.%')
+             FROM attachments a JOIN upload_intents u ON u.id=a.upload_id
+             JOIN attachment_scan_attempts j ON j.attachment_id=a.id
+             WHERE a.id=ANY($1) ORDER BY a.id",
+        )
+        .bind(vec![field.as_str(), other.as_str()])
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            states,
+            vec![
+                (field.as_str().to_owned(), "quarantined".into(), "uploaded".into(), "pending".into(), 0),
+                (other.as_str().to_owned(), "available".into(), "ready".into(), "clean".into(), 1),
+            ],
+        );
+        let event: (String, String) = sqlx::query_as(
+            "SELECT actor_id,action FROM attachment_events WHERE attachment_id=$1 AND action='scan.available'",
+        )
+        .bind(other.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(event, ("system:jobs".into(), "scan.available".into()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn non_field_scan_malformed_rolls_back_error_retries_and_field_flip_is_blocked() {
+    fixture::with_database(2, |pool| async move {
+        facts::migrate(&pool).await;
+        let clock = facts::TestClock::new(1000);
+
+        // A malformed non-Field source is claimed only inside the caller's
+        // unit; the failed origin check rolls back job and source together.
+        let malformed = facts::seed_source_with_receipt(
+            &pool,
+            "nf-malformed",
+            facts::TestOrigin::Managed,
+            "text/csv",
+            facts::bytes(),
+            false,
+        )
+        .await;
+        let id = malformed.clone();
+        let now = clock.clone();
+        let denied = PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |c| {
+                let id = id.clone();
+                let now = now.clone();
+                Box::pin(async move {
+                    claim_non_field_attachment_scan(c, &facts::scope(), Some(&id), &now, &mut facts::Ids).await?;
+                    Ok(())
+                })
+            })
+            .await;
+        assert!(matches!(denied, Err(PgTransactionError::Business(ref e)) if e.code == "ATTACHMENT_SCAN_SOURCE_CHANGED"));
+        let state: (String, String, i64) = sqlx::query_as(
+            "SELECT a.source_state,j.state,(SELECT count(*) FROM attachment_events e WHERE e.attachment_id=a.id AND e.action LIKE 'scan.%') FROM attachments a JOIN attachment_scan_attempts j ON j.attachment_id=a.id WHERE a.id=$1",
+        )
+        .bind(malformed.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(state, ("quarantined".into(), "pending".into(), 0));
+
+        // Error settlement through a non-Field claim schedules attempt 2.
+        let error_source = facts::seed_managed(&pool, "nf-error").await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let claim = claim_non_field_attachment_scan(&mut tx, &facts::scope(), Some(&error_source), &clock, &mut facts::Ids)
+            .await
+            .unwrap()
+            .unwrap();
+        let prepared = Arc::new(prepare_current_attachment_scan(&mut tx, claim, &clock).await.unwrap());
+        tx.commit().await.unwrap();
+        let p = prepared.clone();
+        let now = clock.clone();
+        let outcome = PgUnitOfWork::new(pool.clone())
+            .run::<AttachmentScanSettlement, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let p = p.clone();
+                let now = now.clone();
+                Box::pin(async move { fail(c, &p, &now).await })
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome, AttachmentScanSettlement::Error { next_attempt: Some(2) });
+        let facts: (String, i64, i64, i64) = sqlx::query_as(
+            "SELECT a.source_state,(SELECT count(*) FROM attachment_scan_attempts WHERE attachment_id=a.id),(SELECT count(*) FROM attachment_events e WHERE e.attachment_id=a.id AND e.action='scan.error'),(SELECT created_at FROM attachment_scan_attempts WHERE attachment_id=a.id AND attempt=2) FROM attachments a WHERE a.id=$1",
+        )
+        .bind(error_source.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(facts, ("scan_error".into(), 2, 1, 3000));
+
+        // While a native non-Field attempt is running, persisted lineage
+        // cannot flip the source into the Field partition.
+        let flip_source = facts::seed_managed(&pool, "nf-flip").await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let claim = claim_non_field_attachment_scan(&mut tx, &facts::scope(), Some(&flip_source), &clock, &mut facts::Ids)
+            .await
+            .unwrap()
+            .unwrap();
+        let prepared = Arc::new(prepare_current_attachment_scan(&mut tx, claim, &clock).await.unwrap());
+        tx.commit().await.unwrap();
+        sqlx::query("INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,state,created_by,created_at,updated_at) VALUES('field-nf-flip-set','company-owned','field_service_visit','visit','record','evidence',1,1,'internal','{}','draft','worker',0,0)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let flip = sqlx::query("INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) VALUES('field-nf-flip-link','field-nf-flip-set',$1,'draft','worker',0,10000)")
+            .bind(flip_source.as_str())
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            flip.as_database_error().and_then(|e| e.constraint()),
+            Some("field_scan_ownership_active")
+        );
+        let owned: bool = sqlx::query_scalar("SELECT erpx_files_field_attachment_owned($1)")
+            .bind(flip_source.as_str())
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert!(!owned);
+        let p = prepared.clone();
+        let now = clock.clone();
+        PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |c| {
+                let p = p.clone();
+                let now = now.clone();
+                Box::pin(async move {
+                    retain(c, &p, &now).await?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        let state: String = sqlx::query_scalar("SELECT source_state FROM attachments WHERE id=$1")
+            .bind(flip_source.as_str())
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(state, "available");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn field_scan_claim_uses_persisted_lineage_and_rolls_back_malformed_sources() {
     fixture::with_database(2,|pool|async move {
   facts::migrate(&pool).await;

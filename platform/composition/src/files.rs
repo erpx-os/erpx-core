@@ -208,16 +208,21 @@ impl HoldingWorkSourcePreparation for SupportTicketContentSources {
     }
 }
 
-/// Source leases for the canonical by-attachment read. Each support owner
+/// Source leases for the canonical by-attachment read. Each mounted owner
 /// is locked only when its content configuration is mounted, so a partially
 /// mounted backend still serves the mounted owner and fails closed for the
 /// other instead of refusing the whole read. The withdraw-routing leases
-/// always follow, for the support readers and the generic fence alike.
+/// always follow, for every owner reader and the generic fence alike. The
+/// project reader needs no owner leases beyond the withdraw routing, exactly
+/// as on the shared-project wire.
 #[cfg(feature = "existing-business")]
 #[derive(Clone, Copy)]
 struct ContentByAttachmentSources {
     ticket_scheduled_release: Option<bool>,
     incident_scheduled_release: Option<bool>,
+    brand_scheduled_release: Option<bool>,
+    messaging_scheduled_release: Option<bool>,
+    supplier_bill_scheduled_release: Option<bool>,
 }
 
 #[cfg(feature = "existing-business")]
@@ -231,6 +236,21 @@ impl HoldingWorkSourcePreparation for ContentByAttachmentSources {
             }
             if let Some(scheduled_release) = self.incident_scheduled_release {
                 crate::incident_attachment_sources::lock_incident_attachment_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
+            if let Some(scheduled_release) = self.brand_scheduled_release {
+                crate::brand_attachment_content::lock_brand_content_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
+            if let Some(scheduled_release) = self.messaging_scheduled_release {
+                crate::messaging_attachment_leases::lock_messaging_attachment_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
+            if let Some(scheduled_release) = self.supplier_bill_scheduled_release {
+                crate::supplier_bill_attachment_leases::lock_supplier_bill_attachment_sources(
                     connection, scheduled_release,
                 ).await?;
             }
@@ -2280,16 +2300,22 @@ ORDER BY CASE l.state WHEN 'bound' THEN 0 ELSE 1 END,l.created_at
 "#;
 
 /// Canonical attachment read for every owner this dispatch claims. Company
-/// scope comes from the authorized selection (the generic arm additionally
-/// requires the configured Company, like the bare generic path); each
-/// candidate link routes by its witness target type: the support readers
-/// first, then the generic fence for the remaining Files descriptor
-/// targets, then the terminal not-found for every other owner. An owner
-/// whose reader is not mounted records the unavailable denial instead of
-/// bytes, so a partially mounted backend still serves its mounted owners.
-/// A committed reader denial falls through to the next candidate exactly
-/// like the generic canonical use case; `ATTACHMENT_NOT_AVAILABLE` is
-/// terminal; persistence and changed-source failures roll the unit back.
+/// scope comes from the authorized selection (the generic and project arms
+/// additionally require their configured Company, like their bare paths);
+/// each candidate link routes by its witness target type: the brand,
+/// messaging, supplier-bill, incident and support-ticket readers first,
+/// then the native project reader, then the generic fence for the remaining
+/// Files descriptor targets, then the terminal not-found for every other
+/// owner. An owner whose reader is not mounted records the unavailable
+/// denial instead of bytes, so a partially mounted backend still serves
+/// its mounted owners. A committed reader denial falls through to the
+/// next candidate exactly like the generic canonical use case;
+/// `ATTACHMENT_NOT_AVAILABLE` is terminal; persistence and changed-source
+/// failures roll the unit back. Every owner reader receives the canonical
+/// attachment identifier as its expected attachment, so a link retargeted
+/// to another attachment never serves bytes for this read; the project
+/// reader re-resolves the link by its project target inside the same unit
+/// and its verified bytes are re-hashed for the reply checksum.
 #[cfg(feature = "existing-business")]
 async fn read_attachment_content_by_attachment(
     connection: &mut PgConnection,
@@ -2302,6 +2328,16 @@ async fn read_attachment_content_by_attachment(
     incident_config: Option<
         &crate::incident_attachment_content::IncidentAttachmentContentConfiguration,
     >,
+    brand_config: Option<&crate::brand_attachment_content::BrandAttachmentContentConfiguration>,
+    messaging_config: Option<
+        &crate::messaging_attachment_content::MessagingAttachmentContentConfiguration,
+    >,
+    supplier_bill_config: Option<
+        &crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration,
+    >,
+    project_company: Option<&CompanyId>,
+    project_store: Option<&LocalOriginalStore>,
+    project_context_missing: bool,
     generic_store: Option<&crate::files_object_store::HoldingOriginalStore>,
     clock: &impl Clock,
     attachment_id: &str,
@@ -2367,6 +2403,135 @@ async fn read_attachment_content_by_attachment(
                         Err(error) => denial = Some(error),
                     }
                 }
+                None => denial = Some(unavailable()),
+            },
+            "holding_brand" | "branch_brand" | "company_storefront_brand" => {
+                match brand_config {
+                    Some(config) => {
+                        match crate::brand_attachment_content::read_brand_link_content(
+                            &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            &link_id,
+                            variant,
+                            Some(&expected),
+                        )
+                        .await?
+                        {
+                            Ok(Some(reply)) => return Ok(Ok(reply)),
+                            Ok(None) => {}
+                            Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                                return Ok(Err(error));
+                            }
+                            Err(error) => denial = Some(error),
+                        }
+                    }
+                    None => denial = Some(unavailable()),
+                }
+            }
+            "messaging_room" => match messaging_config {
+                Some(config) => {
+                    match crate::messaging_attachment_content::read_messaging_link_content(
+                        &mut *connection,
+                        current,
+                        company,
+                        config,
+                        clock,
+                        &link_id,
+                        variant,
+                        Some(&expected),
+                    )
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
+            "supplier_bill" => match supplier_bill_config {
+                Some(config) => {
+                    match crate::supplier_bill_attachment_content::read_supplier_bill_link_content(
+                        &mut *connection,
+                        current,
+                        company,
+                        config,
+                        clock,
+                        &link_id,
+                        variant,
+                        Some(&expected),
+                    )
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
+            "project" => match project_company {
+                Some(configured) if configured == company => {
+                    let project_variant = match variant {
+                        ContentVariant::Original => {
+                            ProjectAttachmentContentVariant::Original
+                        }
+                        ContentVariant::Preview => ProjectAttachmentContentVariant::Preview,
+                    };
+                    match crate::projects::read_shared_project_link_content(
+                        &mut *connection,
+                        current,
+                        company,
+                        &link_id,
+                        project_variant,
+                        project_store,
+                        clock.now(),
+                        project_context_missing,
+                    )
+                    .await
+                    {
+                        Ok(Some(project)) => {
+                            use sha2::{Digest, Sha256};
+                            let checksum_sha256 =
+                                hex::encode(Sha256::digest(&project.body));
+                            return Ok(Ok(AttachmentContentHttpReply {
+                                media_type: project.media_type,
+                                filename: project.filename,
+                                inline: project.inline,
+                                body: project.body,
+                                checksum_sha256,
+                            }));
+                        }
+                        Ok(None) => {}
+                        Err(PgTransactionError::Business(error))
+                            if error.code == "ATTACHMENT_NOT_AVAILABLE" =>
+                        {
+                            return Ok(Err(error));
+                        }
+                        Err(PgTransactionError::Business(error))
+                            if matches!(
+                                error.kind,
+                                FailureKind::Forbidden | FailureKind::NotFound
+                            ) =>
+                        {
+                            denial = Some(error);
+                        }
+                        Err(PgTransactionError::Business(error)) => {
+                            return Err(PgTransactionError::Business(error));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Some(_) => denial = Some(scope()),
                 None => denial = Some(unavailable()),
             },
             other if generic_content_target(other) => match generic_store {
@@ -3099,11 +3264,11 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
 
     /// Canonical attachment read. Resolves the company-scoped canonical
     /// links for the attachment and routes each by witness target type:
-    /// support ticket/incident readers first, then the generic fence for
-    /// the remaining Files descriptor targets, fail-closed for every other
-    /// owner. The preview `page` selector has no owner meaning here: the
-    /// readers serve the single selected variant, exactly as on the
-    /// shared-ticket wire.
+    /// brand, messaging, supplier-bill, support ticket/incident and project
+    /// readers first, then the generic fence for the remaining Files
+    /// descriptor targets, fail-closed for every other owner. The preview
+    /// `page` selector has no owner meaning here: the readers serve the
+    /// single selected variant, exactly as on the shared-ticket wire.
     #[cfg(feature = "existing-business")]
     fn content_by_attachment<'a>(
         &'a self,
@@ -3122,8 +3287,29 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
             let ticket_config = self.service.support_ticket_content.clone();
             let incident_config = self.service.incident_content.clone();
+            let brand_config = self.service.brand_content.clone();
+            let messaging_config = self.service.messaging_content.clone();
+            let supplier_bill_config = self.service.supplier_bill_content.clone();
+            let project_company = self
+                .service
+                .project_bind
+                .as_ref()
+                .map(|(company, _)| company.clone());
+            let project_store = self.service.project_content_store.clone();
+            let project_context_missing = unique_request_header(
+                request.headers,
+                "x-erpx-project-context-missing",
+            )?
+            .is_some();
             let generic_store = self.service.generic_content_store.clone();
-            if ticket_config.is_none() && incident_config.is_none() && generic_store.is_none() {
+            if ticket_config.is_none()
+                && incident_config.is_none()
+                && brand_config.is_none()
+                && messaging_config.is_none()
+                && supplier_bill_config.is_none()
+                && project_company.is_none()
+                && generic_store.is_none()
+            {
                 return Err(unavailable());
             }
             let holding = self.service.configuration.holding.clone();
@@ -3135,6 +3321,15 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     .as_ref()
                     .map(|config| config.scheduled_release),
                 incident_scheduled_release: incident_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
+                brand_scheduled_release: brand_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
+                messaging_scheduled_release: messaging_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
+                supplier_bill_scheduled_release: supplier_bill_config
                     .as_ref()
                     .map(|config| config.scheduled_release),
             };
@@ -3155,6 +3350,11 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     let configured_company = configured_company.clone();
                     let ticket_config = ticket_config.clone();
                     let incident_config = incident_config.clone();
+                    let brand_config = brand_config.clone();
+                    let messaging_config = messaging_config.clone();
+                    let supplier_bill_config = supplier_bill_config.clone();
+                    let project_company = project_company.clone();
+                    let project_store = project_store.clone();
                     let generic_store = generic_store.clone();
                     let clock = clock.clone();
                     let attachment_id = attachment_id.clone();
@@ -3170,6 +3370,12 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                             &configured_company,
                             ticket_config.as_ref(),
                             incident_config.as_ref(),
+                            brand_config.as_ref(),
+                            messaging_config.as_ref(),
+                            supplier_bill_config.as_ref(),
+                            project_company.as_ref(),
+                            project_store.as_deref(),
+                            project_context_missing,
                             generic_store.as_deref(),
                             clock.as_ref(),
                             &attachment_id,
