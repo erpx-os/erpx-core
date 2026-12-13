@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37965,
+    "revision": 37969,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -364064,6 +364064,110 @@
           "reason": "released with work preserved",
           "nextAction": "2 sites native; two zero-caller helper files (r42/r27 sources) lead follow-up deletion"
         }
+      },
+      {
+        "id": "retire.finance.dead-pos-helpers",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "finance dead POS helper exports deletion",
+        "scope": "Delete zero-production-caller TS SQL helper exports left by pos-facts retire (115): ACCOUNT_SELECT_PREFIX (r30-sql), activeAccountListSql (r51-sql), OPEN_PERIOD_IDS_SQL (r16-sql), posDailyAccountNetSql (r39-sql; KEEP bankCashLinesSql), finPartyIdNameByCompanySql (r57-sql), and POS dailySettings snapshot field (finance-snapshot-sources.ts). Update importing tests. Grep-verify zero prod callers before each deletion.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/finance-read-tail-r16-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r30-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r39-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r51-sql.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r57-sql.ts",
+          "modules/pos/server/src/adapters/finance-snapshot-sources.ts",
+          "tests/unit/finance/**",
+          "tests/unit/pos/**"
+        ],
+        "resources": [
+          "owner:organization-sqlvalues"
+        ],
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:56:26.386Z",
+          "heartbeatAt": "2026-12-13T07:56:26.386Z",
+          "expiresAt": "2026-12-13T08:26:26.386Z",
+          "generation": 354
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, grep zero-caller proof, delete only with proof, run owner suites, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.organization.dead-json-helpers",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "organization dead json helper files deletion",
+        "scope": "Delete zero-production-caller helper files left by pos-facts-json retire (121): organization-read-tail-sources-r42.ts (branchOptionalId) and organization-column-alias-families-r27.ts (nodeKindByIdCompany). Update r27/r42/r54 dedupe tests that import/read them. Grep-verify zero prod callers first.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/organization/server/src/adapters/organization-read-tail-sources-r42.ts",
+          "modules/organization/server/src/adapters/organization-column-alias-families-r27.ts",
+          "tests/unit/organization/**"
+        ],
+        "resources": [
+          "owner:organization-sqlvalues"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, grep zero-caller proof, delete only with proof, run owner suites, freeze uncommitted for lead.",
+        "handoff": null
+      },
+      {
+        "id": "retire.pms.route-branches-pins",
+        "goalId": "G4",
+        "planRef": "docs/production-plan.md#rust-migration-current",
+        "owner": "organization",
+        "workflowIds": [],
+        "workstream": "S16",
+        "kind": "migration",
+        "title": "pms route-branches stale retention pins refresh",
+        "scope": "Refresh tests/unit/pms/pms-route-branches.test.ts stale retention pins (9 failing tests measured pre-existing): rows 2-9 assertions predate mounted stay-room/room-command/reservation routers, workspace override in composition pms.rs (fn workspace), and night-audit mount. Update pins to current landed reality only with source proof per assertion; do not weaken to generic contains. Goal: suite green without hiding real gaps.",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "tests/unit/pms/pms-route-branches.test.ts",
+          "tests/unit/pms/**"
+        ],
+        "resources": [
+          "owner:organization-sqlvalues"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Claim, grep zero-caller proof, delete only with proof, run owner suites, freeze uncommitted for lead.",
+        "handoff": null
       }
     ],
     "migrationProgress": {
@@ -364072,11 +364176,11 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3362,
+      "totalPackets": 3365,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 5,
-        "in_progress": 1,
+        "pending": 7,
+        "in_progress": 2,
         "ready_for_integration": 122,
         "integrating": 0,
         "migrated": 2869,
@@ -364086,7 +364190,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:56:00.783Z",
+    "updatedAt": "2026-12-13T07:56:27.557Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
