@@ -41,11 +41,12 @@ describe('PMS import-batch list Next route retirement', () => {
     );
   });
 
-  it('keeps the browser batch read on the same URL while the POST command stays on Next', () => {
+  it('keeps the browser batch read and POST command on the same native URL (9879d0caee)', () => {
     const client = read('modules/pms/ui/src/lib/import-command.ts');
     expect(client).toContain('new URLSearchParams({property:attempt.source.propertyId})');
     expect(client).toContain('method:"POST"');
     expect(client).toContain('"Idempotency-Key":attempt.key');
+    expect(client).toContain('"x-erpx-actor-user":actorUser()');
     expect(client).toContain('"data" in body?body.data:undefined');
     expect(client).not.toContain('canonicalDestinationLinks');
     const presenter = read(
@@ -118,8 +119,12 @@ describe('PMS import-batch list Next route retirement', () => {
     const board = read('modules/pms/server/src/adapters/room_board.rs');
     expect(board).toContain('pub(crate) async fn import_snapshot_records(');
     expect(board).toContain('kind_records(c, property_id, kind, limit).await?');
-    // verify_opening stays a marked next step, not a silent call.
+    // The owner crate keeps the bind as a marked composition step; the
+    // semantic browser route binds it (and money capture) in composition.
     expect(application).toContain('NEXT STEP — verify_opening bind (not wired in this slice)');
+    const composition = read('platform/composition/src/pms_import_http.rs');
+    expect(composition).toContain('verify_opening(&input, &mut facts)');
+    expect(composition).toContain('plan_simulated_money_capture(');
   });
 
   it('applies through one native applied command with no TS persist or per-link writes', () => {
@@ -134,8 +139,9 @@ describe('PMS import-batch list Next route retirement', () => {
     expect(applyBody).toContain(
       '"pms.import.apply", input, batch.id, result.version, result, []',
     );
-    // The opening verification stays in TypeScript until the composition
-    // verify_opening bind lands in the native owner.
+    // The direct-route TypeScript adapter retains its own verifyOpening;
+    // the semantic browser route binds verify_opening natively in
+    // composition (asserted in the simulation test above).
     expect(applyBody).toContain(
       'verifyOpening(tx, actor, snapshot, report, batch.opening_journal_id, definition, batch.id)',
     );
@@ -175,7 +181,13 @@ describe('PMS import-batch list Next route retirement', () => {
       expect(adapter).not.toContain(removed);
   });
 
-  it('routes only the bounded GET read through the proposed native path entry', () => {
+  it('pins both the bounded GET read and the POST write to the native path entry', () => {
+    const pinned = JSON.parse(read('scripts/local/native-api-paths.json')) as {
+      holdingPaths: { method: string; path: string }[];
+    };
+    const entries = pinned.holdingPaths.filter((entry) => entry.path === 'pms/imports');
+    expect(entries).toContainEqual({ method: 'GET', path: 'pms/imports' });
+    expect(entries).toContainEqual({ method: 'POST', path: 'pms/imports' });
     const environment = {
       ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|GET|/api/v1/holdings/acme/pms/imports',
     } as unknown as NodeJS.ProcessEnv;
