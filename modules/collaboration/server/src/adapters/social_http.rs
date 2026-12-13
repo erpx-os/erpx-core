@@ -6,6 +6,7 @@
 //! current Company membership/editor authority and the serializable owner unit
 //! belong to the composition backend, which must implement
 //! [`SocialHttpBackend`]. The router never mints an actor, Company or permission.
+use crate::adapters::collaboration_work_http::canonical_destination_links;
 use crate::adapters::http_ingress::{
     bounded, command_key, content_invalid, error_response, json_body, json_body_with_source, unique_header, valid_origin,
 };
@@ -781,6 +782,9 @@ pub async fn read_thread(
 /// `GET /posts/{id}` -> `betaHandler("post")` -> `postView` contract: one
 /// readable post card in the `{data}` envelope, `POST_NOT_FOUND` when the
 /// post is absent or unreadable, and no idempotency key or origin check.
+/// Success hrefs pass through the same `canonicalDestinationLinks`
+/// rewriting the retained beta handler applies, so linked-source hrefs
+/// arrive routed exactly as the TypeScript payload sends them.
 pub async fn read_post_detail(
     State(state): State<Arc<SocialHttpState>>,
     Path((slug, post_id)): Path<(String, String)>,
@@ -801,7 +805,7 @@ pub async fn read_post_detail(
     }
     .await;
     match result {
-        Ok(post) => bounded(post),
+        Ok(post) => bounded(canonical_destination_links(&post)),
         Err(error) => error_response(error),
     }
 }
@@ -1585,7 +1589,12 @@ mod tests {
                     "appreciated": false,
                     "followed": false,
                     "mentions": [],
-                    "linkedSources": [],
+                    "title": "/staff-tasks/t1",
+                    "linkedSources": [
+                        {"kind": "staff_task", "available": true, "id": "t1", "href": "/staff-tasks/t1"},
+                        {"kind": "staff_project", "available": true, "id": "p9", "href": "/projects/p9"},
+                        {"kind": "api", "available": true, "id": "home", "href": "/api/v1/holdings/acme/beta/home"},
+                    ],
                     "comments": [{"id": "comment-1"}],
                     "files": [],
                     "agentReplies": [],
@@ -2282,6 +2291,21 @@ mod tests {
         assert_eq!(value["data"]["comments"][0]["id"], "comment-1");
         assert_eq!(value["data"]["hasTask"], false);
         assert!(value["data"].get("posts").is_none());
+        // betaHandler canonicalDestinationLinks parity: href-like keys are
+        // routed, /api/ hrefs and non-href strings are untouched.
+        assert_eq!(value["data"]["title"], "/staff-tasks/t1");
+        assert_eq!(
+            value["data"]["linkedSources"][0]["href"],
+            "/projects-routines/tasks/t1/overview"
+        );
+        assert_eq!(
+            value["data"]["linkedSources"][1]["href"],
+            "/projects-routines/projects/p9/overview"
+        );
+        assert_eq!(
+            value["data"]["linkedSources"][2]["href"],
+            "/api/v1/holdings/acme/beta/home"
+        );
         assert_eq!(
             backend.post_detail_reads.lock().unwrap().as_slice(),
             [("acme.example.test".into(), "acme".into(), "post-9".into())]

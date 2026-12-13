@@ -462,6 +462,17 @@ impl<'c> PgSocialUnit<'c> {
     /// Resolve the current Operations/PMS authority facts on the caller's
     /// serializable connection. Every read is scoped to the selected Company
     /// and clock; no answer is inferred from a missing or foreign row.
+    ///
+    /// Parity with the retained Operations publish: a staff source is
+    /// available only when the author can still read the task (creator,
+    /// assignee, latest active delegate, project owner/member, approver or
+    /// approval-step participant) and it is not a draft/cancelled task; a PMS
+    /// source is available only when the author's pinned assignment reads the
+    /// exact hotel record/transfer/correction kind in scope. Recipient
+    /// eligibility excludes the author and applies the retained people-in-
+    /// scope narrowing (active person+engagement in the author's
+    /// branch/department) or the PMS recipient assignment rule; recipient
+    /// access applies the same per-source participant/kind predicates.
     async fn resolve_handover_authority(
         &mut self,
         recipient_ids: &[String],
@@ -469,6 +480,7 @@ impl<'c> PgSocialUnit<'c> {
     ) -> Result<HandoverAuthority, Error> {
         self.unit().await?;
         let company = self.scope.company_id.as_str();
+        let author = self.scope.user_id.as_str();
         let now = self.scope.now;
         let mut resolved_sources = Vec::with_capacity(sources.len());
         for source in sources {
@@ -476,12 +488,34 @@ impl<'c> PgSocialUnit<'c> {
                 "staff_task" => {
                     let row = sqlx::query(
                         "SELECT t.version, \
-                            CASE WHEN t.state NOT IN ('draft','cancelled') THEN 1 ELSE 0 END, \
+                            CASE WHEN t.state NOT IN ('draft','cancelled') AND (\
+                              iam_same_person(t.creator_user_id,$3,t.company_id) \
+                              OR iam_same_person(t.assignee_user_id,$3,t.company_id) \
+                              OR EXISTS(SELECT 1 FROM staff_task_delegations d \
+                                WHERE d.task_id=t.id AND d.company_id=t.company_id AND d.status='active' \
+                                AND d.starts_at<=$4 AND d.expires_at>$4 \
+                                AND iam_same_person(d.delegate_user_id,$3,t.company_id) \
+                                AND NOT EXISTS(SELECT 1 FROM staff_task_delegations newer \
+                                  WHERE newer.task_id=t.id AND newer.company_id=t.company_id AND newer.status='active' \
+                                  AND newer.starts_at<=$4 AND newer.expires_at>$4 \
+                                  AND (newer.created_at,newer.id)>(d.created_at,d.id))) \
+                              OR EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=t.project_id \
+                                AND p.company_id=t.company_id AND iam_same_person(p.owner_user_id,$3,t.company_id)) \
+                              OR EXISTS(SELECT 1 FROM staff_project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=$3) \
+                              OR EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=$3) \
+                              OR EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=$3) \
+                              OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id \
+                                WHERE ai.record_type='task' AND ai.record_id=t.id AND ai.company_id=t.company_id \
+                                AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant \
+                                  WHERE iam_same_person(participant.user_id,$3,ai.company_id)))) \
+                            THEN 1 ELSE 0 END, \
                             CASE WHEN EXISTS(SELECT 1 FROM social_task_origins o WHERE o.task_id=t.id) THEN 1 ELSE 0 END \
                          FROM staff_tasks t WHERE t.id=$1 AND t.company_id=$2",
                     )
                     .bind(source.id.as_str())
                     .bind(company)
+                    .bind(author)
+                    .bind(now)
                     .fetch_optional(&mut *self.connection)
                     .await?;
                     match row {
@@ -495,16 +529,50 @@ impl<'c> PgSocialUnit<'c> {
                 }
                 "pms_record" => {
                     let row = sqlx::query(
-                        "SELECT r.version FROM pms_records r \
-                         JOIN pms_properties p ON p.id=r.property_id \
-                         WHERE r.id=$1 AND p.company_id=$2",
+                        "SELECT pr.version, \
+                            CASE WHEN $5::text IS NULL AND ($6::text IS NULL OR pr.branch_id=$6) \
+                              AND EXISTS(SELECT 1 FROM assignments pa \
+                                WHERE pa.user_id=$3 AND pa.company_id=pr.company_id AND pa.id=$7 \
+                                AND pa.revoked_at IS NULL AND pa.valid_from<=$4 AND pa.valid_until>$4 \
+                                AND iam_assignment_active(pa.id,$4) AND iam_principal_active(pa.user_id,pa.company_id,$4) \
+                                AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id)) \
+                                AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active') \
+                                AND iam_role_allows(pa.role,pa.company_id,'pms.read') \
+                                AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) \
+                                AND ((pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance'))) \
+                                  OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier'))) \
+                                  OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports'))) \
+                                  OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id))) \
+                                  OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id))) \
+                                  OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id))) \
+                                  OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports'))))) \
+                            THEN 1 ELSE 0 END \
+                         FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at, \
+                                p.company_id,p.branch_id,p.name property_name,p.business_date \
+                              FROM pms_records r JOIN pms_properties p ON p.id=r.property_id \
+                              UNION ALL \
+                              SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date \
+                              FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id \
+                              UNION ALL \
+                              SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date \
+                              FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr \
+                         WHERE pr.id=$1 AND pr.company_id=$2",
                     )
                     .bind(source.id.as_str())
                     .bind(company)
+                    .bind(author)
+                    .bind(now)
+                    .bind(self.scope.department_id.as_deref())
+                    .bind(self.scope.branch_id.as_deref())
+                    .bind(self.scope.assignment_id.as_str())
                     .fetch_optional(&mut *self.connection)
                     .await?;
                     match row {
-                        Some(row) => (row.try_get::<i64, _>(0)?, true, false),
+                        Some(row) => (
+                            row.try_get::<i64, _>(0)?,
+                            row.try_get::<i32, _>(1)? == 1,
+                            false,
+                        ),
                         None => (0, false, false),
                     }
                 }
@@ -527,33 +595,47 @@ impl<'c> PgSocialUnit<'c> {
         let pms_only = sources.iter().all(|source| source.kind == "pms_record");
         let mut resolved_recipients = Vec::with_capacity(recipient_ids.len());
         for recipient_id in recipient_ids {
-            let staff = sqlx::query(
-                "SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 \
-                 AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 \
-                 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) \
-                 LIMIT 1",
-            )
-            .bind(company)
-            .bind(recipient_id.as_str())
-            .bind(now)
-            .fetch_optional(&mut *self.connection)
-            .await?
-            .is_some();
-            let pms = sqlx::query(
-                "SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 \
-                 AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 \
-                 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) \
-                 AND a.scope_kind IN ('holding','branch') \
-                 AND (a.scope_kind='holding' OR a.scope_node_id IS NOT DISTINCT FROM $4) \
-                 AND iam_role_allows(a.role,a.company_id,'pms.read') LIMIT 1",
-            )
-            .bind(company)
-            .bind(recipient_id.as_str())
-            .bind(now)
-            .bind(self.scope.branch_id.as_deref())
-            .fetch_optional(&mut *self.connection)
-            .await?
-            .is_some();
+            // The retained eligible sets exclude the author in both the
+            // people-in-scope roster and the PMS recipient assignments.
+            let is_author = recipient_id.as_str() == author;
+            let staff = !is_author
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM hr_people p \
+                     JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id \
+                     WHERE p.company_id=$1 AND p.user_id=$2 AND p.status='active' \
+                     AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL \
+                     AND e.status='active' \
+                     AND e.start_date<=to_char(to_timestamp($3::double precision/1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD') \
+                     AND (e.end_date IS NULL OR e.end_date>=to_char(to_timestamp($3::double precision/1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD')) \
+                     AND ($4::text IS NULL OR e.department_id=$4) \
+                     AND ($5::text IS NULL OR e.branch_id=$5) \
+                     AND EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=p.user_id AND a.company_id=p.company_id \
+                       AND a.revoked_at IS NULL AND a.valid_from<=$3 AND a.valid_until>$3 \
+                       AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3)))",
+                )
+                .bind(company)
+                .bind(recipient_id.as_str())
+                .bind(now)
+                .bind(self.scope.department_id.as_deref())
+                .bind(self.scope.branch_id.as_deref())
+                .fetch_one(&mut *self.connection)
+                .await?;
+            let pms = !is_author
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.user_id<>$3 \
+                     AND a.revoked_at IS NULL AND a.valid_from<=$4 AND a.valid_until>$4 \
+                     AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,a.company_id,$4) \
+                     AND a.scope_kind IN ('holding','branch') \
+                     AND ($5::text IS NULL OR a.scope_kind='holding' OR a.scope_node_id=$5) \
+                     AND iam_role_allows(a.role,a.company_id,'pms.read'))",
+                )
+                .bind(company)
+                .bind(recipient_id.as_str())
+                .bind(author)
+                .bind(now)
+                .bind(self.scope.branch_id.as_deref())
+                .fetch_one(&mut *self.connection)
+                .await?;
             let eligible = if pms_only { pms } else { staff || pms };
             let mut access = true;
             for source in &resolved_sources {
@@ -563,13 +645,30 @@ impl<'c> PgSocialUnit<'c> {
                 }
                 let readable = match source.kind.as_str() {
                     "pms_record" => sqlx::query(
-                        "SELECT 1 FROM pms_records r JOIN pms_properties p ON p.id=r.property_id \
-                         JOIN assignments a ON a.company_id=p.company_id AND a.user_id=$3 \
-                         WHERE r.id=$1 AND p.company_id=$2 AND p.state='open' \
-                         AND a.revoked_at IS NULL AND a.valid_from<=$4 AND a.valid_until>$4 \
-                         AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,a.company_id,$4) \
-                         AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=p.branch_id)) \
-                         AND iam_role_allows(a.role,a.company_id,'pms.read') LIMIT 1",
+                        "SELECT 1 FROM (SELECT r.id,r.property_id,r.kind,r.data_json::jsonb data,r.version,r.updated_at, \
+                                p.company_id,p.branch_id,p.name property_name,p.business_date \
+                              FROM pms_records r JOIN pms_properties p ON p.id=r.property_id \
+                              UNION ALL \
+                              SELECT t.id,t.property_id,'transfer',jsonb_build_object('state',t.state,'recordedBy',t.recorded_by,'guestAccountId',t.guest_account_id),t.version,t.updated_at,p.company_id,p.branch_id,p.name,p.business_date \
+                              FROM pms_transfer_requests t JOIN pms_properties p ON p.id=t.property_id AND p.company_id=t.company_id \
+                              UNION ALL \
+                              SELECT c.id,c.property_id,'correction',jsonb_build_object('state',c.status,'requestedBy',c.requested_by,'guestAccountId',c.guest_account_id),c.version,c.updated_at,p.company_id,p.branch_id,p.name,p.business_date \
+                              FROM pms_charge_corrections c JOIN pms_properties p ON p.id=c.property_id AND p.company_id=c.company_id) pr \
+                         WHERE pr.id=$1 AND pr.company_id=$2 \
+                         AND EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=$3 AND pa.company_id=pr.company_id \
+                           AND pa.revoked_at IS NULL AND pa.valid_from<=$4 AND pa.valid_until>$4 \
+                           AND iam_assignment_active(pa.id,$4) AND iam_principal_active(pa.user_id,pa.company_id,$4) \
+                           AND (pa.scope_kind='holding' OR (pa.scope_kind='branch' AND pa.scope_node_id=pr.branch_id)) \
+                           AND EXISTS(SELECT 1 FROM organization_nodes pn WHERE pn.id=pr.branch_id AND pn.company_id=pr.company_id AND pn.status='active') \
+                           AND (iam_role_allows(pa.role,pa.company_id,'pms.read') OR (iam_role_allows(pa.role,pa.company_id,'finance.read') AND pr.kind IN ('guest_account','transfer'))) \
+                           AND ((pr.kind IN ('room','task','block') AND (iam_role_allows(pa.role,pa.company_id,'pms.housekeeping') OR iam_role_allows(pa.role,pa.company_id,'pms.inspect') OR iam_role_allows(pa.role,pa.company_id,'pms.maintenance'))) \
+                             OR (pr.kind IN ('stay','reservation') AND (iam_role_allows(pa.role,pa.company_id,'pms.frontdesk') OR iam_role_allows(pa.role,pa.company_id,'pms.reservations') OR iam_role_allows(pa.role,pa.company_id,'pms.cashier'))) \
+                             OR (pr.kind='guest_account' AND (iam_role_allows(pa.role,pa.company_id,'pms.cashier') OR iam_role_allows(pa.role,pa.company_id,'pms.reports'))) \
+                             OR (pr.kind IN ('refund','correction') AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'requestedBy'=pa.user_id))) \
+                             OR (pr.kind='transfer' AND (iam_role_allows(pa.role,pa.company_id,'finance.approve') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'recordedBy'=pa.user_id))) \
+                             OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id))) \
+                             OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports'))))) \
+                         LIMIT 1",
                     )
                     .bind(source.id.as_str())
                     .bind(company)
@@ -586,8 +685,15 @@ impl<'c> PgSocialUnit<'c> {
                              AND d.company_id=t.company_id AND d.status='active' \
                              AND d.starts_at<=$4 AND d.expires_at>$4 \
                              AND iam_same_person(d.delegate_user_id,$3,t.company_id)) \
+                           OR EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=t.project_id \
+                             AND p.company_id=t.company_id AND iam_same_person(p.owner_user_id,$3,t.company_id)) \
+                           OR EXISTS(SELECT 1 FROM staff_project_members pm WHERE pm.project_id=t.project_id AND pm.user_id=$3) \
                            OR EXISTS(SELECT 1 FROM erpx_json_each(t.start_approvers_json) WHERE value=$3) \
-                           OR EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=$3)) \
+                           OR EXISTS(SELECT 1 FROM erpx_json_each(t.completion_approvers_json) WHERE value=$3) \
+                           OR EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id \
+                             WHERE ai.record_type='task' AND ai.record_id=t.id AND ai.company_id=t.company_id \
+                             AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant \
+                               WHERE iam_same_person(participant.user_id,$3,ai.company_id)))) \
                          LIMIT 1",
                     )
                     .bind(source.id.as_str())

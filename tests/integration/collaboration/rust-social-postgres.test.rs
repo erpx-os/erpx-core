@@ -1966,6 +1966,132 @@ async fn handover_deferred_authority_drift_rolls_back_after_apply() {
     .await;
 }
 
+#[tokio::test]
+async fn handover_recipient_eligibility_precedes_source_drift() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        // Source version has drifted (4 selected as 3) and the recipient is
+        // no longer eligible: the retained publish order rejects eligibility
+        // before any source version/private/access fact.
+        seed_handover_authority(&pool, "2026-11-24", "task-1", 4, 1, 0, 1).await;
+        sqlx::query(
+            "UPDATE social_test_handover_recipient SET eligible=0,pms=0 \
+             WHERE company_id='company' AND user_id='person-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let error = run(
+            &pool,
+            "author",
+            "company",
+            "social-handover-0906",
+            handover_change("2026-11-24", "task-1", 3),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref e) if e.code == "HANDOVER_RECIPIENT_UNAVAILABLE"));
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM social_posts),(SELECT count(*) FROM command_receipts)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn handover_source_version_precedes_private() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        // A conversation-origin task whose version also drifted: the retained
+        // staff order reads the version before the private-origin rejection.
+        seed_handover_authority(&pool, "2026-11-24", "task-1", 4, 1, 1, 1).await;
+        let error = run(
+            &pool,
+            "author",
+            "company",
+            "social-handover-0907",
+            handover_change("2026-11-24", "task-1", 3),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref e) if e.code == "HANDOVER_SOURCE_CHANGED"));
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM social_posts),(SELECT count(*) FROM command_receipts)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn handover_empty_and_duplicate_selection_is_invalid() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        seed_handover_authority(&pool, "2026-11-24", "task-1", 3, 1, 0, 1).await;
+        let source = HandoverSource {
+            kind: "staff_task".into(),
+            id: "task-1".into(),
+            source_version: 3,
+        };
+        for (key, change) in [
+            (
+                "social-handover-0908",
+                Change::PublishHandoverPost {
+                    date: "2026-11-24".into(),
+                    body: "Night handover".into(),
+                    recipient_ids: vec![],
+                    sources: vec![source.clone()],
+                },
+            ),
+            (
+                "social-handover-0909",
+                Change::PublishHandoverPost {
+                    date: "2026-11-24".into(),
+                    body: "Night handover".into(),
+                    recipient_ids: vec!["person-1".into()],
+                    sources: vec![],
+                },
+            ),
+            (
+                "social-handover-0910",
+                Change::PublishHandoverPost {
+                    date: "2026-11-24".into(),
+                    body: "Night handover".into(),
+                    recipient_ids: vec!["person-1".into()],
+                    sources: vec![source.clone(), source.clone()],
+                },
+            ),
+            (
+                "social-handover-0911",
+                Change::PublishHandoverPost {
+                    date: "2026-11-24".into(),
+                    body: "Night handover".into(),
+                    recipient_ids: vec!["person-1".into(), "person-1".into()],
+                    sources: vec![source],
+                },
+            ),
+        ] {
+            let error = run(&pool, "author", "company", key, change).await.unwrap_err();
+            assert!(matches!(error, PgTransactionError::Business(ref e) if e.code == "SOCIAL_INPUT_INVALID"));
+        }
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM social_posts),(SELECT count(*) FROM command_receipts)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn story_publish_and_archive_round_trip_with_replay_and_author_guard() {
     fixture::with_database(3, |pool| async move {

@@ -10,8 +10,8 @@ use crate::domain::social::{
     MentionKind, OwnerPlan, PostSnapshot, PostSource, Receipt, SocialActor, comment_not_found,
     draft_not_found, normalize_tags, parse_post_content, plan_receipt, post_not_found,
     post_tags, require_audience, require_comment_edit, require_comment_removal,
-    require_content_matches, require_published_post, text, validate_expected_version,
-    content_changed, validate_mentions, validate_post_sources,
+    require_content_matches, require_published_post, text, utf16_len,
+    validate_expected_version, content_changed, validate_mentions, validate_post_sources,
 };
 use crate::domain::social_rich_content::validate_rich_content;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -677,6 +677,35 @@ pub async fn execute<P: SocialUnit>(
                 recipient_ids,
                 sources,
             } => {
+                // Retained publish selection bounds, validated before any
+                // authority read exactly as the publish schema parsed first.
+                if recipient_ids.is_empty()
+                    || recipient_ids.len() > 20
+                    || sources.is_empty()
+                    || sources.len() > 5
+                    || recipient_ids
+                        .iter()
+                        .any(|id| id.is_empty() || utf16_len(id) > 160)
+                    || sources.iter().any(|source| {
+                        source.id.is_empty()
+                            || utf16_len(&source.id) > 160
+                            || !matches!(source.kind.as_str(), "staff_task" | "pms_record")
+                    })
+                {
+                    return Err(invalid().into());
+                }
+                for (index, source) in sources.iter().enumerate() {
+                    if sources[..index].iter().any(|prior| prior.id == source.id) {
+                        return Err(invalid().into());
+                    }
+                    validate_expected_version(source.source_version)?;
+                }
+                for (index, recipient) in recipient_ids.iter().enumerate() {
+                    if recipient_ids[..index].contains(recipient) {
+                        return Err(invalid().into());
+                    }
+                }
+                let body = text(&body, 1, MAX_POST_BODY)?;
                 let authority = p
                     .handover_authority(&date, &recipient_ids, &sources)
                     .await?;
@@ -693,24 +722,33 @@ pub async fn execute<P: SocialUnit>(
                 {
                     return Err(invalid().into());
                 }
+                // Recipient eligibility precedes every source check, matching
+                // the retained publish order (eligible set, then per source).
+                for recipient in &authority.recipients {
+                    if !recipient.eligible {
+                        return Err(BusinessError::new(
+                            FailureKind::Forbidden,
+                            "HANDOVER_RECIPIENT_UNAVAILABLE",
+                            "Choose current colleagues within your work scope.",
+                        )
+                        .into());
+                    }
+                }
                 let mut post_sources = Vec::with_capacity(authority.sources.len());
                 for current in &authority.sources {
                     if !current.available {
                         return Err(BusinessError::new(
                             match current.kind.as_str() {
-                                "staff_task" => FailureKind::Unavailable,
+                                "staff_task" => FailureKind::Forbidden,
                                 _ => FailureKind::NotFound,
                             },
                             "HANDOVER_SOURCE_UNAVAILABLE",
-                            "A selected handover source is no longer available.",
-                        )
-                        .into());
-                    }
-                    if current.private {
-                        return Err(BusinessError::new(
-                            FailureKind::Forbidden,
-                            "HANDOVER_SOURCE_PRIVATE",
-                            "This task comes from a conversation and cannot be included in a handover.",
+                            match current.kind.as_str() {
+                                "staff_task" => {
+                                    "A selected task is no longer available to you."
+                                }
+                                _ => "This hotel work is unavailable.",
+                            },
                         )
                         .into());
                     }
@@ -722,7 +760,22 @@ pub async fn execute<P: SocialUnit>(
                         return Err(BusinessError::new(
                             FailureKind::Conflict,
                             "HANDOVER_SOURCE_CHANGED",
-                            "A selected source changed. Refresh the handover before publishing.",
+                            match current.kind.as_str() {
+                                "pms_record" => {
+                                    "Selected hotel work changed. Refresh before publishing."
+                                }
+                                _ => {
+                                    "A selected task changed. Refresh the handover before publishing."
+                                }
+                            },
+                        )
+                        .into());
+                    }
+                    if current.private {
+                        return Err(BusinessError::new(
+                            FailureKind::Forbidden,
+                            "HANDOVER_SOURCE_PRIVATE",
+                            "This task comes from a conversation and cannot be included in a handover.",
                         )
                         .into());
                     }
@@ -732,14 +785,6 @@ pub async fn execute<P: SocialUnit>(
                     });
                 }
                 for recipient in &authority.recipients {
-                    if !recipient.eligible {
-                        return Err(BusinessError::new(
-                            FailureKind::Forbidden,
-                            "HANDOVER_RECIPIENT_UNAVAILABLE",
-                            "Choose current colleagues within your work scope.",
-                        )
-                        .into());
-                    }
                     if !recipient.access {
                         return Err(BusinessError::new(
                             FailureKind::Forbidden,
@@ -749,7 +794,6 @@ pub async fn execute<P: SocialUnit>(
                         .into());
                     }
                 }
-                let body = text(&body, 1, MAX_POST_BODY)?;
                 plan = Some(OwnerPlan::PublishHandoverPost {
                     post_id: format!("post-post-draft-{}", key.as_str()),
                     author_id: actor.user_id.clone(),

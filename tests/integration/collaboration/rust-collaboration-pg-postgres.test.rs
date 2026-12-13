@@ -13,9 +13,9 @@ use erpx_collaboration_server::public::messaging_teams::{
     Change as TeamChange, MessagingTeamUnit, PgMessagingTeamUnit, execute as execute_team,
 };
 use erpx_collaboration_server::public::social::{
-    Audience, Change, FeedFilter, PgSocialUnit, SocialHomeAdditions, SocialHomeCandidate,
-    SocialHomePolicy, SocialHomePolicyFuture, SocialHomeSelection, SocialScope,
-    UnavailableSocialRecords, execute, lock_social_sources,
+    Audience, Change, FeedFilter, HandoverSource, PgSocialUnit, Receipt, SocialHomeAdditions,
+    SocialHomeCandidate, SocialHomePolicy, SocialHomePolicyFuture, SocialHomeSelection,
+    SocialScope, UnavailableSocialRecords, execute, handover_bangkok_date, lock_social_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -671,6 +671,254 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             Err(PgTransactionError::Business(error))
                 if error.code == "INBOX_TARGET_PORT_UNAVAILABLE"
         ));
+    })
+    .await;
+}
+
+fn handover_publish(
+    date: &str,
+    recipients: &[&str],
+    sources: &[(&str, &str, i64)],
+) -> Change {
+    Change::PublishHandoverPost {
+        date: date.into(),
+        body: "Shift handover".into(),
+        recipient_ids: recipients.iter().map(|id| (*id).to_owned()).collect(),
+        sources: sources
+            .iter()
+            .map(|(kind, id, version)| HandoverSource {
+                kind: (*kind).to_owned(),
+                id: (*id).to_owned(),
+                source_version: *version,
+            })
+            .collect(),
+    }
+}
+
+async fn run_handover(
+    pool: &DatabasePool,
+    user: &str,
+    assignment: &str,
+    now: i64,
+    key: &str,
+    change: Change,
+) -> Result<Receipt, Error> {
+    let key = CommandKey::new(key).unwrap();
+    let user = user.to_owned();
+    let assignment = assignment.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let key = key.clone();
+            let change = change.clone();
+            let user = user.clone();
+            let assignment = assignment.clone();
+            Box::pin(async move {
+                lock_social_sources(connection).await?;
+                let scope = SocialScope::new("company", &user, &assignment, "Actor", now)?
+                    .branch(Some("branch"))?
+                    .assignment_version(1);
+                let mut records = UnavailableSocialRecords;
+                let mut unit = PgSocialUnit::new(connection, scope, key.clone(), &mut records);
+                execute(&mut unit, &key, change).await
+            })
+        })
+        .await
+}
+
+#[tokio::test]
+async fn handover_authority_uses_participant_and_pms_kind_predicates() {
+    if !configured() {
+        eprintln!("skipping handover PostgreSQL: ERPX_TEST_ADMIN_URL is not configured");
+        return;
+    }
+    fixture::with_database(3, |pool| async move {
+        let now: i64 =
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        setup(&pool, now).await;
+        let date = handover_bangkok_date(now);
+        // A PMS-capable role and branch assignments for the hotel scenarios;
+        // the setup() assignments keep the permissionless `collaboration_pg`
+        // role for the staff-only scenarios.
+        sqlx::query(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
+             VALUES('*','handover_pg','Handover pg',true,1,'active')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+             VALUES('*','handover_pg',1,'[\"pms.read\",\"pms.housekeeping\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (id, user) in [("grant-author-handover", "author"), ("grant-other-handover", "other")] {
+            sqlx::query(
+                "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,version,scope_kind,scope_node_id) \
+                 VALUES($1,$2,'handover_pg','[\"pms\"]','company','branch',$3,$4,1,'branch','branch')",
+            )
+            .bind(id)
+            .bind(user)
+            .bind(now - 60_000)
+            .bind(now + 3_600_000)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,company_id,status) \
+             VALUES('company','company','company','Company','company','active'), \
+             ('branch','branch','branch','Branch','company','active')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at) \
+             VALUES('engagement-other','person-other','company','branch',NULL,'employee','salaried','active','2000-01-01','Worker','THB','fixture',$1,$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO staff_projects(id,company_id,branch_id,title,owner_user_id,version,created_at,updated_at) \
+             VALUES('project-1','company','branch','Project','reader',1,$1,$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) \
+             VALUES('project-1','other','author',$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO staff_tasks(id,company_id,branch_id,title,creator_user_id,assignee_user_id,due_at,project_id,state,version,created_at,updated_at) VALUES \
+             ('task-project','company','branch','Project task','author','reader',$1+3600000,'project-1','in_progress',3,$1,$1), \
+             ('task-foreign','company','branch','Foreign task','reader','reader',$1+3600000,NULL,'in_progress',2,$1,$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,created_by,updated_at) \
+             VALUES('property-1','company','branch','Hotel','2026-01-01','setup','{}','fixture',$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) \
+             VALUES('room-1','property-1','room','{}',5,$1)",
+        )
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        // A project-member recipient can open the task although they are
+        // neither creator, assignee, delegate nor approver.
+        let receipt = run_handover(
+            &pool,
+            "author",
+            "grant-author",
+            now,
+            "social-pg-handover-0001",
+            handover_publish(&date, &["other"], &[("staff_task", "task-project", 3)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.id, "post-post-draft-social-pg-handover-0001");
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social_post_participants WHERE post_id=$1 AND user_id IN ('author','other')",
+        )
+        .bind(receipt.id.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(members, 2);
+
+        // The author cannot read a task they do not participate in.
+        let foreign = run_handover(
+            &pool,
+            "author",
+            "grant-author",
+            now,
+            "social-pg-handover-0002",
+            handover_publish(&date, &["other"], &[("staff_task", "task-foreign", 2)]),
+        )
+        .await;
+        assert!(matches!(
+            foreign,
+            Err(PgTransactionError::Business(error))
+                if error.code == "HANDOVER_SOURCE_UNAVAILABLE"
+        ));
+
+        // The author is never their own eligible recipient.
+        let self_recipient = run_handover(
+            &pool,
+            "author",
+            "grant-author",
+            now,
+            "social-pg-handover-0003",
+            handover_publish(&date, &["author"], &[("staff_task", "task-project", 3)]),
+        )
+        .await;
+        assert!(matches!(
+            self_recipient,
+            Err(PgTransactionError::Business(error))
+                if error.code == "HANDOVER_RECIPIENT_UNAVAILABLE"
+        ));
+
+        // A room readable by the pinned PMS assignment publishes even though
+        // the property is not in the retired native `open` state.
+        let pms_receipt = run_handover(
+            &pool,
+            "author",
+            "grant-author-handover",
+            now,
+            "social-pg-handover-0004",
+            handover_publish(&date, &["other"], &[("pms_record", "room-1", 5)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pms_receipt.id, "post-post-draft-social-pg-handover-0004");
+
+        // The pinned assignment without `pms.read`/housekeeping cannot read
+        // the same room as the handover author.
+        let pms_denied = run_handover(
+            &pool,
+            "author",
+            "grant-author",
+            now,
+            "social-pg-handover-0005",
+            handover_publish(&date, &["other"], &[("pms_record", "room-1", 5)]),
+        )
+        .await;
+        assert!(matches!(
+            pms_denied,
+            Err(PgTransactionError::Business(error))
+                if error.code == "HANDOVER_SOURCE_UNAVAILABLE"
+        ));
+
+        let posts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM social_posts WHERE purpose='handover'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(posts, 2);
     })
     .await;
 }
