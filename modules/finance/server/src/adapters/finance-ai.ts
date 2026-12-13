@@ -9,7 +9,7 @@ import { hasPermission } from "@erpx/platform-contracts/permissions";
 import { financeAiDate } from "@erpx/finance-ui/lib/finance-ai";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { BetaEnvironment } from "@erpx/manage-erpx-server/public/beta-config";
-import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
+import { isTransactionalSqlDatabase, type SqlDatabase, type SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
 import {replayCommand} from "@erpx/workflow-server/public/commands";
 import {nativeFinanceCommandCommit,nativeFinanceCommit} from "@erpx/finance-ui/public/native/native-finance-owner-envelope";
 import { captureJobAuthority, requireJobAuthority } from "@erpx/identity-access-server/public/iam-jobs";
@@ -57,16 +57,16 @@ reserve:async(facts)=>{const {actor,key,operation,input,snapshot,old,policy,prov
     nativeFinanceGuard('finance_guard_ai_source_revision', key, "finance-ai-source", [actor.companyId, snapshot.companyRevision]),
     nativeFinanceGuard('finance_guard_ai_budget',key,"finance-ai-budget",[actor.companyId, month, actor.companyId, actor.companyId, businessDate, policy.daily_limit, actor.companyId, month, policy.monthly_limit, actor.companyId, now]),
   ]);},
-complete:async(facts)=>{const {actor,command,id,token,claimed,result,inputTokens,outputTokens,provider,latest,latestPolicy,current,resultHash}=facts;return executeWithNativeEffects(db, await Promise.all([
-      ...iamMutationGuards(db, actor, command), ...productionFeatureGuard(db, command, actor.companyId, "finance"), policyGuard(db, command, latestPolicy), aiSnapshotGuard(db, command, latest),
+complete:async(facts)=>{const {actor,command,id,token,claimed,result,inputTokens,outputTokens,provider,latest,latestPolicy,current,resultHash}=facts;const run=async(tx:SqlDatabase)=>executeWithNativeEffects(tx, await Promise.all([
+      ...iamMutationGuards(tx, actor, command), ...productionFeatureGuard(tx, command, actor.companyId, "finance"), policyGuard(tx, command, latestPolicy), aiSnapshotGuard(tx, command, latest),
       nativeFinanceGuard('finance_guard_ai_source_revision', command, "finance-ai-source", [actor.companyId, current.companyRevision]),
       nativeFinanceGuard('finance_guard_ai_lease', command, "finance-ai-lease", [id, token]),
-      await nativeFinanceOwnerWriteSystem(db, actor.companyId, 'ai_stmt_8', [JSON.stringify(result), Date.now(), id, token]),
-      await nativeFinanceOwnerWriteSystem(db, actor.companyId, 'ai_stmt_9', [inputTokens, outputTokens, claimed.usage_id]),
-      aiUsageStatement(db, `${claimed.usage_id}:${claimed.attempts}`, provider, "finance_proposal", "succeeded", inputTokens, outputTokens),
-      await event(db, actor, id, "ready", { sourceHash: claimed.source_hash, sourceVersion: claimed.source_version, provider: latest, resultHash: resultHash }, null),
-      clearWorkflowCommandAssertions(db, command),
-    ]), {db,companyId:actor.companyId,key:command,now:Date.now()});},
+      await nativeFinanceOwnerWriteSystem(tx, actor.companyId, 'ai_stmt_8', [JSON.stringify(result), Date.now(), id, token]),
+      await nativeFinanceOwnerWriteSystem(tx, actor.companyId, 'ai_stmt_9', [inputTokens, outputTokens, claimed.usage_id]),
+      aiUsageStatement(tx, `${claimed.usage_id}:${claimed.attempts}`, provider, "finance_proposal", "succeeded", inputTokens, outputTokens),
+      await event(tx, actor, id, "ready", { sourceHash: claimed.source_hash, sourceVersion: claimed.source_version, provider: latest, resultHash: resultHash }, null),
+      clearWorkflowCommandAssertions(tx, command),
+    ]), {db:tx,companyId:actor.companyId,key:command,now:Date.now()});return isTransactionalSqlDatabase(db)?db.transaction(run):run(db);},
 failLease:async(id,token,stale,message)=>(await nativeFinanceOwnerWriteSystem(db, 'system', 'ai_stmt_10', [stale ? "stale" : "failed", message, Date.now(), id, token])).first(),
 recordFailure:async(facts)=>{const {actor,id,claimed,provider,stale,message,inputTokens,outputTokens}=facts;return db.batch(await Promise.all([
       await nativeFinanceOwnerWriteSystem(db, actor.companyId, 'ai_stmt_11', [inputTokens, outputTokens, claimed.usage_id]),

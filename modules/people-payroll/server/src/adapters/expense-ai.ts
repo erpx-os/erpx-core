@@ -21,7 +21,7 @@ import { createExpenseAiStatus } from "@erpx/people-payroll-server/application/e
 import {aiRequestQuotaLock} from "@erpx/agent-server/public/ai-quota";
 import {requireJobAuthority} from "@erpx/identity-access-server/public/iam-jobs";
 import { sha256 as aiSessionHash } from "@erpx/platform-runtime-server/public/crypto";
-import type { SqlDatabase, FileStore } from "@erpx/platform-runtime-server/public/runtime/types";
+import { isTransactionalSqlDatabase, type SqlDatabase, type FileStore } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { assertProductionModuleEnabled, productionFeatureGuard } from "@erpx/pms-server/public/feature-availability";
 import {assertion} from "@erpx/workflow-server/public/command-assertions";
@@ -296,23 +296,21 @@ function nativeExpenseAiWorker(db: SqlDatabase, files: FileStore, env: BetaEnvir
     },
     async complete(id, lease, row, actor, capturedAuthority, capturedSource, result, inputTokens, outputTokens, usage) {
       const apply=async(database:SqlDatabase,authority:Awaited<ReturnType<typeof expenseAuthoritySnapshot>>,source:Awaited<ReturnType<typeof expenseAiSource>>)=>{
-      const db=database;
       const snapshot = JSON.parse(row.provider_json) as Providers;
-      const usageStatements = (status: "succeeded" | "failed") => expenseAiUsageStatements(db, id, lease, row, actor, usage, status);
-      await executeWithNativeEffects(db, await Promise.all([
-      ...receiptPolicyGuards(db,row.company_id,row.finance_policy_version,lease),
-      ...productionFeatureGuard(db,lease,row.company_id,"people_payroll"),
+      const run=async(tx:SqlDatabase)=>executeWithNativeEffects(tx, await Promise.all([
+      ...receiptPolicyGuards(tx,row.company_id,row.finance_policy_version,lease),
+      ...productionFeatureGuard(tx,lease,row.company_id,"people_payroll"),
       nativePpGuard("pp_guard_expense_ai_job_lease", lease, "job-lease", [id, lease]),
       authority.guard(lease),
       ...source.guards(lease),
-      ...providerGuards(db, lease, snapshot),
+      ...providerGuards(tx, lease, snapshot),
       nativePpStatement('pp_expense_ai_stmt_6')
         .bind(JSON.stringify(result), Date.now(), id),
       nativePpStatement('pp_expense_ai_stmt_7')
         .bind(inputTokens, outputTokens, id),
-      ...usageStatements("succeeded"),
-      workflowExpenseEffects(db).clearAssertions({commandId:lease}),
-    ]), {db,companyId:row.company_id,key:lease,now:Date.now()});
+      ...expenseAiUsageStatements(tx, id, lease, row, actor, usage, "succeeded"),
+      workflowExpenseEffects(tx).clearAssertions({commandId:lease}),
+    ]), {db:tx,companyId:row.company_id,key:lease,now:Date.now()});if(isTransactionalSqlDatabase(database))await database.transaction(run);else await run(database);
       };
       if(await peoplePackageEnforcementMode()==='disabled')return apply(db,capturedAuthority as Awaited<ReturnType<typeof expenseAuthoritySnapshot>>,capturedSource.native as Awaited<ReturnType<typeof expenseAiSource>>);
       await withExpenseAiPurchasedMutation(db,id,async database=>{
@@ -327,16 +325,15 @@ function nativeExpenseAiWorker(db: SqlDatabase, files: FileStore, env: BetaEnvir
     errorFacts: error => ({ code: error instanceof ApiError ? error.code : null, message: error instanceof ApiError ? error.message : null, constraint: /constraint/i.test(String(error)) }),
     async holdsLease(id, lease) { return Boolean((await expenseAiLease<Record<string, unknown>>(db, id, lease)).results[0]); },
     async fail(id, lease, row, actor, stale, message, inputTokens, outputTokens, usage) {
-      const usageStatements = (status: "succeeded" | "failed") => expenseAiUsageStatements(db, id, lease, row, actor, usage, status);
-      await executeWithNativeEffects(db, await Promise.all([
+      const run=async(tx:SqlDatabase)=>executeWithNativeEffects(tx, await Promise.all([
       nativePpGuard("pp_guard_expense_ai_job_lease", lease, "failed-job-lease", [id, lease]),
       nativePpStatement('pp_expense_ai_stmt_8')
         .bind(stale ? "stale" : "failed", message, Date.now(), id, lease),
       nativePpStatement('pp_expense_ai_stmt_9')
         .bind(inputTokens, outputTokens, id),
-      ...usageStatements("failed"),
-      workflowExpenseEffects(db).clearAssertions({commandId:lease}),
-    ]), {db,companyId:row.company_id,key:lease,now:Date.now()});
+      ...expenseAiUsageStatements(tx, id, lease, row, actor, usage, "failed"),
+      workflowExpenseEffects(tx).clearAssertions({commandId:lease}),
+    ]), {db:tx,companyId:row.company_id,key:lease,now:Date.now()});if(isTransactionalSqlDatabase(db))await db.transaction(run);else await run(db);
     },
   });
 }
