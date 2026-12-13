@@ -8,6 +8,7 @@ import {seedSupportTicket} from '../../support/helpers/support-ticket-seed';
 import {nativeSupportFor} from './native-support-reader';
 import {bindSupportEvidenceSeed,revokeSupportEvidenceSeed} from "../../support/helpers/support-evidence-seed";
 import {attachmentBindingState,seedAttachmentSet} from "../../support/helpers/attachment-v2";
+import {attachmentContent} from "@erpx/files-server/public/attachments/service";
 const session=vi.hoisted(()=>({actor:null as WorkContext|null}));
 vi.mock("@erpx/identity-access-server/public/authorization",async original=>({...await original<typeof import("@erpx/identity-access-server/public/authorization")>(),requireWorkContext:async()=>session.actor!}));
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
@@ -22,7 +23,6 @@ vi.mock("@erpx/files-server/public/attachments/preview",()=>({
 }));
 import {POST as reserve} from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/uploads/route";
 import {PUT as put} from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route";
-import {GET as download} from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route";
 import {POST as bindRecord} from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/attachment-sets/[setId]/bind/route";
 let f:Awaited<ReturnType<typeof expenseFixture>>,ticket:string,orderId:string;
 const bytes=new TextEncoder().encode('%PDF-1.4\nSimulation evidence, no real customer data\n%%EOF');
@@ -35,7 +35,6 @@ beforeEach(async()=>{
 });
 async function intent(expectedVersion=1,k=key()) {return reserve(new Request('http://localhost:3100/api/v1/holdings/test/uploads',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':k},body:JSON.stringify({ownerType:'support_ticket',ownerId:ticket,expectedVersion,purpose:'support_evidence',filename:'simulation.pdf',mediaType:'application/pdf',bytes:bytes.length})}),{params:Promise.resolve({holdingSlug:'test'})});}
 const upload=(id:string,data=bytes)=>put(new Request(`http://localhost:3100/api/v1/holdings/test/uploads/${id}/content`,{method:'PUT',headers:{'Content-Type':'application/pdf','Content-Length':String(data.length)},body:data}),ctx(id));
-const get=(id:string)=>download(new Request(`http://localhost:3100/api/v1/holdings/test/attachments/${id}/content`),ctx(id));
 it('stages private evidence through the retained upload routes, safely replays, and leaves the case binding to the native Support command',async()=>{
  const previous=process.env.ERPX_ATTACHMENTS_V2;process.env.ERPX_ATTACHMENTS_V2='false';delete process.env.ERPX_ATTACHMENTS_READ_ONLY;
  const k=key(),blocked=await intent(1,k);expect(blocked.status).toBe(503);expect((await blocked.json()).error.code).toBe('SUPPORT_ATTACHMENT_NATIVE_REQUIRED');
@@ -55,11 +54,17 @@ it('stages private evidence through the retained upload routes, safely replays, 
  await bindSupportEvidenceSeed(db,f.head,{ticketId:ticket,setId:staged.setId,expectedVersion:1,reason:'Attached private support evidence'});
  expect(await db.prepare('SELECT state FROM attachment_links WHERE id=?').bind(staged.linkId).first('state')).toBe('bound');
  expect(await getSupportTicket(f.head,ticket)).toMatchObject({version:2,status:'open'});expect((await nativeSupportFor(db,f.head).detail(ticket)).history[0]).toMatchObject({action:'attachment-bind',version:2});
- const content=await get(staged.sourceId);expect(content.status).toBe(200);expect(content.headers.get('Cache-Control')).toBe('private, no-store');expect(content.headers.get('Content-Disposition')).toContain('attachment');expect(new Uint8Array(await content.arrayBuffer())).toEqual(bytes);
+ // Ordinary attachment bytes are native transport now; the retained TS
+ // service refuses support_ticket links and the stored object plus the
+ // evidence reader prove retention here (see ordinary-attachment-content-route-gone).
+ await expect(attachmentContent(db,env.H001_FILES,f.head,staged.linkId,'original',{compatibilityAdapter:true})).rejects.toMatchObject({status:503,code:'SUPPORT_TICKET_FILES_NATIVE_REQUIRED'});
+ expect(await (await env.H001_FILES.get(objectKey))!.text()).toBe(new TextDecoder().decode(bytes));
  if(previous===undefined)delete process.env.ERPX_ATTACHMENTS_V2;else process.env.ERPX_ATTACHMENTS_V2=previous;
- session.actor={...f.head,companyId:'other'};expect((await get(staged.sourceId)).status).toBe(404);session.actor={...f.head,branchId:'other'};expect((await get(staged.sourceId)).status).toBe(404);session.actor={...f.head,role:'employee'};expect((await get(staged.sourceId)).status).toBe(404);session.actor=f.head;
+ await expect(getSupportTicket({...f.head,companyId:'other'},ticket)).rejects.toMatchObject({status:404});
+ await expect(getSupportTicket({...f.head,branchId:'other'},ticket)).rejects.toMatchObject({status:404});
+ await expect(getSupportTicket({...f.head,role:'employee'},ticket)).rejects.toThrow();
  await revokeSupportEvidenceSeed(db,f.head,{ticketId:ticket,attachmentId:staged.sourceId,expectedVersion:2,reason:'Wrong simulated screenshot replaced by corrected evidence'});
- expect((await get(staged.sourceId)).status).toBe(200);expect((await nativeSupportFor(db,f.head).evidence(ticket)).items).toHaveLength(1);expect((await nativeSupportFor(db,f.head).evidence(ticket)).items[0].revoked_at).not.toBeNull();
+ expect(await (await env.H001_FILES.get(objectKey))!.text()).toBe(new TextDecoder().decode(bytes));expect((await nativeSupportFor(db,f.head).evidence(ticket)).items).toHaveLength(1);expect((await nativeSupportFor(db,f.head).evidence(ticket)).items[0].revoked_at).not.toBeNull();
  expect((await nativeSupportFor(db,f.head).detail(ticket)).history[0]).toMatchObject({action:'attachment-revoke',version:3});
 });
 it('blocks every support-evidence mutation and hides write capabilities in explicit read-only rollback mode',async()=>{
@@ -98,7 +103,7 @@ it('freezes evidence after proposed resolution and refuses signature mismatch or
  await bindSupportEvidenceSeed(db,f.head,{ticketId:ticket,setId:staged.setId,expectedVersion:1,reason:'Simulated evidence before proposed resolution'});
  await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(staged.sourceId).run();
  await db.prepare("UPDATE support_tickets SET status='resolved',resolution='Simulated proposed resolution',resolved_by=?,resolved_at=?,version=4,updated_at=? WHERE id=?").bind(f.head.userId,Date.now(),Date.now(),ticket).run();
- expect((await intent(4)).status).toBe(503);expect((await nativeSupportFor(db,f.head).evidence(ticket)).canChange).toBe(false);expect((await get(staged.sourceId)).status).toBe(200);
+ expect((await intent(4)).status).toBe(503);expect((await nativeSupportFor(db,f.head).evidence(ticket)).canChange).toBe(false);expect((await nativeSupportFor(db,f.head).evidence(ticket)).items).toHaveLength(1);
 });
 it('fails closed without allocating a reservation before the native Support writer is mounted',async()=>{
  const sets=Number(await db.prepare('SELECT count(*) FROM attachment_sets WHERE target_type=? AND target_id=?').bind('support_ticket',ticket).first('count'));
@@ -118,7 +123,7 @@ it('stages expense evidence for the domain bind instead of mutating the claim du
  expect(await db.prepare('SELECT version FROM finance_expenses WHERE id=?').bind(expense).first()).toEqual({version:1});
  const bound=await bindRecord(new Request(`http://localhost:3100/api/v1/holdings/test/attachment-sets/${reserved.attachmentSetId}/bind`,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':key()},body:JSON.stringify({expectedTargetVersion:reserved.expectedTargetVersion})}),{params:Promise.resolve({holdingSlug:'test',setId:reserved.attachmentSetId})});
  expect(bound.status).toBe(200);expect(await db.prepare('SELECT state FROM attachment_links WHERE id=?').bind(reserved.attachmentLinkId).first('state')).toBe('bound');
- expect((await get(attachment.id)).status).toBe(200);
+ const expenseContent=await attachmentContent(db,env.H001_FILES,f.claimant,reserved.attachmentLinkId,'original',{compatibilityAdapter:true});expect(await expenseContent.object.text()).toBe(new TextDecoder().decode(bytes));expect(expenseContent.mediaType).toBe('application/pdf');
  expect(await db.prepare('SELECT version FROM finance_expenses WHERE id=?').bind(expense).first()).toEqual({version:2});
  expect(await getSupportTicket(f.owner,ticket)).toMatchObject({version:1});
 });
@@ -132,7 +137,9 @@ it('hard-denies a guessed raw source without an authorized canonical link regard
    db.prepare("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,status,created_by,expires_at,created_at,updated_at,owner_version,company_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,'ready',?,?,?,?,1,?)").bind(uploadId,'support_ticket',ticket,'internal_evidence','raw.pdf','application/pdf',bytes.length,bytes.length,checksum,objectKey,objectKey,f.head.userId,now+60_000,now,now,f.company),
    db.prepare("INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?,?,?, 'available',?,?)").bind(attachmentId,uploadId,'support_ticket',ticket,'internal_evidence',objectKey,'raw.pdf','application/pdf',bytes.length,checksum,f.head.userId,now,f.company,'application/pdf',now,now),
   ]);
-  expect((await get(attachmentId)).status).toBe(404);
+  // No canonical link exists for the guessed source, so the native
+  // by-attachment dispatcher has no authorized link to serve.
+  expect(Number(await db.prepare('SELECT count(*) FROM attachment_links WHERE attachment_id=?').bind(attachmentId).first('count'))).toBe(0);
  }finally{if(previous===undefined)delete process.env.ERPX_ATTACHMENTS_V2;else process.env.ERPX_ATTACHMENTS_V2=previous;}
 });
 

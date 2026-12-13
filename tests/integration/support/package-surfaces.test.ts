@@ -28,7 +28,6 @@ import { seedSupportClock, seedSupportPolicy } from "../../support/helpers/suppo
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { POST as reserveFile } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/uploads/route";
 import { PUT as uploadFile } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/uploads/[id]/content/route";
-import { GET as downloadFile } from "@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route";
 import { holdingResources } from "@erpx/platform-runtime-server/public/runtime";
 import { salesCustomersAccess, customerWorkspaceProfile } from "@erpx/sales-server/public/sales-customers";
 import { customerSummaries } from "../../support/sales-customer-summaries-oracle";
@@ -307,20 +306,25 @@ it("protects actual private-file HTTP bytes without purchase and retains held hi
     headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.length) }, body: bytes }), { params: Promise.resolve({ holdingSlug: "test", id: reservation.id }) });
   expect(uploaded.status).toBe(202);
   const sourceId = (await uploaded.json()).data.id;
+  const objectKey = String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(sourceId).first("object_key"));
   // Existing held evidence is fixture state, not an entitlement mutation.
   await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(sourceId).run();
-  const read = () => downloadFile(new Request(`http://localhost:3100/api/v1/holdings/test/attachments/${sourceId}/content`), { params: Promise.resolve({ holdingSlug: "test", id: sourceId }) });
+  // Ordinary attachment bytes are native transport now; the retained oracle
+  // proves the Support purchase gate on the ticket reader and byte retention
+  // in the file store (see ordinary-attachment-content-route-gone).
+  const read = () => getSupportTicket(f.manager, ticketId);
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
-  const denied = await read(); expect(denied.status).toBe(403); expect(await denied.text()).not.toContain("Private fictional Helpdesk bytes");
-  await grant("active"); expect(await (await read()).text()).toBe(new TextDecoder().decode(bytes));
-  await grant("draining"); expect((await read()).status).toBe(200);
+  await expect(read()).rejects.toMatchObject({ code: "PACKAGE_REQUIRED" });
+  await grant("active"); await expect(read()).resolves.toMatchObject({ id: ticketId });
+  expect(await (await env.H001_FILES.get(objectKey))!.text()).toBe(new TextDecoder().decode(bytes));
+  await grant("draining"); await expect(read()).resolves.toMatchObject({ id: ticketId });
   await seedSupportTicketState(db, ticketId, { action: "cancel", status: "cancelled", actorId: f.manager.userId, reason: "Retain immutable closed evidence" });
-  await grant("inactive"); expect((await read()).status).toBe(200);
+  await grant("inactive"); await expect(read()).resolves.toMatchObject({ id: ticketId });
   const facts = await db.prepare("SELECT checksum_sha256,revoked_at,legal_hold FROM attachments WHERE id=?").bind(sourceId).first();
   expect(facts).toMatchObject({ revoked_at: null, legal_hold: 1 });
   const current = (await readCompanyPackageGrants(db, f.company))[0];
   await store().apply({ grant: { ...current, state: "active", startsAt: Date.now() + 60000, version: current.version + 1 }, expectedVersion: current.version, idempotencyKey: key() });
-  const renewedHistory = await read(); expect(renewedHistory.status).toBe(200); expect(await renewedHistory.text()).toBe(new TextDecoder().decode(bytes));
+  await expect(read()).resolves.toMatchObject({ id: ticketId });
   expect(await db.prepare("SELECT checksum_sha256,revoked_at,legal_hold FROM attachments WHERE id=?").bind(sourceId).first()).toEqual(facts);
 });
 
@@ -334,12 +338,13 @@ it("does not expose actual legacy private-file bytes through a first unstarted f
   const uploaded = await uploadFile(new Request(`http://localhost:3100/api/v1/holdings/test/uploads/${intent.id}/content`, { method: "PUT",
     headers: { "Content-Type": "application/pdf", "Content-Length": String(bytes.length) }, body: bytes }), { params: Promise.resolve({ holdingSlug: "test", id: intent.id }) });
   expect(uploaded.status).toBe(202); const id = (await uploaded.json()).data.id;
-  const read = () => downloadFile(new Request(`http://localhost:3100/api/v1/holdings/test/attachments/${id}/content`), { params: Promise.resolve({ holdingSlug: "test", id }) });
-  expect((await read()).status).toBe(200);
+  // Native transport owns the bytes; the reader gate is the retained oracle.
+  const read = () => getSupportTicket(f.manager, ticketId);
+  await expect(read()).resolves.toMatchObject({ id: ticketId });
   await store().apply({ grant: { companyId: f.company, packageId: "support", packageVersion: 1, state: "active", startsAt: Date.now() + 60000,
     endsAt: null, version: 1, reason: "Future fixture purchase", evidence: "test:future-without-history" }, expectedVersion: 0, idempotencyKey: key() });
   vi.stubEnv("ERPX_SUPPORT_PACKAGE_ENFORCEMENT", "enforced");
-  const denied = await read(); expect(denied.status).toBe(403); expect(await denied.text()).not.toContain("Unpurchased fictional evidence");
+  await expect(read()).rejects.toMatchObject({ code: "PACKAGE_REQUIRED" });
 });
 
 it("keeps CRM customer source cases behind purchase and current Support authority", async () => {

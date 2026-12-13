@@ -530,7 +530,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route": "./src/routes/api/v1/holdings/[holdingSlug]/profiles/[userId]/media/[kind]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route": "./src/routes/api/v1/holdings/[holdingSlug]/hospitality-tax-documents/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/routing-attention/route": "./src/routes/api/v1/holdings/[holdingSlug]/routing-attention/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachments/[id]/content/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route": "./src/routes/api/v1/holdings/[holdingSlug]/attachment-links/[linkId]/content/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route": "./src/routes/api/v1/holdings/[holdingSlug]/flows/[kind]/[id]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts",
