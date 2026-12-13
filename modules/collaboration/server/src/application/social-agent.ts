@@ -5,7 +5,7 @@ import type { SocialSnapshot, ResolvedSocialProvider, SocialReplyProvider } from
 import type { PostRow } from '@erpx/collaboration-server/domain/social-source';
 import type { StaffActor } from '@erpx/operations-server/public/staff-policy';
 import type { BetaEnvironment } from '@erpx/manage-erpx-server/public/beta-config';
-import type {PostContent} from '@erpx/collaboration-server/public/social-home';
+import type {PostContent} from '@erpx/collaboration-server/domain/social-home';
 import { ASSISTANT_ID } from '@erpx/collaboration-server/domain/social-text';
 import { aiMarkdownRichContent, validateRichContent, type RichContent } from "@erpx/platform-shared-ui/lib/home-rich-content";
 import type { requireJobAuthority } from '@erpx/identity-access-server/public/iam-jobs';
