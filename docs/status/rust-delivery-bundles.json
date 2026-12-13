@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39620,
+    "revision": 39622,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:16:04.296Z",
-      "expiresAt": "2026-12-13T21:46:04.296Z",
+      "heartbeatAt": "2026-12-13T21:16:19.433Z",
+      "expiresAt": "2026-12-13T21:46:19.433Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -50685,8 +50685,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
+          "heartbeatAt": "2026-12-13T21:16:19.433Z",
+          "expiresAt": "2026-12-13T21:46:19.433Z",
           "generation": 356
         },
         "baseSha": null,
@@ -173298,8 +173298,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:17.480Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
+          "heartbeatAt": "2026-12-13T21:16:19.433Z",
+          "expiresAt": "2026-12-13T21:46:19.433Z",
           "generation": 356
         },
         "baseSha": null,
@@ -254402,8 +254402,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:06.742Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
+          "heartbeatAt": "2026-12-13T21:16:19.433Z",
+          "expiresAt": "2026-12-13T21:46:19.433Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266968,8 +266968,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
+          "heartbeatAt": "2026-12-13T21:16:19.433Z",
+          "expiresAt": "2026-12-13T21:46:19.433Z",
           "generation": 356
         },
         "baseSha": null,
@@ -330954,8 +330954,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:18.946Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
+          "heartbeatAt": "2026-12-13T21:16:19.433Z",
+          "expiresAt": "2026-12-13T21:46:19.433Z",
           "generation": 356
         },
         "baseSha": null,
@@ -373682,8 +373682,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:12:19.629Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
+          "heartbeatAt": "2026-12-13T21:16:19.433Z",
+          "expiresAt": "2026-12-13T21:46:19.433Z",
           "generation": 356
         },
         "baseSha": null,
@@ -387156,7 +387156,7 @@
         "owner": "sales",
         "title": "sales calendar followups plan-only reads to native execute",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -387171,22 +387171,22 @@
         "resources": [
           "owner:sales"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:12:16.517Z",
-          "heartbeatAt": "2026-12-13T21:16:04.296Z",
-          "expiresAt": "2026-12-13T21:46:04.296Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Move 3 calendar kinds (sales_rd_calendar_followups_true, sales_rd_calendar_followups_purchase_read, sales_rd_calendar_followups_purchase_deny) from plan-only to READ_EXECUTE_KINDS. Caller evidence: calendar-customer-followups-facts.ts:19 nativeSalesReadAll ternary (R7T10W29). Precondition: work-projection caps take=cursor+limit+1 at <=500 or server-paginates (legal max today 10201 vs MAX_ROWS 500), plus bound pin test. Then switch caller to nativeSalesReadRows. Parent residual draft: retire.sales.next-read-family (R7T10W29 residual-partial.json).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "BLOCKED-PRECONDITION (R8W155): all 3 calendar kinds ineligible — LIMIT ? binds take=cursor+limit+1 up to 10201 > 500 cap (Rust read_execute.rs:182/239, TS native-sales-read.ts:186). Needs work-projection take-cap/server-pagination packet first; then +3 kinds (29->32) + caller switch + pin flips. Evidence: .scratch/dev/lanes/R8W155/REPORT.md (vitest 11/11, cargo 49/49, audit 0, diff 0).",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T21:16:20.159Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "BLOCKED-PRECONDITION (R8W155): all 3 calendar kinds ineligible — LIMIT ? binds take=cursor+limit+1 up to 10201 > 500 cap (Rust read_execute.rs:182/239, TS native-sales-read.ts:186). Needs work-projection take-cap/server-pagination packet first; then +3 kinds (29->32) + caller switch + pin flips. Evidence: .scratch/dev/lanes/R8W155/REPORT.md (vitest 11/11, cargo 49/49, audit 0, diff 0)."
+        },
         "scopeRefinementRequired": false
       },
       {
@@ -387791,17 +387791,17 @@
       "migratedPackets": 3077,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 7,
+        "in_progress": 6,
         "ready_for_integration": 4,
         "integrating": 0,
         "migrated": 3077,
-        "blocked": 294,
+        "blocked": 295,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:16:06.986Z",
+    "updatedAt": "2026-12-13T21:16:20.168Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
