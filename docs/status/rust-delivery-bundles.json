@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40491,
+    "revision": 40492,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -125496,7 +125496,7 @@
         "owner": "collaboration",
         "title": "Native social handover authority port (owner-side)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -125511,14 +125511,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:09:45.443Z",
-          "heartbeatAt": "2026-12-13T22:32:12.609Z",
-          "expiresAt": "2026-12-13T23:02:12.609Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -125540,15 +125533,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "R8W276 owner slice landed+committed (dead recoverable branch removed work-social-purchases.ts; cargo handover 15+4 pass, units 138 pass; PG suite env-gated). REMAINING lead work packeted verbatim in R8W276: workplace front-route native handover arm + composition purchase-gate precondition (require_draft_purchase skips PublishHandoverPost). Next action: lead applies both, then re-claim TS publish-chain retirement.",
+        "blocker": "handoff",
+        "nextAction": "R8W332 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W332/REPORT.md.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T22:01:32.168Z",
+          "at": "2026-12-13T22:32:59.711Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "R8W276 owner slice landed+committed (dead recoverable branch removed work-social-purchases.ts; cargo handover 15+4 pass, units 138 pass; PG suite env-gated). REMAINING lead work packeted verbatim in R8W276: workplace front-route native handover arm + composition purchase-gate precondition (require_draft_purchase skips PublishHandoverPost). Next action: lead applies both, then re-claim TS publish-chain retirement."
+          "nextAction": "R8W332 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W332/REPORT.md."
         },
         "scopeRefinementRequired": false
       },
@@ -415747,17 +415740,17 @@
       "migratedPackets": 3213,
       "statusCounts": {
         "pending": 10,
-        "in_progress": 9,
+        "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3213,
-        "blocked": 158,
+        "blocked": 159,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:32:30.415Z",
+    "updatedAt": "2026-12-13T22:32:59.719Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
