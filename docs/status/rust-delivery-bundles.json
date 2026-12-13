@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38282,
+    "revision": 38284,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -350695,7 +350695,7 @@
         "owner": "projects",
         "title": "Projects metric posted-cost and fallback shapes",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -350708,13 +350708,20 @@
         "resources": [
           "owner:projects"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:37:51.804Z",
+          "heartbeatAt": "2026-12-13T10:37:51.804Z",
+          "expiresAt": "2026-12-13T11:07:51.804Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "TS groupedMetricSelect builder removed (3 SELECTs->0); vitest 154 scoped + 286 projects (7 pre-existing failures outside exec-metric), cargo 90 passed, scoped typecheck clean. Lead: re-verify + integrate, close task (TS builder fully retired).",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
@@ -363145,11 +363152,18 @@
         "owner": "commerce",
         "title": "Commerce sales-service products + posting-setup slices A+B",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:37:15.417Z",
+          "heartbeatAt": "2026-12-13T10:37:15.417Z",
+          "expiresAt": "2026-12-13T11:07:15.417Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "fae38afef5c5131eea127fd78eae21bc819ea674",
         "lastPushedSha": "a81936d6652de47dd0012090beef02d2e47e8a25",
@@ -363162,7 +363176,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -364716,17 +364730,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 28,
+        "in_progress": 30,
         "ready_for_integration": 176,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 296,
+        "blocked": 294,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T10:37:05.063Z",
+    "updatedAt": "2026-12-13T10:37:51.825Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
