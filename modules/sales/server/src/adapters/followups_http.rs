@@ -551,27 +551,13 @@ pub fn customer_followups_router(targets: Vec<FollowupHttpTarget>) -> Result<Rou
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/customer-followups",
-            get(workspace_handler).post(create_handler),
+            post(create_handler),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/customer-followups/{followup_id}",
             post(change_handler),
         )
         .with_state(Arc::new(FollowupHttpState::new(targets)?)))
-}
-
-async fn workspace_handler(
-    State(state): State<Arc<FollowupHttpState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let (parts, body) = request.into_parts();
-    if to_bytes(body, 0).await.is_err() {
-        return error_response(request_invalid());
-    }
-    state
-        .workspace(&parts.headers, &slug, parts.uri.query())
-        .await
 }
 
 async fn create_handler(
