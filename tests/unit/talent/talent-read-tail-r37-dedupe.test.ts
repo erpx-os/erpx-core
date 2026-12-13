@@ -4,7 +4,9 @@ import { describe, expect, test } from 'vitest';
 
 const srcRoot = resolve(__dirname, '../../../modules/talent/server/src/adapters');
 const src = (name: string) => readFileSync(resolve(srcRoot, name), 'utf8');
-const srcRecords = (name: string) => readFileSync(resolve(__dirname, '../../../modules/records/server/src/adapters', name), 'utf8');
+const recordsAdapters = resolve(__dirname, '../../../modules/records/server/src/adapters');
+const srcRecords = (name: string) => readFileSync(resolve(recordsAdapters, name), 'utf8');
+const platformComposition = resolve(__dirname, '../../../platform/composition/src');
 
 describe('Talent read-tail r37 universal projection head family', () => {
   test('r37 head and scope-sql deleted; domain schema symbols deleted', () => {
@@ -30,10 +32,21 @@ describe('Talent read-tail r37 universal projection head family', () => {
     expect(metric.split('${selectProjection(').length - 1).toBe(0);
     expect(metric).not.toContain('FROM talent_requisitions');
     expect(existsSync(resolve(srcRoot, 'record-purchases.ts'))).toBe(false);
-    const record = srcRecords('records.ts');
-    expect(record).toContain('RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE');
+    // Shim deletion (W331 section 1, W534/r22/r31/r41 precedent):
+    // adapters/records.ts is gone (talentSourceRows / selectProjection
+    // head deleted with it); the talent source point read is Rust-owned
+    // by records_rd_talent_workspace_record_source in
+    // talent_record_scope.rs, consumed by the composition gate.
+    expect(existsSync(resolve(recordsAdapters, 'records.ts'))).toBe(false);
+    const record = srcRecords('talent_record_scope.rs');
+    expect(record).toContain('RD_TALENT_WORKSPACE_RECORD_SOURCE');
+    expect(record).toContain('"records_rd_talent_workspace_record_source"');
+    expect(record).toContain('pub fn talent_workspace_record_source_sql()');
+    expect(record).toContain('TALENT_WORKSPACE_RECORD_SOURCE_BIND_COUNT: usize = 1');
     expect(record).not.toContain('talentSourceRows');
     expect(record.split('${selectProjection(').length - 1).toBe(0);
+    const composition = readFileSync(resolve(platformComposition, 'records.rs'), 'utf8');
+    expect(composition).toContain('let probe_sql = renumber(&talent_workspace_record_source_sql());');
     const rust = src('native_talent_read_sql.rs');
     expect(rust).toContain('SELECT * FROM talent_requisitions');
     expect(rust).toContain('SELECT a.*,r.branch_id,r.department_id FROM talent_applications a JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id');
