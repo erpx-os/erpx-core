@@ -950,6 +950,248 @@ async fn commerce_point_gate(
     }
 }
 
+/// Assets point-read gate (NV014 A11 / NV028 slice-1c-4): mirrors TS
+/// `requireAssetWorkspaceRecordRead` — assets-package disabled or a
+/// module outside `assets`/`maintenance` admits; per matching source
+/// definition (asset / maintenance work / preventive plan) an exists
+/// hit with an open-predicate denial (`records.read` or the definition
+/// module missing) or a scoped record-read miss denies 404
+/// `ASSETS_SOURCE_NOT_FOUND`; then the definition capability's
+/// `history` purchase. Probe-less guards admit.
+async fn assets_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_assets_server::public::native_read as assets_read;
+    if module_id != "assets" && module_id != "maintenance" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_ASSETS_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let not_found = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "ASSETS_SOURCE_NOT_FOUND",
+            "The actual Assets or Maintenance source is unavailable in this workspace.",
+        ))
+    };
+    let definitions: [(&str, &str, &str, &str); 3] = [
+        (
+            "assets",
+            assets_read::RD_ASSET_EXISTS,
+            assets_read::RD_RECORD_ASSET_SOURCE,
+            "assets.register",
+        ),
+        (
+            "maintenance",
+            assets_read::RD_WORK_EXISTS,
+            assets_read::RD_RECORD_WORK_SOURCE,
+            "assets.maintenance",
+        ),
+        (
+            "maintenance",
+            assets_read::RD_PLAN_EXISTS,
+            assets_read::RD_RECORD_PLAN_SOURCE,
+            "assets.preventive",
+        ),
+    ];
+    for (def_module, exists_kind, record_kind, capability) in definitions {
+        if def_module != module_id {
+            continue;
+        }
+        let exists_plan =
+            assets_read::plan(exists_kind).ok_or_else(record_probe_unavailable)?;
+        let exists_sql = renumber(exists_plan.sql);
+        let exists = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        if !exists {
+            continue;
+        }
+        let denied = !actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "records.read")
+            || !actor.modules.iter().any(|value| value == def_module);
+        if denied {
+            return Ok(not_found());
+        }
+        let record_plan =
+            assets_read::plan(record_kind).ok_or_else(record_probe_unavailable)?;
+        let record_sql = renumber(record_plan.sql);
+        let visible = sqlx::query(sqlx::AssertSqlSafe(record_sql.as_str()))
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        if !visible {
+            return Ok(not_found());
+        }
+        let outcome = capability_history(&mut connection, &company, capability, mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+                "This package does not permit the requested work.",
+            )));
+        }
+    }
+    Ok(PointGate::Admit)
+}
+
+/// Followup point-read gate (NV014 A14 / NV028 slice-1c-8): mirrors TS
+/// `requireFollowupWorkspaceRecordRead` (Sales owner) — commerce
+/// disabled or a followup-guard miss admits; otherwise the scoped
+/// source read (404 `CUSTOMER_FOLLOWUP_SOURCE_NOT_FOUND`), the
+/// `commerce.read` authority probe (403 `FOLLOWUP_ACCESS_CHANGED`),
+/// and the source-kind capability's `history` purchase (403
+/// `PACKAGE_REQUIRED`). Probe-less guards admit.
+async fn followup_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_sales_server::public::native_sales_read_sql as sales_read;
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let guard = sales_read::read_statement(sales_read::RD_FOLLOWUP_GUARD)
+        .ok_or_else(record_probe_unavailable)?;
+    let guard_sql = renumber(guard.sql);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(guard_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    let source = sales_read::read_statement(sales_read::RD_FOLLOWUP_SOURCE_FOLLOWUP)
+        .ok_or_else(record_probe_unavailable)?;
+    let source_sql = renumber(source.sql);
+    let row = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(row) = row else {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "CUSTOMER_FOLLOWUP_SOURCE_NOT_FOUND",
+            "The actual customer quotation or Sales source is unavailable in this workspace.",
+        )));
+    };
+    let row_branch: String = row
+        .try_get("branch_id")
+        .map_err(|_| record_probe_unavailable())?;
+    let row_department: Option<String> = row
+        .try_get("department_id")
+        .map_err(|_| record_probe_unavailable())?;
+    let order_kind: String = row
+        .try_get("order_kind")
+        .map_err(|_| record_probe_unavailable())?;
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "commerce.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "FOLLOWUP_ACCESS_CHANGED",
+            "Choose a current authorized Sales role.",
+        )));
+    }
+    let authority_statement =
+        sales_read::read_statement(sales_read::RD_FOLLOWUP_AUTHORITY)
+            .ok_or_else(record_probe_unavailable)?;
+    let authority_sql = renumber(authority_statement.sql);
+    let allowed = sqlx::query(sqlx::AssertSqlSafe(authority_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(row_branch.as_str())
+        .bind(row_department.as_deref().or(actor.department_id.as_deref()))
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "FOLLOWUP_ACCESS_CHANGED",
+            "The original customer follow-up assignment is no longer current.",
+        )));
+    }
+    let capability = if order_kind == "quote" {
+        "sales.quotes"
+    } else {
+        "sales.orders"
+    };
+    let outcome = capability_history(&mut connection, &company, capability, mode, clock.now())
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "The actual quotation or Sales package history is required.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -1010,6 +1252,14 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match commerce_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match assets_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match followup_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -1046,6 +1296,14 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match commerce_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match assets_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match followup_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -1134,6 +1392,16 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match commerce_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match assets_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match followup_point_gate(&self.pool, &self.clock, actor, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
