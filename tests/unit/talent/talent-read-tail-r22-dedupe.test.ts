@@ -85,12 +85,19 @@ describe('talent read-tail r22 source-row family dedupe', () => {
       'let probe_sql = renumber(&talent_workspace_record_source_sql());',
       'let read_sql = renumber(&talent_workspace_record_read_sql(&scope_actor, permitted));',
       '"TALENT_SOURCE_NOT_FOUND"',
+      // F1 successor finance gate: history denial, finance.read, lock probe.
+      'async fn finance_record_gate(',
+      'finance_purchase_denial(pool, clock, actor, module_id).await?',
+      '"finance.accounting"',
+      '"finance.read"',
+      'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS',
+      '"FINANCE_ACCESS_CHANGED"',
     ]) expect(composition, ref).toContain(ref);
-    // TS operation: no talent require chain; finance history retained,
-    // row read carries the actor context, talent search scope intact.
+    // TS operation: no talent require chain; F1 finance history gate is
+    // Rust-owned, row read carries the actor context, talent search scope intact.
     const operation = await readFile(new URL('../../../modules/records/server/src/adapters/native-records-operation.ts', import.meta.url), 'utf8');
     expect(operation).not.toContain('requireTalentWorkspaceRecordRead');
-    expect(operation).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    expect(operation).not.toContain('requireFinanceWorkspaceHistory');
     expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
     expect(operation).toContain('talent=actor?await talentScope(database,actor):{where:"TRUE",args:[]}');
     expect(operation).toContain("nativeRecordsTalentSourceFragment(permitted ? 'records_frag_talent_source_records' : 'records_frag_talent_source_records_unpermitted', [actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role], actor.companyId)");

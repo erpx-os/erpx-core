@@ -59,9 +59,10 @@ describe('field_service retained cross-owner records/finance tail', () => {
     expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead(database,actor,moduleId,id,provided)');
     expect(records).not.toContain('nativeFieldSourceRecord(actor, id)');
     expect(records).not.toContain('FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE');
-    // Retained row-read positives: finance history, unchanged row kinds,
-    // and the actor context on the single native row read.
-    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    // Retained row-read positives: unchanged row kinds and the actor
+    // context on the single native row read. F1: the finance history
+    // gate is Rust-owned, so no TS finance require survives.
+    expect(records).not.toContain('requireFinanceWorkspaceHistory');
     for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
     expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
     // Rust/TS successors: composition gate + probe kind, and the
@@ -71,6 +72,8 @@ describe('field_service retained cross-owner records/finance tail', () => {
     expect(composition).toContain('if is_native_module(module_id)');
     expect(composition).toContain('Err(native_unit_required())');
     expect(composition).toContain('require_service_workspace_record_read(&mut repository, module_id, id).await');
+    // F1 successor finance gate: history denial, finance.read, lock probe.
+    for (const ref of ['async fn finance_record_gate(', 'finance_purchase_denial(pool, clock, actor, module_id).await?', '"finance.accounting"', '"finance.read"', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
     const policy = read('modules/records/server/src/adapters/source-record-policy.ts');
     expect(policy).toContain('nativeFieldSourceRecord(a, id, requestedVersion)');
     expect(policy).toContain("'FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE'");
@@ -168,7 +171,10 @@ describe('field_service retained cross-owner records/finance tail', () => {
     // name is deleted from the operation file (Rust composition owns it).
     for (const name of ['fieldServiceSourceReadScope']) expect(records).toContain(name);
     expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead');
-    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    // F1: finance history gate is Rust-owned; no TS finance require remains.
+    expect(records).not.toContain('requireFinanceWorkspaceHistory');
+    const composition = read('platform/composition/src/records.rs');
+    for (const ref of ['async fn finance_record_gate(', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
     const recordsScope = read('modules/records/server/src/adapters/field_service_record_scope.rs');
     for (const name of ['FRAG_FIELD_SERVICE_SOURCE_RECORDS', 'RD_FIELD_WORKSPACE_RECORD_PROBE', 'FIELD_SERVICE_SOURCE_FRAGMENT_SQL']) expect(recordsScope).toContain(name);
     const financeRust = read('modules/field-service/server/src/public/finance_lineage.rs');

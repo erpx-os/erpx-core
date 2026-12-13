@@ -16,7 +16,7 @@ import {procurementSourceReadScope} from "@erpx/procurement-server/public/record
 import {countSourceReadScope} from "@erpx/inventory-server/public/count-record-purchases";
 import {peopleSourceReadScope,payrollSourceReadScope} from "@erpx/people-payroll-server/public/record-purchases";
 import {commerceSourceReadScope} from "@erpx/commerce-server/public/record-purchases";
-import {requireFinanceWorkspaceHistory,financeWorkspaceSearchScope} from "@erpx/finance-server/public/document-purchases";
+import {financeWorkspaceSearchScope} from "@erpx/finance-server/public/document-purchases";
 import { RecordsIdentityAccessOwnedFacts } from '@erpx/identity-access-server/public/records-records-owned-facts';
 import { hasModuleAccess } from "@erpx/platform-catalogue/module-access";
 import { hasPermission } from "@erpx/platform-contracts/permissions";
@@ -68,7 +68,6 @@ function application(provided?: SqlDatabase,actor?:WorkContext) {
     let control: SqlDatabase;
     const repository: RecordsRepository = {
         async readGetRecordRow(moduleId: string, id: string, args: string[], selection: RecordScopeSelection) {
-            if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);
             const kind=selection.departmentId?'records_rd_workspace_record_department':selection.branchId?'records_rd_workspace_record_branch':'records_rd_workspace_record_company';
             return nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,assignmentVersion:actor.authority?.assignmentVersion??actor.iam?.queuedAssignmentVersion??null,authorityRevision:actor.authority?.revision??null,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,modules:actor.modules,permissions:actor.iam?.permissions??[]}:undefined);
         },

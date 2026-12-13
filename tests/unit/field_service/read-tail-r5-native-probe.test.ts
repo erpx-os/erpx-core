@@ -44,10 +44,10 @@ describe('field_service read-tail r5 native guard cutover', () => {
     // The retired generic-image probe is no longer executed by any TS guard.
     expect(records).not.toContain('native_field_record');
     expect(records).not.toContain('probes.workspaceRecordProbe');
-    // Retained row-read positives: finance history survives the chain
-    // deletion, row kinds are unchanged, and the actor context rides
-    // the single native row read.
-    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    // Retained row-read positives: row kinds are unchanged and the
+    // actor context rides the single native row read. F1: the finance
+    // history gate is Rust-owned, so no TS finance require survives.
+    expect(records).not.toContain('requireFinanceWorkspaceHistory');
     for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
     expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
     // Rust successors fail the native partition closed and run the
@@ -60,6 +60,8 @@ describe('field_service read-tail r5 native guard cutover', () => {
     expect(composition).toContain('if is_native_module(module_id)');
     expect(composition).toContain('Err(native_unit_required())');
     expect(composition).toContain('require_service_workspace_record_read(&mut repository, module_id, id).await');
+    // F1 successor gate: history denial, finance.read, lock-row probe.
+    for (const ref of ['async fn finance_record_gate(', 'finance_purchase_denial(pool, clock, actor, module_id).await?', '"finance.accounting"', '"finance.read"', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
     const policy = readRepo('modules/records/server/src/adapters/source-record-policy.ts');
     expect(policy).toContain("'FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED'");
     expect(policy).toContain('nativeFieldSourceRecord(a, id, requestedVersion)');

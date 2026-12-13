@@ -246,9 +246,12 @@ describe('Records read-tail r32 retirement check', () => {
     }
     // Step-8 Set A: the 21-owner require chain is deleted; the row read
     // is the single native call carrying the actor context (undefined
-    // fragment slot), and only the finance history line survives in TS.
+    // fragment slot). F1: the finance history gate is Rust-owned
+    // (composition finance_record_gate), so no TS finance require survives.
     expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,assignmentVersion:actor.authority?.assignmentVersion??actor.iam?.queuedAssignmentVersion??null,authorityRevision:actor.authority?.revision??null,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,modules:actor.modules,permissions:actor.iam?.permissions??[]}:undefined);");
-    expect(operation).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    expect(operation).not.toContain('requireFinanceWorkspaceHistory');
+    const composition = readFileSync(resolve(srcRoot, '../../../../platform/composition/src/records.rs'), 'utf8');
+    for (const ref of ['async fn finance_record_gate(', 'finance_purchase_denial(pool, clock, actor, module_id).await?', '"finance.accounting"', '"finance.read"', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
     expect(operation.match(/require[A-Z][A-Za-z]*WorkspaceRecordRead\(/g) ?? []).toHaveLength(0);
     const readSql = read('adapters/native_records_read_sql.rs');
     for (const kind of ['RD_WORKSPACE_RECORD_COMPANY', 'RD_WORKSPACE_RECORD_BRANCH', 'RD_WORKSPACE_RECORD_DEPARTMENT']) {

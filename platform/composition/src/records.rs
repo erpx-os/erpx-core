@@ -305,30 +305,26 @@ async fn finance_purchase_denial(
     })
 }
 
-/// Finance point-read gate (NV014 A0 / NV015): mirrors TS
-/// `requireFinanceWorkspaceHistory` — disabled admits immediately;
-/// otherwise the `finance.read` permission is required (assignment
-/// currency stays with the repository's current-authority recheck) and
-/// an enforced purchase denial fails closed with the decision code.
+/// Finance point-read gate (NV014 A0 / NV015 / F1): mirrors TS
+/// `requireFinanceWorkspaceHistory` → `requireFinancePurchasedRead`
+/// in TS order — disabled admits; enforced `finance.accounting`
+/// history denial fails closed with the decision code; then the
+/// `finance.read` permission and the assignment lock-row currency
+/// probe (403 `FINANCE_ACCESS_CHANGED`). The TS native-effects
+/// recheck stays with the repository's current-authority recheck.
 async fn finance_record_gate(
     pool: &Option<DatabasePool>,
     clock: &Option<Arc<dyn Clock + Send + Sync>>,
     actor: &RecordContextActor,
     module_id: &str,
 ) -> Result<(), BusinessError> {
+    use erpx_finance_server::public::native_finance_lock_sql as finance_lock;
     if module_id != "finance" {
         return Ok(());
     }
     let mode = finance_enforcement_mode()?;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(());
-    }
-    if !actor
-        .permissions
-        .iter()
-        .any(|permission| permission == "finance.read")
-    {
-        return Err(finance_access_changed());
     }
     if let Some(code) = finance_purchase_denial(pool, clock, actor, module_id).await? {
         return Err(BusinessError::new(
@@ -337,7 +333,47 @@ async fn finance_record_gate(
             "This package does not permit the requested work.",
         ));
     }
-    Ok(())
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "finance.read")
+    {
+        return Err(finance_access_changed());
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(());
+    };
+    let statement = finance_lock::lock_statement(finance_lock::FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS)
+        .ok_or_else(record_probe_unavailable)?;
+    let sql = renumber(statement.sql);
+    let now = clock.now().get();
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let current = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(now)
+        .bind(now)
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if current {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_ACCESS_CHANGED",
+            "Choose a current Finance assignment.",
+        ))
+    }
 }
 
 /// `?` → `$n` placeholder renumbering for standalone kind execution on a

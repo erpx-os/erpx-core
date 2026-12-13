@@ -64,9 +64,10 @@ describe('field_service read-tail r3 native record probe', () => {
     expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead(');
     expect(records).not.toContain("'records_rd_field_workspace_record_probe'");
     expect(records).toContain("nativeRecordsFieldServiceSourceFragment('records_frag_field_service_source_records', [], actor.companyId)");
-    // Retained row-read positives: finance history, unchanged row kinds,
-    // and the actor context carried by the single native row read.
-    expect(records).toContain('if(moduleId==="finance"&&actor)await requireFinanceWorkspaceHistory(database,actor);');
+    // Retained row-read positives: unchanged row kinds and the actor
+    // context carried by the single native row read. F1: the finance
+    // history gate is Rust-owned, so no TS finance require survives.
+    expect(records).not.toContain('requireFinanceWorkspaceHistory');
     for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
     expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
     expect(records).not.toContain(`"(workspace_records.module_id<>'field_service')"`);
@@ -89,6 +90,8 @@ describe('field_service read-tail r3 native record probe', () => {
     expect(composition).toContain('if is_native_module(module_id)');
     expect(composition).toContain('Err(native_unit_required())');
     expect(composition).toContain('require_service_workspace_record_read(&mut repository, module_id, id).await');
+    // F1 successor gate: history denial, finance.read, lock-row probe.
+    for (const ref of ['async fn finance_record_gate(', 'finance_purchase_denial(pool, clock, actor, module_id).await?', '"finance.accounting"', '"finance.read"', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
     // One search-references call site in the native operation (r6 truth; was 3 in records.ts).
     expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(1);
   });
