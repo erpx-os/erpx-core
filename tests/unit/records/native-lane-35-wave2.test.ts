@@ -90,12 +90,13 @@ describe('wave 2 oracles and KPI pins', () => {
       return total;
     };
     // Re-pinned (OC697): customer-authority TS SELECTs are fully in Rust (0).
-    // Records remainder is 10, all validation-head literals in
-    // adapters/native-records-read.ts, the genuinely retained TS bridge
-    // tracked by retire.records.read-tail-r32; that bridge emits no SQL.
+    // Records remainder was 10 validation-head literals in
+    // adapters/native-records-read.ts (tracked by
+    // retire.records.read-tail-r32); those heads now live in the Rust-owned
+    // records-read-guard-heads contract, so Records TS SELECTs are 0 too.
     expect(ownerCount('customer_authority')).toBe(0);
-    expect(ownerCount('records')).toBe(10);
-    expect(ownerCount('records') + ownerCount('customer_authority')).toBe(10);
+    expect(ownerCount('records')).toBe(0);
+    expect(ownerCount('records') + ownerCount('customer_authority')).toBe(0);
     expect(before.customerAuthoritySelect).toBe(14);
     expect(before.recordsSelect).toBe(6);
     expect(before.combinedSelect).toBe(20);

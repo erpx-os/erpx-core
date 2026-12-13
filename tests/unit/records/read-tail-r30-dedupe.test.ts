@@ -170,7 +170,7 @@ describe('Records read-tail r30 retirement check', () => {
     // BEFORE=22 (r29). r30 shares the employee_requests and request_ai heads.
     // The dead r17/r19/r21 generators were then deleted; only the shared r32
     // head and the plan validator remain.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(22);
   });
 });

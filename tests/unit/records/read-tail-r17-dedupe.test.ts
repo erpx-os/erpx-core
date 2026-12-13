@@ -89,7 +89,7 @@ describe('Records read-tail r17 retirement check', () => {
     // r17 deduped the two EXISTS version fences. The generators were deleted
     // after the callers moved to native guard kinds; only the shared r32 head
     // and the plan validator remain.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(35);
   });
 });

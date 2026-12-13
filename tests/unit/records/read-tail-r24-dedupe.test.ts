@@ -66,7 +66,7 @@ describe('Records read-tail r24 retirement check', () => {
     walk(srcRoot);
     // The legal request source-image and its child aggregate moved to the
     // native Records command-plan registry: 6 -> 4.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(11);
   });
 });

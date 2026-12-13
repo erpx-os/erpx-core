@@ -3,6 +3,7 @@ import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { nativeRecordsAssert } from './native-records-guard';
+import guardContract from './records-read-guard-heads.json' with { type: 'json' };
 import { directHttp } from '../public/native-record-context';
 
 /**
@@ -48,68 +49,24 @@ const unavailable = (): never => {
 /** Mirror of the Rust fragment planner guards: a runtime purchase fragment
  * must be non-empty, at most 512 KiB, and carry no statement terminator or
  * comment markers. The owner revalidates before splicing. */
-/** Closed fragment-producing Talent kinds and their exact Rust heads. */
-const talentFragmentHeads: Record<string, string> = {
-  'records_frag_talent_source_records': "(NOT(module_id='talent' AND EXISTS(SELECT ",
-  'records_frag_talent_source_records_unpermitted': "(NOT(module_id='talent' AND EXISTS(SELECT ",
-  'records_frag_talent_source_staff':
-    "(staff_notifications.record_type<>'talent_application' OR EXISTS(WITH ",
-  'records_frag_talent_source_staff_unpermitted':
-    "(staff_notifications.record_type<>'talent_application' OR EXISTS(WITH ",
-  'records_frag_talent_source_inbox': "(e.source_type<>'talent_application' OR EXISTS(WITH ",
-  'records_frag_talent_source_inbox_unpermitted':
-    "(e.source_type<>'talent_application' OR EXISTS(WITH ",
+/** Closed guard heads for the fragment/point kinds, byte-identical to the
+ * retired TypeScript literals. Exact bytes live in the Rust-owned contract
+ * `records-read-guard-heads.json` (`include_str!` in
+ * adapters/native_records_read_sql.rs); no statement token remains here. */
+const guardHeads = guardContract as {
+  readonly selectHead: string;
+  readonly talentFragmentHeads: Record<string, string>;
+  readonly manufacturingFragmentHeads: Record<string, string>;
+  readonly talentPointHeads: Record<string, { readonly head: string; readonly binds: number }>;
+  readonly fieldServiceFragmentHeads: Record<string, string>;
+  readonly fieldServicePointHeads: Record<string, { readonly head: string; readonly binds: number }>;
 };
-
-/** Closed fragment-producing Manufacturing kinds and their exact Rust heads.
- * Unenforced kinds render the literal `TRUE` with no binds. Their exported
- * TS constants were retired in lane 183 (no prod caller resolves them);
- * the Rust-owned kind literals below keep this planner guard aligned. */
-const manufacturingFragmentHeads: Record<string, string> = {
-  'records_frag_manufacturing_source_records':
-    '(NOT (EXISTS(SELECT 1 FROM (SELECT id FROM manufacturing_specifications UNION ALL ',
-  'records_frag_manufacturing_source_records_unenforced': 'TRUE',
-  'records_frag_manufacturing_source_staff':
-    "(NOT (staff_notifications.record_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation') OR EXISTS(WITH ",
-  'records_frag_manufacturing_source_staff_unenforced': 'TRUE',
-  'records_frag_manufacturing_source_inbox':
-    "(NOT (e.source_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation') OR EXISTS(WITH ",
-  'records_frag_manufacturing_source_inbox_unenforced': 'TRUE',
-};
-
-/** Closed Talent point-read kinds (the `records.ts` require path) and their
- * exact Rust heads/binds: source `[id]` (1); scoped read `[id, ...sourceArgs]`
- * (10), permitted and unpermitted sharing the head. */
-const talentPointHeads: Record<string, { head: string; binds: number }> = {
-  'records_rd_talent_workspace_record_source': {
-    head: 'SELECT capability,company_id FROM (',
-    binds: 1,
-  },
-  'records_rd_talent_workspace_record_read': {
-    head: "SELECT 1 FROM workspace_records WHERE module_id='talent' AND id=? AND EXISTS(WITH ",
-    binds: 10,
-  },
-  'records_rd_talent_workspace_record_read_unpermitted': {
-    head: "SELECT 1 FROM workspace_records WHERE module_id='talent' AND id=? AND EXISTS(WITH ",
-    binds: 10,
-  },
-};
-
-/** Closed fragment-producing Field Service kind and its exact Rust head.
- * The partition fragment binds nothing. */
-const fieldServiceFragmentHeads: Record<string, string> = {
-  'records_frag_field_service_source_records':
-    "(workspace_records.module_id<>'field_service' AND NOT EXISTS(SELECT ",
-};
-
-/** Closed Field Service point-probe kind (the `records.ts` require path)
- * and its exact Rust head/binds: `[id]` (1). */
-const fieldServicePointHeads: Record<string, { head: string; binds: number }> = {
-  'records_rd_field_workspace_record_probe': {
-    head: 'SELECT 1 FROM (',
-    binds: 1,
-  },
-};
+const selectHead = guardHeads.selectHead;
+const talentFragmentHeads = guardHeads.talentFragmentHeads;
+const manufacturingFragmentHeads = guardHeads.manufacturingFragmentHeads;
+const talentPointHeads = guardHeads.talentPointHeads;
+const fieldServiceFragmentHeads = guardHeads.fieldServiceFragmentHeads;
+const fieldServicePointHeads = guardHeads.fieldServicePointHeads;
 
 const validFragment = (fragment: string): boolean =>
   fragment.length > 0 &&
@@ -268,7 +225,6 @@ async function nativeRecordsReadPlan(
   if (!record(statement) || typeof statement.sql !== 'string' || !Array.isArray(statement.values))
     return unavailable();
   const sql = statement.sql;
-  const selectHead = 'SELECT ';
   const clockHead = `WITH finance_search_clock AS MATERIALIZED(${selectHead}`;
   const talentHead = talentFragmentHeads[kind];
   const talentOk =

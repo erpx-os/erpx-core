@@ -59,7 +59,7 @@ describe('Records row-projection head r12 cutover', () => {
       }
     };
     walk(resolve(root, 'modules/records/server/src'));
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(12);
   });
 });

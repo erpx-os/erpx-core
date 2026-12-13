@@ -79,7 +79,7 @@ describe('Records read-tail r18 retirement check', () => {
     // r18 deduped the two count(*) subqueries; the generator was deleted after
     // both callers folded into the shared r32 head. Only the renderer and the
     // plan validator remain.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(34);
   });
 });

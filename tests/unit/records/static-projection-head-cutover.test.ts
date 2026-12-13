@@ -81,7 +81,7 @@ describe('Records static owner-projection head cutover', () => {
       }
     };
     walk(resolve(root, 'modules/records/server/src'));
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(13);
   });
 });

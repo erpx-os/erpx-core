@@ -24,6 +24,12 @@ pub struct NativeReadStatement {
     pub scope: &'static str,
 }
 
+/// Rust-owned guard-head contract for the TypeScript plan bridge
+/// (`native-records-read.ts`): the exact fragment/point heads and bind
+/// counts the bridge checks on every planned statement. Byte-identical to
+/// the retired TypeScript literals; the bridge imports the same JSON.
+pub const RECORDS_READ_GUARD_HEADS_JSON: &str = include_str!("records-read-guard-heads.json");
+
 /// Native successor of the TypeScript `legalRequestAttachmentSourceImage`
 /// literal. Files and Legal execute this statement on their already-open unit
 /// with the unchanged `[id, company_id]` bind, so the request, its children,
@@ -732,5 +738,104 @@ mod tests {
             !PG_LEGAL_REQUEST_SOURCE_IMAGE.contains('?'),
             "the executed dialect keeps `$`"
         );
+    }
+
+    #[test]
+    fn guard_heads_contract_matches_rust_renderers() {
+        use crate::adapters::field_service_record_scope::FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT;
+        use crate::adapters::manufacturing_record_scope::{
+            manufacturing_source_scope_fragment, ManufacturingRecordScopeActor,
+        };
+        use crate::adapters::talent_record_scope::{
+            talent_source_scope_fragment, talent_workspace_record_read_sql,
+            talent_workspace_record_source_sql, TalentRecordScopeActor,
+            TALENT_WORKSPACE_RECORD_READ_BIND_COUNT, TALENT_WORKSPACE_RECORD_SOURCE_BIND_COUNT,
+        };
+        let contract: serde_json::Value =
+            serde_json::from_str(RECORDS_READ_GUARD_HEADS_JSON).expect("guard heads JSON");
+        let head = |section: &str, kind: &str| -> String {
+            let value = &contract[section][kind];
+            value
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| value["head"].as_str().map(str::to_string))
+                .expect("guard head")
+        };
+        assert_eq!(contract["selectHead"].as_str(), Some("SELECT "));
+        let talent = TalentRecordScopeActor {
+            company_id: Some("company-1"),
+            branch_id: None,
+            department_id: Some("dept-1"),
+            assignment_id: "assignment-1",
+            user_id: "user-1",
+            role: "recruiter",
+        };
+        for kind in [
+            "records_frag_talent_source_records",
+            "records_frag_talent_source_records_unpermitted",
+            "records_frag_talent_source_staff",
+            "records_frag_talent_source_staff_unpermitted",
+            "records_frag_talent_source_inbox",
+            "records_frag_talent_source_inbox_unpermitted",
+        ] {
+            let scope = talent_source_scope_fragment(kind, &talent).expect("talent scope");
+            assert!(scope.where_clause.starts_with(&head("talentFragmentHeads", kind)), "{kind}");
+        }
+        let manuf = ManufacturingRecordScopeActor {
+            department_id: Some("dept-1"),
+            branch_id: Some("branch-1"),
+            assignment_id: "assignment-1",
+            user_id: "user-1",
+            role: "holding_owner",
+            modules_json: "[\"manufacturing\"]",
+        };
+        for kind in [
+            "records_frag_manufacturing_source_records",
+            "records_frag_manufacturing_source_records_unenforced",
+            "records_frag_manufacturing_source_staff",
+            "records_frag_manufacturing_source_staff_unenforced",
+            "records_frag_manufacturing_source_inbox",
+            "records_frag_manufacturing_source_inbox_unenforced",
+        ] {
+            let scope =
+                manufacturing_source_scope_fragment(kind, &manuf).expect("manufacturing scope");
+            assert!(
+                scope.where_clause.starts_with(&head("manufacturingFragmentHeads", kind)),
+                "{kind}"
+            );
+        }
+        let source_head = head("talentPointHeads", "records_rd_talent_workspace_record_source");
+        assert!(talent_workspace_record_source_sql().starts_with(&source_head));
+        assert_eq!(
+            contract["talentPointHeads"]["records_rd_talent_workspace_record_source"]["binds"]
+                .as_u64(),
+            Some(TALENT_WORKSPACE_RECORD_SOURCE_BIND_COUNT as u64)
+        );
+        for (kind, permitted) in [
+            ("records_rd_talent_workspace_record_read", true),
+            ("records_rd_talent_workspace_record_read_unpermitted", false),
+        ] {
+            assert!(
+                talent_workspace_record_read_sql(&talent, permitted)
+                    .starts_with(&head("talentPointHeads", kind)),
+                "{kind}"
+            );
+            assert_eq!(
+                contract["talentPointHeads"][kind]["binds"].as_u64(),
+                Some(TALENT_WORKSPACE_RECORD_READ_BIND_COUNT as u64),
+                "{kind}"
+            );
+        }
+        assert!(FIELD_SERVICE_SOURCE_FRAGMENT_SQL
+            .starts_with(&head("fieldServiceFragmentHeads", FRAG_FIELD_SERVICE_SOURCE_RECORDS)));
+        assert!(FIELD_WORKSPACE_RECORD_PROBE_SQL
+            .starts_with(&head("fieldServicePointHeads", RD_FIELD_WORKSPACE_RECORD_PROBE)));
+        assert_eq!(
+            contract["fieldServicePointHeads"][RD_FIELD_WORKSPACE_RECORD_PROBE]["binds"].as_u64(),
+            Some(FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT as u64)
+        );
+        let bridge = include_str!("native-records-read.ts");
+        assert!(!bridge.contains("SELECT "));
+        assert!(bridge.contains("records-read-guard-heads.json"));
     }
 }

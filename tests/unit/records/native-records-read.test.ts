@@ -96,6 +96,31 @@ describe('native Records command-plan client', () => {
     expect(bridge).toContain('sql.startsWith(selectHead)');
     expect(bridge).toContain('validFragment');
     expect(bridge).toContain('nativeRecordsReadStatement');
+    expect(bridge).not.toContain('SELECT ');
+    expect(bridge).toContain('records-read-guard-heads.json');
+    expect(rust).toContain('pub const RECORDS_READ_GUARD_HEADS_JSON');
+    expect(rust).toContain('guard_heads_contract_matches_rust_renderers');
+  });
+
+  test('guard heads live in the Rust-owned JSON contract', () => {
+    const contract = JSON.parse(readFileSync(
+      resolve(__dirname, '../../../modules/records/server/src/adapters/records-read-guard-heads.json'),
+      'utf8',
+    )) as Record<string, Record<string, string | { head: string; binds: number }>>;
+    expect(contract.selectHead).toBe('SELECT ');
+    expect(Object.keys(contract.talentFragmentHeads)).toHaveLength(6);
+    expect(Object.keys(contract.manufacturingFragmentHeads)).toHaveLength(6);
+    expect(Object.keys(contract.talentPointHeads)).toHaveLength(3);
+    expect(Object.keys(contract.fieldServiceFragmentHeads)).toHaveLength(1);
+    expect(Object.keys(contract.fieldServicePointHeads)).toHaveLength(1);
+    // Corrected to the Rust renderer prefix (`')) OR`); the retired TS
+    // literal dropped one paren and rejected genuine native plans.
+    expect(contract.manufacturingFragmentHeads.records_frag_manufacturing_source_staff)
+      .toContain("planning_recommendation')) OR EXISTS(WITH ");
+    expect(contract.manufacturingFragmentHeads.records_frag_manufacturing_source_inbox)
+      .toContain("planning_recommendation')) OR EXISTS(WITH ");
+    expect(contract.fieldServiceFragmentHeads.records_frag_field_service_source_records)
+      .toContain("NOT EXISTS(SELECT ");
   });
 
   test('pins the Rust read-plan kinds and fragment assembly', () => {
@@ -271,8 +296,8 @@ describe('Records native owner read expansion', () => {
     const binds = ['dept-1', 'branch-1', 'branch-1', 'assignment-1', 'user-1', 'holding_owner', 'assignment-1', '["manufacturing"]'];
     const enforced: [string, string][] = [
       ['records_frag_manufacturing_source_records', '(NOT (EXISTS(SELECT 1 FROM (SELECT id FROM manufacturing_specifications UNION ALL '],
-      ['records_frag_manufacturing_source_staff', "(NOT (staff_notifications.record_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation') OR EXISTS(WITH "],
-      ['records_frag_manufacturing_source_inbox', "(NOT (e.source_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation') OR EXISTS(WITH "],
+      ['records_frag_manufacturing_source_staff', "(NOT (staff_notifications.record_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation')) OR EXISTS(WITH "],
+      ['records_frag_manufacturing_source_inbox', "(NOT (e.source_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation')) OR EXISTS(WITH "],
     ];
     for (const [kind, head] of enforced) {
       native.sql = `${head}????????`;

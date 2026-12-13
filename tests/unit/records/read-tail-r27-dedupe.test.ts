@@ -118,7 +118,7 @@ describe('Records read-tail r27 retirement check', () => {
     // the request-events aggregate into childRowAgg (23 -> 22); r30 folds
     // three shared heads (22 -> 19). No lock, cross-owner port or native seam
     // changed.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(25);
   });
 });

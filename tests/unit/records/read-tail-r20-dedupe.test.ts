@@ -100,7 +100,7 @@ describe('Records read-tail r20 retirement check', () => {
     // r20 deduped the SELECT-* by-key reads; the generator was deleted after
     // both consumers moved to native kinds. Only the shared r32 head and the
     // plan validator remain.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(31);
   });
 });

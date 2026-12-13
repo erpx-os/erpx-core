@@ -65,7 +65,7 @@ describe('Records read-tail r29 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(11);
   });
 });

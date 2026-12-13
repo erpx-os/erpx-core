@@ -102,7 +102,7 @@ describe('Records read-tail r19 retirement check', () => {
     // r19 deduped the EXISTS single-row guards; the generator was deleted after
     // the callers moved to native guard kinds. Only the shared r32 head and the
     // plan validator remain.
-    expect(total).toBe(10);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(33);
   });
 });

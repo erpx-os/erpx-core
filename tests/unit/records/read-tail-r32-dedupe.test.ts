@@ -167,9 +167,13 @@ describe('Records read-tail r32 retirement check', () => {
     walk(srcRoot);
     // BEFORE=19 at HEAD d107e637e. r32 removes one literal from
     // ai-usage-projection.ts and one from read-tail-employee-request-columns.ts
-    // by delegating both byte-identical heads to one renderer (+1). No bind,
-    // lock, registry fallback, native seam or cross-owner consumer changed.
-    expect(total).toBe(10);
+    // by delegating both byte-identical heads to one renderer (+1). The
+    // guard-heads slice then moves the last 10 literals in
+    // native-records-read.ts into the Rust-owned records-read-guard-heads
+    // contract (manufacturing staff/inbox heads corrected to the renderer
+    // prefix). No bind, lock, registry fallback, native seam or
+    // cross-owner consumer changed beyond those two guard heads.
+    expect(total).toBe(0);
     expect(total).toBeLessThan(19);
   });
 });

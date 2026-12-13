@@ -1,0 +1,42 @@
+{
+  "selectHead": "SELECT ",
+  "talentFragmentHeads": {
+    "records_frag_talent_source_records": "(NOT(module_id='talent' AND EXISTS(SELECT ",
+    "records_frag_talent_source_records_unpermitted": "(NOT(module_id='talent' AND EXISTS(SELECT ",
+    "records_frag_talent_source_staff": "(staff_notifications.record_type<>'talent_application' OR EXISTS(WITH ",
+    "records_frag_talent_source_staff_unpermitted": "(staff_notifications.record_type<>'talent_application' OR EXISTS(WITH ",
+    "records_frag_talent_source_inbox": "(e.source_type<>'talent_application' OR EXISTS(WITH ",
+    "records_frag_talent_source_inbox_unpermitted": "(e.source_type<>'talent_application' OR EXISTS(WITH "
+  },
+  "manufacturingFragmentHeads": {
+    "records_frag_manufacturing_source_records": "(NOT (EXISTS(SELECT 1 FROM (SELECT id FROM manufacturing_specifications UNION ALL ",
+    "records_frag_manufacturing_source_records_unenforced": "TRUE",
+    "records_frag_manufacturing_source_staff": "(NOT (staff_notifications.record_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation')) OR EXISTS(WITH ",
+    "records_frag_manufacturing_source_staff_unenforced": "TRUE",
+    "records_frag_manufacturing_source_inbox": "(NOT (e.source_type IN ('manufacturing_spec','manufacturing_order','production_run','planning_scenario','planning_recommendation')) OR EXISTS(WITH ",
+    "records_frag_manufacturing_source_inbox_unenforced": "TRUE"
+  },
+  "talentPointHeads": {
+    "records_rd_talent_workspace_record_source": {
+      "head": "SELECT capability,company_id FROM (",
+      "binds": 1
+    },
+    "records_rd_talent_workspace_record_read": {
+      "head": "SELECT 1 FROM workspace_records WHERE module_id='talent' AND id=? AND EXISTS(WITH ",
+      "binds": 10
+    },
+    "records_rd_talent_workspace_record_read_unpermitted": {
+      "head": "SELECT 1 FROM workspace_records WHERE module_id='talent' AND id=? AND EXISTS(WITH ",
+      "binds": 10
+    }
+  },
+  "fieldServiceFragmentHeads": {
+    "records_frag_field_service_source_records": "(workspace_records.module_id<>'field_service' AND NOT EXISTS(SELECT "
+  },
+  "fieldServicePointHeads": {
+    "records_rd_field_workspace_record_probe": {
+      "head": "SELECT 1 FROM (",
+      "binds": 1
+    }
+  }
+}
