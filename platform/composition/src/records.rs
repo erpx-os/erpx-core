@@ -2026,6 +2026,269 @@ async fn quality_point_gate(
     Ok(PointGate::Admit)
 }
 
+/// Inventory transfer/transit point-read gate (NV014 A5 / NV028
+/// slice-1c-12): mirrors TS `requireTransferWorkspaceRecordRead` —
+/// module outside `inventory` or commerce-disabled admits; transfer
+/// then transit exists probes select the target kind; the scope chain
+/// denies 403 `TRANSFER_ACCESS_CHANGED`; `supply.transfers` history
+/// denies 403 `PACKAGE_REQUIRED`; the scoped purchase source denies
+/// 404 `TRANSFER_NOT_FOUND`/`TRANSIT_NOT_FOUND`. Probe-less guards
+/// admit.
+async fn transfer_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_inventory_server::public::native_command as inventory_read;
+    if module_id != "inventory" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let transfer_exists = inventory_read::read_statement("inventory_rd_record_exists_transfer")
+        .ok_or_else(record_probe_unavailable)?;
+    let transfer_sql = renumber(transfer_exists.sql);
+    let is_transfer = sqlx::query(sqlx::AssertSqlSafe(transfer_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    let transit = if is_transfer {
+        false
+    } else {
+        let transit_exists = inventory_read::read_statement("inventory_rd_record_exists_transit")
+            .ok_or_else(record_probe_unavailable)?;
+        let transit_sql = renumber(transit_exists.sql);
+        sqlx::query(sqlx::AssertSqlSafe(transit_sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some()
+    };
+    if !is_transfer && !transit {
+        return Ok(PointGate::Admit);
+    }
+    if actor.department_id.is_some() {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "TRANSFER_ACCESS_CHANGED",
+            "Choose a current inventory assignment.",
+        )));
+    }
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "inventory.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "TRANSFER_ACCESS_CHANGED",
+            "Choose a current authorized warehouse assignment.",
+        )));
+    }
+    let scope_statement =
+        inventory_read::read_statement("inventory_rd_transfer_scope_allowed")
+            .ok_or_else(record_probe_unavailable)?;
+    let scope_sql = renumber(scope_statement.sql);
+    let scope_allowed = sqlx::query(sqlx::AssertSqlSafe(scope_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind("inventory.read")
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !scope_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "TRANSFER_ACCESS_CHANGED",
+            "The original warehouse assignment is no longer current.",
+        )));
+    }
+    let outcome =
+        capability_history(&mut connection, &company, "supply.transfers", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+    if !outcome.allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "Warehouse transfers require the Supply purchase or retained history.",
+        )));
+    }
+    let source_kind = if transit {
+        "inventory_rd_transit_purchase_source"
+    } else {
+        "inventory_rd_transfer_purchase_source"
+    };
+    let source_statement =
+        inventory_read::read_statement(source_kind).ok_or_else(record_probe_unavailable)?;
+    let source_sql = renumber(source_statement.sql);
+    let visible = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if visible {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            if transit {
+                "TRANSIT_NOT_FOUND"
+            } else {
+                "TRANSFER_NOT_FOUND"
+            },
+            "This warehouse movement is unavailable in the current workspace.",
+        )))
+    }
+}
+
+/// Landed-cost point-read gate (NV014 A6 / NV028 slice-1c-13): mirrors
+/// TS `requireLandedCostWorkspaceRecordRead` — commerce-disabled
+/// admits (no module filter); landed-cost exists miss admits;
+/// finance scope chain denies 403 `LANDED_COST_ACCESS_CHANGED`; the
+/// scoped source denies 404 `LANDED_COST_NOT_FOUND` before history;
+/// all of `supply.advanced-inventory`, `supply.receiving`,
+/// `supply.stock` history required (403 `PACKAGE_REQUIRED`).
+/// Probe-less guards admit.
+async fn landed_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_inventory_server::public::native_command as inventory_read;
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let exists_statement =
+        inventory_read::read_statement("inventory_rd_record_exists_landed_cost")
+            .ok_or_else(record_probe_unavailable)?;
+    let exists_sql = renumber(exists_statement.sql);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(exists_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    if actor.department_id.is_some()
+        || !actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "finance.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "LANDED_COST_ACCESS_CHANGED",
+            "Choose a current original Finance assignment for landed cost.",
+        )));
+    }
+    let scope_statement =
+        inventory_read::read_statement("inventory_rd_landed_cost_scope_allowed")
+            .ok_or_else(record_probe_unavailable)?;
+    let scope_sql = renumber(scope_statement.sql);
+    let scope_allowed = sqlx::query(sqlx::AssertSqlSafe(scope_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind("finance.read")
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !scope_allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "LANDED_COST_ACCESS_CHANGED",
+            "The original landed-cost assignment is no longer current.",
+        )));
+    }
+    let source_statement = inventory_read::read_statement("inventory_rd_landed_source")
+        .ok_or_else(record_probe_unavailable)?;
+    let source_sql = renumber(source_statement.sql);
+    let visible = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !visible {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "LANDED_COST_NOT_FOUND",
+            "The original landed-cost receipt is unavailable in this workspace.",
+        )));
+    }
+    for capability in [
+        "supply.advanced-inventory",
+        "supply.receiving",
+        "supply.stock",
+    ] {
+        let outcome =
+            capability_history(&mut connection, &company, capability, mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "PACKAGE_REQUIRED",
+                "The original advanced inventory addon or retained history is required.",
+            )));
+        }
+    }
+    Ok(PointGate::Admit)
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -2110,6 +2373,14 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match quality_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match transfer_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match landed_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -2170,6 +2441,14 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match quality_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match transfer_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match landed_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -2288,6 +2567,16 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match quality_point_gate(&self.pool, &self.clock, actor, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match transfer_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match landed_point_gate(&self.pool, &self.clock, actor, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
