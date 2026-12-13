@@ -87,7 +87,7 @@ describe('POS lane876 core row-lock retirement (ex r37 renderer folds)', () => {
       expect(owner).toContain(`"${kind}"`);
       expect(bridge).toContain(`'${kind}'`);
     }
-    expect(owner).toContain('assert_eq!(KINDS.len(), 276)');
+    expect(owner).toContain('assert_eq!(KINDS.len(), 278)');
   });
 
   test('per-site byte oracles: all sixteen call sites delegate with the original binds', () => {
@@ -124,7 +124,7 @@ describe('POS lane876 core row-lock retirement (ex r37 renderer folds)', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(62);
+    expect(total).toBe(60);
     expect(total).toBeLessThan(182);
   });
 });

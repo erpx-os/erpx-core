@@ -34,7 +34,7 @@ describe('POS read-tail r32 hotel property native cutover', () => {
     expect(owner).toContain('crate::adapters::hotel_reads::FULFILLMENT_PROPERTY');
     expect(owner).toContain('crate::adapters::hotel_reads::supported(kind)');
     expect(owner).toContain('crate::adapters::hotel_reads::sql(kind)');
-    expect(owner).toContain('assert_eq!(KINDS.len(), 276)');
+    expect(owner).toContain('assert_eq!(KINDS.len(), 278)');
   });
 
   test('former inline literals are gone and the call site delegates', () => {
@@ -69,7 +69,7 @@ describe('POS read-tail r32 hotel property native cutover', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(62);
+    expect(total).toBe(60);
     expect(total).toBeLessThan(191);
   });
 });

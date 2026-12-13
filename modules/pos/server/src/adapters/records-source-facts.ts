@@ -1,15 +1,21 @@
 import { hasPermission } from "@erpx/platform-contracts/permissions";
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
-import { assignmentReadSql } from '@erpx/identity-access-server/public/record-source-authority';
 import { posPackageEnforcementMode } from '@erpx/commercial-server/public/purchase-command-boundary';
-import { purchasedCapabilityPredicate, packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
+import { nativePosPlan } from './native-owner-write';
 
-/** Minimal source identifiers, with the same current authority as the record reader. */
+/**
+ * Minimal source identifiers, with the same current authority as the record
+ * reader. The owner SQL lives in the Rust registry
+ * (`pos_read_record_source_ids` / `pos_read_record_source_ids_enforced` in
+ * `read_tail_r34_reads`); this port only selects the enforced shape from the
+ * typed deployment fact and carries the retired bind order. The denied shape
+ * stays the table-free `WHERE FALSE` sentinel its callers skip without
+ * preparing; no mirror or fallback reader remains for the permitted shapes.
+ */
 export async function readableRecordSourceIds(a: WorkContext) {
     if (!hasPermission(a, "pos.read") || a.departmentId) return { sql: "SELECT NULL::text id WHERE FALSE", bindings: [] as unknown[] };
-    const enforced=await posPackageEnforcementMode()==='enforced';
-    const clock=enforced?`WITH purchase_clock AS MATERIALIZED (SELECT ${packageClockSql} observed_at) `:'',join=enforced?' CROSS JOIN purchase_clock':'';
-    const purchase=enforced?purchasedCapabilityPredicate('s.company_id','pos.sales','history','purchase_clock.observed_at'):'TRUE';
-    return { sql: `${clock}SELECT s.id FROM pos_sales s${join} WHERE s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR NULL::text=?) AND ${purchase} AND ${assignmentReadSql("s", "pos.read").replaceAll("s.department_id", "NULL::text")}`,
-        bindings: [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role] };
+    const enforced = await posPackageEnforcementMode() === 'enforced';
+    const bindings: unknown[] = [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role];
+    const plan = await nativePosPlan(a.companyId, enforced ? 'pos_read_record_source_ids_enforced' : 'pos_read_record_source_ids', bindings);
+    return { sql: plan.sql, bindings };
 }

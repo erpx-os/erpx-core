@@ -59,7 +59,7 @@ describe('POS read-tail r31 list-read native cutover', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(62);
+    expect(total).toBe(60);
     expect(total).toBeLessThan(191);
   });
 });

@@ -191,7 +191,7 @@ describe('native POS sale-child detail read bridge', () => {
     const owner = readFileSync(new URL('../../../modules/pos/server/src/adapters/owner_writes.rs', import.meta.url), 'utf8');
     expect(registry).toContain('assert_eq!(KINDS.len(), 13)');
     expect(registry).toContain('assert_eq!(EXPECTED.len(), 13)');
-    expect(owner).toContain('assert_eq!(KINDS.len(), 276)');
+    expect(owner).toContain('assert_eq!(KINDS.len(), 278)');
     expect(owner).toContain('assert_eq!(crate::adapters::sale_child_reads::KINDS.len(), 13)');
     for (const item of cases) {
       expect(registry).toContain(`"${item.sql}"`);

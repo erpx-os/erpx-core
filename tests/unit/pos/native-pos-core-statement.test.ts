@@ -1846,15 +1846,15 @@ describe('native POS read-tail r34 attachment, image, startup and record stateme
     expect(recordsConsumer).toContain('nativePosRecordSourceSaleGuard');
   });
 
-  it('mounts all 39 kinds in the Rust registry and the owner allow-list', async () => {
+  it('mounts all 41 kinds in the Rust registry and the owner allow-list', async () => {
     const { readFileSync } = await import('node:fs');
     const registry = readFileSync(new URL('../../../modules/pos/server/src/adapters/read_tail_r34_reads.rs', import.meta.url), 'utf8');
     const owner = readFileSync(new URL('../../../modules/pos/server/src/adapters/owner_writes.rs', import.meta.url), 'utf8');
     for (const item of [...ownerCases, ...guardCases, ...stepCases])
       expect(registry).toContain(`"${item.sql}"`);
     expect(registry).toContain('pub const KINDS: &[&str] = &[');
-    expect(owner).toContain('assert_eq!(KINDS.len(), 276)');
-    expect(owner).toContain('assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 39)');
+    expect(owner).toContain('assert_eq!(KINDS.len(), 278)');
+    expect(owner).toContain('assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 41)');
     expect(owner).toContain('crate::adapters::read_tail_r34_reads::supported(kind)');
     expect(registry).toContain('LOCK TABLE pos_sales,pos_registers');
     expect(registry).toContain('FOR SHARE');

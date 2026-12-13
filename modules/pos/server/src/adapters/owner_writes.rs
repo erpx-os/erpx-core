@@ -627,6 +627,10 @@ pub const KINDS: &[&str] = &[
     // company-free attachment backfill image scan.
     crate::adapters::read_tail_r34_reads::ATTACHMENT_POLICY_PRODUCT,
     crate::adapters::read_tail_r34_reads::ATTACHMENT_BACKFILL_IMAGES,
+    // POS record-source id set (read-tail r34 registry, appended): readable
+    // sale ids under the pos.read gate, plain and purchase-enforced shapes.
+    crate::adapters::read_tail_r34_reads::RECORD_SOURCE_IDS,
+    crate::adapters::read_tail_r34_reads::RECORD_SOURCE_IDS_ENFORCED,
     // POS workspace reads (lane 895): closed owner statements retired from
     // the inline literals in pos.ts, pos-core.ts, pos-daily.ts and
     // pos-stripe.ts. The day-close/OAuth kinds carry the caller row lock.
@@ -915,7 +919,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_kind_is_allow_listed_with_parameterized_owner_sql() {
-        assert_eq!(KINDS.len(), 276);
+        assert_eq!(KINDS.len(), 278);
         for kind in KINDS {
             assert!(supported(kind), "kind must be allow listed: {kind}");
             // Dynamic startup-entry kinds are planned (release-stamped /
@@ -1552,7 +1556,7 @@ mod tests {
             }
             assert!(sql(kind).is_some(), "r34 kind must carry SQL: {kind}");
         }
-        assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 39);
+        assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 41);
     }
 
     /// The five synchronous POS lock plans are mounted through the same owner

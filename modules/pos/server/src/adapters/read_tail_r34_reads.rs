@@ -91,6 +91,15 @@ pub const ATTACHMENT_POLICY_PRODUCT: &str = "pos_read_attachment_policy_product"
 /// POS attachment backfill image scan retired from `attachment-migration-facts.ts`:
 /// the fixed company-free specialized-attachment image read. No binds.
 pub const ATTACHMENT_BACKFILL_IMAGES: &str = "pos_read_attachment_backfill_images";
+/// POS record-source id set retired from `records-source-facts.ts`: the
+/// readable `pos_sales` id projection under the `pos.read` assignment gate.
+/// The non-enforced kind carries the plain `TRUE` purchase predicate; the
+/// enforced kind carries the materialized purchase-clock CTE and the frozen
+/// `pos` history capability probe. Binds stay in the retired order
+/// `[company_id, branch_id, branch_id, department_id, department_id,
+/// assignment_id, user_id, role]` on both kinds.
+pub const RECORD_SOURCE_IDS: &str = "pos_read_record_source_ids";
+pub const RECORD_SOURCE_IDS_ENFORCED: &str = "pos_read_record_source_ids_enforced";
 
 pub const KINDS: &[&str] = &[
     ATTACH_OWNER_SALE,
@@ -132,6 +141,8 @@ pub const KINDS: &[&str] = &[
     EXEC_POS_PAYMENT_MIX_DEFAULT,
     ATTACHMENT_POLICY_PRODUCT,
     ATTACHMENT_BACKFILL_IMAGES,
+    RECORD_SOURCE_IDS,
+    RECORD_SOURCE_IDS_ENFORCED,
 ];
 
 pub fn supported(kind: &str) -> bool {
@@ -391,6 +402,18 @@ pub fn sql(kind: &str) -> Option<&'static str> {
         ATTACHMENT_BACKFILL_IMAGES => r#"SELECT image.*,product.version product_version FROM pos_product_images image
     JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products) product ON product.id=image.product_id AND product.company_id=image.company_id
     WHERE image.attachment_source_id IS NULL ORDER BY image.created_at,image.id"#,
+        RECORD_SOURCE_IDS => r#"SELECT s.id FROM pos_sales s WHERE s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR NULL::text=?) AND TRUE AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'pos.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=NULL::text))"#,
+        RECORD_SOURCE_IDS_ENFORCED => r#"WITH purchase_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint observed_at) SELECT s.id FROM pos_sales s CROSS JOIN purchase_clock WHERE s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR NULL::text=?) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=purchase_clock.observed_at AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=s.company_id AND retained_at<=purchase_clock.observed_at
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'pos.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=NULL::text))"#,
         _ => return None,
     })
 }
@@ -1094,12 +1117,24 @@ mod tests {
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#, 21),
+        (RECORD_SOURCE_IDS, r#"SELECT s.id FROM pos_sales s WHERE s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR NULL::text=?) AND TRUE AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'pos.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=NULL::text))"#, 8),
+        (RECORD_SOURCE_IDS_ENFORCED, r#"WITH purchase_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint observed_at) SELECT s.id FROM pos_sales s CROSS JOIN purchase_clock WHERE s.company_id=? AND (?::text IS NULL OR s.branch_id=?) AND (?::text IS NULL OR NULL::text=?) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=s.company_id AND starts_at<=purchase_clock.observed_at AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=s.company_id AND retained_at<=purchase_clock.observed_at
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=s.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'pos.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=s.branch_id OR g.scope_kind='department' AND g.scope_node_id=NULL::text))"#, 8),
     ];
 
     #[test]
     fn r34_sql_is_byte_identical_with_expected_binds() {
-        assert_eq!(KINDS.len(), 37);
-        assert_eq!(EXPECTED.len(), 33);
+        assert_eq!(KINDS.len(), 41);
+        assert_eq!(EXPECTED.len(), 35);
         for (kind, expected, binds) in EXPECTED {
             assert!(supported(kind), "r34 kind must be allow listed: {kind}");
             let stmt = sql(kind).unwrap_or_else(|| panic!("missing SQL for {kind}"));
@@ -1131,10 +1166,12 @@ mod tests {
             EXEC_POS_PAYMENT_MIX_DEFAULT,
             ATTACHMENT_POLICY_PRODUCT,
             ATTACHMENT_BACKFILL_IMAGES,
+            RECORD_SOURCE_IDS,
+            RECORD_SOURCE_IDS_ENFORCED,
         ] {
             let stmt = sql(kind).expect("read kind");
             assert!(
-                stmt.starts_with("SELECT"),
+                stmt.starts_with("SELECT") || stmt.starts_with("WITH "),
                 "read kind must be SELECT-only: {kind}"
             );
             for forbidden in [

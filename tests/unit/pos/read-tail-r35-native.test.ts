@@ -135,7 +135,7 @@ describe('POS read-tail r35 native Stripe keyed reads', () => {
     const owner = read('owner_writes.rs');
     expect(registry).toContain('assert_eq!(KINDS.len(), 14)');
     expect(registry).toContain('assert_eq!(EXPECTED.len(), 14)');
-    expect(owner).toContain('assert_eq!(KINDS.len(), 276)');
+    expect(owner).toContain('assert_eq!(KINDS.len(), 278)');
     expect(owner).toContain('assert_eq!(crate::adapters::stripe_reads::KINDS.len(), 14)');
     expect(owner).toContain('assert_eq!(crate::adapters::sale_child_reads::KINDS.len(), 13)');
     for (const name of ['STRIPE_EVENT_BY_ID', 'CONNECTIONS_READY', 'SALE_NUMBER_BY_ID', 'REFUND_PAYMENT_BY_REFUND'])
@@ -150,7 +150,7 @@ describe('POS read-tail r35 native Stripe keyed reads', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(62);
+    expect(total).toBe(60);
     expect(total).toBeLessThan(188);
   });
 
