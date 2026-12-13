@@ -1,12 +1,15 @@
-//! Bounded Rust execution for the Sales notification read family.
+//! Bounded Rust execution for the Sales notification read family and the
+//! purchase-authority read family.
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
 //! and returns typed JSON rows. No SQL, kind or projection is accepted from
 //! the wire beyond the allow-list: an unlisted kind, a bind-count mismatch
-//! or a non-scalar bind fails closed. Callers of this family open their own
-//! autocommit handle today, so pool execution observes the same committed
-//! state; caller-unit reads stay on `command-plan` elsewhere.
+//! or a non-scalar bind fails closed. Callers of these families open their own
+//! autocommit handle today and run no write on that unit before the read, so
+//! pool execution observes the same committed state; caller-unit reads
+//! (composed fragments, guards, settlement facts, price resolution) stay on
+//! `command-plan` elsewhere.
 
 use crate::adapters::native_sales_read_sql::{NativeSalesReadStatement, read_statement};
 use erpx_platform_runtime_server::public::postgres::{
@@ -29,15 +32,22 @@ pub trait SalesReadExecute: Send + Sync {
     ) -> SalesReadExecuteFuture<'a>;
 }
 
-/// The bounded notification family migrated from caller-unit plan transport
-/// to Rust row transport. Every other registered kind stays plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 6] = [
+/// The bounded notification family and purchase-authority family migrated
+/// from caller-unit plan transport to Rust row transport. Every other
+/// registered kind stays plan-only here.
+pub const READ_EXECUTE_KINDS: [&str; 12] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
     "sales_rd_notification_source_prod",
     "sales_rd_notification_attempt",
     "sales_rd_notification_reconciliation_installed",
+    "sales_rd_followup_source_followup",
+    "sales_rd_followup_source_order",
+    "sales_rd_followup_authority",
+    "sales_rd_pricing_scope_read",
+    "sales_rd_pricing_scope_sales",
+    "sales_rd_metric_authority",
 ];
 
 pub fn is_read_execute_kind(kind: &str) -> bool {
@@ -249,10 +259,12 @@ mod tests {
 
     #[test]
     fn unlisted_registered_kind_is_rejected() {
-        // Registered for caller-unit plan transport, but outside this
-        // family: row execution must refuse it.
+        // Registered for caller-unit plan transport, but outside these
+        // families: row execution must refuse it.
         assert!(read_statement("sales_rd_price_list_active").is_some());
         assert!(statement_for("sales_rd_price_list_active", 1).is_err());
+        assert!(read_statement("sales_rd_followup_list_true").is_some());
+        assert!(statement_for("sales_rd_followup_list_true", 9).is_err());
         assert!(statement_for("sales_rd_notification_settings_extra", 1).is_err());
     }
 

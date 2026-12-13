@@ -44,8 +44,8 @@ describe('native Sales followup purchase source reads', () => {
     expect(transport).not.toContain('SALES_RD_FOLLOWUP_SOURCE_FOLLOWUP');
     expect(transport).not.toContain('SALES_RD_FOLLOWUP_SOURCE_ORDER');
     expect(purchases).toContain('const values=[target.id,actor.companyId,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId];');
-    expect(purchases).toContain("nativeSalesReadFirst<Source>('sales_rd_followup_source_followup',values,database)");
-    expect(purchases).toContain("nativeSalesReadFirst<Source>('sales_rd_followup_source_order',values,database)");
+    expect(purchases).toContain("nativeSalesReadRows<Source>('sales_rd_followup_source_followup',values)");
+    expect(purchases).toContain("nativeSalesReadRows<Source>('sales_rd_followup_source_order',values)");
     expect(purchases).not.toContain('witness::text witness,${target.kind');
     expect(purchases).not.toContain('const followupExists=');
   });

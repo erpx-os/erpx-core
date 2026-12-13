@@ -16,6 +16,7 @@ const commerceFacts = read('commerce-facts.ts');
 const pricingPurchases = read('pricing-purchases.ts');
 const commerceOwner = read('commerce-owner-sources.ts');
 const workflowNotification = read('workflow-notification-source.ts');
+const followupPurchases = read('followup-purchases.ts');
 
 const deleted = [
   'SALES_RD_CALENDAR_FOLLOWUPS_TRUE',
@@ -68,6 +69,16 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
       expect(source).not.toContain("sales_rd_${");
       expect(source).not.toContain('sales_rd_\' +');
     }
+  });
+
+  test('purchase-authority family executes in Rust; guard stays caller-unit', () => {
+    expect(followupPurchases).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_followup_authority'");
+    expect(followupPurchases).not.toContain("nativeSalesReadFirst<{allowed:boolean}>('sales_rd_followup_authority'");
+    expect(followupPurchases).toContain("nativeSalesReadFirst<Record<string,unknown>>('sales_rd_followup_guard',[id],database)");
+    expect(pricingPurchases).toContain("nativeSalesReadRows<{allowed:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.companyId])");
+    expect(pricingPurchases).not.toContain('nativeSalesReadFirst');
+    expect(metric).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");
+    expect(metric).not.toContain('nativeSalesReadFirst');
   });
 
   test('evidence prefix and notification-by-fulfillment kinds are literals, transport consts gone', () => {

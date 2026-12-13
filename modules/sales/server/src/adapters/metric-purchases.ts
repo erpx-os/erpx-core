@@ -4,10 +4,10 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {commercePackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
-import {nativeSalesPlan,nativeSalesReadFirst} from './native-sales-read';
+import {nativeSalesPlan,nativeSalesReadRows} from './native-sales-read';
 export async function salesFollowupMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){
  const mode=await commercePackageEnforcementMode(),access=await readPurchasedAccesses(database,mode,actor.companyId,["sales.quotes","sales.orders"]);if(mode!=="enforced")return {"overdue-followups":true};
- const current=actor.modules.includes("crm")&&hasPermission(actor,"commerce.read")&&!!(await nativeSalesReadFirst<{allowed:boolean}>('sales_rd_metric_authority',[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.companyId,actor.branchId,actor.departmentId],database))?.allowed;
+ const current=actor.modules.includes("crm")&&hasPermission(actor,"commerce.read")&&!!(await nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority',[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.companyId,actor.branchId,actor.departmentId]))[0]?.allowed;
  return {"overdue-followups":current&&(access["sales.quotes"].history||access["sales.orders"].history)};
 }
 /** The original quotation/Sales source decides each follow-up capability,

@@ -40,7 +40,7 @@ describe('native Sales CRM assignment predicates', () => {
     expect(transport).not.toContain('SALES_RD_CRM_ASSIGNMENT_PLAIN');
     expect(transport).not.toContain('SALES_RD_CRM_ASSIGNMENT_ALIASED');
     expect(metric).toContain("'sales_rd_metric_authority'");
-    expect(metric).toContain('nativeSalesReadFirst<{allowed:boolean}>');
+    expect(metric).toContain('nativeSalesReadRows<{allowed:boolean}>');
     expect(metric).not.toContain('crmAssignmentExists');
     expect(metric).not.toContain('jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array');
   });

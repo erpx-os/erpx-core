@@ -463,7 +463,7 @@ test('keeps one native Sales follow-up source plan for the enforced and non-enfo
  expect(source).toContain("'sales_rd_followup_metric_source'");
  expect(source).toContain("const kind=enforced?'sales_rd_followup_metric_source':'sales_rd_followup_metric_projection';");
  expect(source.match(/nativeSalesPlan\(/g)).toHaveLength(1);
- expect(source).toContain("nativeSalesReadFirst<{allowed:boolean}>('sales_rd_metric_authority'");
+ expect(source).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");
  expect(source).toContain('return {sql:planned.sql,args:planned.values};');
  expect(source).not.toContain('followupSourceSelect=');
  expect(source).not.toContain('${followupMetricPrefix} FROM customer_followups followup JOIN ');

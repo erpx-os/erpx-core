@@ -7,21 +7,23 @@ import type {FollowupPurchaseControls} from '@erpx/sales-ui/lib/followup-purchas
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import type {WorkItem} from '@erpx/work-projection-ui/lib/work-item';
-import {nativeSalesPlan,nativeSalesReadAll,nativeSalesReadFirst} from './native-sales-read';
+import {nativeSalesPlan,nativeSalesReadAll,nativeSalesReadFirst,nativeSalesReadRows} from './native-sales-read';
 type FollowupPurchaseTarget={kind:'followup'|'order';id:string};
 type Source={id:string;company_id:string;branch_id:string;department_id:string|null;order_kind:'quote'|'sales';witness:string;owner_id:string|null;due_date:string|null;status:string|null;version:number|null};
 const capability=(kind:Source['order_kind'])=>kind==='quote'?'sales.quotes':'sales.orders';
-async function source(database:SqlDatabase,actor:WorkContext,target:FollowupPurchaseTarget){
- /** Owner-local source read: the command-plan registry owns both rendered
-  * statements; only bounded target/scope identities cross the wire. */
+async function source(_database:SqlDatabase,actor:WorkContext,target:FollowupPurchaseTarget){
+ /** Owner-local source read: the native owner executes both registered
+  * statements (read-execute); only bounded target/scope identities cross
+  * the wire. Callers open their own autocommit handle and write nothing
+  * before this read, so pool execution observes the same committed state. */
  const values=[target.id,actor.companyId,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId];
- const row=target.kind==='followup'
-  ? await nativeSalesReadFirst<Source>('sales_rd_followup_source_followup',values,database)
-  : await nativeSalesReadFirst<Source>('sales_rd_followup_source_order',values,database);
+ const row=(target.kind==='followup'
+  ? await nativeSalesReadRows<Source>('sales_rd_followup_source_followup',values)
+  : await nativeSalesReadRows<Source>('sales_rd_followup_source_order',values))[0]??null;
  if(!row)throw new ApiError(404,'CUSTOMER_FOLLOWUP_SOURCE_NOT_FOUND','The actual customer quotation or Sales source is unavailable in this workspace.');return row;
 }
-async function authority(database:SqlDatabase,actor:WorkContext,permissions:readonly string[],record?:Source){
- for(const permission of permissions){if(!hasPermission(actor,permission))throw new ApiError(403,'FOLLOWUP_ACCESS_CHANGED','Choose a current authorized Sales role.');const current=await nativeSalesReadFirst<{allowed:boolean}>('sales_rd_followup_authority',[actor.assignmentId,actor.userId,actor.role,actor.companyId,record?.branch_id??actor.branchId,record?.department_id??actor.departmentId],database);if(!current?.allowed)throw new ApiError(403,'FOLLOWUP_ACCESS_CHANGED','The original customer follow-up assignment is no longer current.');}
+async function authority(_database:SqlDatabase,actor:WorkContext,permissions:readonly string[],record?:Source){
+ for(const permission of permissions){if(!hasPermission(actor,permission))throw new ApiError(403,'FOLLOWUP_ACCESS_CHANGED','Choose a current authorized Sales role.');const current=(await nativeSalesReadRows<{allowed:boolean}>('sales_rd_followup_authority',[actor.assignmentId,actor.userId,actor.role,actor.companyId,record?.branch_id??actor.branchId,record?.department_id??actor.departmentId]))[0]??null;if(!current?.allowed)throw new ApiError(403,'FOLLOWUP_ACCESS_CHANGED','The original customer follow-up assignment is no longer current.');}
 }
 export async function followupPurchasedAccess(database:SqlDatabase,actor:WorkContext,target?:FollowupPurchaseTarget):Promise<FollowupPurchaseControls|undefined>{
  const mode=await commercePackageEnforcementMode();if(mode==='disabled')return undefined;const actual=target?await source(database,actor,target):undefined;await authority(database,actor,['commerce.read'],actual);const values=Object.values(await readPurchasedAccesses(database,mode,actor.companyId,actual?[capability(actual.order_kind)]:['sales.quotes','sales.orders']));return {newWork:values.some(value=>value.newWork),settleExisting:values.some(value=>value.settleExisting),history:values.some(value=>value.history),revision:values.map(value=>value.revision).join(':')};
