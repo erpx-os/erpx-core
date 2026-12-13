@@ -1277,21 +1277,11 @@ const STATEMENTS: &[NativeSupportReadStatement] = &[
     READ_SESSION_TARGET_ELIGIBLE,
 ];
 
-/// A planned owner read fragment. Unlike [`NativeSupportReadStatement`], a
-/// fragment is not executable on its own: the caller appends one closed tail
-/// shape and binds only that tail. `tail_bind_counts` pins the shapes the owner
-/// admits, so a caller cannot smuggle a different arity through the plan route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeSupportReadFragment {
-    pub kind: &'static str,
-    pub sql: &'static str,
-    pub tail_bind_counts: &'static [usize],
-}
-
 /// Native successor of the TypeScript `supportTicketPortalValidBindings`
-/// subquery. The fragment carries no binds; the caller appends one of the
-/// pinned outer tails: staff by id (1), verified customer identity (4) or
-/// staff workspace scope (9).
+/// subquery. The head is composed only inside the fixed-arity kinds below
+/// (staff by id 1 bind, verified customer identity 4 binds, staff workspace
+/// scope 9 binds); no dynamic fragment kind is registered, so no caller can
+/// append a tail shape or smuggle a different arity through the plan route.
 pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";
 macro_rules! sql_ticket_portal_valid_bindings {
     () => {
@@ -1299,11 +1289,6 @@ macro_rules! sql_ticket_portal_valid_bindings {
     };
 }
 const SQL_TICKET_PORTAL_VALID_BINDINGS: &str = sql_ticket_portal_valid_bindings!();
-const READ_TICKET_PORTAL_VALID_BINDINGS: NativeSupportReadFragment = NativeSupportReadFragment {
-    kind: RD_TICKET_PORTAL_VALID_BINDINGS,
-    sql: SQL_TICKET_PORTAL_VALID_BINDINGS,
-    tail_bind_counts: &[1, 4, 9],
-};
 
 /// Native successor of the TypeScript `ticketPortalBinding` staff read. The
 /// caller binds `[binding_id]`; the valid-binding head is the exact retired
@@ -1338,9 +1323,10 @@ const READ_TICKET_PORTAL_WORKSPACE: NativeSupportReadStatement = NativeSupportRe
 
 /// Native successor of the TypeScript static purchase half of the portal
 /// customer public scope. The environment-dependent scheduled-feature half
-/// stays in TypeScript so no deployment policy is frozen here. The fragment
-/// owns the materialized clock CTE and the two history capability probes; it
-/// carries no binds and admits tail [0].
+/// stays in TypeScript so no deployment policy is frozen here. The scope owns
+/// the materialized clock CTE and the two history capability probes; it is
+/// composed only inside the fixed-arity customer-binding kinds (4/4/5 binds)
+/// and is not registered as a plannable fragment kind.
 pub const RD_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = "support_rd_ticket_portal_customer_purchase";
 macro_rules! sql_ticket_portal_customer_purchase {
     () => {
@@ -1348,11 +1334,6 @@ macro_rules! sql_ticket_portal_customer_purchase {
     };
 }
 const SQL_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = sql_ticket_portal_customer_purchase!();
-const READ_TICKET_PORTAL_CUSTOMER_PURCHASE: NativeSupportReadFragment = NativeSupportReadFragment {
-    kind: RD_TICKET_PORTAL_CUSTOMER_PURCHASE,
-    sql: SQL_TICKET_PORTAL_CUSTOMER_PURCHASE,
-    tail_bind_counts: &[0],
-};
 
 /// Native successor of the TypeScript verified-customer binding read. The
 /// caller binds `[user_id, binding_id, email, now]`; the valid-binding head,
@@ -1624,19 +1605,9 @@ const READ_TICKET_PORTAL_IMAGE_CORE: NativeSupportReadStatement = NativeSupportR
     bind_count: 1,
 };
 
-const FRAGMENTS: &[NativeSupportReadFragment] = &[
-    READ_TICKET_PORTAL_VALID_BINDINGS,
-    READ_TICKET_PORTAL_CUSTOMER_PURCHASE,
-];
-
 /// Resolve an allow-listed owner read kind. Any unregistered kind fails closed.
 pub fn read_statement(kind: &str) -> Option<&'static NativeSupportReadStatement> {
     STATEMENTS.iter().find(|statement| statement.kind == kind)
-}
-
-/// Resolve an allow-listed owner read fragment. Any unregistered kind fails closed.
-pub fn read_fragment(kind: &str) -> Option<&'static NativeSupportReadFragment> {
-    FRAGMENTS.iter().find(|fragment| fragment.kind == kind)
 }
 
 /// Renumber `?` placeholders to `$1..$n` in bind order (the same rendering
@@ -2316,24 +2287,16 @@ mod tests {
 
     #[test]
     fn ticket_portal_fragments_pin_closed_tail_shapes() {
-        assert_eq!(FRAGMENTS.len(), 2);
-        assert!(read_fragment("support_rd_unknown_fragment").is_none());
         for kind in [RD_TICKET_PORTAL_VALID_BINDINGS, RD_TICKET_PORTAL_CUSTOMER_PURCHASE] {
-            assert!(read_statement(kind).is_none(), "fragments are not executable reads");
+            assert!(read_statement(kind).is_none(), "deregistered fragment kinds are not executable reads");
         }
-
-        let valid = read_fragment(RD_TICKET_PORTAL_VALID_BINDINGS).expect("valid bindings fragment");
-        assert_eq!(valid.tail_bind_counts, &[1, 4, 9]);
-        assert_eq!(valid.sql.matches('?').count(), 0);
-        assert!(valid.sql.starts_with("SELECT binding.* FROM support_ticket_portal_bindings"));
-        assert!(valid.sql.contains("JOIN command_receipts birth ON birth.command_id=binding.prepare_command_id"));
-        assert!(valid.sql.contains("birth.operation='support.ticket-portal.prepare'"));
-
-        let purchase = read_fragment(RD_TICKET_PORTAL_CUSTOMER_PURCHASE).expect("customer purchase scope");
-        assert_eq!(purchase.tail_bind_counts, &[0]);
-        assert!(purchase.sql.starts_with("EXISTS(WITH support_portal_clock"));
-        assert!(purchase.sql.contains("support_portal_clock.now_ms"));
-        assert_eq!(purchase.sql.matches('?').count(), 0);
+        assert_eq!(SQL_TICKET_PORTAL_VALID_BINDINGS.matches('?').count(), 0);
+        assert!(SQL_TICKET_PORTAL_VALID_BINDINGS.starts_with("SELECT binding.* FROM support_ticket_portal_bindings"));
+        assert!(SQL_TICKET_PORTAL_VALID_BINDINGS.contains("JOIN command_receipts birth ON birth.command_id=binding.prepare_command_id"));
+        assert!(SQL_TICKET_PORTAL_VALID_BINDINGS.contains("birth.operation='support.ticket-portal.prepare'"));
+        assert_eq!(SQL_TICKET_PORTAL_CUSTOMER_PURCHASE.matches('?').count(), 0);
+        assert!(SQL_TICKET_PORTAL_CUSTOMER_PURCHASE.starts_with("EXISTS(WITH support_portal_clock"));
+        assert!(SQL_TICKET_PORTAL_CUSTOMER_PURCHASE.contains("support_portal_clock.now_ms"));
 
         let full = read_statement(RD_TICKET_PORTAL_IMAGE_FULL).expect("full image read");
         assert_eq!(full.bind_count, 1);
@@ -2348,15 +2311,6 @@ mod tests {
         assert!(!core.sql.contains("support_ticket_portal_reads"));
         assert!(!core.sql.contains("support_ticket_portal_acknowledgements"));
         assert_eq!(core.sql.matches('?').count(), 1);
-
-        for fragment in FRAGMENTS {
-            assert!(
-                fragment.sql.starts_with("SELECT ") || fragment.sql.starts_with("EXISTS("),
-                "fragment must be a closed read expression: {}",
-                fragment.kind
-            );
-            assert!(!fragment.sql.contains(';'));
-        }
     }
 
     #[test]

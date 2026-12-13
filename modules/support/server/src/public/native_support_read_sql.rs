@@ -4,7 +4,7 @@ pub use crate::adapters::native_support_read_sql::{
     read_support_ticket_attachment_source,
     IncidentAttachmentSource, IncidentAttachmentSourceLink, lock_incident_attachment_owner_sources,
     read_incident_attachment_source, read_incident_attachment_source_links,
-    read_fragment, read_statement, service_team_name, NativeSupportReadFragment,
+    read_statement, service_team_name,
     NativeSupportReadStatement,
     guard_statement, NativeSupportGuard,
     RD_CALENDAR_SUPPORT_INCIDENTS,

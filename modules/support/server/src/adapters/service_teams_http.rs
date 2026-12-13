@@ -206,19 +206,7 @@ async fn plan_read(
                 "statements": [{ "sql": statement.sql, "values": values }]
             }));
         }
-        let fragment = crate::adapters::native_support_read_sql::read_fragment(kind)
-            .ok_or_else(validation_failed)?;
-        if !values.is_empty() {
-            return Err(validation_failed());
-        }
-        Ok(json!({
-            "statements": [{
-                "sql": fragment.sql,
-                "values": [],
-                "fragment": true,
-                "tailBindCounts": fragment.tail_bind_counts
-            }]
-        }))
+        Err(validation_failed())
     }
     .await;
     match result {
