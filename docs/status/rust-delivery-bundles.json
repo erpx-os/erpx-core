@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38135,
+    "revision": 38137,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -287617,18 +287617,11 @@
         "resources": [
           "ui:main-sales-followup-entry"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T09:11:44.973Z",
-          "heartbeatAt": "2026-12-13T09:34:35.462Z",
-          "expiresAt": "2026-12-13T10:04:35.462Z",
-          "generation": 354
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "5555b6ff6732b3ff5b4f1a11e3072f81cbbf5527",
-        "lastPushedSha": "5555b6ff6732b3ff5b4f1a11e3072f81cbbf5527",
+        "lastPushedSha": "ee8685355f4c82476a0c94de92df0fe746a2715c",
         "checks": [
           {
             "sourceSha": "dd73c0a1f90dfade79a9a1e05c8fe593d25a15c1",
@@ -287656,15 +287649,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: 4499d1f96 on remote; 51 route tests passed. Complete signed quote CTA/drawer and verify real Follow-up create/assign. Quotation was slow and a prior route logged missing native return-line context. Existing Sales native command is mounted; the presenter still uses a TS read.",
+        "blocker": "released with work preserved",
+        "nextAction": "Partial slice landed ee8685355f4c82476a0c94de92df0fe746a2715c (spot pass). Remaining: customer-followups.tsx:46 create expectedVersion:1 (UI owner outside lane allowlist) + unit/integration proof. See OCW942 report blockers.",
         "handoff": {
-          "runId": "run-main-ux-runtime",
-          "agentId": "hy4-dev-followup",
-          "at": "2026-11-27T21:53:48.124Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "4499d1f96 on remote; 51 route tests passed. Complete signed quote CTA/drawer and verify real Follow-up create/assign. Quotation was slow and a prior route logged missing native return-line context. Existing Sales native command is mounted; the presenter still uses a TS read."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T09:38:33.541Z",
+          "previousStatus": "blocked",
+          "reason": "released with work preserved",
+          "nextAction": "Partial slice landed ee8685355f4c82476a0c94de92df0fe746a2715c (spot pass). Remaining: customer-followups.tsx:46 create expectedVersion:1 (UI owner outside lane allowlist) + unit/integration proof. See OCW942 report blockers."
         }
       },
       {
@@ -364768,7 +364761,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T09:37:04.176Z",
+    "updatedAt": "2026-12-13T09:38:33.565Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
