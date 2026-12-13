@@ -25,6 +25,7 @@ pub mod work_card_selection;
 pub mod work_home_unread_http;
 pub mod work_intake_review_http;
 pub mod work_intake_review_postgres;
+pub mod staff_presentation;
 pub mod work_snapshot_sources;
 pub mod workspace_preference;
 

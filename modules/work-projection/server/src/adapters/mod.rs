@@ -15,6 +15,7 @@ pub mod owner_write_http;
 pub mod owner_write_postgres;
 pub mod page_layouts_http;
 pub mod page_layouts_read;
+pub mod staff_presentation;
 pub(crate) mod quick_access_preferences;
 pub mod work_capability_probes;
 pub mod work_card_availability_source;

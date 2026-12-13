@@ -332,4 +332,29 @@ describe('work_projection next-read-family-1 staff-page retained anchors', () =>
       expect(manifest.exports).toHaveProperty(key);
     }
   });
+
+  it('pins the owner-local native staff presenter (R8W352)', async () => {
+    const presenter = await readFile(
+      at('modules/work-projection/server/src/adapters/staff_presentation.rs'),
+      'utf8',
+    );
+    for (const anchor of [
+      'pub async fn staff_presentation',
+      'pub fn staff_presentation_router',
+      'pub trait StaffPresentationAuthority',
+      'pub trait StaffPresentationReader',
+      'pub fn project_selection',
+      'pub fn workspace_base',
+      'project_picker_strict',
+      '/api/v1/holdings/{holding_slug}/work/staff-presentation',
+    ]) {
+      expect(presenter, anchor).toContain(anchor);
+    }
+    const publicPort = await readFile(
+      at('modules/work-projection/server/src/public/staff_presentation.rs'),
+      'utf8',
+    );
+    expect(publicPort).toContain('staff_presentation_router');
+    expect(publicPort).toContain('StaffPresentationTarget');
+  });
 });
