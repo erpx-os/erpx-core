@@ -109,7 +109,7 @@ describe('Inventory read-tail r57 count-line product guard dedupe', () => {
     // into one owner-local renderer: 2 source tokens -> 1, i.e. 296 -> 295.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(51);
+    expect(total).toBe(50);
     expect(total).toBeLessThan(294);
   });
 });

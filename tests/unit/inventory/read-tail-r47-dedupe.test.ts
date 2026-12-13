@@ -171,7 +171,7 @@ describe('Inventory read-tail r47 dedupe', () => {
     // slice moves the two command-receipt replay probes to the native registry.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(51);
+    expect(total).toBe(50);
     expect(total).toBeLessThan(299);
   });
 });

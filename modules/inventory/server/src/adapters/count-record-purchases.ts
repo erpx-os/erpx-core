@@ -49,12 +49,12 @@ export async function countSourceReadScope(database:SqlDatabase,actor:WorkContex
  if(actor.departmentId||!hasPermission(actor,'inventory.read'))return {where:mode==='enforced'?`NOT (${relevant})`:`(NOT (${relevant}) OR NOT (${initialMarked}))`,args:[],alternatives:mode==='enforced'?[{where:`NOT (${relevant})`,args:[] as unknown[]}]:[{where:`NOT (${relevant})`,args:[] as unknown[]},{where:`(${relevant} AND NOT (${initialMarked}))`,args:[] as unknown[]}]};
  const predicate=countSourcePurchasePredicate('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
  const allowed=mode==='enforced'?predicate:`(NOT EXISTS(${allInitialPhysicalStockMarkedRowsSql(initialPhysicalStockMarkedRows,manufacturingInitialPhysicalStockMarkedRows,posInitialPhysicalStockMarkedRows,serviceInitialPhysicalStockMarkedRows)} marker WHERE marker.id=count_source.id) OR ${predicate})`;
- const visible=`EXISTS(WITH ${clockCteSql('count_source_clock')} SELECT 1 FROM ${countAuthorityScopeSql('count_source')} CROSS JOIN count_source_clock WHERE count_source.id=${id} AND count_source.company_id=${company} AND ${branchScopeTupleSql('count_source')} AND ${assignmentReadSql("count_source","inventory.read")} AND ${allowed})`;
  // Per-kind alternatives for body-bounded plan requests: pass-through,
  // unmarked, and one disjoint CASE branch each (negated higher-priority
  // markers), unioning exactly to the unsplit where. Binds are exact: only
  // the visible authority head carries placeholders.
  const visibleWith=(branchPredicate:string)=>`EXISTS(WITH ${clockCteSql('count_source_clock')} SELECT 1 FROM ${countAuthorityScopeSql('count_source')} CROSS JOIN count_source_clock WHERE count_source.id=${id} AND count_source.company_id=${company} AND ${branchScopeTupleSql('count_source')} AND ${assignmentReadSql("count_source","inventory.read")} AND ${branchPredicate})`;
+ const visible=visibleWith(allowed);
  const branches=countSourcePurchaseBranches('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
  const guardBranches=countSourcePurchaseBranches(id,company,'history','count_source_clock.now_ms');
  const guardFor=(index:number)=>[...guardBranches.slice(0,index).map(branch=>`NOT (${branch.marked})`),...(guardBranches[index].marked?[`(${guardBranches[index].marked})`]:[])].join(' AND ');

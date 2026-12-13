@@ -306,6 +306,6 @@ describe("native lane 17 slice evidence", () => {
     // Lane 272 retires the dead final-root owner projection adapter: 79 -> 78.
     // Lane 296 retires the dead generated eligible/ambiguous predicates and
     // the dead inventoryReadProjection reserved-stock fragment: 78 -> 68.
-    expect(total).toBe(51);
+    expect(total).toBe(50);
   });
 });
