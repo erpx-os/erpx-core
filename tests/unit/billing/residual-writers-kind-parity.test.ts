@@ -307,7 +307,10 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
   // the application methods and their repository owner kinds stay, reached
   // through drainBilling. The TypeScript evidence scan drain is retired:
   // the jobs sweep calls the native drain route per Holding. The two native
-  // page helpers likewise had zero consumers anywhere.
+  // page helpers likewise had zero consumers anywhere. The adapter-level
+  // stripeWebhook likewise had zero prod consumers: the native beta webhook
+  // router mounted in composition is the sole webhook authority, while the
+  // application method stays for the beta oracle and owner-service tests.
   it('retires the zero-consumer adapter mirror and reconciliation writers', async () => {
     const jobsAdapter = await src('adapters/billing-jobs.ts');
     const jobsBarrel = await src('public/billing-jobs.ts');
@@ -328,5 +331,13 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     const nativePage = await src('public/native-billing-page.ts');
     expect(nativePage).not.toContain('nativeBillingHoldingId');
     expect(nativePage).not.toContain('nativeBillingOwnedFailure');
+    const betaAdapter = await src('adapters/beta-billing.ts');
+    const betaBarrel = await src('public/beta-billing.ts');
+    expect(betaAdapter).not.toContain('export const stripeWebhook=');
+    expect(betaBarrel).not.toContain('stripeWebhook');
+    expect(betaBarrel).toContain('billingLink');
+    const betaApp = await src('application/beta-billing.ts');
+    expect(betaApp).toContain('async function stripeWebhook(');
+    expect(betaAdapter).toContain("'beta_enqueue_event'");
   });
 });
