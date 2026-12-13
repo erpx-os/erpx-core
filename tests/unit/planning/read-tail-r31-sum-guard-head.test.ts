@@ -33,6 +33,7 @@ describe('Planning r31 allocated-minutes sum head retirement', () => {
     for (const [name, kind] of [['scenarios.ts', 'command-sources.guard-capacity-reservation']] as const)
       expect(src(name)).toContain(kind);
     expect(registry).toContain('resources.guard-released-capacity');
+    expect(src('native-planning-read.ts')).not.toContain("'resources.guard-released-capacity'");
     expect(src('resources.rs')).toContain('released_capacity');
   });
 
