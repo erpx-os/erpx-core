@@ -490,8 +490,6 @@
     "./routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/commerce/[...path]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/hospitality/setup/route": "./src/routes/api/v1/holdings/[holdingSlug]/hospitality/setup/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route": "./src/routes/api/v1/holdings/[holdingSlug]/page-layouts/[pageKey]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/calendar/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/calendar/[...path]/route.ts",
-    "./routes/api/v1/holdings/[holdingSlug]/calendar/route": "./src/routes/api/v1/holdings/[holdingSlug]/calendar/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/media-publications/order/route": "./src/routes/api/v1/holdings/[holdingSlug]/media-publications/order/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/media-publications/route": "./src/routes/api/v1/holdings/[holdingSlug]/media-publications/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/media-publications/[publicationId]/revoke/route": "./src/routes/api/v1/holdings/[holdingSlug]/media-publications/[publicationId]/revoke/route.ts",
