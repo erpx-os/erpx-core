@@ -198,11 +198,11 @@ mod tests {
             assert!(!helper.contains("prepare("));
             assert!(!helper.contains(".bind("));
         }
-        // The settlement lock is the native planned descriptor (LK_SETTLEMENT_REFS);
+        // The settlement lock is the native planned descriptor (maintenance_lk_settlement_refs);
         // Assets routes it through the effects runner in its package-obligation lease.
         let settlement = include_str!("asset-settlement-refs.ts");
         assert_eq!(settlement.matches("prepare(").count(), 0);
-        assert!(settlement.contains("nativeMaintenanceLockEffect(database,MAINTENANCE_LK_SETTLEMENT_REFS,[])"));
+        assert!(settlement.contains("nativeMaintenanceLockEffect(database,\"maintenance_lk_settlement_refs\",[])"));
         assert!(!settlement.contains(".bind("));
     }
 

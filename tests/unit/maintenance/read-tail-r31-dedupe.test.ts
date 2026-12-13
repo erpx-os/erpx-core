@@ -103,3 +103,76 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
     expect(total).toBeLessThan(18);
   });
 });
+
+/** OCW768 next-read-family reconciliation (retire.maintenance.next-read-family):
+ * the recorded 16->15 row-projection-head cut and the executive-metric
+ * sign-off blocker are both landed at this base. Every maintenance TS read
+ * delegates to a native planned kind, the row-projection head lives only in
+ * the Rust-owned JSON contract, and all 20 executive-metric kinds are
+ * literalized across the TS dispatch, the Rust registry and BIND_COUNTS. */
+describe('maintenance next-read-family zero-residual reconciliation', () => {
+  it('carries no TS SQL execution site below the recorded 16 baseline', async () => {
+    const texts: string[] = [];
+    const walk = async (dir: string) => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const p = resolve(dir, entry.name);
+        if (entry.isDirectory()) await walk(p);
+        else if (entry.name.endsWith('.ts')) texts.push(await readFile(p, 'utf8'));
+      }
+    };
+    await walk(srcRoot);
+    const joined = texts.join('\n');
+    expect(texts.length).toBeGreaterThan(0);
+    expect(joined.match(/SELECT/g) ?? []).toHaveLength(0);
+    expect(joined.match(/\.prepare\(|\.query\(|\bassertion\(/g) ?? []).toHaveLength(0);
+    expect(joined).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+(UPDATE|SHARE)|LOCK\s+TABLE|pg_advisory/i);
+  });
+
+  it('retires the row-projection head to the Rust-owned contract only', async () => {
+    expect((JSON.parse(await src('read-head-sources.json')) as { projectionHead: string }).projectionHead)
+      .toBe('SELECT {fields} FROM ({source}) {alias} {tail}');
+    const rust = await src('read_head.rs');
+    expect(rust).toContain('pub fn render_projection(');
+    expect(rust).toContain('pub fn projection_head()');
+    const lookup = await src('projection-lookup.ts');
+    expect(lookup).not.toContain('projectionHead');
+    expect(lookup.match(/SELECT/g)).toBeNull();
+    expect(lookup).toContain('export const subqueryHead');
+  });
+
+  it('plans all 20 executive-metric kinds natively with mirrored bind counts', async () => {
+    const executive = await src('executive-metric-projections.ts');
+    const plan = await src('native-maintenance-plan.ts');
+    const rust = await src('native_read_sql.rs');
+    const kinds: Array<[string, number]> = [
+      ['maintenance_rd_exec_metric_open_work_orders_open_branch', 5],
+      ['maintenance_rd_exec_metric_open_work_orders_open_department', 5],
+      ['maintenance_rd_exec_metric_open_work_orders_open_default', 5],
+      ['maintenance_rd_exec_metric_open_work_orders_enforced_branch', 8],
+      ['maintenance_rd_exec_metric_open_work_orders_enforced_department', 8],
+      ['maintenance_rd_exec_metric_open_work_orders_enforced_default', 8],
+      ['maintenance_rd_exec_metric_blocked_maintenance_open_branch', 5],
+      ['maintenance_rd_exec_metric_blocked_maintenance_open_department', 5],
+      ['maintenance_rd_exec_metric_blocked_maintenance_open_default', 5],
+      ['maintenance_rd_exec_metric_blocked_maintenance_enforced_branch', 8],
+      ['maintenance_rd_exec_metric_blocked_maintenance_enforced_department', 8],
+      ['maintenance_rd_exec_metric_blocked_maintenance_enforced_default', 8],
+      ['maintenance_rd_exec_metric_asset_downtime_open_asset', 9],
+      ['maintenance_rd_exec_metric_asset_downtime_open_branch', 9],
+      ['maintenance_rd_exec_metric_asset_downtime_open_department', 9],
+      ['maintenance_rd_exec_metric_asset_downtime_open_default', 9],
+      ['maintenance_rd_exec_metric_asset_downtime_enforced_asset', 12],
+      ['maintenance_rd_exec_metric_asset_downtime_enforced_branch', 12],
+      ['maintenance_rd_exec_metric_asset_downtime_enforced_department', 12],
+      ['maintenance_rd_exec_metric_asset_downtime_enforced_default', 12],
+    ];
+    expect(kinds).toHaveLength(20);
+    for (const [kind, binds] of kinds) {
+      expect(executive).toContain(kind);
+      expect(rust).toContain(kind);
+      expect(plan).toContain(`'${kind}': ${binds},`);
+    }
+    expect(executive).toContain('nativeMaintenancePlan(kind, values, a)');
+    expect(executive.match(/SELECT/g)).toBeNull();
+  });
+});
