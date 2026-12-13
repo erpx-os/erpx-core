@@ -769,6 +769,28 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     );
                                 owner_predicates.push(OwnerPredicate { sql, binds });
                             }
+                            // Enforced commerce source scope (B2):
+                            // commerce mode only; NOT(sales/procurement
+                            // order) OR the kind-purchase visible scope,
+                            // NOT(relevant) alone without commerce.read,
+                            // per TS commerceSourceReadScope (records).
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_commerce_server::public::record_purchases::commerce_records_source_scope(
+                                        &erpx_commerce_server::public::record_purchases::CommerceRecordsSourceActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,

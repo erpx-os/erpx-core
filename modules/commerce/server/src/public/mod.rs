@@ -20,6 +20,7 @@ pub mod quality_return_origin;
 pub mod quality_scrap_stock;
 pub mod receipt_http;
 pub mod record_source;
+pub mod record_purchases;
 
 pub mod inventory_consumption;
 

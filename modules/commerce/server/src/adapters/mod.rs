@@ -18,6 +18,7 @@ pub(crate) mod quality_return_origin;
 pub(crate) mod quality_scrap_stock;
 pub(crate) mod receipt_http;
 pub(crate) mod record_source;
+pub(crate) mod record_purchases;
 
 pub(crate) mod postgres_inventory_consumption;
 

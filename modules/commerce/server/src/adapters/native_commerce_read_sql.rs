@@ -4136,13 +4136,10 @@ fn source_projection(source: &str, company: &str, predicate: &str) -> String {
     format!("SELECT package_id,package_version FROM {source} WHERE company_id={company} AND {predicate}")
 }
 
-/// Byte-exact port of the TypeScript `purchasedCapabilityPredicate` over the
-/// fixed `purchase_scope` expression. Returns None for capabilities outside
-/// the closed catalogue set or unknown purposes.
-fn dynamic_predicate(capability: &str, purpose: &str) -> Option<String> {
-    if !matches!(purpose, "history" | "new-work" | "settle-existing") {
-        return None;
-    }
+/// Byte-exact port of the TypeScript `purchasedCapabilityPredicate` over
+/// caller-supplied code-owned identifier expressions. A capability outside
+/// the closed catalogue set renders `FALSE`, as the TypeScript builder does.
+fn render_dynamic_predicate(company: &str, now: &str, capability: &str, purpose: &str) -> String {
     let catalogue = dynamic_catalogue();
     let candidates: Vec<&DynamicPackage> = catalogue
         .iter()
@@ -4155,10 +4152,8 @@ fn dynamic_predicate(capability: &str, purpose: &str) -> Option<String> {
         })
         .collect();
     if candidates.is_empty() {
-        return None;
+        return "FALSE".to_owned();
     }
-    let company = "purchase_scope.company_id";
-    let now = "purchase_scope.now";
     let versions_of = |id: &str| -> String {
         catalogue
             .iter()
@@ -4247,14 +4242,45 @@ fn dynamic_predicate(capability: &str, purpose: &str) -> Option<String> {
         out.push(')');
         out
     };
-    Some(format!(
+    format!(
         "({})",
         candidates
             .iter()
             .map(|definition| render_candidate(definition))
             .collect::<Vec<_>>()
             .join(" OR ")
-    ))
+    )
+}
+
+/// Purchased-capability predicate over code-owned identifier expressions
+/// (`company`, `now`), for owner scope fragments such as the records
+/// source scope. Unknown capabilities render `FALSE`.
+pub(crate) fn capability_predicate_for(
+    company: &str,
+    now: &str,
+    capability: &str,
+    purpose: &str,
+) -> String {
+    render_dynamic_predicate(company, now, capability, purpose)
+}
+
+/// `purchasedCapabilityPredicate` over the fixed `purchase_scope`
+/// expression. Returns None for capabilities outside the closed catalogue
+/// set or unknown purposes.
+fn dynamic_predicate(capability: &str, purpose: &str) -> Option<String> {
+    if !matches!(purpose, "history" | "new-work" | "settle-existing") {
+        return None;
+    }
+    let rendered = render_dynamic_predicate(
+        "purchase_scope.company_id",
+        "purchase_scope.now",
+        capability,
+        purpose,
+    );
+    if rendered == "FALSE" {
+        return None;
+    }
+    Some(rendered)
 }
 
 /// Plan one Commercial purchase-boundary dynamic kind. Values are
