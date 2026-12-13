@@ -3369,9 +3369,10 @@ async fn people_point_gate(
 /// `EXPENSE_ACCESS_CHANGED`); module outside `people_payroll` admits;
 /// payroll actual-source miss admits; otherwise the owner fragment
 /// builder's assembled read miss denies 404 `PAYROLL_RECORD_NOT_FOUND`,
-/// then `people.payroll` history. Deviation: the expense visibility
-/// read (`expenseFromDatabase`) is not replicated in the guard; the
-/// expense owner read still enforces visibility on direct access.
+/// then `people.payroll` history. The expense delegate runs the
+/// owner purchase-authority image plus the visible-row/current-reader
+/// verdict (legacy-init write and lock/flush wrappers are not
+/// replicable on this read-only gate connection).
 /// Probe-less guards admit.
 async fn payroll_point_gate(
     pool: &Option<DatabasePool>,
@@ -3398,11 +3399,16 @@ async fn payroll_point_gate(
         .acquire()
         .await
         .map_err(|_| record_probe_unavailable())?;
-    // Expense delegate (runs for every module in TS).
+    // Expense delegate (runs for every module in TS): claim probe →
+    // `people.expenses` history → purchase-authority image (context
+    // kind when the actor carries the full session capture) →
+    // visible-row + current-reader verdict (TS `expenseFromDatabase`
+    // read verdict; legacy-init write/lock/flush wrappers are not
+    // replicable on this read-only gate connection).
     let claim = people_read::read_statement(people_read::RD_EXPENSE_RECORD_CLAIM_ID)
         .ok_or_else(record_probe_unavailable)?;
     let claim_sql = renumber(claim.sql);
-    let claim_hit = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
+    let claim_id = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
         .bind(id)
         .bind(actor.company_id.as_str())
         .fetch_optional(&mut *connection)
@@ -3411,9 +3417,8 @@ async fn payroll_point_gate(
         .map(|row| row.try_get::<Option<String>, _>("id"))
         .transpose()
         .map_err(|_| record_probe_unavailable())?
-        .flatten()
-        .is_some();
-    if claim_hit {
+        .flatten();
+    if let Some(claim_id) = claim_id {
         let outcome =
             capability_history(&mut connection, &company, "people.expenses", mode, clock.now())
                 .await
@@ -3425,45 +3430,90 @@ async fn payroll_point_gate(
                 "This package does not permit the requested work.",
             )));
         }
-        let authority =
-            people_read::read_statement("people_payroll_rd_expense_purchase_authority")
-                .ok_or_else(record_probe_unavailable)?;
-        let authority_sql = renumber(authority.sql);
-        let image = sqlx::query(sqlx::AssertSqlSafe(authority_sql.as_str()))
-            .bind(actor.company_id.as_str())
-            .bind(actor.branch_id.as_deref())
-            .bind(actor.department_id.as_deref())
-            .bind(actor.assignment_id.as_str())
-            .bind(Option::<String>::None)
-            .bind(actor.assignment_id.as_str())
-            .bind(actor.user_id.as_str())
-            .bind(actor.role.as_str())
-            .bind(Option::<String>::None)
-            .bind(Option::<String>::None)
-            .bind(Option::<String>::None)
-            .bind(Option::<String>::None)
-            .bind(Option::<String>::None)
-            .bind(actor.company_id.as_str())
-            .bind(actor.user_id.as_str())
-            .bind(Option::<String>::None)
-            .bind(actor.company_id.as_str())
-            .bind(actor.user_id.as_str())
-            .bind(Option::<String>::None)
-            .bind(Option::<String>::None)
-            .bind(Option::<String>::None)
-            .fetch_optional(&mut *connection)
+        let has_authority_context = actor.session_id.is_some()
+            && actor.authority_revision.is_some()
+            && actor.assignment_version.is_some();
+        let purchase_actor =
+            erpx_people_payroll_server::public::expense_route::ExpensePurchaseAuthorityActor {
+                user_id: actor.user_id.clone(),
+                assignment_id: actor.assignment_id.clone(),
+                role: actor.role.clone(),
+                company_id: actor.company_id.clone(),
+                branch_id: actor.branch_id.clone(),
+                department_id: actor.department_id.clone(),
+                has_authority_context,
+                session_id: actor.session_id.clone(),
+                authority_revision: actor.authority_revision,
+                assignment_version: actor.assignment_version,
+                role_revision: actor.role_revision,
+                identity_version: actor.identity_version,
+                emergency_until: actor.emergency_until.flatten(),
+            };
+        if let Some(gate) = queued_step(
+            erpx_people_payroll_server::public::expense_route::require_expense_purchase_authority(
+                &mut *connection,
+                &purchase_actor,
+            )
             .await
-            .map_err(|_| record_probe_unavailable())?
-            .map(|row| row.try_get::<Option<String>, _>("image"))
-            .transpose()
-            .map_err(|_| record_probe_unavailable())?
-            .flatten();
-        if image.is_none() {
-            return Ok(PointGate::Deny(BusinessError::new(
-                FailureKind::Forbidden,
-                "EXPENSE_ACCESS_CHANGED",
-                "The original Expense assignment or session is no longer current.",
-            )));
+            .map(|_| ()),
+        )? {
+            return Ok(gate);
+        }
+        let workforce_actor = {
+            use erpx_platform_shared_server::public::RecordId;
+            erpx_people_payroll_server::public::workforce::WorkforceCommandActor {
+                user_id: actor.user_id.clone(),
+                holding_id: HoldingId::new(actor.holding_id.clone())
+                    .map_err(|_| record_probe_unavailable())?,
+                company_id: company.clone(),
+                branch_id: actor
+                    .branch_id
+                    .as_deref()
+                    .map(RecordId::new)
+                    .transpose()
+                    .map_err(|_| record_probe_unavailable())?,
+                department_id: actor
+                    .department_id
+                    .as_deref()
+                    .map(RecordId::new)
+                    .transpose()
+                    .map_err(|_| record_probe_unavailable())?,
+                assignment_id: actor.assignment_id.clone(),
+                role: actor.role.clone(),
+                permissions: actor.permissions.clone(),
+                work_context: String::new(),
+                expires_at: actor.expires_at,
+                beta: false,
+            }
+        };
+        let expense_not_found = || {
+            PointGate::Deny(BusinessError::new(
+                FailureKind::NotFound,
+                "EXPENSE_NOT_FOUND",
+                "Expense claim not found in your workspace.",
+            ))
+        };
+        let visible_row = erpx_people_payroll_server::public::expense_attachment_authority::read_expense_visible_row(
+            &mut *connection,
+            &workforce_actor,
+            &claim_id,
+            clock.now(),
+        )
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+        let Some(visible_row) = visible_row else {
+            return Ok(expense_not_found());
+        };
+        let current_reader = erpx_people_payroll_server::public::expense_attachment_authority::read_expense_current_reader(
+            &mut *connection,
+            &workforce_actor,
+            &visible_row,
+            clock.now(),
+        )
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+        if !current_reader {
+            return Ok(expense_not_found());
         }
     }
     if module_id != "people_payroll" {
