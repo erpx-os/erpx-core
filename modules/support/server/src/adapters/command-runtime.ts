@@ -7,7 +7,8 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import { replayCommand } from "@erpx/workflow-server/public/commands";
 import { nativeSupportCommandCommit } from "./native-support-command";
-import { checkPurchasedCapability, purchaseCommandBoundary, purchaseCommandFailure, supportPackageEnforcementMode } from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, purchaseCommandBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {supportPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 
 import { supportCommandPurchase } from "@erpx/support-server/domain/package-commands";
 import type { SupportCommandPorts } from "@erpx/support-server/application/command";

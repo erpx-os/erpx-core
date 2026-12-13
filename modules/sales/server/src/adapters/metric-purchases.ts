@@ -3,7 +3,8 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {commercePackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeSalesReadRows} from './native-sales-read';
 export async function salesFollowupMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){
  const mode=await commercePackageEnforcementMode(),access=await readPurchasedAccesses(database,mode,actor.companyId,["sales.quotes","sales.orders"]);if(mode!=="enforced")return {"overdue-followups":true};

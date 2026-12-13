@@ -3,7 +3,8 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 
-import {projectsPackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeOperationsReadSql} from '@erpx/operations-server/public/native-operations-read';
 import contract from './evaluation-read-sources.json' with {type:'json'};
 

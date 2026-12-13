@@ -10,7 +10,8 @@ import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/re
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import {lockQueuedCommandAuthority,requireQueuedAccountAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {appsPackageEnforcementMode,companyPurchaseReadLocks,readPurchasedAccess,checkPurchasedCapability,purchaseCommandBoundary,purchaseCommandFailure,runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {companyPurchaseReadLocks, readPurchasedAccess, checkPurchasedCapability, purchaseCommandBoundary, purchaseCommandFailure, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';

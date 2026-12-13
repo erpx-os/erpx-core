@@ -6,8 +6,8 @@ import { iamMutationGuards } from "@erpx/identity-access-server/public/iam-store
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccesses, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure,
-  posPackageEnforcementMode, type PackageEnforcementMode } from "@erpx/commercial-server/public/purchase-command-boundary";
+import {companyPurchaseReadLocks, checkPurchasedCapability, readPurchasedAccesses, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {posPackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { posCommandPurchases, type PosProviderPurchase } from "@erpx/pos-server/domain/package-commands";
 import { nativePosOne } from "./native-owner-write";
 import { randomUUID } from "node:crypto";

@@ -1,7 +1,8 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
-import {pmsPackageEnforcementMode,readPurchasedAccesses,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {pmsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import {purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {scheduledFeaturePredicate} from '@erpx/pms-server/adapters/feature-availability';

@@ -3,7 +3,8 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {projectsPackageEnforcementMode,readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {nativeProjectReadFirst} from './native-projects-read';
 const capabilities={projects:"projects.wbs","overdue-project-milestones":"projects.wbs","project-dependency-blockers":"projects.wbs","project-actual-hours":"projects.time","project-posted-cost":"projects.costs"} as const;
 type ProjectMetric=keyof typeof capabilities;

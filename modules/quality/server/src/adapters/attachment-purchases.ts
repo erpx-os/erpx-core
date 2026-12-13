@@ -3,7 +3,8 @@ import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {commercePackageEnforcementMode,checkPurchasedCapability,purchaseCommandBoundary,observePurchaseResults,companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {checkPurchasedCapability, purchaseCommandBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -32,7 +33,7 @@ export async function authorizeQualityAttachmentPurchase(database:SqlDatabase,ac
 export async function qualityAttachmentSourceReadLocks(database:SqlDatabase,scopes:readonly QualityAttachmentPurchase[]){
  if(!scopes.length||await commercePackageEnforcementMode()==="disabled")return [];
  const companies=[...new Set(scopes.map(scope=>scope.companyId))].sort(),locks=companies.map(id=>companyPurchaseReadLocks(database,id));
- return [...locks.map(items=>items[0]),...qualityPurchaseSourceReadLocks(database),...(await nativeQualityLock(QUALITY_LOCK_ATTACHMENT_SPECS,database)),...locks.flatMap(items=>items.slice(1))];
+ return [...locks.map(items=>items[0]),...await qualityPurchaseSourceReadLocks(database),...(await nativeQualityLock(QUALITY_LOCK_ATTACHMENT_SPECS,database)),...locks.flatMap(items=>items.slice(1))];
 }
 export async function qualityAttachmentCommandBoundary(database:SqlDatabase,scopes:readonly QualityAttachmentPurchase[]){
  const mode=await commercePackageEnforcementMode();if(mode==="disabled"||!scopes.length)return;
