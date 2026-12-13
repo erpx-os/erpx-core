@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync, type Dirent } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import {
   ppRd45CompRevisionProjection,
   ppRd45EngagementProjection,
@@ -127,7 +127,7 @@ describe('People Payroll read-tail r45 dedupe (two live TS builders; rest native
     expect(src('payroll-statutory.ts')).toContain('nativePpLock(PP_LOCK_ADVISORY');
     expect(src('people-payroll.ts')).toContain('nativePpStatement');
     expect(src('pp-read-tail-r44-sources.ts')).toContain('export const ppRd44NamedSourceProjection');
-    expect(src('pp-read-tail-r43-sources.ts')).not.toContain('ppRd43ActiveLeavePolicyProjection');
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts', import.meta.url))).toBe(false);
     expect(src('pp-read-tail-r42-sources.ts')).toContain('export const ppRd42FourColOwnerProjection');
     expect(src('pp-read-tail-r32-sources.ts')).toContain('export const ppRd32TwoColProjection');
     expect(src('pp-read-tail-r20-sources.ts')).toContain('PP_RD20_HR_ENGAGEMENTS_FROM_SQL');
@@ -149,6 +149,6 @@ describe('People Payroll read-tail r45 dedupe (two live TS builders; rest native
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1272);
-    expect(total).toBe(67);
+    expect(total).toBe(64);
   });
 });

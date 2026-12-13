@@ -1,8 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync, type Dirent } from 'node:fs';
-import {
-  ppRd43AiReservationProjection,
-} from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources';
+import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 
 const src = (name: string) => readFileSync(new URL(`../../../modules/people-payroll/server/src/adapters/${name}`, import.meta.url), 'utf8');
 const readOnly = (literal: string) => {
@@ -12,41 +9,13 @@ const readOnly = (literal: string) => {
 const uses = (name: string, symbol: string) => (src(name).match(new RegExp(symbol + '\\(', 'g')) ?? []).length;
 const count = (name: string, needle: string) => src(name).split(needle).length - 1;
 
-const render = {
-  ppRd43AiReservationProjection: (cols: string) => ppRd43AiReservationProjection(cols),
-};
-type Sym = keyof typeof render;
+type Sym = string;
 type Row = { file: string; sym: Sym; cols: string; literal: string; call: string; absent: string; binds: string };
 
 // Each literal is copied verbatim from the pre-r43 inline call site; bind arrays are unchanged.
+// The finance-ai-quota-sources.ts callers and the pp-read-tail-r43-sources.ts
+// builder are retired: native_guard_sql.rs owns the reservation literals.
 const oracles: Row[] = [
-  {
-    file: 'finance-ai-quota-sources.ts',
-    sym: 'ppRd43AiReservationProjection',
-    cols: "company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')",
-    literal: "SELECT company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL",
-    call: "ppRd43AiReservationProjection(\"company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')\")",
-    absent: 'FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL',
-    binds: 'financeAiExpenseUsageSql',
-  },
-  {
-    file: 'finance-ai-quota-sources.ts',
-    sym: 'ppRd43AiReservationProjection',
-    cols: "company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE ${timezoneSql},'YYYY-MM-DD'),to_char(to_timestamp(created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')",
-    literal: "SELECT company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE ${timezoneSql},'YYYY-MM-DD'),to_char(to_timestamp(created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL",
-    call: "ppRd43AiReservationProjection(`company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE ${timezoneSql},'YYYY-MM-DD'),to_char(to_timestamp(created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM')`)",
-    absent: 'FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL',
-    binds: 'financeAiExpenseDatedReservationsSql(timezoneSql:string)',
-  },
-  {
-    file: 'finance-ai-quota-sources.ts',
-    sym: 'ppRd43AiReservationProjection',
-    cols: "company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE ${timezoneSql},'YYYY-MM-DD')",
-    literal: "SELECT company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE ${timezoneSql},'YYYY-MM-DD') FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL",
-    call: "ppRd43AiReservationProjection(`company_id,to_char(to_timestamp(created_at/1000.0) AT TIME ZONE ${timezoneSql},'YYYY-MM-DD')`)",
-    absent: 'FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL',
-    binds: 'financeAiExpenseDailyReservationsSql(timezoneSql:string)',
-  },
   {
     file: 'expense-ai.ts',
     sym: 'ppRd43AiReservationProjection',
@@ -105,37 +74,31 @@ const migrated: Array<[string, string, string, string, string, string]> = [
 ];
 
 describe('People Payroll read-tail r43 five-family dedupe', () => {
-  test('the shared builders own byte-identical, read-only literals', () => {
-    expect(ppRd43AiReservationProjection('id')).toBe('SELECT id FROM expense_ai_proposals WHERE finance_policy_version IS NOT NULL');
+  test('the native owners hold byte-identical, read-only literals', () => {
     const reads = src('native_read_sql.rs');
+    const guard = src('native_guard_sql.rs');
     for (const o of oracles) {
       if (o.sym === 'ppRd43AiReservationProjection') {
-        expect(render[o.sym](o.cols), o.file + ' ' + o.sym).toBe(o.literal);
+        expect(guard, o.file + ' ' + o.sym).toContain(o.literal);
       } else {
         expect(reads, o.file + ' ' + o.sym).toContain(JSON.stringify(o.literal));
       }
       readOnly(o.literal);
     }
-    expect(oracles.length).toBe(8);
+    expect(oracles.length).toBe(5);
   });
 
   test('each caller uses its builder, keeps no inline copy and keeps its binds', () => {
-    const shared = src('pp-read-tail-r43-sources.ts');
-    expect((shared.match(/export const ppRd43/g) ?? []).length).toBe(1);
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r43-sources.ts', import.meta.url))).toBe(false);
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/finance-ai-quota-sources.ts', import.meta.url))).toBe(false);
     const expectedCounts: Record<string, [Sym, number]> = {
-      'finance-ai-quota-sources.ts': ['ppRd43AiReservationProjection', 3],
       'expense-ai.ts': ['ppRd43AiReservationProjection', 0],
       'expense-ai-source.ts': ['ppRd43DraftPaymentProjection', 0],
       'flow-settings-facts.ts': ['ppRd43ActiveLeavePolicyProjection', 0],
     };
     for (const o of oracles) {
       const text = src(o.file);
-      if (o.file === 'finance-ai-quota-sources.ts') {
-        expect(text, o.file + ' builder call').toContain(o.call);
-        expect(text, o.file + ' binds unchanged').toContain(o.binds);
-      } else {
-        expect(text, o.file + ' builder call removed').not.toContain(o.call);
-      }
+      expect(text, o.file + ' builder call removed').not.toContain(o.call);
       expect(text, o.file + ' inline copy removed').not.toContain(o.absent);
     }
     for (const [name, [sym, count]] of Object.entries(expectedCounts)) {
@@ -203,6 +166,6 @@ describe('People Payroll read-tail r43 five-family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1303);
-    expect(total).toBe(137);
+    expect(total).toBe(64);
   });
 });

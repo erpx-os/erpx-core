@@ -206,6 +206,6 @@ describe('People Payroll read-tail r47 three-family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1261);
-    expect(total).toBe(66);
+    expect(total).toBe(64);
   });
 });

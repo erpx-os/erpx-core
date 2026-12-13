@@ -1,8 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync, type Dirent } from 'node:fs';
-import {
-  PP_RD29_IAM_ROLE_ACTIVE_SQL,
-} from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources';
+import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 
 // Retired fragments now owned by the Rust registries. Byte-identity oracles only.
 const PERIOD_GUARD_TAIL = "finance_periods WHERE id=? AND company_id=? AND state='open' AND start_date<=? AND end_date>=?";
@@ -29,9 +26,11 @@ describe('People Payroll read-tail r29 parameterized family dedupe', () => {
     for (const fragment of [PLACEMENT_TERMINAL_TAIL, FINAL_PAY_TERMINAL, LIFECYCLE_CASE]) {
       expect(reads).toContain(fragment);
     }
-    expect(PP_RD29_IAM_ROLE_ACTIVE_SQL).toBe("EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=a.role AND role.company_id IN ('*',a.company_id) AND role.status='active')");
+    // The IAM-role-active fragment is Rust-owned (SQL_PEOPLE_CURRENT_ALLOWED /
+    // native guard); the former TS copy in pp-read-tail-r29-sources.ts is retired.
+    expect(reads).toContain("EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=a.role AND role.company_id IN ('*',a.company_id) AND role.status='active')");
 
-    for (const literal of [PERIOD_GUARD_TAIL, PLACEMENT_TERMINAL_TAIL, TREASURY_HEAD, PARTY_TAIL, FINAL_PAY_TERMINAL, PP_RD29_IAM_ROLE_ACTIVE_SQL, LIFECYCLE_CASE]) readOnly('SELECT ' + literal);
+    for (const literal of [PERIOD_GUARD_TAIL, PLACEMENT_TERMINAL_TAIL, TREASURY_HEAD, PARTY_TAIL, FINAL_PAY_TERMINAL, "EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=a.role AND role.company_id IN ('*',a.company_id) AND role.status='active')", LIFECYCLE_CASE]) readOnly('SELECT ' + literal);
   });
 
   test('each caller keeps no local copy and uses the shared symbol', () => {
@@ -74,13 +73,10 @@ describe('People Payroll read-tail r29 parameterized family dedupe', () => {
     expect(uses('expenses.ts', 'ppRd29FinancePartySupplierSql\\('), 'expenses.ts').toBe(0);
   });
 
-  test('the shared module declares each retained fragment exactly once', () => {
-    const s = src('pp-read-tail-r29-sources.ts');
-    expect((s.match(/export const /g) ?? []).length).toBe(1);
-    expect(s.includes(PP_RD29_IAM_ROLE_ACTIVE_SQL)).toBe(true);
-    for (const symbol of ['ppRd29OpenFinancePeriodSql', 'PP_RD29_FINAL_PAY_TERMINAL_SQL', 'ppRd29PlacementTerminalSql', 'PP_RD29_LIFECYCLE_CASE_FOR_ENGAGEMENT_SQL', 'ppRd29FinanceExpenseTreasurySql', 'ppRd29FinancePartySupplierSql']) {
-      expect(s).not.toContain(symbol);
-    }
+  test('the retired TS shared module is deleted; Rust owns the fragments', () => {
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r29-sources.ts', import.meta.url))).toBe(false);
+    expect(src('native_read_sql.rs')).toContain('RD_PEOPLE_CURRENT_ALLOWED');
+    expect(src('native_guard_sql.rs')).toContain("iam_roles role WHERE role.id=a.role AND role.company_id IN ('*',a.company_id) AND role.status='active'");
   });
 
   test('lock-bearing reads in touched owners remain untouched', () => {
