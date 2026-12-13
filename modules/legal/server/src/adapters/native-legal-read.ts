@@ -335,6 +335,13 @@ const RUNTIME_CAPABILITY_KINDS = new Set([
   'legal_rd_runtime_capability',
   'legal_rd_runtime_capability_ai',
 ]);
+/** Invitation-share kinds (retire.legal.next-read-family-12) embed the same
+ * runtime-settings predicate, so they share the scheduled-slot branch and
+ * the prod const below; their head binds are [shareId, expiresAt]. */
+const INVITATION_SHARE_KINDS = new Set([
+  'legal_rd_invitation_share',
+  'legal_rd_invitation_share_enforced',
+]);
 const RUNTIME_PROD_SCHEDULED_RUNTIME = METRIC_PROD_SCHEDULED_I.split('i.company_id').join('runtime_legal_settings.company_id');
 const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
 const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
@@ -455,7 +462,7 @@ function plannedStatement(
     }
     return { sql, values };
   }
-  if (RUNTIME_CAPABILITY_KINDS.has(kind)) {
+  if (RUNTIME_CAPABILITY_KINDS.has(kind) || INVITATION_SHARE_KINDS.has(kind)) {
     const template = statement(KINDS, kind);
     if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
     const placeholders = (template.match(/\?/g) ?? []).length;

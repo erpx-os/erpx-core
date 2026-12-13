@@ -2133,6 +2133,18 @@ fn valid_fragment_scheduled(scheduled: &str, artifact: &str) -> bool {
 const RUNTIME_CAPABILITY_KINDS: [&str; 2] =
     [LEGAL_RD_RUNTIME_CAPABILITY, LEGAL_RD_RUNTIME_CAPABILITY_AI];
 
+/// Invitation-share fragment kinds (retire.legal.next-read-family-12): the
+/// share lookup embeds the same runtime-settings predicate
+/// (`legalRuntimePredicate('i.company_id','invitations')` in the retired TS
+/// adapter), so its scheduled slot is scoped to
+/// `runtime_legal_settings.company_id` exactly like the capability probe.
+/// The open kind's trailing `AND TRUE` and the enforced kind's queued
+/// purchase EXISTS are separate fixed segments and stay untouched.
+const INVITATION_SHARE_KINDS: [&str; 2] = [
+    LEGAL_RD_INVITATION_SHARE,
+    LEGAL_RD_INVITATION_SHARE_ENFORCED,
+];
+
 /// Unbuilt prod scheduled segment for the runtime-settings subject (the
 /// `METRIC_PROD_SCHEDULED_I` const with its subject substituted).
 const RUNTIME_PROD_SCHEDULED: &str = r#"EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))"#;
@@ -2144,9 +2156,11 @@ fn valid_runtime_scheduled(scheduled: &str, artifact: &str) -> bool {
         || validate_eng_scheduled(scheduled, artifact, "runtime_legal_settings.company_id")
 }
 
-/// Plan one runtime-capability probe. Trailing value is the scheduled
-/// segment; it is validated against the closed scheduled forms and stripped,
-/// so returned binds are the template bind (Company id) unchanged.
+/// Plan one runtime-settings probe (capability kinds and, since
+/// retire.legal.next-read-family-12, the invitation-share kinds, which embed
+/// the same settings predicate). Trailing value is the scheduled segment; it
+/// is validated against the closed scheduled forms and stripped, so returned
+/// binds are the template binds unchanged.
 fn plan_runtime_capability(
     kind: &str,
     values: &[Value],
@@ -2376,6 +2390,9 @@ pub fn plan_legal_read(kind: &str, values: &[Value]) -> Result<LegalReadStatemen
         kind if RUNTIME_CAPABILITY_KINDS.contains(&kind) => {
             plan_runtime_capability(kind, values, artifact_version())
         }
+        kind if INVITATION_SHARE_KINDS.contains(&kind) => {
+            plan_runtime_capability(kind, values, artifact_version())
+        }
         kind if ENG_KINDS.contains(&kind) => plan_eng(kind, values, artifact_version()),
         kind if WORK_KINDS.contains(&kind) => {
             let sql = legal_read_plan_sql(kind).ok_or_else(invalid)?;
@@ -2590,7 +2607,7 @@ mod tests {
     fn fixed_read_contract_is_complete_bounded_and_read_only() {
         assert_eq!(
             digest(LEGAL_READ_PLAN_SOURCES_JSON),
-            "8681b43a0a0d2fd5d5df6fa5372fed127acf41da35c07e10d3c8f5f75251e7c6"
+            "383e9c2396cff0fa45283e51b8af427bf89686279acceefb109d685999db9f9f"
         );
         let reads = legal_reads();
         assert_eq!(reads.len(), LEGAL_RD_KINDS.len());
@@ -4564,6 +4581,144 @@ mod tests {
     }
 
     #[test]
+    fn invitation_share_fragment_plans_the_scheduled_forms_and_fails_closed() {
+        // retire.legal.next-read-family-12: the share lookup embeds
+        // `legalRuntimePredicate('i.company_id','invitations')`, whose
+        // scheduled segment is scoped to `runtime_legal_settings.company_id`
+        // like the capability probe. TRUE keeps the dev byte shape the fixed
+        // kinds carried (open kind keeps its trailing purchase `AND TRUE`;
+        // enforced kind keeps its queued purchase EXISTS); prod/built/eng
+        // splice byte-exactly and all else fails closed.
+        let stamp = format!("release-{}", "f".repeat(64));
+        let built = format!(
+            "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND {})",
+            BUILT_ROLLOUT_ACTIVE_TEMPLATE.replace("__LEGAL_RELEASE__", &stamp)
+        );
+        const ACCEPTED: &str = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+        let fp = "a".repeat(64);
+        let mf = "b".repeat(64);
+        let artifact = format!("release-{fp}");
+        let eng = format!(
+            "(SELECT ({ACCEPTED} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='{fp}' AND engineering.software_version='release-{fp}' AND engineering.release_manifest_sha256='{mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT runtime_legal_settings.company_id::text company_id) engineering_subject)"
+        );
+        let eng_wrong_subject = eng.replace(
+            "SELECT runtime_legal_settings.company_id::text company_id",
+            "SELECT i.company_id::text company_id",
+        );
+        let payload = |scheduled: &str| values(json!(["share-1", 1700000000000i64, scheduled]));
+        for kind in INVITATION_SHARE_KINDS {
+            let template = legal_read_plan_sql(kind).unwrap();
+            assert_eq!(template.matches("__SCHED__").count(), 1, "{kind}");
+            assert_eq!(template.matches('?').count(), 2, "{kind}");
+            assert!(
+                template.contains("runtime_legal_settings.enabled AND __SCHED__)"),
+                "{kind} scheduled slot"
+            );
+            let dev = plan_runtime_capability(kind, &payload("TRUE"), "unbuilt").unwrap();
+            assert_eq!(
+                dev.values,
+                values(json!(["share-1", 1700000000000i64])),
+                "{kind} TRUE binds"
+            );
+            assert_eq!(
+                dev.sql,
+                template.replace("__SCHED__", "TRUE"),
+                "{kind} TRUE sql"
+            );
+            assert!(
+                dev.sql.contains("runtime_legal_settings.enabled AND TRUE)"),
+                "{kind} TRUE settings segment"
+            );
+            if kind == LEGAL_RD_INVITATION_SHARE {
+                assert!(dev.sql.ends_with("AND TRUE"), "{kind} open purchase tail");
+            } else {
+                assert!(
+                    dev.sql.contains("legal_queued_clock"),
+                    "{kind} enforced queued purchase"
+                );
+            }
+            let prod =
+                plan_runtime_capability(kind, &payload(RUNTIME_PROD_SCHEDULED), "unbuilt").unwrap();
+            assert_eq!(
+                prod.sql,
+                template.replace("__SCHED__", RUNTIME_PROD_SCHEDULED),
+                "{kind} prod sql"
+            );
+            assert_eq!(
+                prod.values,
+                values(json!(["share-1", 1700000000000i64])),
+                "{kind} prod binds"
+            );
+            let built_planned = plan_runtime_capability(kind, &payload(&built), &stamp).unwrap();
+            assert_eq!(
+                built_planned.sql,
+                template.replace("__SCHED__", &built),
+                "{kind} built sql"
+            );
+            assert!(
+                plan_runtime_capability(kind, &payload(&built), "unbuilt").is_err(),
+                "{kind} built must fail closed under the unbuilt artifact"
+            );
+            let eng_planned = plan_runtime_capability(kind, &payload(&eng), &artifact).unwrap();
+            assert_eq!(
+                eng_planned.sql,
+                template.replace("__SCHED__", &eng),
+                "{kind} eng sql"
+            );
+            for bad in [
+                "FALSE".to_owned(),
+                "TRUE; DROP TABLE legal_settings".to_owned(),
+                METRIC_PROD_SCHEDULED_I.to_owned(),
+                eng_wrong_subject.clone(),
+                String::new(),
+            ] {
+                assert!(
+                    plan_runtime_capability(kind, &payload(&bad), &artifact).is_err(),
+                    "{kind} must reject scheduled {bad}"
+                );
+            }
+            assert!(
+                plan_runtime_capability(
+                    kind,
+                    &values(json!(["share-1", 1700000000000i64])),
+                    "unbuilt"
+                )
+                .is_err(),
+                "{kind} missing scheduled"
+            );
+            assert!(
+                plan_runtime_capability(
+                    kind,
+                    &values(json!(["share-1", 1700000000000i64, "TRUE", "extra"])),
+                    "unbuilt"
+                )
+                .is_err(),
+                "{kind} extra bind"
+            );
+            assert!(
+                plan_runtime_capability(
+                    kind,
+                    &values(json!(["", 1700000000000i64, "TRUE"])),
+                    "unbuilt"
+                )
+                .is_err(),
+                "{kind} empty share bind"
+            );
+            assert!(
+                plan_runtime_capability(kind, &values(json!(["share-1", -1, "TRUE"])), "unbuilt")
+                    .is_err(),
+                "{kind} negative expiry bind"
+            );
+            assert!(plan_legal_read(kind, &payload("TRUE")).is_ok());
+            assert!(plan_legal_read(kind, &payload(RUNTIME_PROD_SCHEDULED)).is_ok());
+            assert!(
+                plan_legal_read(kind, &payload(&built)).is_err(),
+                "{kind} built must fail closed in the unbuilt artifact"
+            );
+        }
+    }
+
+    #[test]
     fn fixed_read_plan_accepts_exact_payloads_and_rejects_wrong_arity_or_values() {
         for kind in LEGAL_RD_KINDS {
             let count = legal_read_plan_bind_count(kind).unwrap();
@@ -4590,9 +4745,9 @@ mod tests {
                 assert!(plan_legal_read(kind, &planned).is_err(), "{kind}");
                 continue;
             }
-            if RUNTIME_CAPABILITY_KINDS.contains(&kind) {
-                // Runtime-capability kinds additionally require the trailing
-                // scheduled segment; covered by the dedicated planner test.
+            if RUNTIME_CAPABILITY_KINDS.contains(&kind) || INVITATION_SHARE_KINDS.contains(&kind) {
+                // Runtime-settings kinds additionally require the trailing
+                // scheduled segment; covered by the dedicated planner tests.
                 assert!(plan_legal_read(kind, &planned).is_err(), "{kind}");
                 continue;
             }

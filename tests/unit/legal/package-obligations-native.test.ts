@@ -1776,6 +1776,52 @@ describe('native Legal fixed read cutover', () => {
     }
   });
 
+  it('plans invitation-share scheduled forms exactly and fails closed (retire.legal.next-read-family-12)', async () => {
+    const rust = await readFile(new URL('../../../modules/legal/server/src/adapters/native_read_plan.rs', import.meta.url), 'utf8');
+    const prodSched = rust.match(/const RUNTIME_PROD_SCHEDULED: &str = r#"([\s\S]*?)"#;/)![1];
+    const wrongProdSched = rust.match(/const METRIC_PROD_SCHEDULED_I: &str = r#"([\s\S]*?)"#;/)![1];
+    const invitations = await readFile(new URL('../../../modules/legal/server/src/adapters/legal/invitations.ts', import.meta.url), 'utf8');
+    const pmsRs = await readFile(new URL('../../../modules/pms/server/src/adapters/native_read_dynamic_sql.rs', import.meta.url), 'utf8');
+    const caseTpl = pmsRs.match(/pub const ROLLOUT_ACTIVE: &str = r#"([\s\S]*?)"#;\n/)![1];
+    const stamp = `release-${'f'.repeat(64)}`;
+    const builtSched = `EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND ${caseTpl.split('__PMS_RELEASE__').join(stamp)})`;
+    const accepted = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+    const fp = 'a'.repeat(64), mf = 'b'.repeat(64);
+    const engSched = `(SELECT (${accepted} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT runtime_legal_settings.company_id::text company_id) engineering_subject)`;
+    const wrongEng = engSched.replace('SELECT runtime_legal_settings.company_id::text company_id', 'SELECT i.company_id::text company_id');
+    const code = (run: () => unknown): string | null => {
+      try { run(); return null; } catch (error) { return (error as { code?: string }).code ?? null; }
+    };
+    expect(invitations).toContain("scheduledFeaturePredicate('runtime_legal_settings.company_id','legal')");
+    expect(rust).toContain('INVITATION_SHARE_KINDS');
+    for (const kind of ['legal_rd_invitation_share', 'legal_rd_invitation_share_enforced']) {
+      const template = reads[kind as keyof typeof reads];
+      expect((template.match(/__SCHED__/g) ?? []).length).toBe(1);
+      expect((template.match(/\?/g) ?? []).length).toBe(2);
+      expect(template).toContain('runtime_legal_settings.enabled AND __SCHED__)');
+      for (const sched of ['TRUE', prodSched, builtSched, engSched]) {
+        const planned = nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, sched]);
+        expect(planned.values).toEqual(['share-1', 1700000000000]);
+        expect(planned.sql).toBe(template.split('__SCHED__').join(sched));
+        expect(planned.sql).not.toContain('__SCHED__');
+      }
+      // Dev byte parity: settings segment is the retired fixed TRUE form;
+      // open keeps its purchase tail, enforced keeps the queued EXISTS.
+      const dev = nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, 'TRUE']).sql;
+      expect(dev).toContain('runtime_legal_settings.enabled AND TRUE)');
+      if (kind === 'legal_rd_invitation_share') expect(dev.endsWith('AND TRUE')).toBe(true);
+      else expect(dev).toContain('legal_queued_clock');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', 1700000000000]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, 'TRUE', 'extra']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, 'FALSE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, 'TRUE; DROP TABLE legal_settings']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, wrongProdSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', 1700000000000, wrongEng]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['', 1700000000000, 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['share-1', -1, 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    }
+  });
+
   it('executes the owner statement on the caller unit with the original binds', async () => {
     const rows = [{ id: 'row-one' }];
     const { database, calls } = fake(rows);
