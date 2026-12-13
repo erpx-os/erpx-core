@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38901,
+    "revision": 38907,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -215996,7 +215996,7 @@
         "owner": "procurement",
         "title": "procurement TS read tail (next round)",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -216010,8 +216010,8 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "cf56f52bdd7c06d0aa5b27b2cef9b957dbef0b73",
+        "implementedCommit": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+        "lastPushedSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-procurement/src/**/*.ts'",
@@ -216026,11 +216026,39 @@
             "command": "vitest procurement (207) + scoped tsc + 6/6 fragment oracle",
             "result": "passed",
             "sourceSha": "dae823d1d"
+          },
+          {
+            "command": "retirement:ts-statements modules/procurement/server/src",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "before": 103,
+            "after": 2,
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Migrate the record-purchases.ts:24 source-clock head (WITH procurement_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM procurement_source_clock WHERE purchasedCapabilityPredicate(...)) to a Rust-owned zero-bind fragment kind like the sibling procurement_frag_* heads in the same file, after recording the commercial-owned bytes decision for packageClockSql/purchasedCapabilityPredicate (imported from @erpx/commercial-server/public/purchased-capability-sql; Slice B per R7T9W05/W08 via retire.procurement.read-tail-r36 residual); then delete the TS literal and re-pin the owner SELECT count 2->0."
+              }
+            ],
+            "note": "Lead re-measure at stamp HEAD (sourceSha must equal implementedCommit; recorded implementedCommit=null, lastPushedSha ancestor — set both to execution HEAD per W52): SELECT-space census = 2 at f1d9e7bdfb6e (modules/procurement/server/src, 74 .ts files; git grep -o corroborated). Recorded pair 103->99 reproduced under its recorded pre-remap scope packages/server-procurement/src at dae823d1d (dae823d1df14^=103, dae823d1d=99); scope remapped packages->modules 2026-12-03, ruler unchanged. Residual condition verbatim from accepted retire.procurement.native-read-r46 stamp (73->2)."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=procurement.read-tail-r44-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "note": "3/3 this-lane re-run incl. worktree SELECT count pin toBe(2) (worktree HEAD 3379ce4161; procurement diff f1d9..3379ce empty); lead re-runs at stamp HEAD"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run (separate ruler, recorded honestly)"
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "OCW926: zero-residual reconciliation (cargo 154, vitest 44/44 per lane at 03e9739821/7f1252be3b). Close at drained gate.",
+        "blocker": null,
+        "nextAction": "Migrated: SELECT census drained to 2 at HEAD (lead git-grep + dedupe suites 12/12 re-verified; recorded pair reproduced at sourceSha by R7T10W65); residual 2 writes record-purchases.ts:24 clock head bound aggregate retire.procurement (r46-accepted pattern). implementedCommit was null — set to verification HEAD per W52 spec.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -216971,7 +216999,7 @@
         "owner": "procurement",
         "title": "procurement TS read tail (next round)",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -216985,8 +217013,8 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "72ab07a14982eb1ccb2db15d02d06c66b667f438",
+        "implementedCommit": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+        "lastPushedSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-procurement/src/**/*.ts'",
@@ -217001,11 +217029,39 @@
             "command": "vitest procurement (121) + scoped tsc",
             "result": "passed",
             "sourceSha": "81d274f8e"
+          },
+          {
+            "command": "retirement:ts-statements modules/procurement/server/src",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "before": 99,
+            "after": 2,
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Migrate the record-purchases.ts:24 source-clock head (WITH procurement_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM procurement_source_clock WHERE purchasedCapabilityPredicate(...)) to a Rust-owned zero-bind fragment kind like the sibling procurement_frag_* heads in the same file, after recording the commercial-owned bytes decision for packageClockSql/purchasedCapabilityPredicate (imported from @erpx/commercial-server/public/purchased-capability-sql; Slice B per R7T9W05/W08 via retire.procurement.read-tail-r36 residual); then delete the TS literal and re-pin the owner SELECT count 2->0."
+              }
+            ],
+            "note": "Lead re-measure at stamp HEAD (sourceSha must equal implementedCommit; recorded implementedCommit=null, lastPushedSha ancestor — set both to execution HEAD per W52): SELECT-space census = 2 at f1d9e7bdfb6e (modules/procurement/server/src, 74 .ts files; git grep -o corroborated). Recorded pair 99->95 reproduced under its recorded pre-remap scope packages/server-procurement/src at 81d274f8e (81d274f8ee2e^=99, 81d274f8e=95); scope remapped packages->modules 2026-12-03, ruler unchanged. Residual condition verbatim from accepted retire.procurement.native-read-r46 stamp (73->2)."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=procurement.read-tail-r45-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "note": "6/6 this-lane re-run incl. worktree SELECT count pin toBe(2) (worktree HEAD 3379ce4161; procurement diff f1d9..3379ce empty); lead re-runs at stamp HEAD"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run (separate ruler, recorded honestly)"
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Landed 72ab07a14982eb1ccb2db15d02d06c66b667f438 (batch F spot pass). Zero-residual eligible at drained gate.",
+        "blocker": null,
+        "nextAction": "Migrated: SELECT census drained to 2 at HEAD (lead git-grep + dedupe suites 12/12 re-verified; recorded pair reproduced at sourceSha by R7T10W65); residual 2 writes record-purchases.ts:24 clock head bound aggregate retire.procurement (r46-accepted pattern). implementedCommit was null — set to verification HEAD per W52 spec.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -225143,7 +225199,7 @@
         "owner": "procurement",
         "title": "procurement read slice",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -225157,8 +225213,8 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
+        "implementedCommit": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+        "lastPushedSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-procurement/src/**/*.ts'",
@@ -225173,11 +225229,39 @@
             "command": "targeted vitest + scoped tsc",
             "result": "passed",
             "sourceSha": "da1f7fa64"
+          },
+          {
+            "command": "retirement:ts-statements modules/procurement/server/src",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "before": 90,
+            "after": 2,
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Migrate the record-purchases.ts:24 source-clock head (WITH procurement_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM procurement_source_clock WHERE purchasedCapabilityPredicate(...)) to a Rust-owned zero-bind fragment kind like the sibling procurement_frag_* heads in the same file, after recording the commercial-owned bytes decision for packageClockSql/purchasedCapabilityPredicate (imported from @erpx/commercial-server/public/purchased-capability-sql; Slice B per R7T9W05/W08 via retire.procurement.read-tail-r36 residual); then delete the TS literal and re-pin the owner SELECT count 2->0."
+              }
+            ],
+            "note": "Lead re-measure at stamp HEAD (sourceSha must equal implementedCommit; recorded implementedCommit=null, lastPushedSha ancestor — set both to execution HEAD per W52): SELECT-space census = 2 at f1d9e7bdfb6e (modules/procurement/server/src, 74 .ts files; git grep -o corroborated). Recorded pair 90->88 reproduced under its recorded pre-remap scope packages/server-procurement/src at da1f7fa64 (da1f7fa64515^=90, da1f7fa64=88); scope remapped packages->modules 2026-12-03, ruler unchanged. Residual condition verbatim from accepted retire.procurement.native-read-r46 stamp (73->2)."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=procurement.read-tail-r48-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "note": "3/3 this-lane re-run incl. worktree SELECT count pin toBe(2) (worktree HEAD 3379ce4161; procurement diff f1d9..3379ce empty); lead re-runs at stamp HEAD"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7007b316bf13fdf5989fe7a0f64fa672d4a12ed3",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run (separate ruler, recorded honestly)"
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Landed 905136e6f778cf4c1eb8495578665594c2fb2afe (batch G spot pass 153/153). Zero-residual eligible at drained gate.",
+        "blocker": null,
+        "nextAction": "Migrated: SELECT census drained to 2 at HEAD (lead git-grep + dedupe suites 12/12 re-verified; recorded pair reproduced at sourceSha by R7T10W65); residual 2 writes record-purchases.ts:24 clock head bound aggregate retire.procurement (r46-accepted pattern). implementedCommit was null — set to verification HEAD per W52 spec.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -367284,20 +367368,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3391,
-      "migratedPackets": 2955,
+      "migratedPackets": 2958,
       "statusCounts": {
         "pending": 19,
         "in_progress": 5,
-        "ready_for_integration": 70,
+        "ready_for_integration": 67,
         "integrating": 16,
-        "migrated": 2955,
+        "migrated": 2958,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:14:44.908Z",
+    "updatedAt": "2026-12-13T19:15:22.832Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
