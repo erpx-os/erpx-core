@@ -117,12 +117,12 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     expect(s).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(m).toContain('crm_rd_marketing_package_obligations');
     expect(m).not.toContain('crmSelectOneSql(');
-    expect(r).toContain("FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=${crmScalarSubquerySql(");
+    expect(r).toContain("FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})");
     expect(r).toContain("FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`);");
     expect(r).toContain("const recordRows=crmSelectBodySql(`lead.id,'lead' kind,");
   });
 
-  test('keeps r8-r43 helpers intact (r47/fam12 folds the MATERIALIZED clock head into r46; r45 routes the activity NOT EXISTS)', () => {
+  test('keeps r8-r44 helpers intact (r47/fam12 folds the MATERIALIZED clock head into r46; r43/fam13 folds the scalar subquery into r46; r45 routes the activity NOT EXISTS)', () => {
     const s = src('sales-package-obligations.ts'), m = src('marketing-package-obligations.ts'), r = src('record-purchases.ts');
     expect(s).not.toContain("SELECT 'lead' kind,l.id,to_jsonb(l) fact");
     expect(s).not.toContain('crmMaterializedScopeSql(');
@@ -139,7 +139,7 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
-      ['read-tail-r43-sql.ts', 'export const crmScalarSubquerySql'],
+      ['record-purchases.ts', "lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})"],
     ] as const) expect(src(file)).toContain(token);
   });
 
