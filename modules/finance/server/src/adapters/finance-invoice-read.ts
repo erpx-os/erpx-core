@@ -56,11 +56,6 @@ export function financeReadService(provided?:SqlDatabase,historyOnly=false) {
         },
         lineHistory: async (facts) => { const { invoiceId, actor } = facts; const write = await db(actor); return (await nativeFinanceReadAll<FinanceRow>('finance_rd_invoice_line_history', [invoiceId, actor.companyId], await db(actor))).results; },
         thaiDocuments: async (facts) => { const { invoiceId, actor } = facts; const write = await db(actor); return (await nativeFinanceReadAll<FinanceRow>('finance_rd_invoice_thai_documents', [invoiceId, actor.companyId], await db(actor))).results; },
-        payments: async (facts) => {
-            const { actor, limit } = facts;
-            const write = await db(actor);
-            return (await nativeFinanceReadAll<FinanceRow>('finance_rd_invoice2_payments', [actor.companyId, Math.max(1, Math.min(limit, 100))], await db(actor))).results;
-        },
         payment: async (facts) => {
             const { paymentId, actor } = facts;
             const write = await db(actor);

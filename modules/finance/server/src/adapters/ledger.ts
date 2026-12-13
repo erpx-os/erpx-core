@@ -9,7 +9,7 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { accountingProfiles } from "@erpx/finance-server/public/accounting-profiles";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import {financeChartListNative,statements} from '@erpx/finance-server/public/finance';
+import {financeChartListNative} from '@erpx/finance-server/public/finance';
 import { createLedgerService } from '@erpx/finance-server/application/ledger';
 import type { LedgerRow } from '@erpx/finance-server/domain/ledger';
 export type { LedgerRow } from '@erpx/finance-server/domain/ledger';
@@ -31,5 +31,5 @@ function ledgerService(actor: WorkContext,provided?:SqlDatabase,documentId?:stri
                 }>(write, { sql: statement.sql, args: [...statement.values], cursor: query?.cursor, descending: true, scope: [actor.companyId, chartId, status] }).then(page => ({ results: page.items, page }));
             }
             return nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_journals',[chartId, actor.companyId, initialReader],write).then(result => ({ ...result, page: null }));
-        }, statements: (periodId, chartId, dates) => statements(actor, periodId, chartId, dates), dimensions: async () => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_dimensions',[actor.companyId],await db())).results, dimensionValues: async () => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_dimension_values',[actor.companyId],await db())).results, workJournals: async () => (await workflowReferenceRows(await db(),"journal",actor.companyId)).results, journal: async (id) => nativeFinanceReadFirst<LedgerRow>('finance_rd_ledger_journal',[id, actor.companyId],await db()), journalLines: async (id) => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_journal_lines',[id],await db())).results, draftHistory: async (id) => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_draft_history',[id, actor.companyId],await db())).results });
+        }, dimensions: async () => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_dimensions',[actor.companyId],await db())).results, dimensionValues: async () => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_dimension_values',[actor.companyId],await db())).results, workJournals: async () => (await workflowReferenceRows(await db(),"journal",actor.companyId)).results, journal: async (id) => nativeFinanceReadFirst<LedgerRow>('finance_rd_ledger_journal',[id, actor.companyId],await db()), journalLines: async (id) => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_journal_lines',[id],await db())).results, draftHistory: async (id) => (await nativeFinanceReadAll<LedgerRow>('finance_rd_ledger_draft_history',[id, actor.companyId],await db())).results });
 }

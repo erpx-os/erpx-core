@@ -120,7 +120,6 @@ export async function workInvoiceRows(actor: WorkContext, provided?:SqlDatabase)
     return financeReadService(provided).workInvoiceRows(actor);
 }
 
-export async function listPayments(actor: WorkContext, limit = 100) { return purchasedFinanceRead(actor,db=>financeReadService(db).listPayments(actor,limit),"finance.banking"); }
 export async function getPayment(actor: WorkContext, paymentId: string) { const db=(await holdingResources(actor.holdingId)).write,access=await requireFinanceDocumentHistory(db,actor,"payment",paymentId);const sourcePurchase=await servicePaymentPurchase(db,actor,{kind:"payment",id:paymentId})??await supplierPaymentCorrectionPurchase(db,actor,{kind:"payment",id:paymentId})??await salesReceiptReversalPurchase(db,actor,paymentId);const result=await financeReadService(db,!(access.canSettle||sourcePurchase?.settleExisting)).getPayment(actor,paymentId);
  if(sourcePurchase&&access.capability==="finance.service-invoice"){
   const rows=(await nativeFinanceReadAll<{id:string}>('finance_rd_fin5_payment_bank_receipts',[paymentId,actor.companyId],db)).results;const ids=new Set(rows.map(row=>row.id));result.bankTransactions=result.bankTransactions.filter(row=>ids.has(String(row.id)));

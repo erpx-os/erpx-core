@@ -2496,7 +2496,7 @@ describe('finance native invoice-read point/list family cutover', () => {
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-invoice-read.ts', import.meta.url), 'utf8');
     expect(adapter).toContain("from './native-finance-read'");
     for (const [kind] of FAMILY) expect(adapter).toContain("'" + kind.toLowerCase() + "'");
-    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(20);
+    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(19);
     expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(8);
     for (const [, sql] of FAMILY) {
       const first = sql.split('\n')[0];
@@ -2537,8 +2537,13 @@ describe('finance native invoice-read second point/list family cutover', () => {
   it('delegates the remaining reads while ownership helpers stay native', async () => {
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-invoice-read.ts', import.meta.url), 'utf8');
     expect(adapter).toContain("from './native-finance-read'");
-    for (const [kind] of FAMILY) expect(adapter).toContain("'" + kind.toLowerCase() + "'");
-    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(20);
+    // FINANCE_RD_INVOICE2_PAYMENTS left the TS adapter with retire.finance.root-downstream-reads:
+    // Rust downstream_reads owns the plan and the payments-list HTTP ingress.
+    for (const [kind] of FAMILY) {
+      if (kind === 'FINANCE_RD_INVOICE2_PAYMENTS') expect(adapter).not.toContain("'" + kind.toLowerCase() + "'");
+      else expect(adapter).toContain("'" + kind.toLowerCase() + "'");
+    }
+    expect(adapter.match(/nativeFinanceReadAll[<(]/g)?.length).toBe(19);
     expect(adapter.match(/nativeFinanceReadFirst[<(]/g)?.length).toBe(8);
     for (const [, sql] of FAMILY) {
       const first = sql.split('\n')[0];

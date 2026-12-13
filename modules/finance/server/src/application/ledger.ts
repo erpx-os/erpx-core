@@ -1,4 +1,4 @@
-import type { LedgerRow, LedgerQuery, LedgerPage, LedgerStatements, LedgerReportDates } from "@erpx/finance-server/domain/ledger";
+import type { LedgerRow, LedgerQuery, LedgerPage } from "@erpx/finance-server/domain/ledger";
 import type { FinanceError } from "@erpx/finance-server/domain/invoice-line-revision";
 export interface LedgerPorts {
     error: FinanceError;
@@ -10,7 +10,6 @@ export interface LedgerPorts {
         results: LedgerRow[];
         page: LedgerPage | null;
     }>;
-    statements(periodId: string | undefined, chartId: string, dates: LedgerReportDates | undefined): Promise<LedgerStatements>;
     dimensions(): Promise<LedgerRow[]>;
     dimensionValues(): Promise<LedgerRow[]>;
     workJournals(): Promise<LedgerRow[]>;

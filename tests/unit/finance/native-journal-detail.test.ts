@@ -270,3 +270,37 @@ describe('finance next-read-family retirement lock (retire.finance.next-read-fam
   expect(read).toContain('FINANCE_NATIVE_READ_UNAVAILABLE');
  });
 });
+
+describe('finance root-downstream-reads retirement lock (retire.finance.root-downstream-reads)',()=>{
+ const source=(path:string)=>readFile(new URL('../../../'+path,import.meta.url),'utf8');
+ it('keeps the TS payments-list chain deleted; Rust downstream_reads owns the plan',async()=>{
+  const [reads,bridge,adapter,pub,owner]=await Promise.all([
+   source('modules/finance/server/src/application/finance-reads.ts'),
+   source('modules/finance/server/src/adapters/finance.ts'),
+   source('modules/finance/server/src/adapters/finance-invoice-read.ts'),
+   source('modules/finance/server/src/public/finance.ts'),
+   source('modules/finance/server/src/adapters/downstream_reads.rs'),
+  ]);
+  expect(reads+bridge+adapter+pub).not.toContain('listPayments');
+  expect(adapter).not.toContain('finance_rd_invoice2_payments');
+  expect(owner).toContain('pub async fn read_payments_list(');
+  expect(owner).toContain('RD_INVOICE2_PAYMENTS');
+  expect(owner).toContain('pub async fn lock_downstream_read_sources(');
+  expect(owner).toContain('finance_payments,finance_parties,finance_charts,finance_periods');
+ });
+ it('keeps the TS ledger statements wiring deleted; TS trialBalance/statements retained for records',async()=>{
+  const [ledger,app,bridge,owner]=await Promise.all([
+   source('modules/finance/server/src/adapters/ledger.ts'),
+   source('modules/finance/server/src/application/ledger.ts'),
+   source('modules/finance/server/src/adapters/finance.ts'),
+   source('modules/finance/server/src/adapters/downstream_reads.rs'),
+  ]);
+  expect(ledger).not.toContain('statements: (periodId');
+  expect(app).not.toContain('statements(');
+  expect(owner).toContain('pub async fn read_statements(');
+  expect(owner).toContain('pub async fn read_trial_balance_excluding_year_close(');
+  // Retained-live blocker: records record-details still binds the TS reads.
+  expect(bridge).toContain('export async function trialBalance(');
+  expect(bridge).toContain('export async function statements(');
+ });
+});
