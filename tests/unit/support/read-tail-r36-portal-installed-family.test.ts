@@ -86,7 +86,7 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
     test('retirement:ts-statements drops from 43 to 42', () => {
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(3);
+        expect(selectCount()).toBe(2);
         expect(selectCount()).toBeLessThan(43);
     });
 });

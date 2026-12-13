@@ -73,7 +73,7 @@ describe('Support read-tail r34 ticket-portal ticket-image native kind', () => {
     test('retirement:ts-statements is strictly below the r34 BEFORE=45 baseline', () => {
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(3);
+        expect(selectCount()).toBe(2);
         expect(selectCount()).toBeLessThan(44);
     });
 });

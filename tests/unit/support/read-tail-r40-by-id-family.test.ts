@@ -108,7 +108,7 @@ describe('Support read-tail r40 by-id native family', () => {
     test('retains the Support SQL budget and counts the remaining wire plans', () => {
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(3);
+        expect(selectCount()).toBe(2);
         expect(selectCount()).toBeLessThan(37);
         expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     });
