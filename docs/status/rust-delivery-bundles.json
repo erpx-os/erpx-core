@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40556,
+    "revision": 40560,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -403819,7 +403819,7 @@
         "owner": "commerce",
         "title": "Commerce posting built-eng and recent-customer planner",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -403836,12 +403836,385 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+        "lastPushedSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 68,
+            "after": 68,
+            "sourceSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              }
+            ],
+            "note": "R8W391+R8W437 packets: dispatch landed, comment correction e8504a82."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+            "note": "R8W437 packet: posting-fragments 5/5, native-commerce-read 62/62, audit 0; cargo 249 at R8W391 base."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 68,
+            "after": 68,
+            "sourceSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              }
+            ],
+            "note": "R8W391+R8W437 packets: dispatch landed, comment correction e8504a82."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+            "note": "R8W437 packet: posting-fragments 5/5, native-commerce-read 62/62, audit 0; cargo 249 at R8W391 base."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 68,
+            "after": 68,
+            "sourceSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.recent-customer-and-prod-shapes",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W437 packet."
+              }
+            ],
+            "note": "R8W391+R8W437 packets: dispatch landed, comment correction e8504a82."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "e8504a821fa89d8eadce7d3c14bfbe82052114b7",
+            "note": "R8W437 packet: posting-fragments 5/5, native-commerce-read 62/62, audit 0; cargo 249 at R8W391 base."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "R8W391 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W391/REPORT.md.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-147.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -416802,20 +417175,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3217,
+      "migratedPackets": 3218,
       "statusCounts": {
         "pending": 4,
         "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3217,
-        "blocked": 161,
+        "migrated": 3218,
+        "blocked": 160,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:42:34.277Z",
+    "updatedAt": "2026-12-13T22:43:11.303Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
