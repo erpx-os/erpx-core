@@ -163,7 +163,7 @@ function readBenefitReadReply(value: unknown, expected: number): Planned {
     entry.sql.length > 64_000 ||
     !Array.isArray(entry.values) ||
     entry.values.length !== expected ||
-    !entry.values.every(item => item === null || typeof item === 'string' || Number.isSafeInteger(item))
+    !entry.values.every(item => item === null || typeof item === 'string' || typeof item === 'boolean' || Number.isSafeInteger(item))
   )
     return unavailable('BENEFIT_OWNER_READ_RESPONSE_INVALID', 'The native Benefits read reply was invalid.');
   return { sql: entry.sql, values: entry.values };
