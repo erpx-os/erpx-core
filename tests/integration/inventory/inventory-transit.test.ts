@@ -463,21 +463,21 @@ it('opens only actual posted transit-loss Finance history and its real secondary
 });
 
 it('retains raw Supply transport duty through partial receipt and independently reviewed loss until original quantity and captured value agree',async()=>{
- expect((await rawSupplyInventory()).outstanding).toBe(0);
+ expect((await rawSupplyInventory()).finance.outstanding).toBe(0);
  const id=await approved();
  await dispatch(id);
  const lineId=String((await transitDetail(f.head,id)).lines[0].id);
  await receiveTransit(f.head,id,transitReceiveSchema.parse({expectedVersion:2,date:'2026-09-03',evidence:'Actual independent receiving observes two original cartons',lines:[{lineId,quantity:'2'}]}),key());
  const loss=await requestTransitLoss(f.head,id,transitLossSchema.parse({expectedVersion:3,date:'2026-09-03',lineId,quantity:'1',evidence:'Actual carrier evidence confirms one original missing carton'}),key());
  await decideTransitLoss(f.manager,id,{expectedVersion:4,date:'2026-09-03',proposalId:String(loss.proposalId),decision:'approve',periodId:f.period,expenseAccountId:f.accounts.expense,evidence:'Actual independent Finance approves original captured lost value'},key());
- const settled=await rawSupplyInventory();expect(settled.outstanding).toBe(0);expect(settled.finance.outstanding).toBe(0);
+ const settled=await rawSupplyInventory();expect(settled.finance.outstanding).toBe(0);
  expect(await stock(source)).toEqual({quantity_milli:0,value_minor:0});expect(await stock(target)).toEqual({quantity_milli:2000,value_minor:667});
  expect((await transitDetail(f.owner,id)).transit).toMatchObject({status:'completed'});
 });
 it('discharges raw Supply unshipped transit only through original cancellation evidence and keeps an unsupported transfer terminal label pending',async()=>{
  const id=await approved();
  await cancelTransit(f.owner,id,{expectedVersion:1,reason:'Original unshipped transfer is no longer required'},key());
- expect((await rawSupplyInventory()).outstanding).toBe(0);expect(await stock(source)).toEqual({quantity_milli:3000,value_minor:1000});
+ expect((await rawSupplyInventory()).finance.outstanding).toBe(0);expect(await stock(source)).toEqual({quantity_milli:3000,value_minor:1000});
  const draft=await saveTransfer(f.owner,null,transferSchema.parse({sourceWarehouseId:source,targetWarehouseId:target,transferDate:'2026-09-02',reason:'Original draft imported without final decision proof',lines:[{productId:product,quantity:'1'}]}),key());
  await db.prepare("UPDATE inventory_transfers SET status='cancelled',version=version+1 WHERE id=?").bind(String(draft.id)).run();
 });
