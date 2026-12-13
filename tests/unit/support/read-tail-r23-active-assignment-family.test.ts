@@ -87,7 +87,7 @@ describe('Support read-tail r23 active-assignment family', () => {
         expect(access).toContain('support_rd_service_team_snapshot');
         expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
         expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
-        expect(src('adapters/ticket-portal-sources.ts')).toContain('support_rd_ticket_portal_valid_bindings');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
         expect(src('adapters/support-incidents.ts')).not.toContain('read_incident_workspace');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
@@ -111,7 +111,7 @@ describe('Support read-tail r23 active-assignment family', () => {
         walk(srcRoot);
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(total).toBe(3);
+        expect(total).toBe(2);
         expect(total).toBeLessThan(30);
     });
 });

@@ -18,10 +18,7 @@ vi.mock('@erpx/support-server/adapters/native-support-read', async (importOrigin
     };
 });
 
-import {
-    portalValidBindingRead,
-    supportTicketPortalImage,
-} from '@erpx/support-server/adapters/ticket-portal-sources';
+import { supportTicketPortalImage } from '@erpx/support-server/adapters/ticket-portal-sources';
 import { packageClockSql, purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
@@ -89,9 +86,12 @@ describe('Support read-tail r29 valid-binding + image family', () => {
         expect(customer).not.toContain('packageClockSql');
     });
 
-    test('the staff 1-bind tail still renders byte-identically over the native head', async () => {
-        expect(`${await portalValidBindingRead('*', 1)} WHERE binding.id=?`).toBe(staffBefore);
-        expect(await portalValidBindingRead('binding.*', 9)).toBe(prefixBefore);
+    test('the dead TS head renderer is gone and the staff tail is the native binding kind', () => {
+        const sources = src('adapters/ticket-portal-sources.ts');
+        expect(sources).not.toContain('portalValidBindingRead');
+        expect(sources).not.toContain('readTailR43ColumnsFromSql');
+        expect(existsSync(resolve(srcRoot, 'adapters/read-tail-r43-sql.ts'))).toBe(false);
+        expect(rustConcat('TICKET_PORTAL_BINDING')).toBe(staffBefore);
     });
 
     test('the staff and customer tails are native reads', () => {
@@ -160,7 +160,7 @@ describe('Support read-tail r29 valid-binding + image family', () => {
         walk(srcRoot);
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(total).toBe(3);
+        expect(total).toBe(2);
         expect(total).toBeLessThan(24);
     });
 });

@@ -30,7 +30,7 @@ describe('support read-tail r45 retired: assignment-access SQL owned by the nati
   test('native registry kinds, locks, advisory and earlier r18-r44 helpers stay untouched', () => {
     const registry = src('native_support_read_sql.rs');
     const bridge = src('native-support-read.ts');
-    expect(registry).toContain('assert_eq!(STATEMENTS.len(), 70);');
+    expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     expect(src('native_support_lock_sql.rs')).toContain('LOCK TABLE command_receipts,command_assertions,audit_events,outbox_events IN SHARE ROW EXCLUSIVE MODE');
     expect(src('native_support_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
     expect(bridge).not.toContain('SUPPORT_RD_TICKET_WORK');
@@ -40,7 +40,7 @@ describe('support read-tail r45 retired: assignment-access SQL owned by the nati
     const unit = src('ticket-portal-unit.ts');
     expect(unit).toContain('support_lock_ticket_portal_company');
     expect(unit).toContain('support_lock_ticket_portal_unit');
-    expect(src('read-tail-r43-sql.ts')).toContain('readTailR43ColumnsFromSql =');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r44-sql.ts'))).toBe(false);
   });
 
@@ -48,7 +48,7 @@ describe('support read-tail r45 retired: assignment-access SQL owned by the nati
     // Remaining SELECT tokens: supportTicketsProjection (embedded by other
     // modules), readTailR43ColumnsFromSql (portal customer fragment head),
     // and one doc comment in native-support-read.ts.
-    expect(totalSelects()).toBe(3);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(32);
   });
 });

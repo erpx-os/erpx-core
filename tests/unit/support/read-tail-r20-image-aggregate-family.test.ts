@@ -63,6 +63,6 @@ describe('Support read-tail r20 portal image family', () => {
     });
 
     test('retirement:ts-statements drops from the r20 AFTER=19 to 18', () => {
-        expect(totalSelects()).toBe(3);
+        expect(totalSelects()).toBe(2);
     });
 });

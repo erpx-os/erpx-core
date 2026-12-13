@@ -61,7 +61,7 @@ describe('Support SLA policy native read port (r28)', () => {
         expect(src('adapters/ticket-portal-unit.ts')).toContain('support_lock_ticket_portal_unit');
         expect(src('adapters/service-access.ts')).not.toContain('activeAssignmentSql');
         expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
-        expect(src('adapters/ticket-portal-sources.ts')).toContain('support_rd_ticket_portal_valid_bindings');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
         expect(src('adapters/support-incidents.ts')).not.toContain('read_incident_workspace');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
@@ -105,7 +105,7 @@ describe('Support SLA policy native read port (r28)', () => {
         // The two shared SQL renderers are residual under
         // retire.support.read-tail-r43-r45-renderers. The unused TS
         // actorScopeCteSql helper is deleted (9 -> 8).
-        expect(total).toBe(4);
+        expect(total).toBe(3);
         expect(total).toBeLessThanOrEqual(20);
         expect(total).toBeLessThan(50);
     });

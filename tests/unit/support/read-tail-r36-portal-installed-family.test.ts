@@ -49,7 +49,7 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
         expect(registry).toContain(`"${retiredSelect}"`);
         expect(registry).toContain('kind: RD_TICKET_PORTAL_INSTALLED,');
         expect(registry).toContain('    READ_TICKET_PORTAL_INSTALLED,\n');
-        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 70);');
+        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
         expect(registry).toContain('                RD_TICKET_PORTAL_INSTALLED,\n                SQL_TICKET_PORTAL_INSTALLED,\n                0usize,');
         expect(registry).toContain('ticket_portal_installed_read_renders_the_retired_owner_literal_byte_for_byte');
     });
@@ -86,7 +86,7 @@ describe('Support read-tail r36 ticket-portal installed native kind', () => {
     test('retirement:ts-statements drops from 43 to 42', () => {
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(4);
+        expect(selectCount()).toBe(3);
         expect(selectCount()).toBeLessThan(43);
     });
 });

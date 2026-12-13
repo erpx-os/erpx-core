@@ -176,10 +176,10 @@ describe('Support read-tail r37 service-team members named kind', () => {
     });
 
     it('pins the KPI: 46->50 registry kinds and 37->31 owner SELECT tokens', () => {
-        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 70);');
+        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(selectCount()).toBe(4);
+        expect(selectCount()).toBe(3);
         expect(selectCount()).toBeLessThan(42);
     });
 

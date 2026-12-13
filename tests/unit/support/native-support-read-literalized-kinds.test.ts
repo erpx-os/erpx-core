@@ -28,7 +28,6 @@ const incidentRead = src('adapters/support-incident-read.ts');
 const literalized: ReadonlyArray<readonly [string, string, string, string | null]> = [
     ['SUPPORT_RD_TICKET_PORTAL_TICKET_IMAGE', 'support_rd_ticket_portal_ticket_image', portalSources, "'support_rd_ticket_portal_ticket_image': 1,"],
     ['SUPPORT_RD_TICKET_PORTAL_INSTALLED', 'support_rd_ticket_portal_installed', portalSources, "'support_rd_ticket_portal_installed': 0,"],
-    ['SUPPORT_RD_TICKET_PORTAL_VALID_BINDINGS', 'support_rd_ticket_portal_valid_bindings', portalSources, "'support_rd_ticket_portal_valid_bindings',"],
     ['SUPPORT_RD_TICKET_PORTAL_IMAGE_FULL', 'support_rd_ticket_portal_image_full', portalSources, "'support_rd_ticket_portal_image_full': 1,"],
     ['SUPPORT_RD_TICKET_SOURCE_POS_IDS', 'support_rd_ticket_source_pos_ids', sourcePolicy, "'support_rd_ticket_source_pos_ids': 8,"],
     ['SUPPORT_RD_TICKET_SOURCE_POS_IDS_ENFORCED', 'support_rd_ticket_source_pos_ids_enforced', sourcePolicy, "'support_rd_ticket_source_pos_ids_enforced': 8,"],

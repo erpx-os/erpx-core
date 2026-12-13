@@ -53,7 +53,7 @@ describe('Support read-tail r22 ticket guard family', () => {
         expect(src('adapters/service-access.ts')).toContain('support_rd_service_scope_company');
         expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
         expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
-        expect(src('adapters/ticket-portal-sources.ts')).toContain('support_rd_ticket_portal_valid_bindings');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
         expect(src('adapters/support-incidents.ts')).not.toContain('read_incident_workspace');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
@@ -77,7 +77,7 @@ describe('Support read-tail r22 ticket guard family', () => {
             }
         };
         walk(srcRoot);
-        expect(total).toBe(4);
+        expect(total).toBe(3);
         expect(total).toBeLessThan(57);
     });
 });

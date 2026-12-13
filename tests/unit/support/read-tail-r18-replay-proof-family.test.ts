@@ -68,7 +68,7 @@ describe('Support read-tail r18 replay-proof family', () => {
         walk(srcRoot);
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(total).toBe(3);
+        expect(total).toBe(2);
         expect(total).toBeLessThan(27);
     });
 });

@@ -108,8 +108,8 @@ describe('Support read-tail r42 incident work native kind', () => {
     test('retains the Support SQL budget and counts the remaining wire plans', () => {
         // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
         // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(countSelect(true)).toBe(3);
-        expect(countSelect(false)).toBe(4);
-        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 70);');
+        expect(countSelect(true)).toBe(2);
+        expect(countSelect(false)).toBe(3);
+        expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     });
 });

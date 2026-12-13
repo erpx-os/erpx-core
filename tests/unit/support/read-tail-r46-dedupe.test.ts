@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { readTailR43ColumnsFromSql } from '../../../modules/support/server/src/adapters/read-tail-r43-sql';
 import { socialPmsSourceFacts } from '@erpx/pms-server/public/social-source-facts';
 
 const srcRoot = resolve(__dirname, '../../../modules/support/server/src');
@@ -45,17 +44,17 @@ describe('support read-tail r46 selected-bindings retirement', () => {
     expect(coreMacro).not.toContain('support_ticket_portal_acknowledgements');
   });
 
-  test('the r43 renderer keeps its one shared read token', () => {
-    const helper = src('read-tail-r43-sql.ts');
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
-    expect(helper.match(/readTailR43ColumnsFromSql =/g)).toHaveLength(1);
-    expect(readTailR43ColumnsFromSql('x', 'y')).toBe('SELECT x FROM y');
+  test('the r43 renderer is retired', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
+    const sources = src('ticket-portal-sources.ts');
+    expect(sources).not.toContain('readTailR43ColumnsFromSql');
+    expect(sources).not.toContain('portalValidBindingRead');
   });
 
   test('native registry kinds and caller-unit locks stay fixed', () => {
     const registry = src('native_support_read_sql.rs');
     const bridge = src('native-support-read.ts');
-    expect(registry).toContain('assert_eq!(STATEMENTS.len(), 70);');
+    expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     expect(bridge).toContain('support_lock_ticket_portal_company');
     expect(bridge).toContain('support_lock_ticket_portal_unit');
     expect(bridge).not.toContain('SUPPORT_RD_TICKET_WORK');
@@ -79,7 +78,7 @@ describe('support read-tail r46 selected-bindings retirement', () => {
   });
 
   test('retirement:ts-statements is 18 with the retained r43/r45 renderers', () => {
-    expect(totalSelects()).toBe(3);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(24);
   });
 });

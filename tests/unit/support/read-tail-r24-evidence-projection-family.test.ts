@@ -98,7 +98,7 @@ describe('Support read-tail r24 evidence projection family', () => {
     test('keeps locks, purchases and prior dedupe families intact', () => {
         expect(src('adapters/service-access.ts')).not.toContain('activeAssignmentSql');
         expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
-        expect(src('adapters/ticket-portal-sources.ts')).toContain('support_rd_ticket_portal_valid_bindings');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
         expect(src('adapters/support-incidents.ts')).not.toContain('read_incident_workspace');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
@@ -115,7 +115,7 @@ describe('Support read-tail r24 evidence projection family', () => {
             if (!String(rel).endsWith('.ts')) continue;
             total += readFileSync(resolve(srcRoot, String(rel)), 'utf8').match(/SELECT /g)?.length ?? 0;
         }
-        expect(total).toBe(3);
+        expect(total).toBe(2);
         expect(total).toBeLessThan(55);
     });
 });

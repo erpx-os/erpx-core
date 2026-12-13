@@ -77,7 +77,7 @@ describe('Support read-tail r25 actor-scope CTE family', () => {
         expect(src('adapters/support-ticket-read.ts')).toContain("nativeSupportLock('support_lock_ticket_source_row'");
         expect(src('adapters/service-access.ts')).not.toContain('activeAssignmentSql');
         expect(src('adapters/native_support_read_sql.rs')).toContain('support_rd_ticket_portal_decision_replay');
-        expect(src('adapters/ticket-portal-sources.ts')).toContain('support_rd_ticket_portal_valid_bindings');
+        expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
         expect(src('adapters/support-incidents.ts')).not.toContain('read_incident_workspace');
         expect(src('adapters/native_support_read_sql.rs')).toContain('pub const RD_INCIDENT_WORKSPACE: &str = "support_rd_incident_workspace";');
         expect(src('adapters/support_ticket_read.rs')).toContain('pub async fn read_incident_workspace(');
@@ -102,7 +102,7 @@ describe('Support read-tail r25 actor-scope CTE family', () => {
         // The workforce probe's inline SELECT retired into the IA_WORKFORCE_*
         // native kinds via identityAccessWorkforceActorScope (10 -> 9), and the
         // now-unused TS actorScopeCteSql helper is deleted (9 -> 8).
-        expect(total).toBe(4);
+        expect(total).toBe(3);
         expect(total).toBeLessThan(50);
     });
 });

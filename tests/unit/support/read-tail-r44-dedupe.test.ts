@@ -40,7 +40,7 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
   test('locks, advisory, eligibility wrappers and r18-r43 helpers stay native', () => {
     const registry = src('native_support_read_sql.rs');
     const bridge = src('native-support-read.ts');
-    expect(registry).toContain('assert_eq!(STATEMENTS.len(), 70);');
+    expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     expect(bridge).toContain('support_lock_ticket_portal_unit');
     expect(bridge).toContain('support_lock_ticket_portal_company');
     expect(bridge).not.toContain('SUPPORT_RD_TICKET_WORK');
@@ -55,13 +55,13 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
     expect(src('support-evidence.ts')).toContain('nativeSupportGuard');
     expect(existsSync(resolve(srcRoot, 'adapters', 'eligibility-projection-sources.ts'))).toBe(false);
     expect(src('service-access.ts')).toContain('support_rd_service_member');
-    expect(src('read-tail-r43-sql.ts')).toContain('readTailR43ColumnsFromSql =');
+    expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements drops from the r11 AFTER=24 to 18 with the retained r43/r45 renderers', () => {
     // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
     // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-    expect(totalSelects()).toBe(3);
+    expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(24);
   });
 });
