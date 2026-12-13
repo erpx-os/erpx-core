@@ -26,6 +26,7 @@ import {commercePostingPrerequisiteState} from '@erpx/commerce-server/adapters/p
 import {createCommercePostingSetup} from '@erpx/commerce-server/application/posting-setup';
 import {commercePostingSetupSchema,type CommercePostingSetupInput,type CommercePostingSetupConfiguration,type CommercePostingSetupResult,type CommercePostingSetupView} from '@erpx/commerce-server/domain/posting-setup';
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 
 const operation='commerce.posting-setup.initialize',capabilities=['supply.receiving','finance.inventory-valuation'] as const;
 const columns={chartId:'chart_id',currency:'currency',receivableAccountId:'receivable_account_id',payableAccountId:'payable_account_id',revenueAccountId:'revenue_account_id',inventoryAccountId:'inventory_account_id',clearingAccountId:'clearing_account_id',cogsAccountId:'cogs_account_id',inputTaxAccountId:'input_tax_account_id',outputTaxAccountId:'output_tax_account_id',cashAccountId:'cash_account_id'} as const;
@@ -38,7 +39,7 @@ function sameMapping(a:CommercePostingSetupConfiguration|null,b:CommercePostingS
 function contextKey(actor:WorkContext,image:string){return createHash('sha256').update(JSON.stringify([actor.holdingId,actor.companyId,actor.branchId,actor.departmentId,actor.userId,actor.assignmentId,actor.role,actor.authority??null,actor.iam?.queuedAssignmentVersion??null,actor.iam?.identityVersion??null,actor.iam?.roleRevision??null,actor.iam?.hrAppointmentVersion??null,image])).digest('hex');}
 async function leases(database:SqlDatabase,companyId:string){
  const purchase=companyPurchaseReadLocks(database,companyId);
- await database.batch([purchase[0],...commerceCompleteOwnerSourceReadLocks(database),...nativeCommerceLockContract(COMMERCE_LOCK_SETTINGS_WRITER,database),...commercePostingFinanceSourceReadLocks(database)]);
+ await executeWithNativeEffects(database,[purchase[0],...commerceCompleteOwnerSourceReadLocks(database),...nativeCommerceLockContract(COMMERCE_LOCK_SETTINGS_WRITER,database),...commercePostingFinanceSourceReadLocks(database)],{db:database,companyId});
  await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(purchase.slice(1));
 }
 const unavailable=(companyId:string,reason:'authority-required'|'purchase-required'):CommercePostingSetupView=>({companyId,available:false,configured:null,version:null,canConfigure:false,contextKey:null,configuration:null,charts:[],accounts:[],unavailableReason:reason});
