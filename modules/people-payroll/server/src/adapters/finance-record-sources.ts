@@ -1,27 +1,25 @@
 import "server-only";
 import { nativePpLock } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
+import contract from "./finance-record-sources.json" with { type: "json" };
 
 /** Closed owner identities for retained Payroll ledger history. Adjustments
  * and final pay post through the same run posting. Payment batches also serve
  * other owners, so only an actual Payroll batch, run and item are included.
- * Payroll does not own generic Finance invoices or payments by source label. */
+ * Payroll does not own generic Finance invoices or payments by source label.
+ *
+ * The exact rendered journal bytes now live in the Rust-owned
+ * `finance-record-sources.json` contract (`finance_record_sources`), pinned
+ * byte-identically in
+ * `tests/unit/people_payroll/finance-record-journal-native.test.ts`; this
+ * adapter carries no statement token and keeps the export shape unchanged.
+ * CROSS-OWNER CONSUMER (retained TypeScript, removal documented): Finance
+ * `document-purchases.ts` splices `payrollFinanceRecordSources.journal` as
+ * SQL text through its owner-existence join under the `people.payroll`
+ * capability, so it cannot use a row-returning native read yet. It needs a
+ * native Payroll owner port mounted by composition plus its own consumer
+ * cutover before this projection text is retired. */
 export const payrollFinanceRecordSources = {
-  journal: `SELECT r.company_id,p.journal_id id
-    FROM hr_payroll_postings p JOIN hr_payroll_runs r ON r.id=p.run_id
-    WHERE r.status='posted'
-    UNION SELECT s.company_id,s.journal_id id
-    FROM hr_payroll_payment_settlements s
-      JOIN hr_payment_batches b ON b.id=s.batch_id AND b.company_id=s.company_id AND b.source_type='payroll'
-      JOIN hr_payroll_runs r ON r.id=b.source_id AND r.company_id=b.company_id AND r.status='posted'
-      JOIN hr_payment_batch_items i ON i.id=s.batch_item_id AND i.batch_id=b.id AND i.status='settled'
-    UNION SELECT s.company_id,s.journal_id id
-    FROM hr_payroll_statutory_remittances s
-      JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id AND r.status='posted'
-    UNION SELECT s.company_id,s.journal_id id
-    FROM hr_payroll_recoveries s
-      JOIN hr_payroll_runs r ON r.id=s.original_run_id AND r.company_id=s.company_id AND r.status='posted'
-      JOIN hr_payroll_items i ON i.id=s.original_item_id AND i.run_id=r.id AND i.engagement_id=s.engagement_id AND i.status='posted'
-    WHERE s.status='recognized' AND s.journal_id IS NOT NULL`,
+  journal: contract.payrollFinanceJournal,
 } as const;
 
 /** Query-free native Payroll relationships; this never purchases Payroll. */
