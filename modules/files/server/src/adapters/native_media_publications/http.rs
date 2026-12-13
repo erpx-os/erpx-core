@@ -395,6 +395,9 @@ pub fn media_publications_router_bundle(
 
 /// Per-holding constructor: each `(target, pool)` pair owns its own store while
 /// the byte store is shared at composition. Two Holdings never share a pool.
+/// The shared byte store must accept every target's keys; per-Holding scoped
+/// stores (such as `MinioPublicationFileStore`) must use
+/// `media_publications_router_bundle` instead, one store per Holding.
 pub fn media_publications_router_for_holdings(
     targets: Vec<(
         MediaPublicationsTarget,
@@ -1207,6 +1210,101 @@ mod tests {
             .is_err()
         );
         assert!(media_publications_router(store, files, manage, environment, vec![]).is_err());
+    }
+
+    #[tokio::test]
+    async fn bundle_router_serves_two_holdings_from_one_registration() {
+        let stored_a = Arc::new(Mutex::new(Vec::new()));
+        let probe_a = Probe::new(Arc::new(Mutex::new(0)), stored_a.clone());
+        let lists_a = probe_a.lists.clone();
+        let store_a: Arc<dyn PublicationStore> = Arc::new(probe_a);
+        let files_a: Arc<dyn PublicationFileStore> = Arc::new(Files(stored_a));
+        let manage_a: Arc<dyn PublicationManagePort> = Arc::new(ManageProbe::new(Ok(false)));
+        let stored_b = Arc::new(Mutex::new(Vec::new()));
+        let probe_b = Probe::new(Arc::new(Mutex::new(0)), stored_b.clone());
+        let lists_b = probe_b.lists.clone();
+        let store_b: Arc<dyn PublicationStore> = Arc::new(probe_b);
+        let files_b: Arc<dyn PublicationFileStore> = Arc::new(Files(stored_b));
+        let manage_b: Arc<dyn PublicationManagePort> = Arc::new(ManageProbe::new(Ok(false)));
+        let target_b = MediaPublicationsTarget {
+            host: "northstar.jesadakorn.com".into(),
+            holding_slug: "northstar".into(),
+            origin: "https://northstar.jesadakorn.com".into(),
+        };
+        let router = media_publications_router_bundle(vec![
+            (target(), store_a, files_a, manage_a, v2_env()),
+            (target_b, store_b, files_b, manage_b, v2_env()),
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()));
+        let raw_get = |slug: &str, host: &str, query: &str| {
+            format!(
+                "GET /api/v1/holdings/{slug}/media-publications?{query} HTTP/1.1\r\n{}\
+                 Accept: application/json\r\nConnection: close\r\n\r\n",
+                headers(host)
+            )
+        };
+        let (status, _, body) = http(
+            addr,
+            &raw_get(
+                "acme",
+                "acme.jesadakorn.com",
+                "targetType=holding_brand&targetId=acme",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["targetId"], "acme");
+        assert_eq!(lists_a.lock().unwrap().as_slice(), [false]);
+        assert!(lists_b.lock().unwrap().is_empty());
+        let (status, _, body) = http(
+            addr,
+            &raw_get(
+                "northstar",
+                "northstar.jesadakorn.com",
+                "targetType=holding_brand&targetId=northstar",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["targetId"], "northstar");
+        assert_eq!(lists_b.lock().unwrap().as_slice(), [false]);
+        assert_eq!(lists_a.lock().unwrap().as_slice(), [false]);
+    }
+
+    #[tokio::test]
+    async fn bundle_router_rejects_cross_host_slug_pair_without_listing() {
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let probe = Probe::new(Arc::new(Mutex::new(0)), stored.clone());
+        let lists = probe.lists.clone();
+        let store: Arc<dyn PublicationStore> = Arc::new(probe);
+        let files: Arc<dyn PublicationFileStore> = Arc::new(Files(stored));
+        let manage: Arc<dyn PublicationManagePort> = Arc::new(ManageProbe::new(Ok(false)));
+        let router =
+            media_publications_router_bundle(vec![(target(), store, files, manage, v2_env())])
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], addr.port()));
+        let raw = format!(
+            "GET /api/v1/holdings/acme/media-publications?targetType=holding_brand&targetId=acme HTTP/1.1\r\n{}\
+             Accept: application/json\r\nConnection: close\r\n\r\n",
+            headers("northstar.jesadakorn.com")
+        );
+        let (status, _, body) = http(addr, &raw).await;
+        server.abort();
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(lists.lock().unwrap().is_empty());
     }
 
     const QUERY: &str = "targetType=holding_brand&targetId=acme";

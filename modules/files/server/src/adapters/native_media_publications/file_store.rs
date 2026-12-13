@@ -12,11 +12,13 @@
 //! different bytes are a conflict. Signing and client construction mirror
 //! `MinioDerivativeByteStore` in this crate.
 //!
-//! Composition (lead, `media_r3::mount`): build one store per Holding with
-//! [`MinioPublicationFileStore::from_env`] and merge one
-//! `media_publications_router` per Holding, exactly like the profile-media
-//! block — the shared `media_publications_router_for_holdings` files port
-//! must never serve two Holding prefixes from one store.
+//! Composition (lead, `media_r3::mount_publications`): build one store per
+//! Holding with [`MinioPublicationFileStore::from_env`] and register every
+//! Holding once through `media_publications_router_bundle`. Merging one
+//! per-Holding `media_publications_router` copy per Holding panics in Axum
+//! (identical method+path registrations), and the shared
+//! `media_publications_router_for_holdings` files port must never serve two
+//! Holding prefixes from one store.
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
@@ -153,7 +155,7 @@ impl PublicationTransport for ReqwestPublicationTransport {
 
 /// Per-Holding MinIO store for publication preview reads and the immutable
 /// published-object write. One instance serves exactly one Holding prefix;
-/// mount one owner router per Holding.
+/// register it through the bundle router (one route for every Holding).
 pub struct MinioPublicationFileStore {
     transport: Arc<dyn PublicationTransport>,
     endpoint: Url,
