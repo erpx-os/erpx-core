@@ -1,4 +1,51 @@
-# G3 / retire.legal.destruction — mount verification (still blocked)
+# G3 / retire.legal.destruction — mount verification
+
+OCW767 re-verification (bounded worker, base `a9c56a619ea31648a31c0693429ea46194a2d223`
++ uncommitted diff in `retention_execution.rs` and `rust-auxiliary-postgres.test.rs`):
+the mount below is now PRESENT, superseding every "still blocked" entry that
+follows (each was accurate at its own HEAD). Verified at base HEAD:
+
+- Concrete bridge: `impl PgLegalDestructionBridge for ConcreteLegalDestructionBridge`
+  at `platform/composition/src/legal_destruction_worker.rs:60` (manifest bridge
+  `:305`); `run_once_with_files_root` calls the owner-local `execute_with_sources`
+  at `:611`; `run_once_file` pools `max_connections: 2` (`:680`).
+- CLI mount: `legal-destruction-worker --once [--holding <h>]`
+  (`platform/composition/src/main.rs:70-100`, feature `legal-document-worker`),
+  plus `legal-destruction-dispatch` for manifest/validate/mutation reads.
+- TS worker deleted: `modules/legal/server/src/adapters/legal/destruction-worker.ts`
+  and `.../application/destruction-worker.ts` are absent; `drainLegalDestruction`
+  references outside this spec file are 0.
+- Rehearsal migrated: `scripts/testing/fixtures/legal-isolated-destruction-uat.ts:49`
+  spawns the native binary (`legal-destruction-worker --once --runtime-config …
+  --holding h001`) and parses its `runtime-destruction` result (`:52`).
+- Oracles migrated to native seeding: `seeded()` in
+  `tests/integration/legal/legal-retention-sources.test.ts:26-30` asserts the
+  approved row is seeded for the native worker with bytes/ledger intact.
+
+Owner-local defect fixed this pass: `execute_with_sources`
+(`modules/legal/server/src/adapters/retention_execution.rs`) held the journal
+pool connection through the execution phase, so an execution-phase failure
+needed a third concurrent connection for `require_review` while the
+composition pool is 2 — the review write would stall on the 5s acquire timeout
+and silently not persist. Phase connections are now dropped before the next
+acquire and before `require_review` on every phase-error/commit arm (peak 1
+plus the review transaction). The two begin-failure arms cannot drop inside
+the match (E0505: the `Result<Transaction>` scrutinee temporary's destructor
+may still use the borrow; tried and reverted) — peak 2 there, within the
+composition pool. New pool-1 PostgreSQL oracles in
+`tests/integration/legal/rust-auxiliary-postgres.test.rs`:
+`destruction::execute_with_sources_drains_on_single_connection_pool` and
+`destruction::execute_with_sources_without_authority_persists_review_on_single_connection_pool`.
+Checks this pass: `cargo check -p erpx-legal-server --lib` passed;
+`--lib retention_execution` 3/3 and `--lib destruction` 30/30 passed;
+`--test auxiliary_postgres --no-run` compiled and `destruction::` lists 9
+tests; the pool-1 run is env-absent here (`ERPX_TEST_ADMIN_URL` NotPresent,
+fixture panic at `tests/support/rust-postgres.rs:14` — lead leased-DB rerun
+owed); `cargo check -p erpx-platform-composition --lib --features
+legal-document-worker` passed; `tsc --noEmit -p modules/legal/server/tsconfig.json`
+passed; rustfmt clean on both touched Rust files. Next (lead): leased-DB
+rerun of `destruction::` (9 tests), then record the KPI pair and close the
+task in the ledger. Acceptance remains deferred.
 
 Re-verified by follow-up worker (`run-20261211-g5-lead-r16`, `g5-qwen-worker`)
 at HEAD `c9f2af6d983428e4236281ece77b75f9c4bfc07f` + uncommitted allowed-paths

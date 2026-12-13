@@ -353,6 +353,14 @@ async fn require_review(pool: &DatabasePool, company: &str, destruction: &str) {
 /// review state (`failed` before any journal, frozen `executing` after) via
 /// `require_review`, exactly as the TS catch-around-both-phases did; without
 /// it a stale/missing queued authority would spin in `approved` forever.
+/// Each phase connection is released before the next phase is acquired and
+/// before `require_review` runs on every phase-error/commit path, so the
+/// drain peaks at one checked-out connection (plus the review transaction's
+/// own) there and a one-connection pool can journal, execute and persist
+/// review state. A begin failure is the one exception: its never-begun
+/// connection cannot be dropped inside the match arm (the scrutinee
+/// temporary's destructor may still use the borrow), so it stays held while
+/// `require_review` runs — peak two, still within the composition pool.
 pub async fn execute_with_sources<B: PgLegalDestructionBridge>(
     pool: &DatabasePool,
     mut bridge: B,
@@ -396,13 +404,16 @@ pub async fn execute_with_sources<B: PgLegalDestructionBridge>(
     let resumed = match journal {
         Ok(LegalDestructionJournal::Started) => {
             if let Err(error) = journal_tx.commit().await {
+                drop(journal_connection);
                 require_review(pool, company, destruction).await;
                 return Err(error.into());
             }
+            drop(journal_connection);
             false
         }
         Ok(LegalDestructionJournal::Blocked) => {
             if let Err(error) = journal_tx.commit().await {
+                drop(journal_connection);
                 require_review(pool, company, destruction).await;
                 return Err(error.into());
             }
@@ -412,13 +423,16 @@ pub async fn execute_with_sources<B: PgLegalDestructionBridge>(
         // phase, which revalidates hold/manifest/authority before any byte I/O.
         Ok(LegalDestructionJournal::NoChange) => {
             if let Err(error) = journal_tx.commit().await {
+                drop(journal_connection);
                 require_review(pool, company, destruction).await;
                 return Err(error.into());
             }
+            drop(journal_connection);
             true
         }
         Err(error) => {
             drop(journal_tx);
+            drop(journal_connection);
             require_review(pool, company, destruction).await;
             return Err(error);
         }
@@ -459,6 +473,7 @@ pub async fn execute_with_sources<B: PgLegalDestructionBridge>(
     match executed {
         Ok(true) => {
             if let Err(error) = execution_tx.commit().await {
+                drop(execution_connection);
                 require_review(pool, company, destruction).await;
                 return Err(error.into());
             }
@@ -466,6 +481,7 @@ pub async fn execute_with_sources<B: PgLegalDestructionBridge>(
         }
         Ok(false) => {
             if let Err(error) = execution_tx.commit().await {
+                drop(execution_connection);
                 require_review(pool, company, destruction).await;
                 return Err(error.into());
             }
@@ -479,6 +495,7 @@ pub async fn execute_with_sources<B: PgLegalDestructionBridge>(
         }
         Err(error) => {
             drop(execution_tx);
+            drop(execution_connection);
             require_review(pool, company, destruction).await;
             Err(error)
         }

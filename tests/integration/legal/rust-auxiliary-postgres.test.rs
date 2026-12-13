@@ -1741,6 +1741,47 @@ mod destruction {
             assert_eq!(row, ("failed".to_owned(), Some("DESTRUCTION_REQUIRES_REVIEW".to_owned()), 1));
         }).await;
     }
+
+    #[tokio::test]
+    async fn execute_with_sources_drains_on_single_connection_pool() {
+        fixture::with_database(1, |pool| async move {
+            setup(&pool).await;
+            seed_independent_reviewer(&pool).await;
+            // Resume shape on the smallest possible pool: the journal phase
+            // must release its connection before the execution phase acquires
+            // one, otherwise this drain stalls on the acquire timeout. The
+            // composition mount pools two connections; one is the proof bound.
+            sqlx::query("UPDATE legal_destructions SET state='executing',started_at=3 WHERE id='destruction-a'")
+                .execute(pool.raw()).await.unwrap();
+            let deletes = Arc::new(AtomicUsize::new(0));
+            let bridge = Bridge { deletes: deletes.clone(), fail_seal: Arc::new(AtomicBool::new(false)) };
+            let outcome = execute_with_sources(&pool, bridge.clone(), "company-a", "destruction-a", 10, &mut Ids(0)).await.unwrap();
+            assert_eq!(outcome, LegalDestructionExecution::Completed);
+            assert_eq!(deletes.load(Ordering::SeqCst), 1);
+            let state: String = sqlx::query_scalar("SELECT state FROM legal_destructions WHERE id='destruction-a'").fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(state, "completed");
+            let again = execute_with_sources(&pool, bridge, "company-a", "destruction-a", 11, &mut Ids(100)).await.unwrap();
+            assert_eq!(again, LegalDestructionExecution::NoCandidate);
+            assert_eq!(deletes.load(Ordering::SeqCst), 1);
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn execute_with_sources_without_authority_persists_review_on_single_connection_pool() {
+        fixture::with_database(1, |pool| async move {
+            setup(&pool).await;
+            // No queued authorization row: the journal phase fails, and the
+            // review persistence that follows must not need a second
+            // concurrent connection held hostage by the failed phase.
+            let deletes = Arc::new(AtomicUsize::new(0));
+            let bridge = Bridge { deletes: deletes.clone(), fail_seal: Arc::new(AtomicBool::new(false)) };
+            let error = execute_with_sources(&pool, bridge, "company-a", "destruction-a", 10, &mut Ids(0)).await.unwrap_err();
+            assert!(matches!(error, PgTransactionError::Business(ref e) if e.code == "LEGAL_RETENTION_SOURCE_CHANGED"));
+            assert_eq!(deletes.load(Ordering::SeqCst), 0);
+            let row: (String, Option<String>, i32) = sqlx::query_as("SELECT state,error,attempts FROM legal_destructions WHERE id='destruction-a'").fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(row, ("failed".to_owned(), Some("DESTRUCTION_REQUIRES_REVIEW".to_owned()), 1));
+        }).await;
+    }
 }
 
 /// The native `ai` read is the authoritative projection for the TypeScript
