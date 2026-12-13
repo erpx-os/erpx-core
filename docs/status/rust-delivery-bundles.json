@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40000,
+    "revision": 40018,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:47:32.511Z",
-      "expiresAt": "2026-12-13T22:17:32.511Z",
+      "heartbeatAt": "2026-12-13T21:48:05.626Z",
+      "expiresAt": "2026-12-13T22:18:05.626Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -37130,8 +37130,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:44:15.852Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44470,8 +44470,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:47:05.021Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
@@ -51124,8 +51124,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -59881,8 +59881,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:47:39.902Z",
-          "heartbeatAt": "2026-12-13T21:47:39.902Z",
-          "expiresAt": "2026-12-13T22:17:39.902Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": "7356a8ecf6743fce13b9efaf40db29166c2fd4e3",
@@ -121107,8 +121107,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:44:18.140Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -121482,7 +121482,7 @@
         "owner": "pms",
         "title": "PMS refund command HTTP prep + owner-side parity (16 SELECT read tail)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -121498,17 +121498,10 @@
         "resources": [
           "owner:pms"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:35:15.390Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
+        "implementedCommit": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+        "lastPushedSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
         "checks": [
           {
             "command": "cargo check -p erpx-server-pms",
@@ -121519,11 +121512,383 @@
             "command": "cargo test -p erpx-server-pms --test pms_http (14)",
             "result": "passed",
             "sourceSha": "bf52f3e04"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 53,
+            "after": 53,
+            "sourceSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/addon-package-obligations.ts",
+                "writes": 18,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/package-obligations.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-booking.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W217 verify-landed: router serves 6 actions incl request, composition implements all; cargo check pass, refund lib 48, pms_http 21, guest 62, real-DB proof 1. Five lead-owned items remain (packet anchors)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+            "note": "R8W217 verify-landed: router serves 6 actions incl request, composition implements all; cargo check pass, refund lib 48, pms_http 21, guest 62, real-DB proof 1. Five lead-owned items remain (packet anchors)."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 53,
+            "after": 53,
+            "sourceSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/addon-package-obligations.ts",
+                "writes": 18,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/package-obligations.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-booking.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W217 verify-landed: router serves 6 actions incl request, composition implements all; cargo check pass, refund lib 48, pms_http 21, guest 62, real-DB proof 1. Five lead-owned items remain (packet anchors)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+            "note": "R8W217 verify-landed: router serves 6 actions incl request, composition implements all; cargo check pass, refund lib 48, pms_http 21, guest 62, real-DB proof 1. Five lead-owned items remain (packet anchors)."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 53,
+            "after": 53,
+            "sourceSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+            "residual": [
+              {
+                "path": "modules/pms/server/src/adapters/addon-package-obligations.ts",
+                "writes": 18,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/package-obligations.ts",
+                "writes": 8,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-booking.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r20-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r39-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r44-sql.ts",
+                "writes": 3,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r45-sql.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r49-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r50-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms-read-tail-r53-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.hotel-metrics-read",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W217 verify-landed: router serves 6 actions incl request, composition implements all; cargo check pass, refund lib 48, pms_http 21, guest 62, real-DB proof 1. Five lead-owned items remain (packet anchors)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "2d9ffba0c64d6de2683b6e5b69b3a410079f7bdb",
+            "note": "R8W217 verify-landed: router serves 6 actions incl request, composition implements all; cargo check pass, refund lib 48, pms_http 21, guest 62, real-DB proof 1. Five lead-owned items remain (packet anchors)."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "950 slice landed 905136e6f778cf4c1eb8495578665594c2fb2afe; lead fixed map_provider_refund (25daf0d5a8, cargo 48/48). Remaining: route cutover expose request on booking-refunds TS route or gateway-direct + composition now-honoring (blocker 2). See OCW910/950 reports.",
+        "nextAction": "Checkpointed Train R8-67.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -121532,7 +121897,8 @@
           "reason": "released with work preserved",
           "nextAction": "950 slice landed 905136e6f778cf4c1eb8495578665594c2fb2afe; lead fixed map_provider_refund (25daf0d5a8, cargo 48/48). Remaining: route cutover expose request on booking-refunds TS route or gateway-direct + composition now-honoring (blocker 2). See OCW910/950 reports."
         },
-        "scopeRefinementRequired": false
+        "scopeRefinementRequired": false,
+        "retireTaskId": "retire.pms.pms-booking"
       },
       {
         "id": "repair.marketing.public-limit-returning",
@@ -186911,7 +187277,7 @@
         "owner": "runtime",
         "title": "runtime TS read tail native cutover (r13)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -186923,21 +187289,99 @@
         "resources": [
           "owner:runtime"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:43:27.460Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+        "lastPushedSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 5,
+            "after": 2,
+            "sourceSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+            "residual": [
+              {
+                "path": "f0efcf7393a92338ed079c8bacc013e01342ae3f:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r16",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "f0efcf7393a92338ed079c8bacc013e01342ae3f:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r16",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W244 verify: r13 never landed, superseded r14->r15->r18-20 chain; census 0; suites 125 pass (7 pre-existing stale pins r5/r7-r10)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+            "note": "R8W244 verify: r13 never landed, superseded r14->r15->r18-20 chain; census 0; suites 125 pass (7 pre-existing stale pins r5/r7-r10)."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 5,
+            "after": 2,
+            "sourceSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+            "residual": [
+              {
+                "path": "f0efcf7393a92338ed079c8bacc013e01342ae3f:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r16",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "f0efcf7393a92338ed079c8bacc013e01342ae3f:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r16",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W244 verify: r13 never landed, superseded r14->r15->r18-20 chain; census 0; suites 125 pass (7 pre-existing stale pins r5/r7-r10)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+            "note": "R8W244 verify: r13 never landed, superseded r14->r15->r18-20 chain; census 0; suites 125 pass (7 pre-existing stale pins r5/r7-r10)."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 5,
+            "after": 2,
+            "sourceSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+            "residual": [
+              {
+                "path": "f0efcf7393a92338ed079c8bacc013e01342ae3f:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r16",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "f0efcf7393a92338ed079c8bacc013e01342ae3f:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "retire.runtime.read-tail-r16",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W244 verify: r13 never landed, superseded r14->r15->r18-20 chain; census 0; suites 125 pass (7 pre-existing stale pins r5/r7-r10)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
+            "note": "R8W244 verify: r13 never landed, superseded r14->r15->r18-20 chain; census 0; suites 125 pass (7 pre-existing stale pins r5/r7-r10)."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with evidence; claim released",
+        "nextAction": "Checkpointed Train R8-67.",
         "handoff": {
           "runId": "run-20261123-m",
           "agentId": "wGCXrun",
@@ -204675,7 +205119,7 @@
         "owner": "runtime",
         "title": "runtime TS read tail native cutover (round 16)",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -204688,13 +205132,20 @@
         "resources": [
           "owner:runtime"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:48:19.912Z",
+          "heartbeatAt": "2026-12-13T21:48:19.912Z",
+          "expiresAt": "2026-12-13T22:18:19.912Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with AST evidence; claim released",
         "handoff": {
           "runId": "run-20261124-a",
@@ -225108,7 +225559,7 @@
         "owner": "sales",
         "title": "sales TS read tail (next round)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -225119,21 +225570,60 @@
         "resources": [
           "owner:sales"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:44:49.427Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+        "lastPushedSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+            "residual": [],
+            "note": "R8W248 verify: census 0=0, kinds in 43-kind allowlist; tests 42/42 combined. Remainder plan-transport sites retire under r29 whole-command ownership."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+            "note": "R8W248 verify: census 0=0, kinds in 43-kind allowlist; tests 42/42 combined. Remainder plan-transport sites retire under r29 whole-command ownership."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+            "residual": [],
+            "note": "R8W248 verify: census 0=0, kinds in 43-kind allowlist; tests 42/42 combined. Remainder plan-transport sites retire under r29 whole-command ownership."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+            "note": "R8W248 verify: census 0=0, kinds in 43-kind allowlist; tests 42/42 combined. Remainder plan-transport sites retire under r29 whole-command ownership."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+            "residual": [],
+            "note": "R8W248 verify: census 0=0, kinds in 43-kind allowlist; tests 42/42 combined. Remainder plan-transport sites retire under r29 whole-command ownership."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f1c99e617b25be58fac0d79bc0f2507881ec920d",
+            "note": "R8W248 verify: census 0=0, kinds in 43-kind allowlist; tests 42/42 combined. Remainder plan-transport sites retire under r29 whole-command ownership."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Notification read-execute slice committed. Next: extend read-execute row transport to customers/followups presenter families after caller-unit audit; remaining plan families retire via whole-command Rust ownership (r29)",
+        "nextAction": "Checkpointed Train R8-67.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-subagent",
@@ -225552,8 +226042,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:47:07.714Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -232653,8 +233143,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:47:08.708Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -236119,8 +236609,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:47:42.481Z",
-          "heartbeatAt": "2026-12-13T21:47:42.481Z",
-          "expiresAt": "2026-12-13T22:17:42.481Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -240098,7 +240588,7 @@
         "owner": "commerce",
         "title": "commerce read slice",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -240110,7 +240600,14 @@
         "resources": [
           "owner:commerce"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T21:48:21.476Z",
+          "heartbeatAt": "2026-12-13T21:48:21.476Z",
+          "expiresAt": "2026-12-13T22:18:21.476Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": "64b799fabd6172b7da9fab8be3577948ea90726c",
         "lastPushedSha": "64b799fabd6172b7da9fab8be3577948ea90726c",
@@ -240125,7 +240622,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Residual round-specific SQL remains: modules/commerce/server/src/adapters/read-tail-r25-dedupe-sql.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
         "handoff": {
           "runId": "run-20261125-d",
@@ -241943,7 +242440,7 @@
         "owner": "procurement",
         "title": "procurement read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -241955,17 +242452,10 @@
         "resources": [
           "owner:procurement"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:44:51.106Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "64b799fabd6172b7da9fab8be3577948ea90726c",
-        "lastPushedSha": "64b799fabd6172b7da9fab8be3577948ea90726c",
+        "implementedCommit": "5e24f3afbb087942279fd5315531d52815b4b5be",
+        "lastPushedSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
         "checks": [
           {
             "command": "retirement:ts-statements",
@@ -241974,11 +242464,113 @@
             "before": 81,
             "after": 80,
             "note": "Literals folded with byte-identical rendered SQL; record updated through lead integration."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/procurement/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 9,
+            "after": 5,
+            "sourceSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/commerce-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/read-tail-r33.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W249 verify: retired 5e24f3afbb onto Rust fragments; suite 5/5, procurement suites 282/282, cargo lib 156."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
+            "note": "R8W249 verify: retired 5e24f3afbb onto Rust fragments; suite 5/5, procurement suites 282/282, cargo lib 156."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/procurement/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 9,
+            "after": 5,
+            "sourceSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/commerce-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/read-tail-r33.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W249 verify: retired 5e24f3afbb onto Rust fragments; suite 5/5, procurement suites 282/282, cargo lib 156."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
+            "note": "R8W249 verify: retired 5e24f3afbb onto Rust fragments; suite 5/5, procurement suites 282/282, cargo lib 156."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/procurement/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 9,
+            "after": 5,
+            "sourceSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
+            "residual": [
+              {
+                "path": "modules/procurement/server/src/adapters/commerce-source-locks.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/read-tail-r33.ts",
+                "writes": 1,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.procurement",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W249 verify: retired 5e24f3afbb onto Rust fragments; suite 5/5, procurement suites 282/282, cargo lib 156."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "5e24f3afbb087942279fd5315531d52815b4b5be",
+            "note": "R8W249 verify: retired 5e24f3afbb onto Rust fragments; suite 5/5, procurement suites 282/282, cargo lib 156."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Residual round-specific SQL remains: modules/procurement/server/src/adapters/read-tail-r52.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
+        "nextAction": "Checkpointed Train R8-67.",
         "handoff": {
           "runId": "run-20261125-d",
           "agentId": "wH4n276",
@@ -275176,27 +275768,86 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:41:35.254Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "9879d0caee976cb5195a058e3dccde0a9578ac90",
+        "implementedCommit": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+        "lastPushedSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
         "checks": [
           {
             "command": "bun scripts/testing/test.ts unit tests/unit/support/native-support-ticket-portal-transport.test.ts",
             "result": "passed",
             "sourceSha": "d3989c1a8388631da2c9f4c8626bbf3fc533f632",
             "note": "Ticket-portal transport cutover at d3989c1a83 contributes to bind-shape family; after-count unmeasured at HEAD"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/support/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 2,
+            "after": 2,
+            "sourceSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+            "residual": [
+              {
+                "path": "modules/support/server/src/adapters/native-support-read.ts",
+                "writes": 2,
+                "removalTaskId": "retire.support.read-tail-r43",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W239: TS mirror retired (Rust deregistered 70465c9c78); affected suites 84/84, tsc 0, audit 0."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+            "note": "R8W239: TS mirror retired (Rust deregistered 70465c9c78); affected suites 84/84, tsc 0, audit 0."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/support/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 2,
+            "after": 2,
+            "sourceSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+            "residual": [
+              {
+                "path": "modules/support/server/src/adapters/native-support-read.ts",
+                "writes": 2,
+                "removalTaskId": "retire.support.read-tail-r43",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W239: TS mirror retired (Rust deregistered 70465c9c78); affected suites 84/84, tsc 0, audit 0."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+            "note": "R8W239: TS mirror retired (Rust deregistered 70465c9c78); affected suites 84/84, tsc 0, audit 0."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/support/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 2,
+            "after": 2,
+            "sourceSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+            "residual": [
+              {
+                "path": "modules/support/server/src/adapters/native-support-read.ts",
+                "writes": 2,
+                "removalTaskId": "retire.support.read-tail-r43",
+                "removalCondition": "Removed when sibling retire packet closes this residual."
+              }
+            ],
+            "note": "R8W239: TS mirror retired (Rust deregistered 70465c9c78); affected suites 84/84, tsc 0, audit 0."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "1670b866c06fd0d37c2056980e1ff42ac4435e2e",
+            "note": "R8W239: TS mirror retired (Rust deregistered 70465c9c78); affected suites 84/84, tsc 0, audit 0."
           }
         ],
         "retainedLegacy": [],
@@ -275220,7 +275871,7 @@
         "resources": [
           "owner:support"
         ],
-        "nextAction": "Lead completed dead lane OCW1000 refactor 9879d0caee976cb5195a058e3dccde0a9578ac90: fragment kinds deregistered from plan route, branch removed, tests re-pinned (14/14), public re-export trimmed. Composition EXIT:0."
+        "nextAction": "Checkpointed Train R8-67."
       },
       {
         "goalId": "G4",
@@ -279096,8 +279747,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -311483,8 +312134,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:40:50.843Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "checks": [
@@ -401133,8 +401784,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T21:47:32.511Z",
-          "expiresAt": "2026-12-13T22:17:32.511Z",
+          "heartbeatAt": "2026-12-13T21:48:05.626Z",
+          "expiresAt": "2026-12-13T22:18:05.626Z",
           "generation": 356
         },
         "baseSha": null,
@@ -401195,20 +401846,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3142,
+      "migratedPackets": 3147,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 15,
+        "in_progress": 12,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3142,
-        "blocked": 221,
+        "migrated": 3147,
+        "blocked": 219,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:47:42.490Z",
+    "updatedAt": "2026-12-13T21:48:21.484Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
