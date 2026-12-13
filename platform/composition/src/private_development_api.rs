@@ -5596,11 +5596,14 @@ async fn assemble_checked(
         let pos_stripes = pos_stripe_runtime_configs()?;
         let native_talent_holdings = native_talent_holdings()?;
         let native_marketing_public_holdings = native_marketing_public_holdings()?;
-        let native_pms_refund_context_holdings = native_pms_refund_context_holdings()?;
+        // Fail-fast validation only: the booking-refund routes ride the
+        // main `pms_targets` router for every Holding; the TS client gates
+        // on this same config. (The former per-Holding target vec was
+        // collected but never merged — removed as dead code.)
+        let _ = native_pms_refund_context_holdings()?;
         let native_account_profile_configuration = native_account_profile_configuration()?;
         let native_customer_portal_holdings = native_customer_portal_holdings()?;
         let native_legal_portal_holdings = native_legal_portal_holdings()?;
-        let mut pms_refund_context_targets = Vec::new();
         let mut pos_targets = Vec::new();
         let mut pos_command_targets = Vec::new();
         let mut pos_workspace_targets = Vec::new();
@@ -7220,20 +7223,6 @@ async fn assemble_checked(
                         backend: pms_backend.clone(),
                     },
                 );
-                if native_pms_refund_context_holdings.iter().any(|configured| {
-                    configured.host == holding.host
-                        && configured.holding_slug == holding.registration.slug
-                        && configured.holding == holding.registration.holding_id
-                }) {
-                    pms_refund_context_targets.push(
-                        erpx_pms_server::public::pms_http::PmsHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: pms_backend.clone(),
-                        },
-                    );
-                }
                 pms_guest_account_targets.push(
                     erpx_pms_server::public::guest_account::PmsGuestAccountHttpTarget {
                         host: holding.host.clone(),
