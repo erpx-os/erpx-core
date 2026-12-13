@@ -100,6 +100,128 @@ export function nativeApiRewrite(environment: NodeJS.ProcessEnv, url: string): s
   return url;
 }
 
+export type MarketingPublicRoute = { slug: string; formId: string; query: boolean };
+
+const marketingSlugPattern = /^[a-z0-9_-]{1,128}$/;
+const marketingFormPattern = /^[A-Za-z0-9_.:-]{1,200}$/;
+
+/** Extract the anonymous public-form URL `/api/public/marketing/{slug}/{formId}`.
+ * Segments are percent-decoded for validation; undecodable or dot segments
+ * stay raw so the bounded-id checks below reject them with the owner codes. */
+export function marketingPublicRoute(url: string): MarketingPublicRoute | undefined {
+  const match = /^\/api\/public\/marketing\/([^/]+)\/([^/]+)$/.exec(url.split("?")[0]!);
+  if (!match) return undefined;
+  const decode = (value: string) => {
+    try { return decodeURIComponent(value); } catch { return value; }
+  };
+  const slug = decode(match[1]!);
+  const formId = decode(match[2]!);
+  if (slug === "." || slug === ".." || formId === "." || formId === "..") return undefined;
+  return { slug, formId, query: url.includes("?") };
+}
+
+/** Anonymous ingress parity with the retired Forms public route, then straight
+ * to the native owner routes. The browser-facing checks keep the route's
+ * order and codes (ids/query, origin, content type, key, edge IP, body cap);
+ * host/origin are translated to the registered Holding target the native
+ * routers key on, the edge IP becomes `x-erpx-public-ip`, and `versioned`
+ * is injected because the native wire envelope requires it while anonymous
+ * clients never send it. No session context is read or forwarded. */
+export async function proxyNativeMarketingPublic(options: {
+  base: URL | undefined;
+  req: IncomingMessage;
+  res: ServerResponse;
+  route: MarketingPublicRoute;
+  host: string | undefined;
+  arrivingOrigin: string;
+  versioned: boolean;
+}): Promise<void> {
+  const { base, req, res, route, host } = options;
+  const invalidForm = () => nativeApiError(res, 422, "MARKETING_PUBLIC_FORM_INVALID", "Use a bounded public form id.");
+  const invalidSubmission = () => nativeApiError(res, 422, "MARKETING_PUBLIC_SUBMISSION_INVALID", "Use one bounded public form submission.");
+  if (!marketingSlugPattern.test(route.slug) || !marketingFormPattern.test(route.formId)) {
+    if (req.method === "POST") return invalidSubmission();
+    return invalidForm();
+  }
+  // Parity with route.ts POST: any query string fails closed before origin.
+  // GET keeps the route's query-ignoring behaviour; the forward drops it.
+  if (req.method === "POST" && route.query) return invalidSubmission();
+  let ip = "local";
+  if (req.method === "POST") {
+    if (req.headers.origin !== options.arrivingOrigin)
+      return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the form website.");
+    if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return nativeApiError(res, 415, "CONTENT_TYPE_UNSUPPORTED", "Use form submission JSON.");
+    const key = req.headers["idempotency-key"];
+    if (typeof key !== "string" || !/^[A-Za-z0-9:_.-]{8,180}$/.test(key))
+      return nativeApiError(res, 422, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.");
+    const cfIp = req.headers["cf-connecting-ip"];
+    ip = cfIp === undefined ? "local" : String(cfIp).trim();
+    if (!ip || ip.length > 200 || /[\s,\u0000-\u001f\u007f-\u009f]/.test(ip))
+      return invalidSubmission();
+  }
+  if (!host) return nativeApiError(res, 404, "NOT_FOUND", "Not found.");
+  if (!base) {
+    if (req.method === "POST")
+      return nativeApiError(res, 503, "MARKETING_PUBLIC_SUBMISSION_UNAVAILABLE", "The native Marketing public submission service is unavailable.");
+    return nativeApiError(res, 503, "MARKETING_PUBLIC_FORM_UNAVAILABLE", "The native Marketing form service is unavailable.");
+  }
+  let payload: Buffer | undefined;
+  if (req.method === "POST") {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let overflow = false;
+    for await (const chunk of req) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+      size += buffer.length;
+      if (size > 32768) overflow = true;
+      else if (!overflow) chunks.push(buffer);
+    }
+    if (overflow) return nativeApiError(res, 413, "BODY_TOO_LARGE", "Form submission is too large.");
+    payload = Buffer.concat(chunks);
+    try {
+      const parsed: unknown = JSON.parse(payload.toString("utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+        payload = Buffer.from(JSON.stringify({ ...(parsed as Record<string, unknown>), versioned: options.versioned }));
+    } catch { /* forward verbatim: the native owner owns INVALID_JSON */ }
+  }
+  const suffix = req.method === "POST" ? "submissions" : "presentation";
+  const path = `/api/v1/holdings/${encodeURIComponent(route.slug)}/marketing/public-forms/${encodeURIComponent(route.formId)}/${suffix}`;
+  const headers: IncomingHttpHeaders = {
+    ...stripInternalHeaders(req.headers),
+    host,
+    "x-erpx-api-transport": "public",
+    ...(req.method === "POST" ? { origin: `https://${host}`, "x-erpx-public-ip": ip, "content-length": String(payload!.length) } : {}),
+  };
+  delete headers.cookie;
+  delete headers["transfer-encoding"];
+  if (req.method !== "POST") delete headers.origin;
+  const unavailable = () => {
+    if (req.method === "POST") nativeApiError(res, 503, "MARKETING_PUBLIC_SUBMISSION_UNAVAILABLE", "The native Marketing public submission service is unavailable.");
+    else nativeApiError(res, 503, "MARKETING_PUBLIC_FORM_UNAVAILABLE", "The native Marketing form service is unavailable.");
+  };
+  await new Promise<void>(done => {
+    const upstream = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: req.method,
+      path,
+      headers,
+    }, response => {
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+      response.once("end", done);
+      response.once("error", () => { res.destroy(); done(); });
+    });
+    upstream.once("error", () => {
+      if (res.headersSent) res.destroy();
+      else unavailable();
+      done();
+    });
+    upstream.end(payload);
+  });
+}
+
 /** The native service trusts only loopback callers and private context headers.
  * Remove every browser-supplied internal header before adding resolved context. */
 export function stripInternalHeaders(headers: IncomingHttpHeaders): IncomingHttpHeaders {

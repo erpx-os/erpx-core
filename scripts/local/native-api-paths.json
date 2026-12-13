@@ -1272,6 +1272,10 @@
       "path": "assistant"
     },
     {
+      "method": "POST",
+      "path": "agent/workspace-read"
+    },
+    {
       "method": "GET",
       "path": "calendar"
     },

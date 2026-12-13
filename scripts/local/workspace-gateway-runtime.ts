@@ -17,7 +17,7 @@ import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
-import { isPlatformBillingForecastPath, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi } from "./native-api-proxy";
+import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic } from "./native-api-proxy";
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
@@ -397,6 +397,24 @@ const server = createServer(async (req, res) => {
     return;
   }
   const appUrl = transport && holding ? transport[2]! : requestUrl;
+  const publicMarketing = (req.method === "GET" || req.method === "POST") ? marketingPublicRoute(appUrl) : undefined;
+  if (publicMarketing) {
+    const loopbackHost = [`127.0.0.1:${options.port}`, `localhost:${options.port}`, `[::1]:${options.port}`].includes(req.headers.host ?? "");
+    let formsApp = transport?.[1] === "forms" || appForHost(req.headers.host ?? "", environment, profile)?.id === "forms";
+    if (!formsApp && holding && !loopbackHost) {
+      try { formsApp = target(req) === "forms"; } catch { formsApp = false; }
+    }
+    if (loopbackHost || formsApp) {
+      const registered = activeHoldingHosts(profile).find(entry => entry.holdingSlug === publicMarketing.slug);
+      const arrivingHost = req.headers.host ?? "";
+      const arrivingOrigin = environment.ERPX_PUBLIC_ORIGIN ?? `${loopbackHost ? "http" : "https"}://${arrivingHost}`;
+      try {
+        await proxyNativeMarketingPublic({ base: nativeBase, req, res, route: publicMarketing,
+          host: registered?.hostname, arrivingOrigin, versioned: formsApp });
+      } catch (error) { failed(res, error); }
+      return;
+    }
+  }
   const portalUrl = transport?.[2] ?? requestUrl;
   const portalFileSlug = portalTicketFilePreviewSlug(portalUrl);
   if (portalFileSlug) {
