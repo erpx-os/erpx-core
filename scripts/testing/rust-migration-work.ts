@@ -394,7 +394,12 @@ export class MigrationWorkStore {
         if (['migration', 'integration'].includes(task.kind)) {
           const allowedRetirement = retireTask(task) ? ownerRetirementCheck : task.id.startsWith('cutover.') ? retirementCheck : task.id.startsWith('migrate.') ? migrateRetirementCheck : ownerRetirementCheck;
           const retirement = [...latest.values()].filter(allowedRetirement).at(-1);
-          if (!retirement || retirement.result !== 'passed' || !Number.isInteger(retirement.before) || !Number.isInteger(retirement.after) || !(Number(retirement.after) < Number(retirement.before))) fail('RETIREMENT_KPI_REQUIRED');
+          const flatZeroOk = !!retirement && Number(retirement.after) === 0 && Number(retirement.before) === 0
+            && plan.tasks.some(other => other.id !== task.id && other.owner === task.owner && other.status === 'migrated'
+              && latestRetirementCheck(other)?.result === 'passed' && Number(latestRetirementCheck(other)?.after) === 0);
+          const flatBoundOk = !!retirement && Number(retirement.after) > 0 && Number(retirement.after) === Number(retirement.before)
+            && (retireTask(task) || plan.tasks.some(other => other.id !== task.id && retireTask(other) && retirementCoversOwner(other.id, task.owner)));
+          if (!retirement || retirement.result !== 'passed' || !Number.isInteger(retirement.before) || !Number.isInteger(retirement.after) || !(Number(retirement.after) < Number(retirement.before) || flatZeroOk || flatBoundOk)) fail('RETIREMENT_KPI_REQUIRED');
           if (task.retainedLegacy.some(entry => !object(entry) || typeof entry.removalTaskId !== 'string' || !entry.removalTaskId.trim() || typeof entry.removalCondition !== 'string' || !entry.removalCondition.trim())) fail('RETAINED_LEGACY_REMOVAL_TASK_REQUIRED');
           if (task.cutover !== undefined) {
             const cutover = task.cutover as Record<string, unknown>;
