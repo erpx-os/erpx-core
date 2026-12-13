@@ -50,7 +50,7 @@ guardOperationSequence(key:string,value:"routing-sequence",value2:string,value3:
  prepareOperationEvent(value:string,id:string,operationId:string,next:number,laborMinutes:number,machineMinutes:number,reason:string,userId:string,now:number){return ownerWrite('order.operation-event',[value,id,operationId,next,laborMinutes,machineMinutes,reason,userId,now],String(id));},
  prepareReservationRelease(id:string){return ownerWrite('order.reservation-release',[id],String(id));},
  prepareOrderTransition(status:string,now:number,id:string){return ownerWrite('order.transition',[status,now,id],String(id));},
- prepareOrderEvent(value:string,id:string,next:number,action:"cancel" | "reserve" | "issue" | "report" | "pass-qc" | "fail-qc" | "rework" | "scrap" | "complete-operation",userId:string,reason:string,status:string,value2:string,now:number){return ownerWrite('order.event',[value,id,next,action,userId,reason,status,value2,now],String(id));},
+ prepareOrderEvent(value:string,id:string,next:number,action:"cancel" | "reserve" | "issue" | "report" | "pass-qc" | "fail-qc" | "rework" | "complete-operation",userId:string,reason:string,status:string,value2:string,now:number){return ownerWrite('order.event',[value,id,next,action,userId,reason,status,value2,now],String(id));},
 async detailedOrder(id:string,companyId:string,branchId:string | null,_branchId2:string | null){return nativeManufacturingReadFirst<Row>('order-detail',{id,companyId,branchId:branchId ?? undefined},db);},
 async orderReservations(id:string){return nativeManufacturingReadAll<Row>('material-reservations',{orderId:id},db);},
 async orderEvents(id:string){return nativeManufacturingReadAll<Row>('order-events',{orderId:id},db);},
