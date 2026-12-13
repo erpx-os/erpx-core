@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37434,
+    "revision": 37437,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -310680,24 +310680,33 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "blocked",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "88bf4590172a8058d8f3eee16e6335b1680d6365",
+        "lastPushedSha": "88bf4590172a8058d8f3eee16e6335b1680d6365",
+        "checks": [
+          {
+            "command": "rustfmt --edition 2024 --check on both scoped files",
+            "result": "pass"
+          },
+          {
+            "command": "cargo check -p erpx-platform-composition",
+            "result": "blocked by files-server lane WIP at attachment_command_postgres.rs:478 (outside scope); module unregistered pending lead lib.rs line"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": "released with work preserved",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T05:38:48.402Z",
-          "previousStatus": "in_progress",
+          "at": "2026-12-13T05:39:23.190Z",
+          "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
-          "nextAction": "Staff Task cannot be a persisted Ticket source under Holding constraint 1048. Apply existing native prerequisites to the separate Staff Task Files owner after linked Social authority is complete."
+          "nextAction": "Lead registers staff_task_record_origin in lib.rs after staff_task_social_owner_history lane lands and files-server compiles; then wire Staff Task Files consumer to staff_task_record_origin_visible."
         },
         "scopeRefinementRequired": false,
         "id": "ports.files.staff-task-origin-compose",
@@ -310710,7 +310719,7 @@
         "resources": [
           "lane:ports.files.staff-task-origin-compose"
         ],
-        "nextAction": "Staff Task cannot be a persisted Ticket source under Holding constraint 1048. Apply existing native prerequisites to the separate Staff Task Files owner after linked Social authority is complete."
+        "nextAction": "Lead registers staff_task_record_origin in lib.rs after staff_task_social_owner_history lane lands and files-server compiles; then wire Staff Task Files consumer to staff_task_record_origin_visible."
       },
       {
         "goalId": "G4",
@@ -364194,7 +364203,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T05:39:13.138Z",
+    "updatedAt": "2026-12-13T05:39:23.204Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
