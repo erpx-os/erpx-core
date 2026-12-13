@@ -584,6 +584,44 @@ async fn command_plan_returns_owner_authored_receipt_write_and_witness_guard() {
     );
     assert_eq!(body["data"]["statements"][0]["guard"], serde_json::json!(true));
 
+    // The offer composite witness resolves the same way: the exact six-bind
+    // owner composite image wrapped in the fixed trailing witness bind. The
+    // file variant witnesses the version-stripped record image.
+    for (kind, stripped) in [
+        ("talent_gd_offer_source_image", false),
+        ("talent_gd_offer_source_image_file", true),
+    ] {
+        let (status, body, _) = http(
+            addr,
+            post(
+                "/api/v1/holdings/acme/talent/command-plan",
+                "acme.example.test",
+                None,
+                &format!(
+                    r#"{{"kind":"{kind}","values":["offer-1","company","branch","branch",null,null,"witness-json"],"guard":true}}"#
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{kind}");
+        let sql = body["data"]["statements"][0]["sql"].as_str().unwrap();
+        assert!(
+            sql.starts_with("(SELECT jsonb_build_object('record',to_jsonb(t)"),
+            "{kind}: {sql}"
+        );
+        assert!(sql.ends_with(")=?"), "{kind}: {sql}");
+        assert_eq!(
+            sql.contains("to_jsonb(t)-'version'-'updated_at'"),
+            stripped,
+            "{kind}: {sql}"
+        );
+        assert_eq!(body["data"]["statements"][0]["guard"], serde_json::json!(true));
+        assert_eq!(
+            body["data"]["statements"][0]["values"][6],
+            serde_json::json!("witness-json")
+        );
+    }
+
     for payload in [
         // Receipt kind through the read branch, and with a short bind list.
         format!(r#"{{"kind":"talent_write_hire_consumption_receipt","values":{receipt_values}}}"#),
@@ -594,6 +632,11 @@ async fn command_plan_returns_owner_authored_receipt_write_and_witness_guard() {
         r#"{"kind":"talent_rd_candidate_source_image","values":["cand-1","company","witness-json"],"guard":true}"#.to_owned(),
         // Forged witness kind and write+guard together fail closed.
         r#"{"kind":"talent_gd_candidate_source_image_missing","values":["cand-1","company","w"],"guard":true}"#.to_owned(),
+        // Offer witness with the bare six-bind image list, the bare offer
+        // image kind through the guard branch, and a forged offer witness.
+        r#"{"kind":"talent_gd_offer_source_image","values":["offer-1","company","branch","branch",null,null],"guard":true}"#.to_owned(),
+        r#"{"kind":"talent_rd_offer_source_image","values":["offer-1","company","branch","branch",null,null,"witness-json"],"guard":true}"#.to_owned(),
+        r#"{"kind":"talent_gd_offer_source_image_missing","values":["offer-1","company","branch","branch",null,null,"w"],"guard":true}"#.to_owned(),
         format!(r#"{{"kind":"talent_write_hire_consumption_receipt","values":{receipt_values},"write":true,"guard":true}}"#),
     ] {
         let (status, _, _) = http(

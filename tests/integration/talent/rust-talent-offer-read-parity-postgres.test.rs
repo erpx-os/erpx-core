@@ -11,9 +11,10 @@
 mod fixture;
 
 use erpx_talent_server::public::native_talent_read_sql::{
-    read_statement, RD_CANDIDATE_EVENTS, RD_CANDIDATE_SOURCE_IMAGE,
-    RD_CANDIDATE_SOURCE_IMAGE_FILE, RD_OFFER_EVENTS, RD_REQUISITION_SOURCE_IMAGE,
-    RD_REQUISITION_SOURCE_IMAGE_FILE,
+    read_statement, witness_guard_condition, GD_OFFER_SOURCE_IMAGE, GD_OFFER_SOURCE_IMAGE_FILE,
+    RD_CANDIDATE_EVENTS, RD_CANDIDATE_SOURCE_IMAGE, RD_CANDIDATE_SOURCE_IMAGE_FILE,
+    RD_OFFER_EVENTS, RD_OFFER_SOURCE_IMAGE, RD_OFFER_SOURCE_IMAGE_FILE,
+    RD_REQUISITION_SOURCE_IMAGE, RD_REQUISITION_SOURCE_IMAGE_FILE,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
@@ -31,7 +32,11 @@ INSERT INTO talent_candidates VALUES ('cand-1','company-1','Anong Candidate','an
 INSERT INTO talent_applications VALUES ('app-1','company-1','req-1','cand-1','recruiter','1','selected','1');\
 INSERT INTO talent_offers VALUES ('offer-1','company-1','app-1','1','THB','4500050','2026-12-01','2026-12-15','Twelve-month contract','accepted','2','1','1');\
 INSERT INTO talent_candidate_events VALUES ('cand-ev-1','cand-1','1','consent','recruiter','Candidate consent recorded','active','1');\
-INSERT INTO talent_offer_events VALUES ('offer-ev-1','offer-1','1','approve-offer','reviewer','Independent approval','approved','1');";
+INSERT INTO talent_offer_events VALUES ('offer-ev-1','offer-1','1','approve-offer','reviewer','Independent approval','approved','1');\
+CREATE TABLE assignments(id text primary key,company_id text,user_id text,scope_kind text,scope_node_id text);\
+CREATE FUNCTION iam_assignment_active(text,bigint) RETURNS boolean LANGUAGE sql AS $$ SELECT $1='assign-1' $$;\
+CREATE FUNCTION iam_principal_active(text,text,bigint) RETURNS boolean LANGUAGE sql AS $$ SELECT $1='recruiter' AND $2='company-1' $$;\
+INSERT INTO assignments VALUES ('assign-1','company-1','recruiter','branch','branch-1')";
 
 /// Live `talentOwnerSourceQuery` candidate image literals copied verbatim from
 /// `modules/talent/server/src/adapters/purchases.ts` (file=false / file=true).
@@ -51,6 +56,12 @@ const LIVE_REQUISITION_IMAGE: &str =
     "SELECT to_jsonb(r)::text image FROM talent_requisitions r WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
 const LIVE_REQUISITION_IMAGE_FILE: &str =
     "SELECT (to_jsonb(r)-'version'-'updated_at')::text image FROM talent_requisitions r WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+/// Retired TS `talentOwnerSourceQuery` offer composite image literals
+/// (file=false / file=true), byte-identical to the registered owner plans.
+const LIVE_OFFER_IMAGE: &str =
+    "SELECT jsonb_build_object('record',to_jsonb(t),'application',to_jsonb(a),'requisition',to_jsonb(r),'candidate',to_jsonb(c),'ownerEligible',EXISTS(SELECT 1 FROM assignments owner_assignment WHERE owner_assignment.company_id=a.company_id AND owner_assignment.user_id=a.owner_id AND iam_assignment_active(owner_assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(owner_assignment.user_id,owner_assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (owner_assignment.scope_kind='holding' OR owner_assignment.scope_kind='branch' AND owner_assignment.scope_node_id=r.branch_id OR owner_assignment.scope_kind='department' AND owner_assignment.scope_node_id=r.department_id)))::text image FROM talent_offers t JOIN talent_applications a ON a.id=t.application_id AND a.company_id=t.company_id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id  WHERE t.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) AND t.application_version<=a.version";
+const LIVE_OFFER_IMAGE_FILE: &str =
+    "SELECT jsonb_build_object('record',to_jsonb(t)-'version'-'updated_at','application',to_jsonb(a),'requisition',to_jsonb(r),'candidate',to_jsonb(c),'ownerEligible',EXISTS(SELECT 1 FROM assignments owner_assignment WHERE owner_assignment.company_id=a.company_id AND owner_assignment.user_id=a.owner_id AND iam_assignment_active(owner_assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(owner_assignment.user_id,owner_assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (owner_assignment.scope_kind='holding' OR owner_assignment.scope_kind='branch' AND owner_assignment.scope_node_id=r.branch_id OR owner_assignment.scope_kind='department' AND owner_assignment.scope_node_id=r.department_id)))::text image FROM talent_offers t JOIN talent_applications a ON a.id=t.application_id AND a.company_id=t.company_id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=a.company_id JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id  WHERE t.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) AND t.application_version<=a.version";
 
 /// The runtime binds `?` positionally; convert to Postgres `$n` for direct
 /// execution. No registered statement contains a literal `?` in its SQL text
@@ -201,6 +212,127 @@ async fn offer_and_candidate_reads_match_native_plans_on_one_transaction() {
         assert!(req_file[0][0].as_deref().unwrap().contains("Service specialist"));
         assert!(!req_file[0][0].as_deref().unwrap().contains("\"version\""));
 
+        // Offer composite image (record/application/requisition/candidate plus
+        // the owner-eligibility witness), both the full and file-stripped
+        // variants, on the same six positional binds as every owner image.
+        let offer_values = vec![
+            Some("offer-1".into()),
+            Some("company-1".into()),
+            Some("branch-1".into()),
+            Some("branch-1".into()),
+            None,
+            None,
+        ];
+        parity(
+            &mut tx,
+            LIVE_OFFER_IMAGE,
+            offer_values.clone(),
+            RD_OFFER_SOURCE_IMAGE,
+        )
+        .await;
+        parity(
+            &mut tx,
+            LIVE_OFFER_IMAGE_FILE,
+            offer_values.clone(),
+            RD_OFFER_SOURCE_IMAGE_FILE,
+        )
+        .await;
+        let offer_full = rows(&mut tx, LIVE_OFFER_IMAGE, &offer_values).await;
+        let offer_file = rows(&mut tx, LIVE_OFFER_IMAGE_FILE, &offer_values).await;
+        let offer_full = offer_full[0][0].as_deref().unwrap();
+        let offer_file = offer_file[0][0].as_deref().unwrap();
+        assert!(offer_full.contains("Twelve-month contract"), "{offer_full}");
+        assert!(offer_full.contains("\"ownerEligible\": true"), "{offer_full}");
+        assert!(offer_file.contains("Twelve-month contract"), "{offer_file}");
+        assert!(offer_file.contains("\"ownerEligible\": true"), "{offer_file}");
+        // The file variant strips exactly the record version/updated_at.
+        assert_eq!(
+            offer_full.matches("\"version\"").count(),
+            offer_file.matches("\"version\"").count() + 1,
+            "file image must strip only the offer record version"
+        );
+        assert_eq!(
+            offer_full.matches("\"updated_at\"").count(),
+            offer_file.matches("\"updated_at\"").count() + 1,
+            "file image must strip only the offer record updated_at"
+        );
+
+        // Deferred witness guard: the registered owner condition is the exact
+        // image read wrapped in the fixed witness comparison (binds + witness).
+        for (guard_kind, live_sql) in [
+            (GD_OFFER_SOURCE_IMAGE, LIVE_OFFER_IMAGE),
+            (GD_OFFER_SOURCE_IMAGE_FILE, LIVE_OFFER_IMAGE_FILE),
+        ] {
+            let (condition, binds) =
+                witness_guard_condition(guard_kind).expect("registered offer witness guard");
+            assert_eq!(condition, format!("({live_sql})=?"), "{guard_kind}");
+            assert_eq!(binds, 7, "{guard_kind}");
+            let witness = rows(&mut tx, live_sql, &offer_values).await[0][0]
+                .clone()
+                .unwrap();
+            let mut guard_values = offer_values.clone();
+            guard_values.push(Some(witness.clone()));
+            let held = rows(
+                &mut tx,
+                &format!("SELECT ({condition})::text"),
+                &guard_values,
+            )
+            .await;
+            assert_eq!(held[0][0].as_deref(), Some("true"), "{guard_kind}");
+            let tampered = format!("{witness}x");
+            guard_values[6] = Some(tampered);
+            let broken = rows(
+                &mut tx,
+                &format!("SELECT ({condition})::text"),
+                &guard_values,
+            )
+            .await;
+            assert_eq!(broken[0][0].as_deref(), Some("false"), "{guard_kind}");
+        }
+
+        // An uncommitted offer write on this unit invalidates the captured
+        // witness: the deferred guard must stop holding on the same unit.
+        let (condition, _) =
+            witness_guard_condition(GD_OFFER_SOURCE_IMAGE).expect("offer witness guard");
+        let mut stale_values = offer_values.clone();
+        stale_values.push(Some(offer_full.to_owned()));
+        sqlx::query("UPDATE talent_offers SET terms='Amended contract terms' WHERE id='offer-1'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let stale = rows(
+            &mut tx,
+            &format!("SELECT ({condition})::text"),
+            &stale_values,
+        )
+        .await;
+        assert_eq!(stale[0][0].as_deref(), Some("false"));
+
+        // Cross-company and cross-branch scopes return no offer image on
+        // either side (Holding/Company and branch isolation).
+        for scoped in [
+            vec![
+                Some("offer-1".into()),
+                Some("company-2".into()),
+                Some("branch-1".into()),
+                Some("branch-1".into()),
+                None,
+                None,
+            ],
+            vec![
+                Some("offer-1".into()),
+                Some("company-1".into()),
+                Some("branch-9".into()),
+                Some("branch-9".into()),
+                None,
+                None,
+            ],
+        ] {
+            assert!(rows(&mut tx, LIVE_OFFER_IMAGE, &scoped).await.is_empty());
+            let native_sql = read_statement(RD_OFFER_SOURCE_IMAGE).unwrap().sql;
+            assert!(rows(&mut tx, native_sql, &scoped).await.is_empty());
+        }
+
         // A wrong company scope returns no rows on both sides (isolation).
         let miss = rows(&mut tx, LIVE_CANDIDATE_IMAGE, &[Some("cand-1".into()), Some("company-2".into())]).await;
         assert!(miss.is_empty());
@@ -221,7 +353,24 @@ fn unknown_offer_candidate_read_kinds_fail_closed() {
         RD_OFFER_EVENTS,
         RD_REQUISITION_SOURCE_IMAGE,
         RD_REQUISITION_SOURCE_IMAGE_FILE,
+        RD_OFFER_SOURCE_IMAGE,
+        RD_OFFER_SOURCE_IMAGE_FILE,
     ] {
         assert!(read_statement(kind).is_some());
     }
+    // Offer witness guards resolve only through the guard registry: the bare
+    // image reads are not witness guards and forged kinds fail closed.
+    for guard_kind in [GD_OFFER_SOURCE_IMAGE, GD_OFFER_SOURCE_IMAGE_FILE] {
+        let (condition, binds) =
+            witness_guard_condition(guard_kind).expect("registered offer witness guard");
+        assert_eq!(binds, 7, "{guard_kind}");
+        assert!(condition.starts_with("(SELECT jsonb_build_object('record'"), "{guard_kind}");
+        assert!(condition.ends_with(")=?"), "{guard_kind}");
+        assert!(read_statement(guard_kind).is_none(), "{guard_kind}");
+    }
+    for read_kind in [RD_OFFER_SOURCE_IMAGE, RD_OFFER_SOURCE_IMAGE_FILE] {
+        assert!(witness_guard_condition(read_kind).is_none(), "{read_kind}");
+    }
+    assert!(witness_guard_condition("talent_gd_offer_source_image_missing").is_none());
+    assert!(witness_guard_condition("talent_gd_offer_source_image_file_missing").is_none());
 }
