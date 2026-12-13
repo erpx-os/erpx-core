@@ -124,11 +124,14 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
 
   test('the native-bound read-tail contract is intact and authors no SQL in TS', () => {
     expect(Object.keys(tails()).sort()).toEqual([
+      'executiveConnectionHoldingBinding',
       'executiveExternalTokens',
       'executiveGenerationJobs',
       'executiveReportRevisions',
       'executiveReportShares',
       'executiveReports',
+      'executiveTokenActive',
+      'executiveTokenByHash',
       'holdingBindings',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',

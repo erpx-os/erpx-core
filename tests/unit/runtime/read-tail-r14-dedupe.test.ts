@@ -66,11 +66,14 @@ describe('Runtime read-tail r14 executive_generation_jobs', () => {
 
   test('r1-r13 helpers are not re-deduped', () => {
     expect(Object.keys(tails()).sort()).toEqual([
+      'executiveConnectionHoldingBinding',
       'executiveExternalTokens',
       'executiveGenerationJobs',
       'executiveReportRevisions',
       'executiveReportShares',
       'executiveReports',
+      'executiveTokenActive',
+      'executiveTokenByHash',
       'holdingBindings',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',

@@ -2,7 +2,8 @@
  * Runtime-owned canonical SQL contract for the closed read-tail families and
  * the report guards.
  *
- * The seven projection shapes and the two guards live in
+ * The seven projection shapes, the two guards and the Executive connection
+ * token-resolution reads live in
  * `read-tail-sources.json`, the same asset the owner crate binds with
  * `include_str!`. This module only substitutes a caller's closed column list
  * and verbatim suffix; it authors no statement text. No relation name or
@@ -21,6 +22,9 @@ type Sources = Readonly<{
   executiveReports: string;
   reportLock: string;
   reportVersionGuard: string;
+  executiveTokenByHash: string;
+  executiveTokenActive: string;
+  executiveConnectionHoldingBinding: string;
 }>;
 
 const sources = contract as Sources;
@@ -63,3 +67,12 @@ export const reportLockSql = sources.reportLock;
 
 /** Report ownership/version guard executed by the workflow assertion. */
 export const reportVersionGuardSql = sources.reportVersionGuard;
+
+/** Executive token read by secret hash, executed by the connection unit. */
+export const executiveTokenByHashSql = sources.executiveTokenByHash;
+
+/** Executive active-token read, executed by the connection unit. */
+export const executiveTokenActiveSql = sources.executiveTokenActive;
+
+/** Executive connection holding-binding slug read. */
+export const executiveConnectionHoldingBindingSql = sources.executiveConnectionHoldingBinding;

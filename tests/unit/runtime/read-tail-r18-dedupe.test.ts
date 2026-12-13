@@ -9,9 +9,12 @@ import {
   planRuntimeControlPlane,
 } from '../../../platform/runtime/server/src/adapters/native-runtime-control-plane';
 import {
+  executiveConnectionHoldingBindingSql,
   executiveReportRevisionsSql,
   executiveReportSharesSql,
   executiveReportsSql,
+  executiveTokenActiveSql,
+  executiveTokenByHashSql,
   holdingBindingsSql,
   reportLockSql,
   reportVersionGuardSql,
@@ -628,5 +631,98 @@ describe('runtime r43 Projects cohort fragments retired into the native contract
   test('retirement:ts-statements records BEFORE=3 strictly lower to 0', () => {
     expect(kpi()).toBe(0);
     expect(kpi()).toBeLessThan(3);
+  });
+});
+
+// Byte oracles rendered from the retired connections.ts literals at base
+// cf56f52b: executiveExternalTokensSql(tokenColumns, ' WHERE secret_hash=?'),
+// executiveExternalTokensSql(tokenColumns, ' WHERE id=? AND
+// revoked_at IS NULL AND expires_at>?') and holdingBindingsSql('slug',
+// " WHERE holding_id=? AND status='active'"). The three statements now live
+// verbatim in the native-bound read-tail-sources.json contract; the TS
+// connection unit executes the frozen constants with the same binds.
+describe('runtime next-read-family-1 executive connection reads', () => {
+  const tokenColumns =
+    'id,name,user_id,holding_id,company_id,assignment_id,assignment_version,role,assignment_scope_kind,assignment_scope_node_id,branch_id,department_id,scope_label,created_at,expires_at,revoked_at,last_used_at';
+  const oracles = [
+    [
+      'executiveTokenByHash',
+      `SELECT ${tokenColumns} FROM executive_external_tokens WHERE secret_hash=?`,
+      '017c4913e5db97f2e940c0cb13bd758dbf4e7e79674bd5c0f5529d374a0fda06',
+      262,
+      1,
+    ],
+    [
+      'executiveTokenActive',
+      `SELECT ${tokenColumns} FROM executive_external_tokens WHERE id=? AND revoked_at IS NULL AND expires_at>?`,
+      '86a96016438863a7a58ae6105694994c75073e685d21a073ab4b8f3e956ea7c2',
+      293,
+      2,
+    ],
+    [
+      'executiveConnectionHoldingBinding',
+      "SELECT slug FROM holding_bindings WHERE holding_id=? AND status='active'",
+      '2cd2f1702f296d977908d7d70d6d37fef8c4cd25747fae968b65059bef2e2fb1',
+      72,
+      1,
+    ],
+  ] as const;
+
+  test('the frozen constants render byte-identically and stay read-only', () => {
+    expect(executiveTokenByHashSql).toBe(oracles[0][1]);
+    expect(executiveTokenActiveSql).toBe(oracles[1][1]);
+    expect(executiveConnectionHoldingBindingSql).toBe(oracles[2][1]);
+    for (const sql of [executiveTokenByHashSql, executiveTokenActiveSql, executiveConnectionHoldingBindingSql])
+      readOnly(sql);
+  });
+
+  test('every oracle is owned verbatim by the native JSON contract', () => {
+    const contract = tails();
+    for (const [key, sql, digest, length, bindCount] of oracles) {
+      expect(contract[key], key).toBe(sql);
+      expect(sha(sql), key).toBe(digest);
+      expect(sql.length, key).toBe(length);
+      expect((sql.match(/\?/g) ?? []).length, key).toBe(bindCount);
+    }
+    // The two token reads share one projection; only the predicate differs.
+    expect(oracles[1][1].startsWith(oracles[0][1].slice(0, oracles[0][1].indexOf(' WHERE')))).toBe(true);
+  });
+
+  test('connections.ts executes the constants and authors no statement text', () => {
+    const connections = src('executive/connections.ts');
+    expect(connections).toContain('db.prepare(executiveTokenByHashSql).bind(facts.value1).first<TokenRow>()');
+    expect(connections).toContain('db.prepare(executiveTokenActiveSql).bind(facts.value1, facts.value2).first<TokenRow>()');
+    expect(connections).toContain('db.prepare(executiveConnectionHoldingBindingSql).bind(facts.value1).first<{');
+    for (const oracle of oracles) expect(connections, oracle[1]).not.toContain(oracle[1]);
+    expect(connections).not.toContain('tokenColumns');
+    expect(connections).not.toContain('executiveExternalTokensSql(');
+    expect(connections).not.toContain('holdingBindingsSql(');
+    expect(connections).not.toMatch(/SELECT | WHERE secret_hash=|revoked_at IS NULL AND expires_at>/);
+    // The read-only unit boundary is unchanged: no write port is introduced.
+    expect(connections).toContain('this unit cannot write a token, audit or rate-limit row');
+  });
+
+  test('the Rust port and public facade expose every frozen statement', () => {
+    const native = rust('adapters/read_tail.rs');
+    expect(native).toContain('include_str!("read-tail-sources.json")');
+    for (const [key] of oracles) expect(native).toContain(`[serde(rename = "${key}")]`);
+    for (const symbol of ['executive_token_by_hash', 'executive_token_active', 'executive_connection_holding_binding'])
+      expect(native).toContain(`pub fn ${symbol}()`);
+    const port = rust('public/read_tail.rs');
+    for (const symbol of ['executive_token_by_hash', 'executive_token_active', 'executive_connection_holding_binding'])
+      expect(port).toContain(symbol);
+  });
+
+  test('the generic projection builders are retained for their other callers', () => {
+    const shared = src('read-tail-sql.ts');
+    expect(shared).toContain('executiveExternalTokensSql');
+    expect(shared).toContain('holdingBindingsSql');
+    expect(tails().executiveExternalTokens).toBe('SELECT {columns} FROM executive_external_tokens{suffix}');
+    expect(tails().holdingBindings).toBe('SELECT {columns} FROM holding_bindings{suffix}');
+    expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
+  });
+
+  test('retirement:ts-statements stays at 0', () => {
+    expect(kpi()).toBe(0);
   });
 });

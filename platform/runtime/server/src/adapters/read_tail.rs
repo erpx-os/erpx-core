@@ -1,11 +1,12 @@
 //! Native-owned SQL contract for the runtime read-tail builders and report
 //! guards.
 //!
-//! The seven closed projection shapes, the two report guards and the three
-//! Projects milestone-cohort fragments previously lived as inline TypeScript
-//! literals. Their exact bytes now live in `read-tail-sources.json`, bound
-//! here with `include_str!` and read by the TypeScript adapters through the
-//! same contract. A caller substitutes only its closed column list, verbatim
+//! The seven closed projection shapes, the two report guards, the three
+//! Projects milestone-cohort fragments and the three Executive connection
+//! token-resolution reads previously lived as inline TypeScript literals.
+//! Their exact bytes now live in `read-tail-sources.json`, bound here with
+//! `include_str!` and read by the TypeScript adapters through the same
+//! contract. A caller substitutes only its closed column list, verbatim
 //! suffix or closed aliases; no relation or predicate is accepted from an
 //! untrusted caller. Lock and write statements stay out of this contract.
 
@@ -38,6 +39,12 @@ struct Sources {
     project_owner_or_member: String,
     #[serde(rename = "projectOwnerOrMemberColumn")]
     project_owner_or_member_column: String,
+    #[serde(rename = "executiveTokenByHash")]
+    executive_token_by_hash: String,
+    #[serde(rename = "executiveTokenActive")]
+    executive_token_active: String,
+    #[serde(rename = "executiveConnectionHoldingBinding")]
+    executive_connection_holding_binding: String,
 }
 
 static SOURCES: std::sync::OnceLock<Sources> = std::sync::OnceLock::new();
@@ -108,6 +115,21 @@ pub fn project_owner_or_member() -> &'static str {
 /// `{user}`, `{member}` and `{id}`.
 pub fn project_owner_or_member_column() -> &'static str {
     &sources().project_owner_or_member_column
+}
+
+/// Closed Executive token read by secret hash (one bind).
+pub fn executive_token_by_hash() -> &'static str {
+    &sources().executive_token_by_hash
+}
+
+/// Closed Executive active-token read (id and expiry binds).
+pub fn executive_token_active() -> &'static str {
+    &sources().executive_token_active
+}
+
+/// Closed Executive connection holding-binding slug read (one bind).
+pub fn executive_connection_holding_binding() -> &'static str {
+    &sources().executive_connection_holding_binding
 }
 
 #[cfg(test)]
@@ -250,6 +272,48 @@ mod tests {
     }
 
     #[test]
+    fn executive_connection_reads_are_byte_exact_and_read_only() {
+        let by_hash = executive_token_by_hash();
+        assert_eq!(
+            by_hash,
+            "SELECT id,name,user_id,holding_id,company_id,assignment_id,assignment_version,role,assignment_scope_kind,assignment_scope_node_id,branch_id,department_id,scope_label,created_at,expires_at,revoked_at,last_used_at FROM executive_external_tokens WHERE secret_hash=?"
+        );
+        assert_eq!(sha(by_hash), "017c4913e5db97f2e940c0cb13bd758dbf4e7e79674bd5c0f5529d374a0fda06");
+        assert_eq!(by_hash.len(), 262);
+        assert_eq!(by_hash.matches('?').count(), 1);
+
+        let active = executive_token_active();
+        assert_eq!(
+            active,
+            "SELECT id,name,user_id,holding_id,company_id,assignment_id,assignment_version,role,assignment_scope_kind,assignment_scope_node_id,branch_id,department_id,scope_label,created_at,expires_at,revoked_at,last_used_at FROM executive_external_tokens WHERE id=? AND revoked_at IS NULL AND expires_at>?"
+        );
+        assert_eq!(sha(active), "86a96016438863a7a58ae6105694994c75073e685d21a073ab4b8f3e956ea7c2");
+        assert_eq!(active.len(), 293);
+        assert_eq!(active.matches('?').count(), 2);
+        // The active read shares the by-hash projection, bind order aside.
+        assert!(active.starts_with(&by_hash[..by_hash.rfind(" WHERE").unwrap()]));
+
+        let binding = executive_connection_holding_binding();
+        assert_eq!(
+            binding,
+            "SELECT slug FROM holding_bindings WHERE holding_id=? AND status='active'"
+        );
+        assert_eq!(sha(binding), "2cd2f1702f296d977908d7d70d6d37fef8c4cd25747fae968b65059bef2e2fb1");
+        assert_eq!(binding.len(), 72);
+        assert_eq!(binding.matches('?').count(), 1);
+
+        for statement in [by_hash, active, binding] {
+            let upper = statement.to_ascii_uppercase();
+            assert!(upper.starts_with("SELECT "), "{statement}");
+            assert!(!upper.contains("INSERT INTO"), "{statement}");
+            assert!(!upper.contains("DELETE FROM"), "{statement}");
+            assert!(!upper.contains("UPDATE "), "{statement}");
+            assert!(!upper.contains("FOR UPDATE"), "{statement}");
+            assert!(!upper.contains("FOR SHARE"), "{statement}");
+        }
+    }
+
+    #[test]
     fn typescript_helper_carries_no_statement_token() {
         let helper = include_str!("read-tail-sql.ts");
         for token in ["SELECT", "INSERT", "DELETE", "UPDATE"] {
@@ -279,6 +343,9 @@ mod tests {
             "project_dependency_rows_head",
             "project_owner_or_member",
             "project_owner_or_member_column",
+            "executive_token_by_hash",
+            "executive_token_active",
+            "executive_connection_holding_binding",
             "READ_TAIL_SOURCES_JSON",
         ] {
             assert!(port.contains(symbol), "port misses {symbol}");

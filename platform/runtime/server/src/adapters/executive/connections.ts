@@ -12,8 +12,7 @@ import type { TokenRow } from "@erpx/platform-runtime-server/domain/executive/co
 import { createExecutiveConnections, type ExecutiveConnectionUnit } from "@erpx/platform-runtime-server/application/executive/connections";
 import { executiveConnectionOrganizationFacts } from "@erpx/organization-server/public/executive-connection-facts";
 import { executiveConnectionIdentityAccessFacts } from "@erpx/identity-access-server/public/executive-connection-facts";
-import { executiveExternalTokensSql, holdingBindingsSql } from '../read-tail-sql';
-const tokenColumns = "id,name,user_id,holding_id,company_id,assignment_id,assignment_version,role,assignment_scope_kind,assignment_scope_node_id,branch_id,department_id,scope_label,created_at,expires_at,revoked_at,last_used_at";
+import { executiveConnectionHoldingBindingSql, executiveTokenActiveSql, executiveTokenByHashSql } from '../read-tail-sql';
 const sources = new WeakMap<ExecutiveConnectionUnit, SqlDatabase>();
 /**
  * Read-only token resolution retained for the Executive MCP endpoint. Connection
@@ -25,14 +24,14 @@ function executiveConnectionUnit(db: SqlDatabase): ExecutiveConnectionUnit {
         organizationScopes: facts => executiveConnectionOrganizationFacts(db).organizationScopes(facts),
         tokenByHash: (facts: {
             value1: string;
-        }) => db.prepare(executiveExternalTokensSql(tokenColumns, ' WHERE secret_hash=?')).bind(facts.value1).first<TokenRow>(),
+        }) => db.prepare(executiveTokenByHashSql).bind(facts.value1).first<TokenRow>(),
         activeToken: (facts: {
             value1: string;
             value2: number;
-        }) => db.prepare(executiveExternalTokensSql(tokenColumns, ' WHERE id=? AND revoked_at IS NULL AND expires_at>?')).bind(facts.value1, facts.value2).first<TokenRow>(),
+        }) => db.prepare(executiveTokenActiveSql).bind(facts.value1, facts.value2).first<TokenRow>(),
         holdingBinding: (facts: {
             value1: string;
-        }) => db.prepare(holdingBindingsSql('slug', " WHERE holding_id=? AND status='active'")).bind(facts.value1).first<{
+        }) => db.prepare(executiveConnectionHoldingBindingSql).bind(facts.value1).first<{
             slug: string;
         }>(),
         activeGrant: facts => executiveConnectionIdentityAccessFacts(db).activeGrant(facts) };

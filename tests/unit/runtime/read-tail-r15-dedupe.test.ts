@@ -101,11 +101,14 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
 
   test('r1-r14 helpers are not re-deduped', () => {
     expect(Object.keys(tails()).sort()).toEqual([
+      'executiveConnectionHoldingBinding',
       'executiveExternalTokens',
       'executiveGenerationJobs',
       'executiveReportRevisions',
       'executiveReportShares',
       'executiveReports',
+      'executiveTokenActive',
+      'executiveTokenByHash',
       'holdingBindings',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',
