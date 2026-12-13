@@ -151,7 +151,11 @@ fn require_target_facts(
     target: &Customer360ReadPlanTarget,
     headers: &HeaderMap,
 ) -> Result<(), BusinessError> {
-    if unique_header(headers, header::ORIGIN)?.is_some_and(|value| value != target.origin) {
+    // Exact browser Origin is mandatory, as on the Assets/Marketing/
+    // Manufacturing read-plan routers: the only production caller (the
+    // strict TypeScript bridge) always sends it, so an absent Origin is a
+    // non-browser probe and fails closed rather than matching optionally.
+    if unique_header(headers, header::ORIGIN)? != Some(target.origin.as_str()) {
         return Err(origin_forbidden());
     }
     if unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?
@@ -185,6 +189,22 @@ fn plan_request(
         return Err(invalid());
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    // Closed plan envelope, mirroring `package_obligations_http`: only
+    // `kind`, `values` and an optional non-negative integer `now` (the exact
+    // shape the TypeScript bridge sends) are admitted; any other key, a
+    // non-object body or a bad `now` fails closed.
+    let object = value.as_object().ok_or_else(invalid)?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "kind" | "values" | "now"))
+    {
+        return Err(invalid());
+    }
+    if let Some(now) = object.get("now") {
+        if !now.as_i64().is_some_and(|value| value >= 0) {
+            return Err(invalid());
+        }
+    }
     let kind = value.get("kind").and_then(Value::as_str).ok_or_else(invalid)?;
     let values = value.get("values").and_then(Value::as_array).ok_or_else(invalid)?;
     if values.len() > MAX_VALUES || !values.iter().all(primitive) {
@@ -351,6 +371,9 @@ mod tests {
         assert!(plan_request(&state, &headers(HOST, Some("https://evil.example.test"), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some("other")), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, None, None), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
+        // Absent Origin fails closed even with the exact Company (mandatory
+        // exact Origin, unlike the optional-match GET routers).
+        assert!(plan_request(&state, &headers(HOST, None, Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, Some("x=1"), &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_unknown", "[]")).is_err());
         // Retired family-4 ENG planner kind fails closed at the HTTP ingress.
@@ -359,6 +382,29 @@ mod tests {
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\",\"extra\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[{\"sql\":\"x\"}]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, b"not json").is_err());
+    }
+
+    #[test]
+    fn closed_plan_envelope_admits_only_kind_values_and_valid_now() {
+        let state = state();
+        let ok = headers(HOST, Some(ORIGIN), Some(COMPANY));
+        // `now` is optional (package-obligations parity); kind+values alone plans.
+        let no_now = format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"]}}");
+        assert!(plan_request(&state, &ok, SLUG, None, no_now.as_bytes()).is_ok());
+        // Unknown keys (including any caller-supplied SQL) fail closed.
+        for extra in [
+            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":1,\"sql\":\"SELECT 1\"}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":1,\"extra\":true}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":-1}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":\"now\"}}"),
+            format!("{{\"kind\":\"{RD_PORTAL_ACTION_BY_KEY}\",\"values\":[\"k\"],\"now\":1.5}}"),
+            "[\"not-an-object\"]".to_owned(),
+        ] {
+            assert!(
+                plan_request(&state, &ok, SLUG, None, extra.as_bytes()).is_err(),
+                "must fail closed: {extra}"
+            );
+        }
     }
 
     #[test]
