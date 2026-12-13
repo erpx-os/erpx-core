@@ -23,7 +23,6 @@ import type {Row} from '@erpx/commerce-server/public/commerce';
 import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
 import {crmPurchaseRowProjection} from "./read-tail-r25-sql";
 import {crmAssignmentModuleExistsSql} from "./read-tail-r35-sql";
-import {crmSalesOpportunitySql} from "./read-tail-r37-sql";
 import {crmSelectOneSql} from "./read-tail-r42-sql";
 import {crmSelectBodySql} from "./read-tail-r46-sql";
 import {crmMaterializedScopeSql} from "./read-tail-r47-sql";
@@ -79,11 +78,11 @@ export const crmPurchaseOpportunityRows=`${crmPurchaseRowProjection('lead','lead
  LEFT JOIN (${crmCommerceOrderSources}) sale ON sale.id=opportunity.sales_id AND sale.company_id=lead.company_id AND sale.branch_id=lead.branch_id AND sale.department_id IS NOT DISTINCT FROM lead.department_id AND sale.party_id=customer.id AND sale.currency=opportunity.currency AND sale.kind='sales' AND sale.source_id=quote.id
  LEFT JOIN (${crmHotelReservationSources}) reservation ON reservation.id=opportunity.reservation_id AND reservation.company_id=lead.company_id AND reservation.branch_id=lead.branch_id AND EXISTS(${crmSelectOneSql(`crm_guest_links guest_link WHERE guest_link.contact_id=native.contact_id AND guest_link.company_id=lead.company_id AND guest_link.guest_id=reservation.guest_id AND guest_link.property_id=reservation.property_id`)})
  WHERE (opportunity.quote_id IS NULL OR quote.id IS NOT NULL) AND (opportunity.sales_id IS NULL OR sale.id IS NOT NULL) AND (opportunity.reservation_id IS NULL OR reservation.id IS NOT NULL)`;
-export const crmOpportunityExistsSql=crmSalesOpportunitySql('1',`(${crmPurchaseOpportunityRows}) opportunity`,'');
+export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);
 /** r14: one owner literal for the retained-customer opportunity lead probe.
  * The record-scope and Sales-obligation fact sites pass only their differing
  * tails; rendered SQL stays byte-identical to the pre-dedupe text. */
-export const crmOpportunityLeadSql=crmSalesOpportunitySql('1','crm_opportunities opportunity','opportunity.lead_id=');
+export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');
 export const crmPurchaseGuestLinkRows=`${crmPurchaseRowProjection('link','guest.branch_id','NULL::text department_id')}account.created_by,
  jsonb_build_object('link',jsonb_build_array(link.id,link.company_id,link.contact_id,link.guest_id,link.property_id),'contact',${contactIdentity},'guest',to_jsonb(guest)) witness FROM crm_guest_links link
  JOIN crm_contacts contact ON contact.id=link.contact_id AND contact.company_id=link.company_id

@@ -105,7 +105,7 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
 
   test('every retired site uses the renderer and keeps its wrapper', () => {
     for (const [file, count] of [
-      ['purchases.ts', 2],
+      ['purchases.ts', 4],
       ['record-purchases.ts', 2],
       ['analytics.ts', 1],
     ] as const) {
@@ -187,7 +187,6 @@ describe('crm read-tail r42 byte-identical existence-probe reuse', () => {
     for (const [file, token] of [
       ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r37-sql.ts', 'export const crmSalesOpportunitySql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
     ] as const) expect(src(file)).toContain(token);
   });

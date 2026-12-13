@@ -73,7 +73,8 @@ describe('crm read-tail r47 byte-identical MATERIALIZED and owned-source heads',
     const p = src('purchases.ts');
     const m = src('marketing-package-obligations.ts');
     const s = src('sales-package-obligations.ts');
-    const r37 = src('read-tail-r37-sql.ts');
+    expect(p).not.toContain('read-tail-r37-sql');
+    expect(p).not.toContain('crmSalesOpportunitySql(');
     expect(p).toContain('read-tail-r47-sql');
     expect(p).toContain('crmMaterializedScopeSql(');
     expect(p).not.toContain('AS MATERIALIZED(SELECT ');
@@ -82,10 +83,8 @@ describe('crm read-tail r47 byte-identical MATERIALIZED and owned-source heads',
     expect(s).toContain('crm_rd_sales_package_obligations');
     expect(m).not.toContain('crmMaterializedScopeSql(');
     expect(s).not.toContain('crmMaterializedScopeSql(');
-    expect(r37).not.toContain('crmOwnedListSql(');
-    expect(r37).toContain('crmProjectionFromSql(');
+    expect(p).not.toContain('crmOwnedListSql(');
     expect(p).toContain('export const crmClockCteSql=` ${crmMaterializedScopeSql(`${packageClockSql} now_ms`)}`;');
-    expect((r37.match(/SELECT /g) ?? []).length).toBe(0);
   });
 
   test('leaves crmSelectOneSql/crmUnionAllSql/crmProjectionFromSql, locks and exports untouched', () => {

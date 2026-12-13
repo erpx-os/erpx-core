@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
-import { crmSalesOpportunitySql } from '../../../modules/crm/server/src/adapters/read-tail-r37-sql';
+import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -53,8 +53,8 @@ const retired = [
   },
   {
     name: 'r37 qualified Sales opportunity head',
-    file: 'read-tail-r37-sql.ts',
-    rendered: crmSalesOpportunitySql('1', 'crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id', 'c.id='),
+    file: 'read-tail-r42-sql.ts',
+    rendered: crmSelectOneSql('crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id WHERE c.id='),
     sql: 'SELECT 1 FROM crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id WHERE c.id=',
   },
 ] as const;
@@ -77,19 +77,14 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
   });
 
   test('consumer helpers route their former inline heads through the one renderer', () => {
-    const r37 = src('read-tail-r37-sql.ts');
-    for (const [name, text] of [['r37', r37]] as const) {
-      expect(text).toContain('crmProjectionFromSql');
-      expect(text).toContain("'./read-tail-r46-sql'");
-      expect(text).toContain('crmProjectionFromSql(');
-      expect(text).not.toContain('`SELECT ${projection} FROM crm_case_events WHERE');
-      expect(text).not.toContain('`SELECT ${projection} FROM crm_opportunities WHERE');
-      expect(text).not.toContain('`SELECT ${projection} FROM crm_opportunities opportunity JOIN crm_leads');
-      expect(text).not.toContain('`SELECT ${projection} FROM ${from} WHERE ${tail}`');
-      void name;
-    }
-    expect(r37.match(/crmProjectionFromSql\(/g)).toHaveLength(1);
-    expect((r37.match(/SELECT /g) ?? []).length).toBe(0);
+    // r37 folded into the canonical r42 select-one renderer at its two
+    // purchases sites (family-10); the wrapper module is retired.
+    expect(() => src('read-tail-r37-sql.ts')).toThrow();
+    const purchases = src('purchases.ts');
+    expect(purchases).not.toContain('crmSalesOpportunitySql(');
+    expect(purchases).not.toContain('read-tail-r37-sql');
+    expect(purchases).toContain('crmSelectOneSql(');
+    expect(purchases).toContain('"./read-tail-r42-sql"');
   });
 
   test('every retired call site keeps its projection, tail, binds and ORDER BY verbatim', () => {
@@ -113,7 +108,9 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
 
     expect(src('attachment-purchases.ts')).toContain('crm_rd_attachment_opportunity_source');
     expect(src('attachment-read.ts')).toContain('crm_rd_attachment_opportunity_image');
-    expect(purchases).toContain('crmSalesOpportunitySql(');
+    expect(purchases).not.toContain('crmSalesOpportunitySql(');
+    expect(purchases).toContain('crmOpportunityExistsSql=crmSelectOneSql(');
+    expect(purchases).toContain('crmOpportunityLeadSql=crmSelectOneSql(');
     expect(src('native-crm-sales-projection.ts')).not.toContain('crmSalesOpportunitySql(');
     expect(src('native-crm-sales-projection.ts')).toContain('/crm/sales-projection/opportunity-counts');
     expect(src('sales_projection_postgres.rs')).toContain('COUNTS_SQL');

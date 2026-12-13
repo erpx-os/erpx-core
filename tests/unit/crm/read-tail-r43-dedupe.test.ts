@@ -124,7 +124,6 @@ describe('crm read-tail r43 byte-identical scalar-subquery reuse', () => {
     for (const [file, token] of [
       ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r37-sql.ts', 'export const crmSalesOpportunitySql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
     ] as const) expect(src(file)).toContain(token);

@@ -140,7 +140,6 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     for (const [file, token] of [
       ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r37-sql.ts', 'export const crmSalesOpportunitySql'],
     ] as const) expect(src(file)).toContain(token);
   });
 

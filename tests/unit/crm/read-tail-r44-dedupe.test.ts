@@ -135,7 +135,6 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     for (const [file, token] of [
       ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r37-sql.ts', 'export const crmSalesOpportunitySql'],
       ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
       ['read-tail-r43-sql.ts', 'export const crmScalarSubquerySql'],

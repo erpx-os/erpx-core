@@ -5,7 +5,6 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
 import { crmProjectionFromSql, crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
-import { crmSalesOpportunitySql } from '../../../modules/crm/server/src/adapters/read-tail-r37-sql';
 const crmCreatorLeadScopeSql = (creator: string, leadAlias: string, fieldExpr: string, companyExpr: string, tail = '') => `(?::text IS NULL OR ${creator}.created_by=? OR EXISTS(SELECT 1 FROM crm_leads ${leadAlias} WHERE ${fieldExpr}${companyExpr ? ` AND ${companyExpr}` : ''} AND ${leadAlias}.branch_id=? AND (?::text IS NULL OR ${leadAlias}.department_id=?)${tail}))`;
 const crmOwnedSourceRowSql = (projection: string, source: string, alias: string, tail = '') => `SELECT ${projection} FROM (${source}) ${alias} WHERE id=? AND company_id=?${tail}`;
 const crmSingleKeySourceSql = (projection: string, source: string, alias: string, tail = '') => `SELECT ${projection} FROM (${source}) ${alias} WHERE company_id=?${tail}`;
@@ -67,7 +66,7 @@ describe('crm purchase opportunity witness read family', () => {
   it('keeps one lead-activity existence probe shared by the purchase and work families', async () => {
     const purchases = await readFile(purchasesUrl, 'utf8');
     const record = await readFile(adapter('record-purchases.ts'), 'utf8');
-    expect(crmSalesOpportunitySql('1', 'crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id AND l.company_id=c.company_id', 'c.id=')).toBe('SELECT 1 FROM crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id AND l.company_id=c.company_id WHERE c.id=');
+    expect(crmSelectOneSql('crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id AND l.company_id=c.company_id WHERE c.id=')).toBe('SELECT 1 FROM crm_lead_activities c JOIN crm_leads l ON l.id=c.lead_id AND l.company_id=c.company_id WHERE c.id=');
     expect(purchases).not.toContain('crmLeadActivityExists');
     expect(purchases.match(/\$\{crmLeadActivityExists\}/g) ?? []).toHaveLength(0);
     expect(purchases).toContain('crm_rd_lead_activity_eligible_owner');
@@ -139,8 +138,8 @@ describe('crm purchase opportunity witness read family', () => {
     const opportunity = 'SELECT 1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE ';
     expect(purchases.split('export const crmClockCteSql=` ${crmMaterializedScopeSql(`${packageClockSql} now_ms`)}`;').length - 1).toBe(1);
     expect(purchases).not.toContain('crmObligationScopeSql');
-    expect(crmSalesOpportunitySql('1', '(OPPORTUNITY_ROWS) opportunity', '')).toBe('SELECT 1 FROM (OPPORTUNITY_ROWS) opportunity WHERE ');
-    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSalesOpportunitySql('1',`(${crmPurchaseOpportunityRows}) opportunity`,'');");
+    expect(crmSelectOneSql('(OPPORTUNITY_ROWS) opportunity WHERE ')).toBe('SELECT 1 FROM (OPPORTUNITY_ROWS) opportunity WHERE ');
+    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);");
     expect(analytics).not.toContain(clock);
     expect(record).not.toContain(clock);
     expect(record).not.toContain(opportunity);
@@ -210,9 +209,9 @@ describe('crm read-tail r14 parameterized families', () => {
 
   it('owns the opportunity lead probe once and renders both fact sites byte-identically', () => {
     const purchases = src('purchases.ts'), record = src('record-purchases.ts'), sales = src('sales-package-obligations.ts');
-    const prefix = crmSalesOpportunitySql('1', 'crm_opportunities opportunity', 'opportunity.lead_id=');
+    const prefix = crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');
     expect(prefix).toBe('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
-    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSalesOpportunitySql('1','crm_opportunities opportunity','opportunity.lead_id=');");
+    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');");
     expect(purchases.match(/export const crmOpportunityLeadSql=/g)).toHaveLength(1);
     expect(record.match(/\$\{crmOpportunityLeadSql\}/g)).toHaveLength(1);
     // The Sales obligation scan is native; only the record-scope projection

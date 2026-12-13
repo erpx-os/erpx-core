@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmSalesOpportunitySql } from '../../../modules/crm/server/src/adapters/read-tail-r37-sql';
+import { crmOpportunityExistsSql, crmOpportunityLeadSql, crmPurchaseOpportunityRows } from '../../../modules/crm/server/src/adapters/purchases';
+import { crmSelectOneSql } from '../../../modules/crm/server/src/adapters/read-tail-r42-sql';
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -14,83 +15,75 @@ const totalSelects = () => {
   return total;
 };
 
-/** Retired inline SQL, exactly as it read before r37 (interpolations kept as the
- * concrete fragments the call sites pass). */
-const retired: Array<[string, string, string]> = [
-  ['qualified opportunity customer counts',
-    crmSalesOpportunitySql('v.customer_id,COUNT(*) count', 'crm_opportunities v JOIN crm_leads l ON l.id=v.lead_id',
-      "l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?) AND PURCHASE_WHERE AND v.customer_id IN (?,?) AND l.status='qualified' AND v.stage NOT IN ('won','lost') GROUP BY v.customer_id"),
-    "SELECT v.customer_id,COUNT(*) count FROM crm_opportunities v JOIN crm_leads l ON l.id=v.lead_id WHERE l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?) AND PURCHASE_WHERE AND v.customer_id IN (?,?) AND l.status='qualified' AND v.stage NOT IN ('won','lost') GROUP BY v.customer_id"],
-  ['open qualified opportunities',
-    crmSalesOpportunitySql('l.id,l.title,l.due_date,v.stage,v.close_date,v.expected_minor,v.currency', 'crm_leads l JOIN crm_opportunities v ON v.lead_id=l.id',
-      "l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?) AND PURCHASE_WHERE AND v.customer_id=? AND l.status='qualified' AND v.stage NOT IN ('won','lost') ORDER BY v.close_date,l.id LIMIT 30"),
-    "SELECT l.id,l.title,l.due_date,v.stage,v.close_date,v.expected_minor,v.currency FROM crm_leads l JOIN crm_opportunities v ON v.lead_id=l.id WHERE l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?) AND PURCHASE_WHERE AND v.customer_id=? AND l.status='qualified' AND v.stage NOT IN ('won','lost') ORDER BY v.close_date,l.id LIMIT 30"],
-];
-
-describe('crm read-tail r37 byte-identical read heads', () => {
-  test.each(retired)('%s renders byte-identical read-only SQL', (_name, rendered, expected) => {
-    expect(rendered).toBe(expected);
-    expect(rendered).toContain('SELECT ');
-    expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
-  });
-
-  test('owns each renderer once and composes it at both retired call sites', () => {
-    const helper = src('read-tail-r37-sql.ts');
-    for (const name of ['crmSalesOpportunitySql']) {
-      expect(helper.match(new RegExp(`${name} =`, 'g'))).toHaveLength(1);
+/** Family-10 (retire.crm.next-read-family-10): the r37 wrapper
+ *  `crmSalesOpportunitySql(projection, from, tail)` existed only to render
+ *  `SELECT ${projection} FROM ${from} WHERE ${tail}` via r46. Its sole
+ *  production callers both passed projection `'1'` as prefix fragments for
+ *  EXISTS / NOT EXISTS in record-purchases, so they now call the canonical
+ *  r42 select-one renderer directly. Rendered bytes are unchanged:
+ *  - exists: old `crmSalesOpportunitySql('1', "(${rows}) opportunity", '')`
+ *    = `SELECT 1 FROM (${rows}) opportunity WHERE ` (trailing space kept,
+ *    completed by `opportunity.id=lead.id ...` at the consumer).
+ *  - lead: old `crmSalesOpportunitySql('1', 'crm_opportunities opportunity',
+ *    'opportunity.lead_id=')` = `SELECT 1 FROM crm_opportunities
+ *    opportunity WHERE opportunity.lead_id=` (completed by `lead.id`).
+ *  The qualified/open Sales opportunity heads the wrapper once served are
+ *  native Rust reads (sales_projection_postgres.rs); no TS caller remains. */
+describe('crm read-tail r37 folded into canonical select-one renderer', () => {
+  test('renders byte-identical opportunity probe fragments', () => {
+    expect(crmOpportunityLeadSql).toBe('SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=');
+    expect(crmOpportunityLeadSql).toBe(crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id='));
+    expect(crmOpportunityExistsSql).toBe(`SELECT 1 FROM (${crmPurchaseOpportunityRows}) opportunity WHERE `);
+    expect(crmOpportunityExistsSql).toBe(crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `));
+    expect(crmOpportunityExistsSql.endsWith(' opportunity WHERE ')).toBe(true);
+    for (const rendered of [crmOpportunityLeadSql, crmOpportunityExistsSql]) {
+      expect(rendered).toContain('SELECT ');
+      expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    expect(helper).not.toContain('crmSingleKeySourceSql');
-    expect(helper).not.toContain('crmMetricBreakdownSql');
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
-
-    const leads = src('leads.ts');
-    expect(leads.match(/crmSingleKeySourceSql\(/g) ?? []).toHaveLength(0);
-    expect(leads).not.toContain('CRM_RD_LEAD_CURRENCY');
-    expect(leads).not.toContain('CRM_RD_LEAD_RECIPIENT_OWNERS');
-    expect(leads).not.toContain('`SELECT currency FROM (${commerceProjectionSources.commerce_settings})');
-    expect(leads).not.toContain('SELECT DISTINCT user_id owner_id FROM (');
-
-    const metrics = src('executive-metric-projections.ts');
-    expect(metrics.match(/crmMetricBreakdownSql\(/g) ?? []).toHaveLength(0);
-    expect(metrics).not.toContain("crmMetricBreakdownSql(label,'sum(v.expected_minor)::text',");
-    expect(metrics).not.toContain("crmMetricBreakdownSql(label,'count(*)::text',");
-    expect(metrics).toContain('crm_rd_analytics_metric_opportunity_pipeline_enforced');
-    expect(metrics).toContain('crm_rd_analytics_metric_overdue_followups_enforced_department');
-    expect(metrics).not.toContain('`SELECT ${label} label,');
-
-    const sales = src('native-crm-sales-projection.ts');
-    expect(sales.match(/crmSalesOpportunitySql\(/g) ?? []).toHaveLength(0);
-    expect(sales).not.toContain("crmSalesOpportunitySql('v.customer_id,COUNT(*) count','crm_opportunities v JOIN crm_leads l ON l.id=v.lead_id',");
-    expect(sales).toContain('/crm/sales-projection/opportunity-counts');
-    expect(sales).toContain('/crm/sales-projection/open-opportunities');
-    expect(sales).not.toContain("crmSalesOpportunitySql('l.id,l.title,l.due_date,v.stage,v.close_date,v.expected_minor,v.currency'");
-    expect(sales).not.toContain('`SELECT v.customer_id,COUNT(*) count FROM');
-    expect(sales).not.toContain('`SELECT l.id,l.title,l.due_date,v.stage');
+    // Consumer completions stay byte-identical in record-purchases.
+    expect(`NOT EXISTS(${crmOpportunityLeadSql}lead.id)`)
+      .toBe('NOT EXISTS(SELECT 1 FROM crm_opportunities opportunity WHERE opportunity.lead_id=lead.id)');
+    expect(`EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`)
+      .toContain('opportunity.id=lead.id AND opportunity.company_id=lead.company_id)');
   });
 
-  test('keeps bind order unchanged at every retired site', () => {
+  test('retires the r37 wrapper module with zero production callers', () => {
+    expect(existsSync(resolve(owner, 'adapters', 'read-tail-r37-sql.ts'))).toBe(false);
+    const purchases = src('purchases.ts');
+    expect(purchases).not.toContain('crmSalesOpportunitySql');
+    expect(purchases).not.toContain('read-tail-r37-sql');
+    expect(purchases).toContain("export const crmOpportunityExistsSql=crmSelectOneSql(`(${crmPurchaseOpportunityRows}) opportunity WHERE `);");
+    expect(purchases).toContain("export const crmOpportunityLeadSql=crmSelectOneSql('crm_opportunities opportunity WHERE opportunity.lead_id=');");
+    expect(src('record-purchases.ts')).not.toContain('crmSalesOpportunitySql(');
+    expect(src('native-crm-sales-projection.ts')).not.toContain('crmSalesOpportunitySql(');
+  });
+
+  test('keeps bind order and native Sales projection cuts unchanged', () => {
     const leads = src('leads.ts'), metrics = src('executive-metric-projections.ts'), sales = src('native-crm-sales-projection.ts'), salesNative = src('sales_projection_postgres.rs');
-    expect(leads).not.toContain('nativeCrmReadFirst<Row>(CRM_RD_LEAD_CURRENCY,[a.companyId],write)');
-    expect(leads).not.toContain('nativeCrmReadAll<{id:string;name:string}>(CRM_RD_LEAD_RECIPIENT_OWNERS,[a.companyId,a.companyId,id],write)');
+    expect(leads).not.toContain('CRM_RD_LEAD_CURRENCY');
     expect(metrics).toContain('nativeCrmReadPlan(kind, values)');
     expect(metrics).toContain('executeNativeAll<RawMetricRow>(sourceDb, planned)');
     expect(sales).toContain('customers: facts.customerIds.join(\',\')');
     expect(sales).toContain("read(actor, '/crm/sales-projection/open-opportunities', params)");
+    expect(sales).toContain('/crm/sales-projection/opportunity-counts');
     expect(salesNative).toContain('.bind(&actor.assignment_id)');
     expect(salesNative).toContain('.bind(&facts.customer_ids)');
+    expect(salesNative).toContain('COUNTS_SQL');
   });
 
-  test('leaves locks, command receipts, native kinds and r8-r36 helpers untouched', () => {
+  test('leaves locks, command receipts, native kinds and sibling helpers untouched', () => {
     expect(src('purchases.ts')).toContain('crm_lock_purchase_sources');
     expect(src('purchases.ts')).toContain('crm_rd_command_receipt_exists');
     for (const kind of ['crm_stmt_1', 'crm_stmt_4', 'crm_stmt_17']) expect(src('leads.ts')).toContain(kind);
     for (const [file, token] of [
       ['read-tail-r25-sql.ts', 'export const crmPurchaseRowProjection'],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
+      ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
+      ['read-tail-r46-sql.ts', 'export const crmSelectBodySql'],
     ] as const) expect(src(file)).toContain(token);
   });
 
-  test('retirement:ts-statements folds the option-projection head (31 -> 30)', () => {
+  test('retirement:ts-statements holds at the canonical renderers (2 SELECT tokens)', () => {
     expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(31);
   });

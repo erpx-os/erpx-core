@@ -113,7 +113,7 @@ describe('crm read-tail r45 byte-identical SELECT 1 probe reuse', () => {
   });
 
   test('reuses the one renderer at every retained call site', () => {
-    expect((src('purchases.ts').match(/crmSelectOneSql\(/g) ?? []).length).toBe(2);
+    expect((src('purchases.ts').match(/crmSelectOneSql\(/g) ?? []).length).toBe(4);
     expect((src('sales-package-obligations.ts').match(/crmSelectOneSql\(/g) ?? []).length).toBe(0);
     expect(src('sales-package-obligations.ts')).toContain('crm_rd_sales_package_obligations');
   });
