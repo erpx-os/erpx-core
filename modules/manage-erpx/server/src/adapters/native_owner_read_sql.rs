@@ -414,6 +414,58 @@ mod tests {
     }
 
     #[test]
+    fn attachment_current_reads_render_the_retired_literals_byte_for_byte() {
+        for (kind, sql, binds, length) in [
+            (
+                ME_RD_ATTACHMENT_CURRENT_PLAIN,
+                SQL_ATTACHMENT_CURRENT_PLAIN,
+                19,
+                1154,
+            ),
+            (
+                ME_RD_ATTACHMENT_CURRENT_HR,
+                SQL_ATTACHMENT_CURRENT_HR,
+                23,
+                2233,
+            ),
+            (
+                ME_RD_ATTACHMENT_CURRENT_AUTHORITY,
+                SQL_ATTACHMENT_CURRENT_AUTHORITY,
+                25,
+                1400,
+            ),
+            (
+                ME_RD_ATTACHMENT_CURRENT_AUTHORITY_HR,
+                SQL_ATTACHMENT_CURRENT_AUTHORITY_HR,
+                29,
+                2479,
+            ),
+        ] {
+            let statement = read_statement(kind).expect("registered attachment current read");
+            assert_eq!(statement.kind, kind);
+            assert_eq!(statement.sql, sql);
+            assert_eq!(statement.bind_count, binds);
+            assert_eq!(sql.matches('?').count(), binds);
+            assert_eq!(sql.len(), length);
+            assert!(sql.starts_with("SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=?"));
+            assert!(sql.contains(
+                "iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"
+            ));
+            assert!(sql.contains(
+                "iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"
+            ));
+        }
+        assert!(SQL_ATTACHMENT_CURRENT_HR.contains("authority_seats"));
+        assert!(SQL_ATTACHMENT_CURRENT_AUTHORITY.contains("active_work_contexts"));
+        assert!(SQL_ATTACHMENT_CURRENT_AUTHORITY_HR.contains("authority_seats"));
+        assert!(SQL_ATTACHMENT_CURRENT_AUTHORITY_HR.contains("active_work_contexts"));
+        assert!(!SQL_ATTACHMENT_CURRENT_PLAIN.contains("authority_seats"));
+        assert!(!SQL_ATTACHMENT_CURRENT_PLAIN.contains("active_work_contexts"));
+        assert!(!SQL_ATTACHMENT_CURRENT_HR.contains("active_work_contexts"));
+        assert!(!SQL_ATTACHMENT_CURRENT_AUTHORITY.contains("authority_seats"));
+    }
+
+    #[test]
     fn unadmitted_projections_fail_closed() {
         for kind in [
             "manage_rd_beta_policy_point_ai_monthly_limit",

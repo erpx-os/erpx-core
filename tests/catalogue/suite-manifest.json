@@ -64140,7 +64140,8 @@
           "H001_READ_DB"
         ],
         "migratedSlots": [
-          "CONTROL_DB"
+          "CONTROL_DB",
+          "H001_DB"
         ]
       }
     },
@@ -188238,6 +188239,33 @@
       "id": "people_payroll.expense-routing-route-check.unit",
       "files": [
         "tests/unit/people_payroll/expense-routing-route-check.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "manage_erpx",
+      "modules": [
+        "manage_erpx"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Manage ERPX r14 owner read SQL must exist once in Rust and stay byte-identical."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/manage-erpx-server"
+      ],
+      "id": "manage_erpx.read-tail-r14-dedupe.unit",
+      "files": [
+        "tests/unit/manage_erpx/read-tail-r14-dedupe.test.ts"
       ],
       "framework": "vitest"
     }
