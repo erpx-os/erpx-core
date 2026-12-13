@@ -34,7 +34,9 @@ describe('People Payroll read-tail r19 byte-identical dedupe', () => {
 
   test('each duplicate family has one shared literal and composed callers with wrappers/binds kept', () => {
     const families = [
-      { constant: 'PP_RD19_HR_PEOPLE_P_FROM_SQL', literal: PP_RD19_HR_PEOPLE_P_FROM_SQL, callers: [['identity-snapshot-sources.ts', 3], ['learning-talent-snapshot-sources.ts', 1]] as [string, number][] },
+      // Sole surviving runtime consumer file (grep-verified): 3 object-key
+      // values + 1 import. The former learning-talent caller no longer exists.
+      { constant: 'PP_RD19_HR_PEOPLE_P_FROM_SQL', literal: PP_RD19_HR_PEOPLE_P_FROM_SQL, callers: [['identity-snapshot-sources.ts', 3]] as [string, number][] },
       { constant: 'PP_RD19_ACTIVE_ENGAGEMENT_EXISTS_SQL', literal: PP_RD19_ACTIVE_ENGAGEMENT_EXISTS_SQL, callers: [['expense-routing.ts', 1]] as [string, number][] },
     ];
     for (const f of families) {
@@ -117,7 +119,10 @@ describe('People Payroll read-tail r19 byte-identical dedupe', () => {
 
   test('the shared module declares each literal once, or delegates to round-5', () => {
     const s = src('pp-read-tail-r19-sources.ts');
-    expect(s.split(quoted(PP_RD19_HR_PEOPLE_P_FROM_SQL))).toHaveLength(2);
+    // Ownership migrated to the Rust-owned JSON contract (r19 native cut):
+    // the TS adapter carries no local copy; the JSON owns the bytes once.
+    expect(s).not.toContain(quoted(PP_RD19_HR_PEOPLE_P_FROM_SQL));
+    expect(src('pp-read-tail-r19-sources.json').split(quoted(PP_RD19_HR_PEOPLE_P_FROM_SQL))).toHaveLength(2);
     for (const literal of [ENGAGEMENT_VERSION_GUARD, EVAL_DEF_OPEN_GUARD]) {
       expect(s).not.toContain(quoted(literal));
     }
