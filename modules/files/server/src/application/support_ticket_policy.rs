@@ -26,7 +26,7 @@ use crate::domain::support_ticket_policy::{
     support_evidence_guard_decision, support_ticket_scope, target_kind,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::PgConnection;
 
 /// Support ticket fact reads (TypeScript `supportTicket` /
@@ -62,6 +62,72 @@ pub trait SupportTicketFactsPort: Sync {
         key: &'a str,
         manager: bool,
     ) -> PgWorkFuture<'a, (), BusinessError>;
+}
+
+/// Exact D1 refusal for the unresolved Support ticket context
+/// (code and message mirror the drafted composition bind,
+/// `support_ticket_files_bind::context_unresolved`).
+pub fn support_ticket_context_unresolved() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SUPPORT_TICKET_FILES_CONTEXT_UNRESOLVED",
+        "Support Ticket Files facts require the resolved Ticket context, which composition has not mounted.",
+    )
+}
+
+/// Fail-closed Support ticket facts port until composition mounts
+/// the D1 bind (`resolve_ticket_context`): every method refuses
+/// with [`support_ticket_context_unresolved`] — never a grant and
+/// never fabricated facts. This owner-side seam has no Support
+/// delegate, so it refuses `evidence_eligible` too; the drafted
+/// composition bind delegates that one live. The authorize entry
+/// below never reaches eligibility here because `read_ticket`
+/// refuses first.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnresolvedSupportTicketFacts;
+
+impl SupportTicketFactsPort for UnresolvedSupportTicketFacts {
+    fn read_ticket<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a SupportTicketActor,
+        _target_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<SupportTicketFacts>, BusinessError> {
+        Box::pin(async move {
+            Err(PgTransactionError::Business(
+                support_ticket_context_unresolved(),
+            ))
+        })
+    }
+
+    fn evidence_eligible<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_id: &'a str,
+        _user_id: &'a str,
+    ) -> PgWorkFuture<'a, bool, BusinessError> {
+        Box::pin(async move {
+            Err(PgTransactionError::Business(
+                support_ticket_context_unresolved(),
+            ))
+        })
+    }
+
+    fn evidence_guard<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a SupportTicketActor,
+        _target_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+        _manager: bool,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            Err(PgTransactionError::Business(
+                support_ticket_context_unresolved(),
+            ))
+        })
+    }
 }
 
 /// Authorize one Support ticket attachment target, mirroring the
@@ -324,6 +390,81 @@ mod tests {
                 Some(&row),
             )
             .is_ok());
+        })
+        .await;
+    }
+
+    // The unresolved D1 seam refuses every port method with the
+    // exact bind code and never grants, even for a manager write;
+    // non-Support targets still fall through without a read.
+    #[tokio::test]
+    async fn unresolved_facts_refuse_every_method_with_d1_code() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let facts = UnresolvedSupportTicketFacts;
+            let manager = actor(&["support.read", "support.manage", "support.work"]);
+
+            let read = facts
+                .read_ticket(&mut connection, &manager, "ticket-1")
+                .await
+                .unwrap_err();
+            let eligible = facts
+                .evidence_eligible(&mut connection, "ticket-1", "user-1")
+                .await
+                .unwrap_err();
+            let guard = facts
+                .evidence_guard(&mut connection, &manager, "ticket-1", 9, "k", true)
+                .await
+                .unwrap_err();
+            for error in [read, eligible, guard] {
+                match error {
+                    PgTransactionError::Business(error) => {
+                        assert_eq!(error.kind, FailureKind::Unavailable);
+                        assert_eq!(error.code, "SUPPORT_TICKET_FILES_CONTEXT_UNRESOLVED");
+                    }
+                    PgTransactionError::Persistence(_) => {
+                        panic!("business error must stay business")
+                    }
+                }
+            }
+
+            // Authorize refuses before any grant, read or write.
+            for operation in [Operation::Read, Operation::Write] {
+                let error = authorize(
+                    &mut connection,
+                    &facts,
+                    &["support.read", "support.manage", "support.work"],
+                    "support_evidence",
+                    operation,
+                )
+                .await
+                .unwrap_err();
+                match error {
+                    PgTransactionError::Business(error) => {
+                        assert_eq!(error.code, "SUPPORT_TICKET_FILES_CONTEXT_UNRESOLVED");
+                    }
+                    PgTransactionError::Persistence(_) => {
+                        panic!("business error must stay business")
+                    }
+                }
+            }
+
+            // Outside the family: falls through, no refusal.
+            let scope = authorize_support_ticket_attachment_target(
+                &mut connection,
+                &facts,
+                &manager,
+                "employee_request",
+                "support_evidence",
+                "ticket-1",
+                Operation::Read,
+            )
+            .await
+            .unwrap();
+            assert_eq!(scope, None);
         })
         .await;
     }

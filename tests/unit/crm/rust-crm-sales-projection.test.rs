@@ -77,7 +77,7 @@ fn open() -> SalesOpenOpportunities {
     }
 }
 
-fn fixture() -> Fixture {
+fn make_fixture() -> Fixture {
     Fixture {
         counts: vec![SalesOpportunityCountRow {
             customer_id: "customer-1".to_owned(),
@@ -115,7 +115,7 @@ fn purchase_tier_selects_the_retired_statement_once() {
         (true, &["commerce.read"][..], SalesProjectionTier::Scoped),
         (true, &[][..], SalesProjectionTier::Denied),
     ] {
-        let mut fixture = fixture();
+        let mut fixture = make_fixture();
         let rows = run(crm_sales_opportunity_counts(
             &actor(enforced, permissions),
             &counts(),
@@ -127,7 +127,7 @@ fn purchase_tier_selects_the_retired_statement_once() {
         assert_eq!(fixture.tier, Some(expected));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].customer_id, "customer-1");
-        let mut fixture = fixture();
+        let mut fixture = make_fixture();
         let rows = run(crm_sales_open_opportunities(
             &actor(enforced, permissions),
             &open(),
@@ -144,7 +144,7 @@ fn purchase_tier_selects_the_retired_statement_once() {
 
 #[test]
 fn expired_context_fails_closed_before_the_repository() {
-    let mut fixture = fixture();
+    let mut fixture = make_fixture();
     assert!(run(crm_sales_opportunity_counts(
         &actor(true, &["commerce.read"]),
         &counts(),

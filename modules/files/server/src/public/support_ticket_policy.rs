@@ -4,7 +4,8 @@
 //! for provenance and the composition wiring contract.
 
 pub use crate::application::support_ticket_policy::{
-    SupportTicketFactsPort, authorize_support_ticket_attachment_target,
+    SupportTicketFactsPort, UnresolvedSupportTicketFacts,
+    authorize_support_ticket_attachment_target, support_ticket_context_unresolved,
 };
 pub use crate::domain::support_ticket_policy::{
     Operation, SupportTicketActor, SupportTicketFacts, SupportTicketScope, SupportTicketTargetKind,

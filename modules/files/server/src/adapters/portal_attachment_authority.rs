@@ -639,18 +639,6 @@ impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort f
     }
 }
 
-impl crate::application::support_ticket_policy::SupportTicketFactsPort for UnavailableFacts {
-    fn read_ticket<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::support_ticket_policy::SupportTicketActor, _target_id: &'a str, ) -> PgWorkFuture<'a, Option<crate::domain::support_ticket_policy::SupportTicketFacts>, BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-    fn evidence_eligible<'a>( &'a self, _c: &'a mut PgConnection, _target_id: &'a str, _user_id: &'a str, ) -> PgWorkFuture<'a, bool, BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-    fn evidence_guard<'a>( &'a self, _c: &'a mut PgConnection, _actor: &'a crate::domain::support_ticket_policy::SupportTicketActor, _target_id: &'a str, _expected_version: i64, _key: &'a str, _manager: bool, ) -> PgWorkFuture<'a, (), BusinessError> {
-        Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
-    }
-}
-
 impl crate::application::employee_request_policy::EmployeeRequestFactsPort for UnavailableFacts {
     fn read_employee_request<'a>( &'a self, _c: &'a mut PgConnection, _query: &'a crate::application::employee_request_policy::EmployeeRequestQuery, ) -> PgWorkFuture<'a, crate::domain::employee_request_policy::EmployeeRequestFacts, BusinessError> {
         Box::pin(async move { Err(PgTransactionError::Business(facts_unavailable())) })
@@ -735,6 +723,11 @@ macro_rules! unavailable_port {
 pub struct PortalDispatcherPorts {
     current: PgCurrentAssignmentFacts,
     portal_binding: PgPortalBindingFacts,
+    // Support family: dedicated D1 fail-closed seam (exact
+    // `SUPPORT_TICKET_FILES_CONTEXT_UNRESOLVED`), not the generic
+    // portal stub — the staff dispatcher delegates here through
+    // its inner aggregate until composition mounts the real bind.
+    support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
     unavailable: UnavailableFacts,
 }
 
@@ -743,6 +736,7 @@ impl PortalDispatcherPorts {
         Self {
             current: PgCurrentAssignmentFacts,
             portal_binding: PgPortalBindingFacts::new(mode),
+            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -752,6 +746,7 @@ impl PortalDispatcherPorts {
         Self {
             current,
             portal_binding,
+            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -806,7 +801,10 @@ impl AttachmentDispatcherPorts for PortalDispatcherPorts {
     unavailable_port!(CrmAccount, crm_account);
     unavailable_port!(CrmOpportunity, crm_opportunity);
     unavailable_port!(Marketing, marketing);
-    unavailable_port!(Support, support);
+    type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+    fn support(&self) -> &Self::Support {
+        &self.support
+    }
     unavailable_port!(Employee, employee);
     unavailable_port!(ExpenseClaim, expense_claim);
     unavailable_port!(ExpensePayment, expense_payment);
@@ -1182,6 +1180,7 @@ mod tests {
     struct FakePorts {
         current: FakeCurrent,
         binding: FakeBinding,
+        support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
         unavailable: UnavailableFacts,
     }
 
@@ -1234,7 +1233,10 @@ mod tests {
         unavailable_port!(CrmAccount, crm_account);
         unavailable_port!(CrmOpportunity, crm_opportunity);
         unavailable_port!(Marketing, marketing);
-        unavailable_port!(Support, support);
+        type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+        fn support(&self) -> &Self::Support {
+            &self.support
+        }
         unavailable_port!(Employee, employee);
         unavailable_port!(ExpenseClaim, expense_claim);
         unavailable_port!(ExpensePayment, expense_payment);

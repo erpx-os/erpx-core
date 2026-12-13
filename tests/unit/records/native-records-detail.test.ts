@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { getRecordTitle, searchReferences } from '@erpx/records-server/public/native-records-detail';
+import { recordsPage } from '@erpx/records-server/public/native-records-registry';
 
 const actor: WorkContext = {
   userId: 'owner',
@@ -138,6 +139,104 @@ describe('native Records search client', () => {
     const fetchMock = vi.fn(async () => json({ data: [] }));
     vi.stubGlobal('fetch', fetchMock);
     await expect(searchReferences(actor, '', null)).resolves.toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('native Records registry client', () => {
+  const item = {
+    moduleId: 'operations',
+    id: 'rec-1',
+    sectionId: 'overview',
+    title: 'Desk order',
+    description: '',
+    status: 'draft',
+    fields: [{ key: 'status', label: 'Status', type: 'text', value: 'draft' }],
+    version: 2,
+    createdBy: 'owner',
+    updatedAt: 1,
+  };
+  const pageBody = {
+    data: { items: [item], nextCursor: 'cursor-1', previousCursor: null, hasMore: true },
+    context: {},
+  };
+
+  it('reads a page through the registry route with section, search and cursor', async () => {
+    process.env.ERPX_NATIVE_RECORDS_CONFIG = config;
+    const fetchMock = vi.fn(async () => json(pageBody));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      recordsPage(actor, 'operations', 'overview', { q: 'alpha', cursor: 'cursor-0' }, 'session=abc'),
+    ).resolves.toEqual({ items: [item], nextCursor: 'cursor-1', previousCursor: null, hasMore: true });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(String(url)).toBe(
+      'http://127.0.0.1:40123/api/v1/holdings/acme/records/operations?paged=1&section=overview&q=alpha&cursor=cursor-0',
+    );
+    expect(init.method).toBe('GET');
+    const headers = init.headers as Record<string, string>;
+    expect(headers.cookie).toBe('session=abc');
+    expect(headers.host).toBe('acme.jesadakorn.com');
+    expect(headers.origin).toBe('https://acme.jesadakorn.com');
+    expect(headers['x-erpx-context-company']).toBe('company-1');
+    expect(headers['x-erpx-context-assignment']).toBe('assignment');
+    expect(headers['x-erpx-context-revision']).toBe('7');
+    expect(headers['x-erpx-workspace-branch']).toBe('hq');
+  });
+
+  it('omits absent search and cursor from the paged query', async () => {
+    process.env.ERPX_NATIVE_RECORDS_CONFIG = config;
+    const fetchMock = vi.fn(async () => json({ data: { items: [], nextCursor: null, previousCursor: null, hasMore: false } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(recordsPage(actor, 'operations', 'overview', {}, 'session=abc')).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+      previousCursor: null,
+      hasMore: false,
+    });
+    const [url] = fetchMock.mock.calls[0] as unknown as [URL];
+    expect(String(url)).toBe('http://127.0.0.1:40123/api/v1/holdings/acme/records/operations?paged=1&section=overview');
+  });
+
+  it('passes structured owner refusals through as ApiError', async () => {
+    process.env.ERPX_NATIVE_RECORDS_CONFIG = config;
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: { code: 'MODULE_FORBIDDEN', message: 'Change to a role with access to this module.' } }, 403)));
+    await expect(recordsPage(actor, 'operations', 'overview', {}, 'session=abc')).rejects.toMatchObject({ status: 403, code: 'MODULE_FORBIDDEN' });
+  });
+
+  it('fails closed without a cookie or configuration', async () => {
+    process.env.ERPX_NATIVE_RECORDS_CONFIG = config;
+    const fetchMock = vi.fn(async () => json(pageBody));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(recordsPage(actor, 'operations', 'overview', {}, null)).rejects.toMatchObject({ status: 503, code: 'NATIVE_RECORDS_REGISTRY_UNAVAILABLE' });
+    delete process.env.ERPX_NATIVE_RECORDS_CONFIG;
+    await expect(recordsPage(actor, 'operations', 'overview', {}, 'session=abc')).rejects.toMatchObject({ status: 503, code: 'NATIVE_RECORDS_REGISTRY_UNAVAILABLE' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched or malformed page reply', async () => {
+    process.env.ERPX_NATIVE_RECORDS_CONFIG = config;
+    const bodies = [
+      { data: { items: [{ ...item, sectionId: 'other' }], nextCursor: null, previousCursor: null, hasMore: false } },
+      { data: { items: [{ ...item, fields: [] }], nextCursor: null, previousCursor: null, hasMore: false } },
+      { data: { items: Array.from({ length: 31 }, () => item), nextCursor: null, previousCursor: null, hasMore: false } },
+      { data: { items: [item], nextCursor: null, previousCursor: null, hasMore: true } },
+    ];
+    for (const body of bodies) {
+      vi.stubGlobal('fetch', vi.fn(async () => json(body)));
+      await expect(recordsPage(actor, 'operations', 'overview', {}, 'session=abc')).rejects.toMatchObject({ status: 503, code: 'NATIVE_RECORDS_REGISTRY_UNAVAILABLE' });
+    }
+  });
+
+  it('fails closed on out-of-bound inputs without sending a request', async () => {
+    process.env.ERPX_NATIVE_RECORDS_CONFIG = config;
+    const fetchMock = vi.fn(async () => json(pageBody));
+    vi.stubGlobal('fetch', fetchMock);
+    const unavailable = { status: 503, code: 'NATIVE_RECORDS_REGISTRY_UNAVAILABLE' };
+    await expect(recordsPage(actor, 'Operations', 'overview', {}, 'session=abc')).rejects.toMatchObject(unavailable);
+    await expect(recordsPage(actor, 'operations', ' overview', {}, 'session=abc')).rejects.toMatchObject(unavailable);
+    await expect(recordsPage(actor, 'operations', '', {}, 'session=abc')).rejects.toMatchObject(unavailable);
+    await expect(recordsPage(actor, 'operations', 'overview', { cursor: '' }, 'session=abc')).rejects.toMatchObject(unavailable);
+    await expect(recordsPage(actor, 'operations', 'overview', { q: 'x'.repeat(201) }, 'session=abc')).rejects.toMatchObject(unavailable);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

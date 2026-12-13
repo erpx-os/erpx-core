@@ -551,6 +551,35 @@ mod tests {
     }
 
     #[test]
+    fn package_settlement_kinds_stay_plan_only_by_exemption() {
+        // S4 exemption (retire.sales.plan-package-settlement): both
+        // settlement statements are unbounded company-wide UNION ALL
+        // fact sets (no LIMIT, ORDER BY kind,id) whose sole caller
+        // runs inside the locked settlement transaction and must see
+        // own-writes under held source locks. Pool execution here
+        // would lose both, and the 500-row cap above would truncate
+        // facts feeding the revision hash. They stay on caller-unit
+        // plan transport until an in-transaction native transport
+        // exists (S3); a hard LIMIT is never acceptable.
+        for kind in [
+            "sales_rd_package_settlement_sales",
+            "sales_rd_package_settlement_ecommerce",
+        ] {
+            let statement = read_statement(kind).expect("settlement kind is registered");
+            assert_eq!(statement.bind_count, 1, "{kind}");
+            assert!(statement.sql.ends_with("ORDER BY kind,id"), "{kind}");
+            assert!(
+                !statement.sql.to_ascii_uppercase().contains("LIMIT"),
+                "{kind}"
+            );
+            assert!(!is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, 1).is_err(), "{kind}");
+            assert!(statement_for(kind, 0).is_err(), "{kind}");
+            assert!(statement_for(kind, 2).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
     fn unlisted_registered_kind_is_rejected() {
         // Registered for caller-unit plan transport, but outside these
         // families: row execution must refuse it.
