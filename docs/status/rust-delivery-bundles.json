@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38706,
+    "revision": 38707,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -204639,7 +204639,7 @@
         "checks": [],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "r23 slice landed f18ba51f40 (spot transport pass). Follow-up: update tests/unit/assets/read-tail-r33-dedupe.test.ts:68-70 ENOENT pin mirroring r28-r31, rerun suite.",
+        "nextAction": "HOLD (Train7, R7T6W06): slice f18ba51f40 + r33 pin d309774148 already landed; TS SQL token lines 0 at parent/slice/follow-up/HEAD 52f6ee325a, audit 0, suites 24/24 + unit 79/79 + cargo lib 65/65. Zero-delta packet: store migrated gate needs before>after (none honest), done-close rejected for migration kinds (MIGRATION_STATUS_REQUIRED). Needs store-rule decision.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -366017,7 +366017,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T17:25:04.031Z",
+    "updatedAt": "2026-12-13T17:25:14.906Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
