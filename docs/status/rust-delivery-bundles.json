@@ -10000,17 +10000,17 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38452,
+    "revision": 38455,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
-      "runId": "run-20261213-muse-lead-r6",
+      "runId": "run-20261213-muse-lead-r7",
       "agentId": "muse-lead",
-      "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T15:15:30.954Z",
-      "expiresAt": "2026-12-13T15:45:30.954Z",
-      "generation": 354,
-      "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
+      "startedAt": "2026-12-13T15:22:45.079Z",
+      "heartbeatAt": "2026-12-13T15:22:50.140Z",
+      "expiresAt": "2026-12-13T15:52:50.140Z",
+      "generation": 355,
+      "tokenHash": "5fbb21197e18971208b6d9f00f28174f0cdafdd4450e2083903d3c76bc2092cb"
     },
     "coordinationPolicy": {
       "updatedAt": "2026-12-12T18:01:06.328Z",
@@ -50426,15 +50426,8 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:45:59.139Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
         "lastPushedSha": "048428a11ac8798aa2803d7e3024f78b4cfd2d83",
@@ -50481,14 +50474,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Slice landed 048428a11ac8798aa2803d7e3024f78b4cfd2d83 (spot pass). Remaining: fix platform/composition/src/pms_import_http.rs 5x E0308 (OCW903 lane actively owns/rechecking), then rerun composition + oracles at integration HEAD.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:45:47.230Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Slice landed 048428a11ac8798aa2803d7e3024f78b4cfd2d83 (spot pass). Remaining: fix platform/composition/src/pms_import_http.rs 5x E0308 (OCW903 lane actively owns/rechecking), then rerun composition + oracles at integration HEAD."
         },
         "procedureRef": "executionPlan.sliceProcedure",
@@ -120836,7 +120829,7 @@
         "owner": "collaboration",
         "title": "Native social handover authority port (owner-side)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -120851,14 +120844,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T09:11:47.725Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -120880,15 +120866,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Integrated; claim released",
         "handoff": {
-          "runId": "run-20261123-g",
-          "agentId": "wU01",
-          "at": "2026-11-23T20:25:22.183Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Integrated; claim released"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Integrated; claim released"
         },
         "scopeRefinementRequired": false
       },
@@ -181061,7 +181047,7 @@
         "owner": "projects",
         "title": "projects TS read tail native cutover (r19)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -181073,27 +181059,20 @@
         "resources": [
           "owner:projects"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:55:04.802Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Verify-only: exactly 10 code SELECTs (3+5+2), all annotated retained lock-bearing remainder; no separable non-lock fragment; lock contracts preserved (members locks, settlement gate, alert pin+rechecks). cargo lib 99/99. Blocked: direct vitest server-only import (needs official/scratch config); official runner TEST_INVENTORY_MISMATCH (catalogue, out of scope). Next (lead): decide lock semantics for 10, fix catalogue, re-claim/audit/commit preserved slice.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T05:47:35.184Z",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Verify-only: exactly 10 code SELECTs (3+5+2), all annotated retained lock-bearing remainder; no separable non-lock fragment; lock contracts preserved (members locks, settlement gate, alert pin+rechecks). cargo lib 99/99. Blocked: direct vitest server-only import (needs official/scratch config); official runner TEST_INVENTORY_MISMATCH (catalogue, out of scope). Next (lead): decide lock semantics for 10, fix catalogue, re-claim/audit/commit preserved slice."
         },
         "scopeRefinementRequired": false
@@ -189442,7 +189421,7 @@
         "owner": "support",
         "title": "support TS read tail native cutover (r27)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -189454,27 +189433,20 @@
         "resources": [
           "owner:support"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T11:10:28.763Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with evidence; claim released",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T05:47:38.090Z",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with evidence; claim released"
         },
         "scopeRefinementRequired": false
@@ -197833,7 +197805,7 @@
         "owner": "talent",
         "title": "talent TS read tail native cutover (round 33)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -197845,28 +197817,21 @@
         "resources": [
           "owner:talent"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:13:30.755Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with AST evidence; claim released",
         "handoff": {
-          "runId": "run-20261124-a",
-          "agentId": "wGCMtal6",
-          "at": "2026-11-24T09:20:56.670Z",
-          "previousStatus": "blocked",
-          "reason": "handoff",
-          "nextAction": "Blocked with AST evidence; claim released"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with AST evidence; claim released"
         },
         "scopeRefinementRequired": false
       },
@@ -221524,7 +221489,7 @@
         "owner": "platform_administration",
         "title": "platform_administration read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -221535,14 +221500,7 @@
         "resources": [
           "owner:platform_administration"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:35:23.376Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -221558,15 +221516,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with evidence; claim released",
         "handoff": {
-          "runId": "run-20261125-b",
-          "agentId": "lead-opencode",
-          "at": "2026-11-24T20:07:11.995Z",
-          "previousStatus": "blocked",
-          "reason": "handoff",
-          "nextAction": "Blocked with evidence; claim released"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Blocked with evidence; claim released"
         },
         "scopeRefinementRequired": false
       },
@@ -222559,7 +222517,7 @@
         "owner": "quality",
         "title": "quality read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -222570,14 +222528,7 @@
         "resources": [
           "owner:quality"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:55:06.048Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
@@ -222593,14 +222544,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Superseded by retire.quality.native-read-r30 (migrated acc1b0ead680 / slice f7ecdf39b) per OCW980+OCW1007. Close as superseded at drained gate.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:54:32.764Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Superseded by retire.quality.native-read-r30 (migrated acc1b0ead680 / slice f7ecdf39b) per OCW980+OCW1007. Close as superseded at drained gate."
         },
         "scopeRefinementRequired": false
@@ -227538,7 +227489,7 @@
         "owner": "procurement",
         "title": "procurement read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -227550,28 +227501,21 @@
         "resources": [
           "owner:procurement"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:55:03.684Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Residual round-specific SQL remains: modules/procurement/server/src/adapters/read-tail-r50.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
         "handoff": {
-          "runId": "run-20261125-d",
-          "agentId": "wH4n216",
-          "at": "2026-11-25T01:57:01.084Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Integrated and pushed; claim released"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Residual round-specific SQL remains: modules/procurement/server/src/adapters/read-tail-r50.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off."
         },
         "scopeRefinementRequired": false
       },
@@ -232629,7 +232573,7 @@
         "owner": "agent",
         "title": "agent read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -232641,14 +232585,7 @@
         "resources": [
           "owner:agent"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:34:58.137Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "cd8870ccb0ee043f31e9dc66ed4d91d4e6b0df88",
         "lastPushedSha": "cd8870ccb0ee043f31e9dc66ed4d91d4e6b0df88",
@@ -232663,15 +232600,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Residual round-specific SQL remains: modules/agent/server/src/adapters/read-tail-r26-source-sql.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
         "handoff": {
-          "runId": "run-20261125-d",
-          "agentId": "wH4n307",
-          "at": "2026-11-25T02:36:08.680Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Integrated and pushed; claim released"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Residual round-specific SQL remains: modules/agent/server/src/adapters/read-tail-r26-source-sql.ts (1 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off."
         },
         "scopeRefinementRequired": false
       },
@@ -239590,15 +239527,8 @@
           "lane:18",
           "cargo:lane-18"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -239613,15 +239543,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Wave-2 floor verified; reassigned to wave-3 review/inventory",
         "handoff": {
-          "runId": "run-20261125-f",
-          "agentId": "wm517",
-          "at": "2026-11-25T06:55:52.787Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Wave-2 floor verified; reassigned to wave-3 review/inventory"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Wave-2 floor verified; reassigned to wave-3 review/inventory"
         },
         "scopeRefinementRequired": false
       },
@@ -241911,30 +241841,23 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:54:52.135Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:54:29.286Z",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "released with work preserved",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Bank imported-file probe 1678->1677; no mount needed"
         },
         "scopeRefinementRequired": false,
@@ -242058,18 +241981,11 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:35:05.972Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "b9e69ba469b0ac06e6d633a40114574f5fa16b08",
         "lastPushedSha": "b9e69ba469b0ac06e6d633a40114574f5fa16b08",
@@ -242096,14 +242012,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261202-g5-axum",
-          "agentId": "opencode-g5",
-          "at": "2026-12-02T14:54:36.669Z",
-          "previousStatus": "integrating",
-          "reason": "handoff",
-          "nextAction": "Reviewed company-package-lifecycle.ts: production importers are zero, but tests/integration/commercial/provider-legacy-grants.test.ts and two read-tail oracles import it. Keep the file until that oracle moves to native package-grant commands; no source change made."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reviewed company-package-lifecycle.ts: production importers are zero, but tests/integration/commercial/provider-legacy-grants.test.ts and two read-tail oracles import it. Keep the file until that oracle moves to native package-grant commands; no source change made."
         },
         "scopeRefinementRequired": false,
         "id": "retire.commercial.purchase-command-read",
@@ -242296,31 +242212,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:55:07.297Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-records",
-          "at": "2026-11-25T18:14:33.087Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Search/count generator cut 11->10; records.ts zero SELECT heads; scoped checks queued"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Search/count generator cut 11->10; records.ts zero SELECT heads; scoped checks queued"
         },
         "scopeRefinementRequired": false,
         "id": "retire.records.search-count-detail",
@@ -242674,31 +242583,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T11:10:21.313Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-learning",
-          "at": "2026-11-25T18:25:49.292Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Assignments-image head cut 30->29; only lead-mounted executive metric remains"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Assignments-image head cut 30->29; only lead-mounted executive metric remains"
         },
         "scopeRefinementRequired": false,
         "id": "retire.learning.next-read-family",
@@ -243876,30 +243778,23 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:44:47.546Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "ccaff7355aa139009d2549801c1c287b95e195ab",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:43:02.883Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Adapter landed ccaff7355aa139009d2549801c1c287b95e195ab. Lead: provision ERPX_NATIVE_CUSTOMER_360_READ_CONFIG in scripts/local/dev.ts (beside :66-69) + gateway child-env path (workspace-gateway-runtime.ts) per OCW953 next action."
         },
         "scopeRefinementRequired": false,
@@ -246568,31 +246463,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:35:33.539Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-runtime",
-          "at": "2026-11-25T21:12:31.174Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Worker session errored twice; re-queued"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Worker session errored twice; re-queued"
         },
         "scopeRefinementRequired": false,
         "id": "retire.runtime.next-read-family-2",
@@ -251600,31 +251488,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:55:08.478Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-sales",
-          "at": "2026-11-25T19:43:01.014Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Calendar membership 32->30; next family queued"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Calendar membership 32->30; next family queued"
         },
         "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-4",
@@ -259773,31 +259654,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:44:51.686Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-legal",
-          "at": "2026-11-25T20:16:51.571Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Reported cut landed; next family queued"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
         },
         "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-14",
@@ -261606,31 +261480,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:35:26.773Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-pos",
-          "at": "2026-11-25T20:26:21.078Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Stripe settlement journal guard 156->155; next family queued"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Stripe settlement journal guard 156->155; next family queued"
         },
         "scopeRefinementRequired": false,
         "id": "retire.pos.next-read-family-3",
@@ -261718,31 +261585,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:34:59.542Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-billing",
-          "at": "2026-11-25T20:31:26.147Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Reported round landed; next family queued separately"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported round landed; next family queued separately"
         },
         "scopeRefinementRequired": false,
         "id": "retire.billing.actions-round-6",
@@ -263001,31 +262861,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:35:07.700Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-crm",
-          "at": "2026-11-25T20:34:22.246Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Reported cut landed; next family queued"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
         },
         "scopeRefinementRequired": false,
         "id": "retire.crm.next-read-family-12",
@@ -265250,31 +265103,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:39:42.668Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-work_projection",
-          "at": "2026-11-26T04:52:12.207Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "Recovery: Operator stopped all subagents at 2026-11-26 11:48 +07; stale generation-177 claims reviewed, WIP preserved on disk and committed through 0fea582cd; lead resumes with Rust-execution route-retirement plan.",
-          "nextAction": "Cut a bounded static work-projection read family (37->lower); tests"
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Cut a bounded static work-projection read family (37->lower); tests"
         },
         "scopeRefinementRequired": false,
         "id": "retire.work_projection.next-read-family-1",
@@ -267313,18 +267159,11 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:54:41.185Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
         "lastPushedSha": "3ce9da1a154af2e7fd116cd51b5d9ddb5af963ad",
@@ -267356,13 +267195,13 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:10:18.241Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "OCW905: rerun cargo check -p erpx-platform-composition after PMS lane lands pms_import_http.rs fixes; organization slice details in report."
         },
         "scopeRefinementRequired": false,
@@ -287617,15 +287456,8 @@
         "resources": [
           "ui:main-sales-followup-entry"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:43:56.726Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "5555b6ff6732b3ff5b4f1a11e3072f81cbbf5527",
         "lastPushedSha": "ccaff7355aa139009d2549801c1c287b95e195ab",
@@ -287656,14 +287488,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "OCW986 zero-change re-verification: (1) add GET workspace to native-sales-followups.ts:403-466 reusing configuration()/context() :170-260 (POST-only today); (2) inject ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG in dev.ts/workspace-gateway-runtime/dev-container-start. Lead implementation slice.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:43:04.095Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "OCW986 zero-change re-verification: (1) add GET workspace to native-sales-followups.ts:403-466 reusing configuration()/context() :170-260 (POST-only today); (2) inject ERPX_NATIVE_SALES_FOLLOWUPS_CONFIG in dev.ts/workspace-gateway-runtime/dev-container-start. Lead implementation slice."
         }
       },
@@ -287864,15 +287696,8 @@
         "resources": [
           "work-navigation-gateway"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T11:10:14.266Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "a649e6a6ceeb5dbd0f19791b10ae9f28c3a9f9a9",
         "lastPushedSha": "a649e6a6ceeb5dbd0f19791b10ae9f28c3a9f9a9",
@@ -287890,14 +287715,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
-          "runId": "run-main-ux-runtime",
-          "agentId": "codex-lead",
-          "at": "2026-11-27T20:48:10.696Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Complete expense and routing-attention source parity in cutover.work_projection.feed-navigation-runtime before admitting GET."
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Complete expense and routing-attention source parity in cutover.work_projection.feed-navigation-runtime before admitting GET. Census 2026-12-10: POST ingress is exact, but GET is deliberately fenced 404 in both gateways (native-cutover-routes.ts:384-390, workspace-gateway-runtime.ts:436-439, compiled-workspace-gateway.ts:381-385) pending feed parity; the composition router already admits GET. Keep this task derivative/lead-only: flip I1-I4 ingress after feed F5, then delete the fencing."
         },
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Complete expense and routing-attention source parity in cutover.work_projection.feed-navigation-runtime before admitting GET. Census 2026-12-10: POST ingress is exact, but GET is deliberately fenced 404 in both gateways (native-cutover-routes.ts:384-390, workspace-gateway-runtime.ts:436-439, compiled-workspace-gateway.ts:381-385) pending feed parity; the composition router already admits GET. Keep this task derivative/lead-only: flip I1-I4 ingress after feed F5, then delete the fencing."
       },
@@ -289072,15 +288897,8 @@
         "resources": [
           "owner:files"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:54:43.434Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": "905136e6f778cf4c1eb8495578665594c2fb2afe",
@@ -289141,14 +288959,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Slice landed 905136e6f778cf4c1eb8495578665594c2fb2afe. Blockers (operator/lead): rotate erpx_test_admin credential + update ignored env; approve stranded-H001 cleanup. See OCW949 report.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T10:54:30.249Z",
-          "previousStatus": "blocked",
-          "reason": "released with work preserved",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Slice landed 905136e6f778cf4c1eb8495578665594c2fb2afe. Blockers (operator/lead): rotate erpx_test_admin credential + update ignored env; approve stranded-H001 cleanup. See OCW949 report."
         }
       },
@@ -295462,7 +295280,7 @@
         "owner": "learning",
         "title": "Prove native Learning metrics with a signed PostgreSQL session",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295477,28 +295295,21 @@
           "heavy-build",
           "database-browser"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T11:10:13.515Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
         "implementedCommit": "befb36494f3763ab9027ff9cbcb1c4654a8fa14d",
         "lastPushedSha": "befb36494f3763ab9027ff9cbcb1c4654a8fa14d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Reviewed befb36494 route proof and live callers. Axum POST learning/executive-metric covers owner metric reads; platform/runtime/server/src/adapters/executive/metrics.ts still binds owner25 and learningMetricHistoryAccess, while learning-evidence.ts separately executes search/open via executiveEvidenceSources and learningExecutiveEvidenceRow. Add a bounded consumer task for current and purchased projections, bind trusted Engineering transport and prove signed same-snapshot parity before deleting replaced projection logic. Keep evidence search/open on its own native cutover task. Shared Apps Executive catch-all has unrelated Ezze WIP; preserve it. No runtime cutover or TS removal observed in this review. 2026-12-10 closure audit: functional evidence is green, but no attributable retirement delta exists for these commits (route count 1225->1225; no TS files deleted), so do NOT close with a successor-before number. Close only at the caller TS-deletion HEAD with retirement numbers recounted at that transition; see .scratch/dev/verify/learning-stale-closure-checks-20261210.md. The owner-local caller adapter landed at 481ff235d; the lead workplace wrapper/metrics binding and same-snapshot parity remain.",
         "handoff": {
-          "runId": "run-20261202-g5-axum",
-          "agentId": "codex-lead",
-          "at": "2026-12-02T11:05:10.031Z",
-          "previousStatus": "integrating",
-          "reason": "handoff",
-          "nextAction": "Reviewed befb36494 route proof and live callers. Axum POST learning/executive-metric covers owner metric reads; platform/runtime/server/src/adapters/executive/metrics.ts still binds owner25 and learningMetricHistoryAccess, while learning-evidence.ts separately executes search/open via executiveEvidenceSources and learningExecutiveEvidenceRow. Add a bounded consumer task for current and purchased projections, bind trusted Engineering transport and prove signed same-snapshot parity before deleting replaced projection logic. Keep evidence search/open on its own native cutover task. Shared Apps Executive catch-all has unrelated Ezze WIP; preserve it. No runtime cutover or TS removal observed in this review."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
+          "nextAction": "Reviewed befb36494 route proof and live callers. Axum POST learning/executive-metric covers owner metric reads; platform/runtime/server/src/adapters/executive/metrics.ts still binds owner25 and learningMetricHistoryAccess, while learning-evidence.ts separately executes search/open via executiveEvidenceSources and learningExecutiveEvidenceRow. Add a bounded consumer task for current and purchased projections, bind trusted Engineering transport and prove signed same-snapshot parity before deleting replaced projection logic. Keep evidence search/open on its own native cutover task. Shared Apps Executive catch-all has unrelated Ezze WIP; preserve it. No runtime cutover or TS removal observed in this review. 2026-12-10 closure audit: functional evidence is green, but no attributable retirement delta exists for these commits (route count 1225->1225; no TS files deleted), so do NOT close with a successor-before number. Close only at the caller TS-deletion HEAD with retirement numbers recounted at that transition; see .scratch/dev/verify/learning-stale-closure-checks-20261210.md. The owner-local caller adapter landed at 481ff235d; the lead workplace wrapper/metrics binding and same-snapshot parity remain."
         },
         "scopeRefinementRequired": false
       },
@@ -356459,7 +356270,7 @@
         "owner": "operations",
         "title": "Operations gated remainders",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -356475,27 +356286,20 @@
         "resources": [
           "owner:operations"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T10:54:57.602Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "nextAction": "Final 4 gated arms drop empty-kind planner fetch; gate-rejected fragments now fail closed locally with bridge-identical 503 (matching prior record/alert sites). Exec-evidence TRUE+assignment-absent covered by FRAG_NA dispatch. vitest 41 + work-task-alert 4 passed; bun typecheck fails only on pre-existing 2 finance WIP errors (postJournalBatch). Lead: verify census/audit counts for all 8 gated sites, run cargo test -p erpx-operations-server --lib + full typecheck after finance WIP lands, then record/close retire.operations.gated-remainders.",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r16",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T21:10:53.654Z",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Final 4 gated arms drop empty-kind planner fetch; gate-rejected fragments now fail closed locally with bridge-identical 503 (matching prior record/alert sites). Exec-evidence TRUE+assignment-absent covered by FRAG_NA dispatch. vitest 41 + work-task-alert 4 passed; bun typecheck fails only on pre-existing 2 finance WIP errors (postJournalBatch). Lead: verify census/audit counts for all 8 gated sites, run cargo test -p erpx-operations-server --lib + full typecheck after finance WIP lands, then record/close retire.operations.gated-remainders."
         },
         "scopeRefinementRequired": false
@@ -363531,18 +363335,11 @@
         "owner": "identity_access",
         "title": "Identity native branches (people-relationships + account-iam)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T09:26:28.722Z",
-          "heartbeatAt": "2026-12-13T15:15:30.954Z",
-          "expiresAt": "2026-12-13T15:45:30.954Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": "0905a5b5215532907882b5a54b8c2c96ca71162d",
         "lastPushedSha": "0905a5b5215532907882b5a54b8c2c96ca71162d",
@@ -363555,13 +363352,13 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T04:31:24.900Z",
-          "previousStatus": "integrating",
-          "reason": "handoff",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T15:22:45.079Z",
+          "previousStatus": "in_progress",
+          "reason": "Recovery: Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
           "nextAction": "Vestige slice committed e4bf7c2a5a; bindings mounted+parity-clean. Lead next: align people_command Snapshot permission (manage->read), prune 7 dangling identity-access package exports, rewire SSR snapshot presenters to native route, then delete people-access.ts snapshot readers"
         },
         "scopeRefinementRequired": false,
@@ -364727,17 +364524,17 @@
       "migratedPackets": 2871,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 26,
+        "in_progress": 0,
         "ready_for_integration": 188,
         "integrating": 0,
         "migrated": 2871,
-        "blocked": 284,
+        "blocked": 310,
         "deferred": 0,
         "done": 0
       }
     },
-    "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T15:16:28.288Z",
+    "lastCoordinatorGeneration": 355,
+    "updatedAt": "2026-12-13T15:22:50.148Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
@@ -364773,10 +364570,10 @@
       }
     },
     "lastRecovery": {
-      "previousRunId": "run-20261212-muse-lead-r5",
-      "runId": "run-20261213-muse-lead-r6",
-      "at": "2026-12-13T04:06:39.225Z",
-      "reason": "Operator-directed takeover 2026-12-13: inspected HEAD=remote 015aa52c928, 118 dirty WIP paths preserved untouched (snapshot .scratch/dev/lanes/wip-partition-20261213.txt), zero claimed/in_progress tasks, prior lease expired 2026-12-13T03:50Z, previous run stopped",
+      "previousRunId": "run-20261213-muse-lead-r6",
+      "runId": "run-20261213-muse-lead-r7",
+      "at": "2026-12-13T15:22:45.080Z",
+      "reason": "Operator-directed takeover: new goal session forest-grus (G2-G5) replaces r6. WIP reviewed: dirty is heartbeat-only ledger diff rev38453 at HEAD cec58365bc. Previous run stopped: single muse process, r6 session ended ~15:18Z before new session 22:20 local.",
       "wipReviewed": true,
       "previousRunStopped": true
     },
