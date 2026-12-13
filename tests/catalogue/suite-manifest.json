@@ -118717,6 +118717,33 @@
       },
       "ci": {
         "critical": true,
+        "reason": "Supplier-bills TS route files are gone from product and app copies; native GET workspace and POST capture pins serve the exact path."
+      },
+      "apps": [
+        "supply"
+      ],
+      "packages": [
+        "@erpx/procurement-server"
+      ],
+      "id": "procurement.supplier-bills-workspace-route-gone.unit",
+      "files": [
+        "tests/unit/procurement/supplier-bills-workspace-route-gone.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "procurement",
+      "modules": [
+        "procurement"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
         "reason": "Procurement r20 receipt/account/hr read helpers must stay byte-identical."
       },
       "apps": [

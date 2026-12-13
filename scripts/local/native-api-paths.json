@@ -469,6 +469,14 @@
     },
     {
       "method": "GET",
+      "path": "supplier-bills"
+    },
+    {
+      "method": "POST",
+      "path": "supplier-bills"
+    },
+    {
+      "method": "GET",
       "path": "people/payroll/summary"
     },
     {

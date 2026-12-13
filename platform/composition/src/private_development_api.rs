@@ -5875,6 +5875,7 @@ async fn assemble_checked(
         let mut procurement_command_targets = Vec::new();
         let mut procurement_bill_command_targets = Vec::new();
         let mut procurement_bill_id_targets = Vec::new();
+        let mut procurement_bill_workspace_targets = Vec::new();
         let mut files_command_targets = Vec::new();
         let mut finance_attachment_binding_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -7765,6 +7766,22 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: procurement_backend,
+                    },
+                );
+                procurement_bill_workspace_targets.push(
+                    erpx_procurement_server::public::native_r3_supplier_bill_workspace::SupplierBillWorkspaceHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_procurement_server::public::native_r3_supplier_bill_workspace::PgSupplierBillWorkspaceHttpBackend::new(
+                                PgUnitOfWork::new(pools[i + 1].clone()),
+                                Arc::new(crate::supplier_bill_workspace_bind::SupplierBillWorkspaceActorPortImpl::new(
+                                    pools[i + 1].clone(),
+                                    holding.registration.holding_id.clone(),
+                                )),
+                            ),
+                        ),
                     },
                 );
                 #[cfg(feature = "existing-business")]
@@ -12866,6 +12883,12 @@ async fn assemble_checked(
         if !procurement_policy_targets.is_empty() {
             router = router.merge(
                 erpx_procurement_server::public::supplier_bill_policy_read::supplier_bill_policy_http_router(procurement_policy_targets)
+                    .map_err(|_| "PRIVATE_API_PROCUREMENT_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !procurement_bill_workspace_targets.is_empty() {
+            router = router.merge(
+                erpx_procurement_server::public::native_r3_supplier_bill_workspace::supplier_bill_workspace_router(procurement_bill_workspace_targets)
                     .map_err(|_| "PRIVATE_API_PROCUREMENT_CONFIGURATION_INVALID")?,
             );
         }
@@ -18659,6 +18682,10 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 bill_id,
             ],
         ) if !bill_id.is_empty() => state.policy.audience(host).is_some(),
+        (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", _, "supplier-bills"],
+        ) => state.policy.audience(host).is_some(),
         _ => false,
     };
     let manufacturing = request.method() == axum::http::Method::GET
