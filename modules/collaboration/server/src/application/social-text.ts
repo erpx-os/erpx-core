@@ -2,7 +2,7 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
 import { ASSISTANT_ID, hashtags, validMentionSpan, type Mention, type Suggestion } from '@erpx/collaboration-server/domain/social-text';
 import { mentionsSchema } from '@erpx/collaboration-server/domain/social-text';
 import { BusinessRuleError, type Clock, type IdentifierSource } from '@erpx/platform-shared-server/index';
-import type { searchReferences } from '@erpx/records-server/public/native-records-read';
+import type { searchReferences } from '@erpx/records-server/public/native-records-operation';
 export interface SocialTextRepository<Effect> {
     activeMentionAccounts(companyId: string, now: number, now2: number): Promise<{
         results: {
