@@ -74,6 +74,6 @@ describe('Commerce read-tail r21 protected families and retirement', () => {
       }
     };
     walk(src);
-    expect(total).toBe(72);
+    expect(total).toBe(65);
   });
 });

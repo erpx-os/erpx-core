@@ -637,6 +637,77 @@ const READ_SUPPLY_PACKAGE_PRODUCTS: NativeCommerceReadStatement =
         bind_count: 0,
     };
 
+/// Native authority for the Ecommerce-restricted Sales settlement source
+/// fragments (successor of the TS composition in
+/// `ecommerce-package-sources.ts` + `COMMERCE_SETTLEMENT_BY_ORDER_SQL`).
+/// Each kind is the by-order restriction of its Sales package fragment to
+/// the ecommerce cart roots, byte-identical to the retired TS render;
+/// zero-bind fragment channel, like the package fragments above.
+pub const RD_ECOMMERCE_SETTLEMENT_ORDERS: &str = "commerce_rd_ecommerce_settlement_orders";
+const SQL_ECOMMERCE_SETTLEMENT_ORDERS: &str = "SELECT native.* FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native WHERE native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)";
+const READ_ECOMMERCE_SETTLEMENT_ORDERS: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_ORDERS,
+        sql: SQL_ECOMMERCE_SETTLEMENT_ORDERS,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_DELIVERIES: &str = "commerce_rd_ecommerce_settlement_deliveries";
+const SQL_ECOMMERCE_SETTLEMENT_DELIVERIES: &str = "SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)";
+const READ_ECOMMERCE_SETTLEMENT_DELIVERIES: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_DELIVERIES,
+        sql: SQL_ECOMMERCE_SETTLEMENT_DELIVERIES,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_DELIVERY_LINES: &str = "commerce_rd_ecommerce_settlement_delivery_lines";
+const SQL_ECOMMERCE_SETTLEMENT_DELIVERY_LINES: &str = "SELECT native.* FROM (SELECT line.*,delivery.order_id,original.product_id FROM commerce_fulfillment_lines line JOIN commerce_fulfillments delivery ON delivery.id=line.fulfillment_id JOIN commerce_orders parent ON parent.id=delivery.order_id LEFT JOIN commerce_order_lines original ON original.id=line.order_line_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)";
+const READ_ECOMMERCE_SETTLEMENT_DELIVERY_LINES: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_DELIVERY_LINES,
+        sql: SQL_ECOMMERCE_SETTLEMENT_DELIVERY_LINES,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_RETURNS: &str = "commerce_rd_ecommerce_settlement_returns";
+const SQL_ECOMMERCE_SETTLEMENT_RETURNS: &str = "SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)";
+const READ_ECOMMERCE_SETTLEMENT_RETURNS: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_RETURNS,
+        sql: SQL_ECOMMERCE_SETTLEMENT_RETURNS,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_RETURN_LINES: &str = "commerce_rd_ecommerce_settlement_return_lines";
+const SQL_ECOMMERCE_SETTLEMENT_RETURN_LINES: &str = "SELECT native.* FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.return_id IN (SELECT id FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)";
+const READ_ECOMMERCE_SETTLEMENT_RETURN_LINES: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_RETURN_LINES,
+        sql: SQL_ECOMMERCE_SETTLEMENT_RETURN_LINES,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_RETURN_LOTS: &str = "commerce_rd_ecommerce_settlement_return_lots";
+const SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS: &str = "SELECT native.* FROM (SELECT allocation.* FROM commerce_return_lot_allocations allocation JOIN commerce_return_lines line ON line.id=allocation.return_line_id JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.return_line_id IN (SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source))";
+const READ_ECOMMERCE_SETTLEMENT_RETURN_LOTS: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_RETURN_LOTS,
+        sql: SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS: &str = "commerce_rd_ecommerce_settlement_goods_valuations";
+const SQL_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS: &str = "SELECT native.* FROM (SELECT valuation.*,parent.company_id source_company FROM commerce_goods_valuations valuation JOIN commerce_fulfillments delivery ON delivery.id=valuation.fulfillment_id JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.fulfillment_id IN (SELECT id FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)";
+const READ_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS,
+        sql: SQL_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS,
+        bind_count: 0,
+    };
+pub const RD_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING: &str = "commerce_rd_ecommerce_settlement_invoice_carrying";
+const SQL_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING: &str = "SELECT native.* FROM (SELECT carrying.*,parent.company_id source_company FROM commerce_invoice_goods_carrying carrying JOIN commerce_fulfillments delivery ON delivery.invoice_id=carrying.invoice_id JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.invoice_id IN (SELECT invoice_id FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)";
+const READ_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING,
+        sql: SQL_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING,
+        bind_count: 0,
+    };
+
 /// Native authority for the four inline Inventory/executive projection
 /// fragments in `inventory-executive-owner-projections.ts`. Cross-owner
 /// packages embed them in composite statements, so they stay outside the
@@ -714,6 +785,14 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_PROJECTION_PRODUCTS,
     READ_PROJECTION_RETURN_LINES,
     READ_PROJECTION_RETURN_LOT_ALLOCATIONS,
+    READ_ECOMMERCE_SETTLEMENT_ORDERS,
+    READ_ECOMMERCE_SETTLEMENT_DELIVERIES,
+    READ_ECOMMERCE_SETTLEMENT_DELIVERY_LINES,
+    READ_ECOMMERCE_SETTLEMENT_RETURNS,
+    READ_ECOMMERCE_SETTLEMENT_RETURN_LINES,
+    READ_ECOMMERCE_SETTLEMENT_RETURN_LOTS,
+    READ_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS,
+    READ_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -5319,8 +5398,8 @@ mod tests {
 
     /// r25 byte parity: these are composite-query source fragments rather than
     /// standalone scoped reads, so they carry no binds. Ownership of the exact
-    /// literal lives here; the cross-owner consumers still embed the TS text
-    /// and must migrate before the renderer can be deleted.
+    /// literal lives here; the TS renderer (`read-tail-r25-dedupe-sql.ts`) is
+    /// retired and cross-owner composites embed this text from Rust.
     #[test]
     fn settlement_line_source_fragments_keep_their_exact_literals() {
         let head = "SELECT line.* FROM commerce_order_lines line JOIN commerce_orders parent ON parent.id=line.order_id WHERE ";
@@ -5340,7 +5419,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 28);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 36);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5433,6 +5512,61 @@ mod tests {
             SQL_SUPPLY_PACKAGE_WAREHOUSES,
             "SELECT id,company_id,branch_id,status FROM commerce_warehouses"
         );
+    }
+
+    /// Ecommerce-restricted settlement fragments keep the retired TS
+    /// composition (`COMMERCE_SETTLEMENT_BY_ORDER_SQL` over the Sales
+    /// package fragments, restricted to the ecommerce cart roots)
+    /// byte-for-byte; zero-bind validated fragment channel.
+    #[test]
+    fn ecommerce_settlement_source_fragments_keep_their_exact_literals() {
+        for (kind, sql) in [
+            (
+                RD_ECOMMERCE_SETTLEMENT_ORDERS,
+                SQL_ECOMMERCE_SETTLEMENT_ORDERS,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_DELIVERIES,
+                SQL_ECOMMERCE_SETTLEMENT_DELIVERIES,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_DELIVERY_LINES,
+                SQL_ECOMMERCE_SETTLEMENT_DELIVERY_LINES,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_RETURNS,
+                SQL_ECOMMERCE_SETTLEMENT_RETURNS,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_RETURN_LINES,
+                SQL_ECOMMERCE_SETTLEMENT_RETURN_LINES,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_RETURN_LOTS,
+                SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS,
+                SQL_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS,
+            ),
+            (
+                RD_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING,
+                SQL_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING,
+            ),
+        ] {
+            let fragment = source_fragment(kind).expect("ecommerce settlement fragment");
+            assert_eq!(fragment.sql, sql, "{kind}");
+            assert_eq!(fragment.bind_count, 0, "{kind}");
+            assert!(sql.starts_with("SELECT native.* FROM ("), "{kind}");
+            assert!(!sql.contains(';'), "{kind}");
+            assert!(!sql.contains('?'), "{kind}");
+            let routed = read_statement(kind).expect("fragment route");
+            assert_eq!(routed.sql, sql, "{kind}");
+            assert_eq!(routed.bind_count, 0, "{kind}");
+        }
+        assert_eq!(SOURCE_FRAGMENTS.len(), 36);
+        assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
+        assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
     }
 
     /// The four inline Inventory/executive projection fragments are owned

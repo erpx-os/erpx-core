@@ -13,7 +13,6 @@ import {
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
-import { COMMERCE_SETTLEMENT_BY_ORDER_SQL } from '../../../modules/commerce/server/src/adapters/read-tail-r15-dedupe-sql';
 import {
   COMMERCE_LOCK_ORDERS_WRITER,
   COMMERCE_LOCK_OWNER_SOURCES,
@@ -33,7 +32,6 @@ import {
   COMMERCE_SETTINGS_SQL,
   COMMERCE_WAREHOUSES_SQL,
 } from '../../../modules/commerce/server/src/adapters/projection-source-dedupe-sql';
-import { ecommerceNativeOrderRoots } from '@erpx/ecommerce-server/public/package-sources';
 import { commercialOwnerProjectionSources } from '@erpx/inventory-server/public/commercial-owner-projection-sources';
 import { commercialOwnerProjectionSources as financeProjectionSources } from '@erpx/finance-server/public/commercial-owner-projection-sources';
 
@@ -683,39 +681,65 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     commerce_rd_sales_package_stock_moves: 'SELECT * FROM commerce_stock_moves',
     commerce_rd_sales_package_return_stock_moves: 'SELECT * FROM commerce_return_stock_moves',
   };
+  const ECOMMERCE_SETTLEMENT_SQL: Record<string, string> = {
+    commerce_rd_ecommerce_settlement_orders: "SELECT native.* FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native WHERE native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    commerce_rd_ecommerce_settlement_deliveries: "SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    commerce_rd_ecommerce_settlement_delivery_lines: "SELECT native.* FROM (SELECT line.*,delivery.order_id,original.product_id FROM commerce_fulfillment_lines line JOIN commerce_fulfillments delivery ON delivery.id=line.fulfillment_id JOIN commerce_orders parent ON parent.id=delivery.order_id LEFT JOIN commerce_order_lines original ON original.id=line.order_line_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    commerce_rd_ecommerce_settlement_returns: "SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    commerce_rd_ecommerce_settlement_return_lines: "SELECT native.* FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.return_id IN (SELECT id FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)",
+    commerce_rd_ecommerce_settlement_return_lots: "SELECT native.* FROM (SELECT allocation.* FROM commerce_return_lot_allocations allocation JOIN commerce_return_lines line ON line.id=allocation.return_line_id JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.return_line_id IN (SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source))",
+    commerce_rd_ecommerce_settlement_goods_valuations: "SELECT native.* FROM (SELECT valuation.*,parent.company_id source_company FROM commerce_goods_valuations valuation JOIN commerce_fulfillments delivery ON delivery.id=valuation.fulfillment_id JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.fulfillment_id IN (SELECT id FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)",
+    commerce_rd_ecommerce_settlement_invoice_carrying: "SELECT native.* FROM (SELECT carrying.*,parent.company_id source_company FROM commerce_invoice_goods_carrying carrying JOIN commerce_fulfillments delivery ON delivery.invoice_id=carrying.invoice_id JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.invoice_id IN (SELECT invoice_id FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)",
+  };
 
-  it('renders byte-identical settlement by-order SQL for both columns', async () => {
+  it('renders byte-identical ecommerce settlement SQL from native kinds', async () => {
     const base = await listen(req => {
       if (!req.url?.endsWith('/commerce/command-plan')) return { status: 404, value: {} };
       const { kind } = JSON.parse(req.body) as { kind: string };
-      const sql = SALES_PACKAGE_SQL[kind];
+      const sql = SALES_PACKAGE_SQL[kind] ?? ECOMMERCE_SETTLEMENT_SQL[kind];
       return sql
         ? { status: 200, value: { data: { statements: [{ sql, values: [] }] } } }
         : { status: 404, value: {} };
     });
     process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
-    expect(COMMERCE_SETTLEMENT_BY_ORDER_SQL('SRC', 'IDS')).toBe(
-      'SELECT native.* FROM (SRC) native WHERE native.order_id IN (IDS)',
-    );
-    expect(COMMERCE_SETTLEMENT_BY_ORDER_SQL('SRC', 'IDS', 'id')).toBe(
-      'SELECT native.* FROM (SRC) native WHERE native.id IN (IDS)',
-    );
     const s = await salesCommerceSettlementSourcesAsync();
-    const orderIds = `SELECT native.id FROM (${s.orders}) native JOIN (${ecommerceNativeOrderRoots}) root ON root.order_id=native.id AND root.company_id=native.company_id`;
     const e = await ecommerceCommerceSettlementSourcesAsync();
-    expect(e.orders).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.orders, orderIds, 'id'));
+    // The eight restricted fragments are owned by the native ecommerce
+    // settlement kinds; the TS by-order renderer is retired. Byte-parity
+    // oracle: the exact literals the retired composition rendered.
+    expect(e.orders).toBe(
+      "SELECT native.* FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native WHERE native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    );
+    expect(e.deliveries).toBe(
+      "SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    );
+    expect(e.deliveryLines).toBe(
+      "SELECT native.* FROM (SELECT line.*,delivery.order_id,original.product_id FROM commerce_fulfillment_lines line JOIN commerce_fulfillments delivery ON delivery.id=line.fulfillment_id JOIN commerce_orders parent ON parent.id=delivery.order_id LEFT JOIN commerce_order_lines original ON original.id=line.order_line_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    );
+    expect(e.returns).toBe(
+      "SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)",
+    );
+    expect(e.returnLines).toBe(
+      "SELECT native.* FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.return_id IN (SELECT id FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)",
+    );
+    expect(e.returnLots).toBe(
+      "SELECT native.* FROM (SELECT allocation.* FROM commerce_return_lot_allocations allocation JOIN commerce_return_lines line ON line.id=allocation.return_line_id JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.return_line_id IN (SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM (SELECT returned.*,parent.company_id source_company,parent.branch_id source_branch,parent.department_id source_department,parent.kind order_kind,parent.party_id,parent.warehouse_id,parent.currency order_currency FROM commerce_returns returned LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source))",
+    );
+    expect(e.goodsValuations).toBe(
+      "SELECT native.* FROM (SELECT valuation.*,parent.company_id source_company FROM commerce_goods_valuations valuation JOIN commerce_fulfillments delivery ON delivery.id=valuation.fulfillment_id JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.fulfillment_id IN (SELECT id FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)",
+    );
+    expect(e.invoiceCarrying).toBe(
+      "SELECT native.* FROM (SELECT carrying.*,parent.company_id source_company FROM commerce_invoice_goods_carrying carrying JOIN commerce_fulfillments delivery ON delivery.invoice_id=carrying.invoice_id JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.invoice_id IN (SELECT invoice_id FROM (SELECT native.* FROM (SELECT delivery.*,parent.company_id,parent.branch_id,parent.department_id,parent.party_id,parent.kind order_kind,parent.currency order_currency,parent.warehouse_id FROM commerce_fulfillments delivery JOIN commerce_orders parent ON parent.id=delivery.order_id WHERE parent.kind='sales') native WHERE native.order_id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)) source)",
+    );
+    for (const key of ['warehouses', 'products', 'stock', 'stockMoves', 'returnStockMoves'] as const)
+      expect(e[key], key).toBe(s[key]);
     // The Sales lines fragment is owned by the native read plan; the TS
     // async factory is retired, so e.lines is not asserted here.
     expect(readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8')).toContain("SELECT line.* FROM commerce_order_lines line JOIN commerce_orders parent ON parent.id=line.order_id WHERE parent.kind IN ('quote','sales')");
     expect(readFileSync(adapters('sales-package-sources.ts'), 'utf8')).toContain('salesCommerceSettlementSourcesAsync');
     expect(readFileSync(adapters('supply-package-sources.ts'), 'utf8')).not.toContain('supplyCommerceSettlementSourcesAsync');
-    expect(e.deliveries).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.deliveries, orderIds));
-    expect(e.deliveryLines).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.deliveryLines, orderIds));
-    expect(e.returns).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.returns, orderIds));
-    expect(e.returnLines).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.returnLines, `SELECT id FROM (${e.returns}) source`, 'return_id'));
-    expect(e.returnLots).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.returnLots, `SELECT id FROM (${s.returnLines}) line WHERE line.return_id IN (SELECT id FROM (${e.returns}) source)`, 'return_line_id'));
-    expect(e.goodsValuations).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.goodsValuations, `SELECT id FROM (${e.deliveries}) source`, 'fulfillment_id'));
-    expect(e.invoiceCarrying).toBe(COMMERCE_SETTLEMENT_BY_ORDER_SQL(s.invoiceCarrying, `SELECT invoice_id FROM (${e.deliveries}) source`, 'invoice_id'));
+    expect(existsSync(adapters('read-tail-r15-dedupe-sql.ts'))).toBe(false);
+    expect(readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8')).toContain('fn ecommerce_settlement_source_fragments_keep_their_exact_literals()');
   });
 
   it('owns byte-identical schema-ready probes as native command-plan kinds', () => {
@@ -742,20 +766,20 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     }
     expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
     expect(plans).toContain('fn schema_ready_probes_keep_their_exact_literals()');
-    expect(readFileSync(adapters('read-tail-r15-dedupe-sql.ts'), 'utf8')).not.toContain('to_regclass');
+    expect(existsSync(adapters('read-tail-r15-dedupe-sql.ts'))).toBe(false);
   });
 
   it('keeps one literal per shared helper and leaves no inline duplicates or locks changed', async () => {
-    const shared = await readFile(adapters('read-tail-r15-dedupe-sql.ts'), 'utf8');
-    expect(shared.split('SELECT').length - 1).toBe(1);
+    expect(existsSync(adapters('read-tail-r15-dedupe-sql.ts'))).toBe(false);
 
     const sources = await readFile(adapters('ecommerce-package-sources.ts'), 'utf8');
-    // All eight restricted fragments share the one helper literal; only the
-    // native.id order-roots join remains inline (distinct roots join).
-    expect(sources.split('SELECT native.* FROM (${').length - 1).toBe(0);
-    expect(sources.split('native.order_id IN (${orderIds})').length - 1).toBe(0);
-    expect(sources.split('native.id IN (${orderIds})').length - 1).toBe(0);
-    expect(sources.split('COMMERCE_SETTLEMENT_BY_ORDER_SQL').length - 1).toBe(9); // import + eight call sites
+    // All eight restricted fragments are planned from native kinds; no SQL
+    // text and no by-order renderer remains in TypeScript.
+    expect(sources.split('SELECT ').length - 1).toBe(0);
+    expect(sources.split('COMMERCE_SETTLEMENT_BY_ORDER_SQL').length - 1).toBe(0);
+    for (const wire of ['commerce_rd_ecommerce_settlement_orders', 'commerce_rd_ecommerce_settlement_deliveries', 'commerce_rd_ecommerce_settlement_delivery_lines', 'commerce_rd_ecommerce_settlement_returns', 'commerce_rd_ecommerce_settlement_return_lines', 'commerce_rd_ecommerce_settlement_return_lots', 'commerce_rd_ecommerce_settlement_goods_valuations', 'commerce_rd_ecommerce_settlement_invoice_carrying'])
+      expect(sources, wire).toContain(`'${wire}'`);
+    expect(sources).toContain('nativeCommerceReadPlan(kind, [])');
     expect(sources).not.toContain('LOCK TABLE');
 
     const mfg = await readFile(adapters('manufacturing-existing-posting-setup.ts'), 'utf8');
@@ -1158,7 +1182,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 28);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 36);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');
