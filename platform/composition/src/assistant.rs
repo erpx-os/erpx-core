@@ -206,29 +206,37 @@ impl AssistantAuthority {
             .ok_or_else(not_found)
     }
 
+    fn view_targets(&self) -> Vec<AssistantViewHttpTarget> {
+        let backend: Arc<dyn AssistantViewHttpBackend> = Arc::new(self.clone());
+        self.targets
+            .iter()
+            .map(|((host, slug), target)| AssistantViewHttpTarget {
+                host: host.clone(),
+                holding_slug: slug.clone(),
+                holding_id: target.holding.as_str().to_owned(),
+                origin: target.origin.clone(),
+                backend: backend.clone(),
+            })
+            .collect()
+    }
+
+    fn ask_targets(&self) -> Vec<AssistantAskHttpTarget> {
+        let backend: Arc<dyn AssistantAskHttpBackend> = Arc::new(self.clone());
+        self.targets
+            .iter()
+            .map(|((host, slug), target)| AssistantAskHttpTarget {
+                host: host.clone(),
+                holding_slug: slug.clone(),
+                holding_id: target.holding.as_str().to_owned(),
+                origin: target.origin.clone(),
+                backend: backend.clone(),
+            })
+            .collect()
+    }
+
     fn routers(&self) -> Result<Router, BusinessError> {
-        let mut view_targets = Vec::new();
-        let mut ask_targets = Vec::new();
-        for ((host, slug), target) in self.targets.iter() {
-            let view_backend: Arc<dyn AssistantViewHttpBackend> = Arc::new(self.clone());
-            view_targets.push(AssistantViewHttpTarget {
-                host: host.clone(),
-                holding_slug: slug.clone(),
-                holding_id: target.holding.as_str().to_owned(),
-                origin: target.origin.clone(),
-                backend: view_backend,
-            });
-            let ask_backend: Arc<dyn AssistantAskHttpBackend> = Arc::new(self.clone());
-            ask_targets.push(AssistantAskHttpTarget {
-                host: host.clone(),
-                holding_slug: slug.clone(),
-                holding_id: target.holding.as_str().to_owned(),
-                origin: target.origin.clone(),
-                backend: ask_backend,
-            });
-        }
-        Ok(assistant_get_router_for_holdings(view_targets)?
-            .merge(assistant_ask_router_for_holdings(ask_targets)?))
+        Ok(assistant_get_router_for_holdings(self.view_targets())?
+            .merge(assistant_ask_router_for_holdings(self.ask_targets())?))
     }
 }
 
@@ -609,9 +617,23 @@ pub fn mount(
     if targets.is_empty() {
         return Ok(router);
     }
+    let full_coverage = targets.len() == config.holdings.len();
     let authority = AssistantAuthority::new(targets);
-    let routers = authority.routers().map_err(|_| ERROR)?;
-    Ok(router.merge(routers))
+    if full_coverage {
+        // Exact full coverage: hand the already-assembled view targets to
+        // `media_r3` (mounted later in `native_lane_mounts`, after this
+        // mount) and mount only the ask POST here, so the assistant GET is
+        // registered exactly once. Partial coverage (a Holding without a
+        // Company scope) keeps the GET+POST routers below, because
+        // `media_r3::mount` requires exact coverage of every Holding.
+        crate::media_r3::register_assistant_targets(authority.view_targets())?;
+        let routers =
+            assistant_ask_router_for_holdings(authority.ask_targets()).map_err(|_| ERROR)?;
+        Ok(router.merge(routers))
+    } else {
+        let routers = authority.routers().map_err(|_| ERROR)?;
+        Ok(router.merge(routers))
+    }
 }
 
 #[cfg(test)]

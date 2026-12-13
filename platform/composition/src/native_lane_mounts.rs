@@ -2787,10 +2787,10 @@ pub fn mount(
     router = crate::media_r3::mount_publications(router, config, pools)?;
 
     // Files R3: media commands + profile-media byte read + assistant GET.
-    // `mount` itself leaves only the assistant GET unmounted while no
-    // assistant backend is registered (`register_assistant_targets` not yet
-    // wired in `assistant.rs`); every mount error fails boot. TS keeps
-    // serving the assistant GET until then.
+    // Full-coverage assistant backends are registered in `assistant::mount`
+    // (run above); without registration only the assistant GET stays
+    // unmounted here and every mount error fails boot. Partial coverage
+    // keeps the assistant GET in `assistant::mount`; TS serves the rest.
     router = crate::media_r3::mount(router, config, pools)?;
 
     // Account R3: Holding-host account preferences read+write (Control pool).

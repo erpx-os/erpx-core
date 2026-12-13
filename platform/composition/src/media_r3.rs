@@ -10,14 +10,14 @@
 //! Lead integration lines:
 //! `lib.rs`: `#[cfg(feature = "private-field-api")] pub mod media_r3;`
 //! `native_lane_mounts.rs`: `router = crate::media_r3::mount(router, config, pools)?;`
-//! `private_development_api.rs`: where the assistant-view `AssistantViewHttpTarget`
-//! vector is assembled for `assistant_view_router_for_holdings`, call
-//! `crate::media_r3::register_assistant_targets(targets)?;` before `mount`. No
-//! such vector exists at this base (the owner router is exported but never
-//! assembled in composition), so the assistant GET stays unmounted until a
-//! backend is registered; the media commands and profile-media slices mount
-//! independently (see `mount`). Backends are reused by `Arc`, never rebuilt
-//! here.
+//! `assistant.rs`: `crate::assistant::mount` registers its already-assembled
+//! `AssistantViewHttpTarget` vector via
+//! `crate::media_r3::register_assistant_targets(targets)?` (full Holding
+//! coverage only) before this `mount` runs; partial coverage leaves the
+//! assistant GET in `assistant::mount`. Until a backend is registered the
+//! assistant GET stays unmounted here; the media commands and profile-media
+//! slices mount independently (see `mount`). Backends are reused by `Arc`,
+//! never rebuilt here.
 //!
 //! The media-publications GET/POST root is mounted by `mount_publications`
 //! below (real actor enrichment and real ports for every publishable
@@ -206,7 +206,7 @@ fn assistant_targets_match(
 /// the private API. `pools[0]` is the Control pool; `pools[i + 1]` is the
 /// registered Holding pool used by the owner command store. A mismatched
 /// assistant backend fails the whole mount closed. An absent assistant backend
-/// (no production `register_assistant_targets` caller yet) mounts the media
+/// (partial Holding coverage registers nothing) mounts the media
 /// commands and profile-media slices without the assistant GET, mirroring
 /// `mount_publications`; no anonymous GET is ever exposed, because the
 /// assistant route simply stays absent.
