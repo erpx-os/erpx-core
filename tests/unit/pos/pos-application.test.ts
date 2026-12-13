@@ -1067,3 +1067,29 @@ it('Ezze retired webhook and OAuth stop before opening a Holding repository',asy
  await expect(app.finishPosOAuth({...actor,holdingId:'h004'},'state','code')).rejects.toMatchObject({code:'POS_NATIVE_PROVIDER_REQUIRED',status:503});
  expect(forHolding).not.toHaveBeenCalled();
 });
+
+async function checkPaymentRun(accountingDate?: string) {
+ const enqueued: unknown[][] = [], received: unknown[][] = [], requests: string[] = [];
+ const payment = { id: 'pay1', company_id: 'company', sale_id: 'sale1', method: 'stripe_promptpay', provider_id: 'pi_1', livemode: false, stripe_account: 'acct_test', amount_minor: 10700, state: 'requested', created_at: clock.now() };
+ const provider = { request: async (_live: boolean, path: string) => { requests.push(path); return { id: 'pi_1', status: 'succeeded', amount_received: 10700, currency: 'thb', metadata: { pos_payment_id: 'pay1' } }; }, secret: () => 'configured', origin: () => 'https://example.test', fetch: async () => { throw new Error('unexpected provider fetch'); } };
+ const repo = repository<PosStripeRepository>({ readPosJobs1: vi.fn().mockResolvedValueOnce({ id: 'job1', kind: 'check_payment', record_id: 'pay1', company_id: 'company', payload_json: JSON.stringify(accountingDate ? { accountingDate } : {}), attempts: 0, created_at: clock.now() }).mockResolvedValue(null), writePosJobs2: async () => ({ results: [] }), writePosJobs3: vi.fn(async () => ({ results: [] })), writePosJobs4: vi.fn(async () => ({ results: [] })), readPosPayments8: async () => payment, readPosPayments1: async () => payment, requirePurchase: async () => {}, writePosPayments1: async () => ({ results: [] }), receivePayment: async (...args: unknown[]) => { received.push(args); }, enqueue: async (...args: unknown[]) => { enqueued.push(args); }, drainNativeCompleteSales: async () => {} });
+ repo.transaction = async (work: (unit: PosStripeRepository) => Promise<unknown>) => work(repo);
+ await stripe({}, { provider }).drainPos(repo, 'h002', 1);
+ return { enqueued, received, requests, repo };
+}
+it('POS check_payment carries the validated accounting date into the native complete_sale job', async () => {
+ const dated = await checkPaymentRun('2026-10-07');
+ expect(dated.received).toEqual([[expect.objectContaining({ id: 'pay1' }), 'system:stripe', '2026-10-07']]);
+ expect(dated.enqueued).toEqual([['company', 'complete_sale', 'sale1', { accountingDate: '2026-10-07' }]]);
+ expect(dated.repo.writePosJobs3).toHaveBeenCalledWith(expect.objectContaining({ fact0: 'completed' }));
+ const undated = await checkPaymentRun();
+ expect(undated.received).toEqual([[expect.objectContaining({ id: 'pay1' }), 'system:stripe', undefined]]);
+ expect(undated.enqueued).toEqual([['company', 'complete_sale', 'sale1', {}]]);
+});
+it('POS check_payment with an invalid accounting date fails closed before receipt or completion enqueue', async () => {
+ const run = await checkPaymentRun('2027-02-29');
+ expect(run.requests).toEqual([]);
+ expect(run.received).toEqual([]);
+ expect(run.enqueued).toEqual([]);
+ expect(run.repo.writePosJobs4).toHaveBeenCalledWith(expect.objectContaining({ fact0: 'pending', code: 'POS_STRIPE_ACCOUNTING_DATE_INVALID' }));
+});

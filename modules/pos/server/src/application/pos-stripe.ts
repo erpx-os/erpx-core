@@ -306,7 +306,7 @@ export type PosStripeUnit = {
         id: string | number | boolean | null;
         token: `${string}-${string}-${string}-${string}-${string}`;
     }): Promise<PosRows<Record<string, unknown>>>;
-    enqueue(arg0: string, arg1: "event" | "complete_sale" | "check_payment", arg2: string): Promise<void>;
+    enqueue(arg0: string, arg1: "event" | "complete_sale" | "check_payment", arg2: string, arg3?: unknown): Promise<void>;
     audit(arg0: string, arg1: null, arg2: string | "system:stripe", arg3: "connection.connected" | "job.exception", arg4: string, arg5: {
         livemode: boolean;
     } | {
@@ -517,6 +517,8 @@ export function createPosStripe(ports: {
         await db.audit(actor.companyId, null, actor.userId, 'connection.connected', value.stripe_user_id, { livemode: live });
     }
     async function checkPayment(db: PosStripeRepository, p: PosRow, date?: string) {
+        if (date !== undefined && !z.iso.date().safeParse(date).success)
+            fail('POS_STRIPE_ACCOUNTING_DATE_INVALID', 'Review the accounting date.', 422);
         const purchase: PosProviderPurchase = { companyId: str(p, 'company_id'), operation: 'payment.settle', recordId: str(p, 'id') };
         await db.requirePurchase(purchase);
         if (!p.provider_id)
@@ -526,7 +528,7 @@ export function createPosStripe(ports: {
             if (pi.status === 'succeeded') {
                 if (pi.amount_received !== num(p, 'amount_minor') || pi.currency !== 'thb' || (pi.metadata as Record<string, string>)?.pos_payment_id !== p.id)
                     throw new Error('POS_PROVIDER_PAYMENT_MISMATCH');
-                await db.transaction(async (tx) => { const current = (await tx.readPosPayments1({ id: p.id }))!; await tx.writePosPayments1({ fact0: ports.clock.now(), id: str(p, 'id') }); await tx.receivePayment(current, 'system:stripe', date); await tx.enqueue(str(p, 'company_id'), 'complete_sale', str(p, 'sale_id')); }, purchase);
+                await db.transaction(async (tx) => { const current = (await tx.readPosPayments1({ id: p.id }))!; await tx.writePosPayments1({ fact0: ports.clock.now(), id: str(p, 'id') }); await tx.receivePayment(current, 'system:stripe', date); await tx.enqueue(str(p, 'company_id'), 'complete_sale', str(p, 'sale_id'), date ? { accountingDate: date } : {}); }, purchase);
                 return false;
             }
             if (pi.status === 'canceled') {
@@ -550,7 +552,7 @@ export function createPosStripe(ports: {
             const pi = await stripeCall(Boolean(p.livemode), `payment_intents/${String(session.payment_intent)}`, { account: str(p, 'stripe_account') });
             if (pi.status !== 'succeeded' || pi.amount_received !== num(p, 'amount_minor') || pi.currency !== 'thb' || (pi.metadata as Record<string, string>)?.pos_payment_id !== p.id)
                 throw new Error('POS_PROVIDER_PAYMENT_MISMATCH');
-            await db.transaction(async (tx) => { const current = (await tx.readPosPayments1({ id: p.id }))!; await tx.writePosPayments1({ fact0: ports.clock.now(), id: str(p, 'id') }); await tx.receivePayment(current, 'system:stripe', date); await tx.enqueue(str(p, 'company_id'), 'complete_sale', str(p, 'sale_id')); }, purchase);
+            await db.transaction(async (tx) => { const current = (await tx.readPosPayments1({ id: p.id }))!; await tx.writePosPayments1({ fact0: ports.clock.now(), id: str(p, 'id') }); await tx.receivePayment(current, 'system:stripe', date); await tx.enqueue(str(p, 'company_id'), 'complete_sale', str(p, 'sale_id'), date ? { accountingDate: date } : {}); }, purchase);
             return false;
         }
         if (session.status === 'expired') {

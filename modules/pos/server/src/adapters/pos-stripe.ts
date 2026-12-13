@@ -280,7 +280,7 @@ function unit(db: SqlDatabase): PosStripeUnit {
             id: string | number | boolean | null;
             token: `${string}-${string}-${string}-${string}-${string}`;
         }) => nativePosRun(db, '', 'stripe_writeposjobs4_325', [facts.fact0, facts.fact1, facts.code, facts.id, facts.token]),
-        enqueue: (arg0: string, arg1: "event" | "complete_sale" | "check_payment", arg2: string) => enqueue(db, arg0, arg1, arg2),
+        enqueue: (arg0: string, arg1: "event" | "complete_sale" | "check_payment", arg2: string, arg3?: unknown) => enqueue(db, arg0, arg1, arg2, arg3),
         audit: (arg0: string, arg1: null, arg2: string | "system:stripe", arg3: "connection.connected" | "job.exception", arg4: string, arg5: {
             livemode: boolean;
         } | {
