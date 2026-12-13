@@ -82,7 +82,7 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(metric).not.toContain('nativeSalesReadFirst');
   });
 
-  test('bounded presenter family executes in Rust; list/heads stay caller-unit', () => {
+  test('bounded presenter family executes in Rust; list stays caller-unit', () => {
     expect(followups).toContain("nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate])");
     expect(followups).not.toContain("nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write)");
     expect(followups).not.toContain('nativeSalesReadFirst');
@@ -90,6 +90,17 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)");
     // Unbounded presenter reads stay on caller-unit plan transport.
     expect(followups).toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(customers).toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
+  });
+
+  test('followup heads execute in Rust; ids read stays caller-unit', () => {
+    // Heads statements are DISTINCT ON (party_id) over the joined id
+    // bind; the only callers pass a directory page (finance PAGE_SIZE
+    // 30) or one profile id, so at most 30 rows return.
+    expect(customers).toContain("nativeSalesReadRows<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')])");
+    expect(customers).not.toContain("nativeSalesReadAll<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')],write)");
+    expect(customers).toContain('if(!ids.length)return [];');
+    // The unbounded ids/list read stays on caller-unit plan transport.
     expect(customers).toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 

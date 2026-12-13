@@ -1,7 +1,9 @@
 //! Bounded Rust execution for the Sales notification read family, the
 //! purchase-authority read family, the bounded customer-followup
-//! presenter family (evidence `LIMIT 1`, profile followups `LIMIT 30`)
-//! and the executive followup-search family (`LIMIT ?`, schema-capped).
+//! presenter family (evidence `LIMIT 1`, profile followups `LIMIT 30`,
+//! customer followup heads `DISTINCT ON (party_id)` over a directory
+//! page) and the executive followup-search family (`LIMIT ?`,
+//! schema-capped).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
@@ -36,13 +38,15 @@ pub trait SalesReadExecute: Send + Sync {
 
 /// The bounded notification family, purchase-authority family,
 /// customer-followup presenter family (evidence and profile followups,
-/// both hard-bounded by their statements) and executive followup-search
-/// family (every statement ends `LIMIT ?`; the only caller binds
-/// `input.limit + 1` where the executive input schema caps `limit` at
-/// 50, so at most 51 rows can return) migrated from caller-unit plan
-/// transport to Rust row transport. Every other registered kind stays
-/// plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 26] = [
+/// both hard-bounded by their statements; followup heads bounded by
+/// `DISTINCT ON (o.party_id)` over the finance directory page of at
+/// most 30 party ids, so at most 30 rows can return) and executive
+/// followup-search family (every statement ends `LIMIT ?`; the only
+/// caller binds `input.limit + 1` where the executive input schema
+/// caps `limit` at 50, so at most 51 rows can return) migrated from
+/// caller-unit plan transport to Rust row transport. Every other
+/// registered kind stays plan-only here.
+pub const READ_EXECUTE_KINDS: [&str; 29] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -61,6 +65,9 @@ pub const READ_EXECUTE_KINDS: [&str; 26] = [
     "sales_rd_customer_followups_true",
     "sales_rd_customer_followups_purchase_read",
     "sales_rd_customer_followups_purchase_deny",
+    "sales_rd_customer_followup_heads_true",
+    "sales_rd_customer_followup_heads_purchase_read",
+    "sales_rd_customer_followup_heads_purchase_deny",
     "sales_rd_executive_search_projection",
     "sales_rd_executive_search_projection_cursor",
     "sales_rd_executive_search_projection_query",
@@ -312,13 +319,58 @@ mod tests {
         }
         // The unbounded sibling presenter reads stay plan-only. The
         // executive search projection moved to read-execute in the
-        // executive-search family test below (schema-capped LIMIT).
+        // executive-search family test below (schema-capped LIMIT), and
+        // the followup heads moved in the heads family test below
+        // (directory-page bound).
         for kind in [
             "sales_rd_followup_list_true",
-            "sales_rd_customer_followup_heads_true",
             "sales_rd_followup_recipients",
             "sales_rd_followup_events",
             "sales_rd_calendar_followups_true",
+        ] {
+            assert!(!is_read_execute_kind(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn customer_followup_heads_kinds_are_bounded_by_directory_page() {
+        // Every heads statement selects `DISTINCT ON (o.party_id)` over
+        // the single joined party-id bind, so it returns at most one row
+        // per requested party. The only caller passes the finance
+        // directory page (PAGE_SIZE 30, truncated before return) or a
+        // single profile id, and returns [] for an empty list before
+        // any bind is built — at most 30 rows, safely under the
+        // 500-row read-execute transport cap.
+        for (kind, binds) in [
+            ("sales_rd_customer_followup_heads_true", 6),
+            ("sales_rd_customer_followup_heads_purchase_read", 13),
+            ("sales_rd_customer_followup_heads_purchase_deny", 13),
+        ] {
+            let statement = read_statement(kind).expect("heads kind is registered");
+            assert_eq!(statement.bind_count, binds, "{kind}");
+            assert!(
+                statement.sql.contains("SELECT DISTINCT ON (o.party_id)"),
+                "{kind}"
+            );
+            assert!(
+                statement
+                    .sql
+                    .ends_with("ORDER BY o.party_id,c.due_date,c.id"),
+                "{kind}"
+            );
+            assert!(is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, binds).is_ok(), "{kind}");
+            assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
+        }
+        // Siblings with no statement LIMIT and no page-size bound stay
+        // plan-only: the followup list and ids reads, recipients and
+        // events can each return more than the 500-row cap.
+        for kind in [
+            "sales_rd_followup_list_true",
+            "sales_rd_followup_list_purchase_read",
+            "sales_rd_followup_list_purchase_deny",
+            "sales_rd_followup_recipients",
+            "sales_rd_followup_events",
         ] {
             assert!(!is_read_execute_kind(kind), "{kind}");
         }

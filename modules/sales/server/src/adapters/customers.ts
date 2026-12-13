@@ -33,10 +33,11 @@ import {nativeSalesCustomerReviewCounts} from '@erpx/customer-authority-ui/lib/s
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 /** Order-scope binds for the native customer follow-up reads. The scope
  * predicate itself is owned by the axum registry kinds (`command-plan` for
- * the heads/ids reads, `read-execute` for the LIMIT 30 profile followups);
- * only these bounded identities cross the wire. Every exported entry point
- * here opens its own autocommit handle and writes nothing on it, so the
- * pool-executed profile read observes the same committed state. */
+ * the ids read, `read-execute` for the LIMIT 30 profile followups and the
+ * directory-page-bounded followup heads); only these bounded identities
+ * cross the wire. Every exported entry point here opens its own autocommit
+ * handle and writes nothing on it, so the pool-executed profile and heads
+ * reads observe the same committed state. */
 function orderScope(actor: WorkContext) {
   return { args: [actor.companyId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId] };
 }
@@ -58,7 +59,7 @@ async function salesOrderWork(actor: WorkContext): Promise<WorkItem[]> {
 async function application(actor:WorkContext){const current = await accessContext(actor);let resource:Promise<SqlDatabase>|null=null;const database=()=>resource??=holdingResources(actor.holdingId).then(x=>x.write),followup=await followupPurchasedAccess(await database(),actor);return createSalesCustomerApplication({authorize:()=>{requirePermission(actor,'commerce.read');},access:async()=>current.access,canReadSupport:hasPermission(actor,'support.read')&&current.purchase.history,canCreateSupport:hasPermission(actor,'support.create')&&current.purchase.newWork,canSell:hasPermission(actor,'commerce.sales')&&(!followup||followup.newWork),clock:{now:()=>Date.now()},repository:async()=>repository(await database(),actor)});}
 function repository(write:SqlDatabase,actor:WorkContext):SalesCustomerRepository{const s=orderScope(actor),reader={...actor,pageRequest:undefined};return {
  orderCounts:ids=>salesOrderCounts(write,actor,ids),
- followupHeads:async ids=>{if(!ids.length)return [];const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followup_heads_purchase_read':'sales_rd_customer_followup_heads_purchase_deny'):'sales_rd_customer_followup_heads_true';return (await nativeSalesReadAll<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')],write)).results;},
+ followupHeads:async ids=>{if(!ids.length)return [];const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followup_heads_purchase_read':'sales_rd_customer_followup_heads_purchase_deny'):'sales_rd_customer_followup_heads_true';return nativeSalesReadRows<{ party_id: string; id: string; due_date: string; next_action: string; order_id: string }>(kind,[...s.args,...purchase.args,ids.join(',')]);},
  opportunityCounts:ids=>nativeCrmSalesOpportunityCounts(actor,{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,customerIds:ids}),supportCounts:ids=>salesSupportCounts(write,actor,ids),
  async directory(search,status,cursor){const page=await salesCustomerDirectory(write,actor,search,status,cursor);return {items:page.items.map(row=>({...row,id:row.id as string,page_key:row.page_key as string})),nextCursor:page.nextCursor,previousCursor:page.previousCursor,hasMore:page.hasMore};},
  customer:async id=>salesCustomerProfile(write,actor,id),orders:async id=>salesCustomerOpenOrders(write,actor,id),followups:async id=>{const purchase=await followupProjectionScope(write,actor,'c'),kind=purchase.args.length?(hasPermission(actor,'commerce.read')?'sales_rd_customer_followups_purchase_read':'sales_rd_customer_followups_purchase_deny'):'sales_rd_customer_followups_true';return nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id]);},opportunities:id=>nativeCrmSalesOpenOpportunities(actor,{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,customerId:id}),cases:id=>salesOpenSupportCases(write,actor,id),supportSource:id=>salesSupportOrderSource(write,actor,id),
