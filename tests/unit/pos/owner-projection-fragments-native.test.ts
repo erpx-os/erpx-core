@@ -8,7 +8,6 @@ import { posPackageSettlementSources } from '../../../modules/pos/server/src/ada
 import { platformOwnerProjectionSources } from '../../../modules/pos/server/src/adapters/platform-owner-projection-sources';
 import { posFinanceRecordSources } from '../../../modules/pos/server/src/adapters/finance-record-sources';
 import { financeBankPosCashAvailableSql } from '../../../modules/pos/server/src/adapters/finance-bank-cash-source';
-import { posFinanceRecordPaymentHeadSql } from '../../../modules/pos/server/src/adapters/read-tail-r45-finance-record-payment-head-sql';
 
 const root = resolve(__dirname, '../../..');
 const srcRoot = resolve(root, 'modules/pos/server/src');
@@ -44,7 +43,6 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
     expect(posFinanceRecordSources.journal).toBe(byKey.financeRecordJournal);
     expect(posFinanceRecordSources.payment).toBe(byKey.financeRecordPaymentSource);
     expect(posFinanceRecordSources.payment).toBe(`${byKey.financeRecordPaymentHead} FROM pos_payments WHERE finance_payment_id IS NOT NULL`);
-    expect(posFinanceRecordPaymentHeadSql()).toBe(byKey.financeRecordPaymentHead);
     expect(financeBankPosCashAvailableSql).toBe(byKey.financeBankPosCashAvailable);
     for (const [, sql, len, hash] of ORACLES) {
       expect(sql).toHaveLength(len);
@@ -87,7 +85,7 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
   test('no statement token remains in the converted TS adapters', () => {
     for (const file of [
       'package-obligations.ts', 'platform-owner-projection-sources.ts',
-      'finance-record-sources.ts', 'read-tail-r45-finance-record-payment-head-sql.ts',
+      'finance-record-sources.ts',
       'finance-bank-cash-source.ts', 'addon-package-obligations.ts',
     ]) {
       expect(read(file)).not.toMatch(/SELECT /);
@@ -101,6 +99,10 @@ describe('POS owner-projection fragments native contract (OCW925)', () => {
       'public/finance-snapshot-sources.ts',
       'adapters/commerce-final-owner-projection-sources.ts',
       'public/commerce-final-owner-projection-sources.ts',
+      // retire.pos.next-read-family-3: the r45 head renderer had zero
+      // production callers after r48 moved the payment source into the
+      // contract; its bytes remain only in the JSON/Rust contract.
+      'adapters/read-tail-r45-finance-record-payment-head-sql.ts',
     ]) expect(existsSync(resolve(srcRoot, rel))).toBe(false);
   });
 

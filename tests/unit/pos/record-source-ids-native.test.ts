@@ -134,7 +134,7 @@ describe('POS record-source ids native read', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(39);
+    expect(total).toBe(3);
     expect(total).toBeLessThan(60);
   });
 });

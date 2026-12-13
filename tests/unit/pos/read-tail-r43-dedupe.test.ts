@@ -123,7 +123,8 @@ describe('POS read-tail r43 scope head dedupe', () => {
     expect(read('pos-stripe.ts')).not.toContain('SELECT * FROM pos_sales WHERE id=? AND company_id=? FOR UPDATE');
     expect(read('owner_writes.rs')).toContain('assert_eq!(KINDS.len(), 278)');
     expect(read('owner_writes.rs')).toContain('assert_eq!(crate::adapters::sale_child_reads::KINDS.len(), 13)');
-    expect(read('addon-package-obligations.ts')).toContain('UNION SELECT s.package_id,s.company_id,');
+    expect(read('addon-package-obligations.ts')).not.toContain('SELECT ');
+    expect(read('owner-projection-fragments.json')).toContain('UNION SELECT s.package_id,s.company_id,');
   });
 
   test('retirement:ts-statements decreased 172 -> 171 (strictly lower than the r44 BEFORE=172 baseline)', () => {
@@ -136,7 +137,7 @@ describe('POS read-tail r43 scope head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(39);
+    expect(total).toBe(3);
     expect(total).toBeLessThan(173);
   });
 });

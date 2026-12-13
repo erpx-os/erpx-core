@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 
 import { posFinanceRecordSources } from '../../../modules/pos/server/src/adapters/finance-record-sources';
-import { posFinanceRecordPaymentHeadSql } from '../../../modules/pos/server/src/adapters/read-tail-r45-finance-record-payment-head-sql';
 
 const root = resolve(__dirname, '../../..');
 const srcRoot = resolve(root, 'modules/pos/server/src');
@@ -22,8 +21,10 @@ const occurrences = (text: string, needle: string) => text.split(needle).length 
 // (`financeRecordPaymentSource`); the Rust port
 // (`owner_projection_fragments::finance_record_payment_source`) is pinned
 // against the same bytes. Oracle is hash/length only here, never a live
-// query source. The r45 head renderer is retained byte-identically for its
-// other (source-image) caller.
+// query source. The r45 head renderer was deleted in fam3
+// (retire.pos.next-read-family-3): after r48 it had zero production
+// callers (the source-image projection is fully rendered in Finance
+// Rust); the head bytes remain only in the JSON/Rust contract.
 const SOURCE_ORACLE = {
   len: 94,
   sha: 'ce30f681fb2a9c5c4acfe8dab54aad2de5360f61f78b6b74dda22c7b6195038e',
@@ -39,7 +40,6 @@ describe('POS read-tail r48 finance payment source native contract', () => {
     expect(sha(sql)).toBe(SOURCE_ORACLE.sha);
     expect(sql).toBe(contract.financeRecordPaymentSource);
     expect(sql).toBe(`${HEAD}${TAIL}`);
-    expect(sql).toBe(`${posFinanceRecordPaymentHeadSql()}${TAIL}`);
     expect(sql.startsWith('SELECT ')).toBe(true);
     expect(sql.match(/\?/g)?.length ?? 0).toBe(0);
     expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/);
@@ -56,9 +56,10 @@ describe('POS read-tail r48 finance payment source native contract', () => {
     expect(adapter).not.toContain('posFinanceRecordPaymentHeadSql');
     expect(occurrences(adapter, TAIL)).toBe(0);
     expect(adapter).not.toContain('FROM pos_payments');
-    // The r45 head renderer and its contract key stay byte-identical.
-    expect(read('read-tail-r45-finance-record-payment-head-sql.ts'))
-      .toContain('export const posFinanceRecordPaymentHeadSql = (): string => contract.financeRecordPaymentHead;');
+    // The r45 head renderer is deleted (zero production callers in fam3);
+    // its contract key and Rust port stay byte-identical.
+    expect(existsSync(resolve(adapters, 'read-tail-r45-finance-record-payment-head-sql.ts'))).toBe(false);
+    expect(JSON.parse(read('owner-projection-fragments.json')).financeRecordPaymentHead).toBe(HEAD);
     // The source lease stays a synchronous native lock plan.
     expect(adapter).toContain('nativePosLock("pos_lock_finance_record_sources",database)');
     const rust = read('owner_projection_fragments.rs');

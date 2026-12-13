@@ -14,9 +14,12 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 // Verbatim pre-r45 oracles recorded from HEAD cd8870ccb0 (BEFORE=171). Byte-identity
 // oracles only, never live query sources. The folded head is a 39-byte payment
 // identity prefix shared by the retained Finance payment source and its opaque
-// source-image projection (both POS-owned, SELECT-only, lock-free). Each caller
-// keeps its own FROM/WHERE or to_jsonb tail, so the zero-arg owner-local renderer
-// preserves the exact rendered byte sequence, bind count and locks. No r35-r44
+// source-image projection (both POS-owned, SELECT-only, lock-free). The zero-arg
+// owner-local renderer preserved the exact rendered byte sequence, bind count
+// and locks; the Finance payment source's own FROM/WHERE tail moved into the
+// Rust-owned contract in r48, and the renderer itself was deleted in fam3
+// (retire.pos.next-read-family-3) once it had zero production callers — the
+// head bytes remain only in the JSON/Rust contract. No r35-r44
 // native/lock/renderer head, registry, advisory lock, PMS fragment, settlement
 // mirror or cross-owner projection is touched.
 const HEAD = 'SELECT company_id,finance_payment_id id';
@@ -29,24 +32,19 @@ const ORACLE_SOURCE = {
   selects: 1,
 };
 const RENDERER_FILE = 'read-tail-r45-finance-record-payment-head-sql.ts';
-const RENDERER = "export const posFinanceRecordPaymentHeadSql = (): string => contract.financeRecordPaymentHead;";
 const CALL = '${posFinanceRecordPaymentHeadSql()}';
 
-const renderedAt = (text: string, needle: string): string => {
-  const at = text.indexOf(needle);
-  expect(at).toBeGreaterThanOrEqual(0);
-  const bodyStart = text.lastIndexOf('`', at) + 1;
-  const bodyEnd = text.indexOf('`', at);
-  return text.slice(bodyStart, bodyEnd).split(CALL).join(HEAD);
-};
-
 describe('POS read-tail r45 finance payment identity head dedupe', () => {
-  test('fold: byte-identical head is authored once in a zero-arg owner-local renderer', () => {
-    const helper = read(RENDERER_FILE);
-    expect(helper).toContain("import 'server-only';");
-    expect(helper).toContain(RENDERER);
-    expect(occurrences(helper, HEAD)).toBe(0);
-    expect(helper).toContain('owner-projection-fragments.json');
+  test('fold: byte-identical head is authored once in the Rust-owned contract (r45 renderer deleted in fam3)', () => {
+    // Fam3 (retire.pos.next-read-family-3): after r48 the zero-arg renderer
+    // had zero production callers in modules/pos/server/src (its only hits
+    // were these pin suites) and no public/package export, so it is deleted.
+    // The head bytes survive only as `financeRecordPaymentHead` in the
+    // JSON contract and `finance_record_payment_head()` in Rust.
+    expect(existsSync(resolve(adapters, RENDERER_FILE))).toBe(false);
+    const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
+    expect(contract.financeRecordPaymentHead).toBe(HEAD);
+    expect(read('owner_projection_fragments.rs')).toContain('pub fn finance_record_payment_head()');
     expect(sha(HEAD)).toBe(HEAD_SHA);
     expect(HEAD.length).toBe(39);
     expect(selects(HEAD)).toBe(1);
@@ -61,11 +59,18 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
   });
 
   test('the remaining site delegates; rendered SQL stays byte-identical with 1/0 SELECT/binds', () => {
+    // Superseded by r48 (retire.pos.next-read-family-2): the fully rendered
+    // payment source now lives in the Rust-owned contract, so the adapter
+    // delegates to `contract.financeRecordPaymentSource` instead of composing
+    // the head renderer with its FROM/WHERE tail in TypeScript. The r45 head
+    // renderer itself was deleted in fam3 (zero production callers).
     const sources = read('finance-record-sources.ts');
-    expect(occurrences(sources, CALL)).toBe(1);
+    expect(occurrences(sources, CALL)).toBe(0);
     expect(occurrences(sources, HEAD)).toBe(0);
-    expect(sources).toContain('`' + CALL + TAIL_SOURCE + '`');
-    const source = renderedAt(sources, TAIL_SOURCE);
+    expect(occurrences(sources, TAIL_SOURCE)).toBe(0);
+    expect(sources).toContain('payment: contract.financeRecordPaymentSource');
+    const contract = JSON.parse(read('owner-projection-fragments.json')) as Record<string, string>;
+    const source = contract.financeRecordPaymentSource!;
     expect(source.length).toBe(ORACLE_SOURCE.len);
     expect(sha(source)).toBe(ORACLE_SOURCE.sha);
     expect(selects(source)).toBe(ORACLE_SOURCE.selects);
@@ -113,7 +118,8 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
     expect(read('pos-stripe.ts')).not.toContain('SELECT * FROM pos_sales WHERE id=? AND company_id=? FOR UPDATE');
     expect(read('owner_writes.rs')).toContain('assert_eq!(KINDS.len(), 278)');
     expect(read('owner_writes.rs')).toContain('assert_eq!(crate::adapters::sale_child_reads::KINDS.len(), 13)');
-    expect(read('addon-package-obligations.ts')).toContain('UNION SELECT s.package_id,s.company_id,');
+    expect(read('addon-package-obligations.ts')).not.toContain('SELECT ');
+    expect(read('owner-projection-fragments.json')).toContain('UNION SELECT s.package_id,s.company_id,');
   });
 
   test('retirement:ts-statements decreased 171 -> 170 (strictly lower than the r45 BEFORE=171 baseline)', () => {
@@ -126,7 +132,7 @@ describe('POS read-tail r45 finance payment identity head dedupe', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(39);
+    expect(total).toBe(3);
     expect(total).toBeLessThan(171);
   });
 });

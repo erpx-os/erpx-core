@@ -304,10 +304,6 @@ mod tests {
                 include_str!("finance-record-sources.ts"),
             ),
             (
-                "read-tail-r45-finance-record-payment-head-sql.ts",
-                include_str!("read-tail-r45-finance-record-payment-head-sql.ts"),
-            ),
-            (
                 "finance-bank-cash-source.ts",
                 include_str!("finance-bank-cash-source.ts"),
             ),
