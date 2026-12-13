@@ -999,4 +999,26 @@ describe("native Projects ENG dynamic planner census", () => {
       expect([...rendered].reduce((n, c) => n + (c === "(" ? 1 : c === ")" ? -1 : 0), 0)).toBe(0);
     }
   });
+
+  it("leaves no stale TS-fallback claim in the registry exec comments (OCW971)", () => {
+    // The exec-metric registry blocks formerly described the age-band,
+    // posted-cost, production-FALSE and engineering renders as deferred to
+    // a retained TypeScript fallback. All four now dispatch natively
+    // (TRUE kinds here, 30 `_PROD` kinds below, 30 ENG templates in the
+    // planner); pin the corrected pointers and the absence of the stale
+    // claims so the comments cannot drift from the dispatch census again.
+    for (const stale of [
+      "stays on the retained TypeScript fallback",
+      "stays on that fallback behind",
+      "stays on the fallback. Binds keep",
+      "stays on the retained literal fallback",
+      "is deferred: 14 + 8 here = 22 of the 24-kind",
+      "this one on the retained fallback",
+    ]) {
+      expect(readsRs, stale).not.toContain(stale);
+    }
+    expect(readsRs).toContain("No TypeScript fallback remains behind the caller's exact dispatch");
+    expect(readsRs).toContain("30 `_PROD` kinds mirroring the 30 ENG");
+    expect(collabTs).not.toContain("retained fallback for eng renders");
+  });
 });

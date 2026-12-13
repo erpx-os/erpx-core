@@ -2495,14 +2495,16 @@ const READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR: NativeReadStatement = N
 /// project / owner / other (15 remaining breakdowns share the constant-label
 /// GROUP BY 1 shape), dependency-blockers to default / project, actual-hours
 /// to default / month / project. The overdue age-band shape embeds the
-/// per-call reference timestamp as a literal, so it is not fixed text and
-/// stays on the retained TypeScript fallback; likewise any enforced render
-/// whose scheduled-feature predicate is not the fixed TRUE text (production
-/// FALSE or the dynamic engineering shape) stays on that fallback behind
-/// exact gated dispatch in the caller, as in the earlier Projects slices.
+/// per-call reference timestamp as a literal in the retired TS, so it is
+/// not fixed text there; its parameterized native kinds are registered
+/// below. Likewise every enforced render dispatches natively: the fixed
+/// `TRUE` kinds here, the production `FALSE` `_PROD` kinds below, and the
+/// dynamic engineering shape via the validated ENG templates in
+/// `native_read_plan.rs` (scheduled predicate as trailing wire value).
+/// No TypeScript fallback remains behind the caller's exact dispatch.
 /// This slice registers 20 kinds split per metric (projects 2, overdue 8,
-/// dependency-blockers 4, actual-hours 6); project-posted-cost (6 kinds) is
-/// deferred to a follow-up slice and stays on the fallback. Binds keep the
+/// dependency-blockers 4, actual-hours 6); project-posted-cost (6 kinds)
+/// follows below in this registry. Binds keep the
 /// retired order exactly: purchase-source args first (none open, 3 enforced),
 /// then cohort/scope values. The native planned statement also feeds the
 /// readMetricSources source closure, preserving its contract.
@@ -2784,15 +2786,16 @@ const SQL_RD_EXEC_METRIC_ACTUAL_HOURS_ENFORCED_PROJECT: &str = r#"SELECT min(p.t
         AND l.state='approved' AND l.work_date BETWEEN ? AND ?
       GROUP BY p.id ORDER BY 1 LIMIT 101"#;
 const READ_RD_EXEC_METRIC_ACTUAL_HOURS_ENFORCED_PROJECT: NativeReadStatement = NativeReadStatement { kind: RD_EXEC_METRIC_ACTUAL_HOURS_ENFORCED_PROJECT, sql: SQL_RD_EXEC_METRIC_ACTUAL_HOURS_ENFORCED_PROJECT, bind_count: 12 };
-/// Deferred follow-up of the posted-cost arm of the executive metric grouped
-/// read above (the earlier slice registered the other four metrics and left
-/// this one on the retained fallback): census
+/// Follow-up of the posted-cost arm of the executive metric grouped
+/// read above (the earlier slice registered the other four metrics): census
 /// (`.scratch/dev/render/projects-exec-metric-census-r2.ts`) collapses
 /// breakdown to default (all remaining values) / month / project, at 10 binds
 /// open and 16 enforced (the enforced purchase source carries the extra
 /// finance assignment arm, 6 args). The same gated dispatch applies in the
-/// caller: enforced kinds freeze the non-production scheduled render, and
-/// any other render stays on the retained TypeScript fallback. Binds keep
+/// caller: open kinds are fixed here, enforced `TRUE` kinds freeze the
+/// non-production scheduled render, production `FALSE` selects the `_PROD`
+/// kinds below, and the engineering shape selects the ENG templates in
+/// `native_read_plan.rs`; no TypeScript fallback remains. Binds keep
 /// the retired order exactly: purchase-source args first, then scope,
 /// currency and range values.
 
@@ -2919,7 +2922,9 @@ const READ_RD_EXEC_METRIC_POSTED_COST_ENFORCED_PROJECT: NativeReadStatement = Na
 /// enforced. Census + boundary equivalence (0 mismatches):
 /// `.scratch/dev/render/projects-exec-metric-ageband-census-r2.ts`. Enforced
 /// kinds freeze the non-production scheduled render behind the caller's
-/// exact gate; any other render stays on the retained literal fallback.
+/// exact gate; production `FALSE` selects the `_PROD` age-band kind below
+/// and the engineering shape its ENG template in `native_read_plan.rs`;
+/// no literal fallback remains.
 
 pub const RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_AGE_BAND: &str = "projects_rd_exec_metric_overdue_milestones_open_age_band";
 const SQL_RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_AGE_BAND: &str = r#"SELECT min(CASE WHEN ?-m.due_at<604800000 THEN '0-7 days' WHEN ?-m.due_at<2592000000 THEN '8-30 days' ELSE 'Over 30 days' END) label,count(*)::text value FROM staff_project_milestones m
@@ -2960,10 +2965,15 @@ const READ_RD_EXEC_METRIC_OVERDUE_MILESTONES_ENFORCED_AGE_BAND: NativeReadStatem
 /// iam_role_allows`). Binds are unchanged (age-band keeps its parameterized
 /// `?` slots). The engineering-attestation render embeds deployment
 /// literals (run/source fingerprint/software version/manifest sha) and is
-/// not a fixed kind; it stays on the retained TypeScript fallback behind
-/// the caller's exact dispatch. Site 2 of `collaboration-home-sources.ts`
-/// (8 enforced variants) is deferred: 14 + 8 here = 22 of the 24-kind
-/// slice budget; its fixed `FALSE` forms are censused in the same pass.
+/// not a fixed kind; it is served by the validated ENG templates in
+/// `native_read_plan.rs` (the `_PROD` statement with the scheduled slot
+/// replaced by the strictly validated trailing wire value), with no
+/// TypeScript fallback behind the caller's exact dispatch — the same
+/// ENG=PROD-modulo-`FALSE` parity pinned for all 30 templates in
+/// `native-lane-27.test.ts`. Site 2 of `collaboration-home-sources.ts`
+/// (8 enforced variants) follows below with its own `_PROD` block:
+/// 14 + 8 here, plus those 8, = 30 `_PROD` kinds mirroring the 30 ENG
+/// templates; its fixed `FALSE` forms are censused in the same pass.
 
 pub const RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD: &str = "projects_rd_exec_metric_projects_enforced_prod";
 const SQL_RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD: &str = r#"SELECT to_char(to_timestamp(p.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (WITH project_metric_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT project_metric_owned.* FROM staff_projects project_metric_owned CROSS JOIN project_metric_clock WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=project_metric_owned.company_id
