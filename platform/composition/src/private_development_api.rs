@@ -14216,6 +14216,87 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
         }
+        if !config.products.is_empty() {
+            let mut switcher_holdings = Vec::new();
+            let mut switcher_pools = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                switcher_holdings.push(
+                    erpx_work_projection_server::public::account_switcher::PgAccountSwitcherHolding {
+                        slug: holding.registration.slug.clone(),
+                        inspector: Arc::new(
+                            erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                                pools[0].clone(),
+                                pools[i + 1].clone(),
+                                holding.registration.holding_id.clone(),
+                                (*config.policy).clone(),
+                                clock.clone(),
+                                config.holdings_registry.clone(),
+                            )
+                            .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+                        ),
+                    },
+                );
+                switcher_pools.push((holding.registration.slug.clone(), pools[i + 1].clone()));
+            }
+            let switcher_ports = Arc::new(
+                erpx_work_projection_server::public::account_switcher::PgAccountSwitcherPorts::for_composition(
+                    pools[0].clone(),
+                    config.policy.clone(),
+                    config.holdings_registry.clone(),
+                    clock.clone(),
+                    switcher_holdings,
+                    switcher_pools,
+                    Arc::new(
+                        erpx_work_projection_server::public::account_switcher::PgSwitcherPurchaseFactsPort,
+                    ),
+                    Arc::new(
+                        erpx_work_projection_server::public::account_switcher::PgSwitcherModuleAccessPort,
+                    ),
+                    Arc::new(
+                        erpx_work_projection_server::public::account_switcher::PgSwitcherReadinessPort,
+                    ),
+                    Arc::new(
+                        erpx_work_projection_server::public::account_switcher::PgSwitcherStartupEntriesPort,
+                    ),
+                    Arc::new(
+                        erpx_work_projection_server::public::account_switcher::PgSwitcherAdminAvailabilityPort,
+                    ),
+                    Arc::new(
+                        erpx_work_projection_server::public::account_switcher::CatalogueSwitcherLauncherProductsPort,
+                    ),
+                    erpx_work_projection_server::public::account_switcher::holding_routing_enabled(),
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+            let switcher_backend = Arc::new(
+                erpx_work_projection_server::public::account_switcher::LocalAccountSwitcherBackend::new(
+                    switcher_ports.clone(),
+                    switcher_ports.clone(),
+                    switcher_ports.clone(),
+                    switcher_ports.clone(),
+                    switcher_ports.clone(),
+                    switcher_ports.clone(),
+                ),
+            );
+            let switcher_targets = config
+                .products
+                .iter()
+                .map(|product| {
+                    erpx_work_projection_server::public::account_switcher::AccountSwitcherTarget {
+                        host: product.host.clone(),
+                        audience: product.audience.clone(),
+                        origin: product.origin.clone(),
+                        backend: switcher_backend.clone(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            router = router.merge(
+                erpx_work_projection_server::public::account_switcher::account_switcher_router(
+                    switcher_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
     }
     if !config.support_ticket_writes.is_empty() {
         let catalogue = Arc::new(

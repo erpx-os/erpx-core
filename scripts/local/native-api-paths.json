@@ -2213,6 +2213,56 @@
       "host": "admin.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/platform/commercial/packages/apply"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/account/switcher-context"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/account/role-selection"
     }
   ],
   "platformPrefixes": [
