@@ -280,7 +280,7 @@ export function createFlowPlanningApplication<Effect>(ports: FlowPlanningPorts<E
                 const proposed = fresh?.steps.find(s => s.stage === key);
                 if (key === "department_approval" && !saved && ((approvalSteps.length > 0) || (fresh && !fresh.blockedReason && !proposed)))
                     continue;
-                let ids = saved ? saved.approver_pool_json && instance ? await ports.expensePoolCandidates(instance, saved, approvalSteps) : [saved.approver_user_id] : proposed?.candidateUserIds ?? (proposed ? [proposed.userId] : []);
+                let ids = saved ? saved.approver_pool_json && instance ? await ports.expensePoolCandidates(instance, saved, approvalSteps, actor) : [saved.approver_user_id] : proposed?.candidateUserIds ?? (proposed ? [proposed.userId] : []);
                 if (saved?.state === "approved")
                     ids = [saved.approver_user_id];
                 add(key, label, role, ids, saved && !saved.approver_pool_json ? saved.approver_user_id : undefined, !ids.length ? fresh?.blockedReason ?? undefined : undefined);
@@ -353,7 +353,7 @@ export function createFlowPlanningApplication<Effect>(ports: FlowPlanningPorts<E
                     const labels: Record<string, string> = { department_approval: "Approve business purpose", accounts_review: "Prepare planned spending details", accounts_approval: "Approve planned spending before ordering" };
                     for (const [index, step] of route.steps.entries()) {
                         const decision = approval.decisions?.find(d => d.stage === step.stage);
-                        const pool = decision ? [decision.userId] : await ports.spendingStepCandidates(scope, owner, [str(row.created_by)], step, (approval.decisions ?? []).filter(d => route.steps.findIndex(s => s.stage === d.stage) < index).map(d => d.userId));
+                        const pool = decision ? [decision.userId] : await ports.spendingStepCandidates(scope, owner, [str(row.created_by)], step, (approval.decisions ?? []).filter(d => route.steps.findIndex(s => s.stage === d.stage) < index).map(d => d.userId), actor);
                         add(policy ? `purchase_${index}` : `purchase_${step.stage}`, labels[step.stage!] ?? "Approve spending", step.snapshot?.departmentPolicyVersion !== undefined ? "personal_approver" : step.requiredRole ?? "people_manager", pool, decision?.userId ?? step.userId);
                     }
                     if (current === "awaiting_approval")
@@ -364,9 +364,9 @@ export function createFlowPlanningApplication<Effect>(ports: FlowPlanningPorts<E
                     add("awaiting_approval", "Approve department request", "people_manager", (route.steps[0]?.candidateUserIds ?? []).filter(id => !approval.pool || approval.pool.includes(id)));
                 }
             }
-            const resolved = row.team_id ? null : await ports.resolveServiceTeam(scope, str(row.category));
+            const resolved = row.team_id ? null : await ports.resolveServiceTeam(scope, str(row.category), actor);
             const teamId = str(row.team_id) || resolved?.team.id || null;
-            const handlers = await ports.teamHandlers(scope, teamId);
+            const handlers = await ports.teamHandlers(scope, teamId, actor);
             const leads = handlers.filter(h => h.responsibility === "lead");
             add("queued", "Assign request to a team member", "team_lead", leads.map(h => h.user_id));
             add("in_progress", "Handle request and record outcome", "team_member", handlers.map(h => h.user_id), str(row.assignee_user_id) || undefined);

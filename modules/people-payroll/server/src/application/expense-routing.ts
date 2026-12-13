@@ -1,5 +1,5 @@
 import type { OrganizationPerson } from "@erpx/organization-server/public/profile-facts";
-import type { RecordScope, RouteStep, StaffPerson } from "@erpx/operations-server/public/staff-policy";
+import type { RecordScope, RouteStep, StaffPerson, StaffActor } from "@erpx/operations-server/public/staff-policy";
 import type {ApprovalInstance,ApprovalStep} from '@erpx/workflow-server/public/approvals';
 import type { SpendingKind, SpendingTemplate } from "@erpx/platform-shared-ui/lib/spending";
 import { hasIndependentSpendingTeam, independentAccountingCandidates, selectSpendingException } from "@erpx/people-payroll-server/domain/expense-routing-rules";
@@ -9,6 +9,7 @@ type ExpenseRoutingGuard = { readonly native: unknown };
 export type ExpenseRoutePlan = { scope: RecordScope; steps: RouteStep[]; blockedReason: string | null; guards?: ExpenseRoutingGuard[] };
 type ExpenseProfileRoster = { people: OrganizationPerson[]; issues(person: OrganizationPerson): string[] };
 type ExpenseSavedParticipant = { stage?: string; requiredRole?: string; candidateUserIds?: string[]; snapshot?: Record<string, unknown> };
+export type ExpenseIdentityActor = Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId">;
 export interface ExpenseRoutingPorts {
   error: ExpenseCommandPort["error"];
   /** Only native policy errors become a blocked route; infrastructure failures propagate. */
@@ -21,7 +22,7 @@ export interface ExpenseRoutingPorts {
   reportingChain(people: StaffPerson[], personId: string): StaffPerson[];
   engagementGuard(staff: StaffPerson): ExpenseRoutingGuard;
   roleUsers(scope: RecordScope, role: string | null): Promise<string[]>;
-  identities(companyId: string, users: string[]): Promise<string[]>;
+  identities(companyId: string, users: string[], actor?: ExpenseIdentityActor): Promise<string[]>;
   roster(companyId: string): Promise<ExpenseProfileRoster>;
   today(): string;
   template(companyId: string): Promise<SpendingTemplate>;
@@ -95,12 +96,12 @@ export function createExpenseRoute(ports: ExpenseRoutingPorts) {
 }
 
 export function createSpendingStepCandidates(ports: ExpenseRoutingPorts) {
-  return async (scope: RecordScope, requester: string, preparers: string[], step: ExpenseSavedParticipant, decisions: string[]) => {
+  return async (scope: RecordScope, requester: string, preparers: string[], step: ExpenseSavedParticipant, decisions: string[], actor?: ExpenseIdentityActor) => {
     if (step.stage === "department_approval" && step.snapshot && "departmentPolicyVersion" in step.snapshot) {
       const id = step.candidateUserIds?.[0];
       return id && ![requester, ...preparers, ...decisions].includes(id) && await ports.departmentEligible(scope.company_id, id, step.snapshot) ? [id] : [];
     }
-    const forbidden = new Set(await ports.identities(scope.company_id, [requester, ...preparers, ...decisions])), saved = await ports.identities(scope.company_id, step.candidateUserIds ?? []), members = await ports.spendingUsers(scope, step.requiredRole ?? (step.stage === "department_approval" ? "people_manager" : null));
+    const forbidden = new Set(await ports.identities(scope.company_id, [requester, ...preparers, ...decisions], actor)), saved = await ports.identities(scope.company_id, step.candidateUserIds ?? [], actor), members = await ports.spendingUsers(scope, step.requiredRole ?? (step.stage === "department_approval" ? "people_manager" : null));
     const claimant = await ports.staff(scope.company_id, requester).catch(() => null);
     if (!claimant?.level_number) return [];
     const roster = await ports.roster(scope.company_id), person = roster.people.find(person => person.engagement_id === claimant.engagement_id), exception = step.snapshot?.exception as { action?: string } | undefined;
@@ -115,17 +116,17 @@ export function createSpendingStepCandidates(ports: ExpenseRoutingPorts) {
 
 export function createExpensePoolCandidates(ports: ExpenseRoutingPorts) {
   const legacyRoute = createLegacyExpenseRoute(ports), spendingCandidates = createSpendingStepCandidates(ports);
-  return async (instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[]) => {
+  return async (instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[], actor?: ExpenseIdentityActor) => {
     const claim = await ports.claim(instance);
     if (!claim) return [];
     const snapshot = JSON.parse(step.route_snapshot_json ?? "{}") as { spendingPolicy?: number }, decisions = steps.filter(previous => previous.ordinal < step.ordinal && previous.state === "approved").map(previous => previous.approver_user_id);
-    if (snapshot.spendingPolicy) return spendingCandidates(instance, claim.claimant_user_id, [claim.prepared_by], { snapshot: JSON.parse(step.route_snapshot_json ?? "{}"), stage: step.stage ?? undefined, requiredRole: step.required_role ?? undefined, candidateUserIds: JSON.parse(step.approver_pool_json ?? "[]") }, decisions);
-    const forbidden = new Set(await ports.identities(instance.company_id, [claim.claimant_user_id, claim.prepared_by, ...decisions]));
-    if (step.stage === "accounts_approval") { const accounting = JSON.parse(claim.accounting_json) as { preparedBy?: string }; if (accounting.preparedBy) for (const id of await ports.identities(instance.company_id, [accounting.preparedBy])) forbidden.add(id); }
+    if (snapshot.spendingPolicy) return spendingCandidates(instance, claim.claimant_user_id, [claim.prepared_by], { snapshot: JSON.parse(step.route_snapshot_json ?? "{}"), stage: step.stage ?? undefined, requiredRole: step.required_role ?? undefined, candidateUserIds: JSON.parse(step.approver_pool_json ?? "[]") }, decisions, actor);
+    const forbidden = new Set(await ports.identities(instance.company_id, [claim.claimant_user_id, claim.prepared_by, ...decisions], actor));
+    if (step.stage === "accounts_approval") { const accounting = JSON.parse(claim.accounting_json) as { preparedBy?: string }; if (accounting.preparedBy) for (const id of await ports.identities(instance.company_id, [accounting.preparedBy], actor)) forbidden.add(id); }
     let current: string[] = [];
     if (step.stage === "department_approval") current = (await legacyRoute(instance.company_id, claim.claimant_user_id, [claim.prepared_by])).steps[0]?.candidateUserIds ?? [];
     else if (step.required_role) current = await ports.roleUsers(instance, step.required_role);
-    const saved = await ports.identities(instance.company_id, JSON.parse(step.approver_pool_json ?? "[]") as string[]), candidates = current.filter(id => saved.includes(id) && !forbidden.has(id));
+    const saved = await ports.identities(instance.company_id, JSON.parse(step.approver_pool_json ?? "[]") as string[], actor), candidates = current.filter(id => saved.includes(id) && !forbidden.has(id));
     if (step.stage === "department_approval") return candidates;
     const payers = (await ports.roleUsers(instance, "treasury")).filter(id => !forbidden.has(id));
     if (step.stage === "accounts_approval") return independentAccountingCandidates("accounts_approval", candidates, [], payers);

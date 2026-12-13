@@ -1,6 +1,6 @@
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
-export type StaffActor = Pick<WorkContext, "userId" | "assignmentId" | "role" | "companyId" | "branchId" | "departmentId" | "authority" | "iam">;
+export type StaffActor = Pick<WorkContext, "userId" | "assignmentId" | "role" | "companyId" | "branchId" | "departmentId" | "authority" | "iam"> & Partial<Pick<WorkContext, "holdingId" | "holdingSlug">>;
 export type RecordScope = {
     company_id: string;
     branch_id: string | null;

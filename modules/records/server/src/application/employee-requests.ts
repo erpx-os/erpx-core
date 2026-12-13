@@ -318,7 +318,7 @@ const{requestAccess,getEmployeeRequest,requestAttachments,employeeRequestDetail,
             const route = input.kind === "service" ? null : await submittedRoute(row);
             if (route)
                 return ports.namedRoute(actor, route);
-            const resolved = await ports.resolveServiceTeam(scope, input.category);
+            const resolved = await ports.resolveServiceTeam(scope, input.category, actor);
             return resolved ? { team: resolved.team.name, steps: [{ label: "Receive and assign", person: resolved.team.name }, { label: "Resolve and request confirmation", person: resolved.team.name }, { label: "Confirm outcome", person: "Requester" }], blockers: [] } : { steps: [], setupPath: "/settings?section=approvals&tab=templates#service-teams", blockers: [`Configure ${categoryLabel(input.category)} coverage for this location in Administration. Contact the Company service administrator.`] };
         }
         catch (error) {
@@ -356,13 +356,13 @@ async function requestAccess(actor: WorkContext, row: EmployeeRequest, override 
         if (!designated && !superior && (!ports.inServiceWorkspace(actor, row) ||
             !(await ports.serviceMember(row, actor.userId))))
             throw new BusinessRuleError(404, "REQUEST_NOT_FOUND", "This request is outside your current workspace.");
-        const owner = await ports.serviceOwner(actor), handlers = await ports.teamHandlers(row, row.team_id), member = handlers.find((h) => h.user_id === actor.userId);
+        const owner = await ports.serviceOwner(actor), handlers = await ports.teamHandlers(row, row.team_id, actor), member = handlers.find((h) => h.user_id === actor.userId);
         let route: ApprovalRoute | null = null, pool: string[] = [];
         if (row.state === "awaiting_approval") {
             if (saved.route?.steps.some(s => s.snapshot?.spendingPolicy || s.snapshot?.departmentPolicyVersion !== undefined)) {
                 route = saved.route;
                 const step = route.steps[saved.currentStep ?? 0];
-                pool = step ? await ports.spendingStepCandidates(row, row.requester_user_id, [row.created_by], { ...step, candidateUserIds: saved.pool }, (saved.decisions ?? []).map(d => d.userId)) : [];
+                pool = step ? await ports.spendingStepCandidates(row, row.requester_user_id, [row.created_by], { ...step, candidateUserIds: saved.pool }, (saved.decisions ?? []).map(d => d.userId), actor) : [];
             }
             else {
                 route = await ports.resourceRequestRoute(row.company_id, row.requester_user_id, row.created_by);

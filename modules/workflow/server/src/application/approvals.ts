@@ -321,14 +321,14 @@ async function initializeLegacyApproval(instance: ApprovalInstance): Promise<App
         }
         return ((await currentApproval(instance.record_type, instance.record_id, instance.company_id)) ?? instance);
     }
-async function stepBlock(instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[]): Promise<string | null> {
+async function stepBlock(instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[], actor?: Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId">): Promise<string | null> {
         const snapshot = JSON.parse(step.route_snapshot_json ?? "{}") as Record<string, unknown>;
         if (step.stage === "department_approval" && "departmentPolicyVersion" in snapshot && !await ports.departmentStepEligible(instance.company_id, step.approver_user_id, snapshot))
             return "The selected department approver no longer occupies the saved position. Reroute with a reason.";
         if (step.stage === "hr_approval" && snapshot.appointedPersonId && !await ports.appointedHrEligible(instance.company_id, step.approver_user_id, snapshot.appointedPersonId))
             return "The appointed HR reviewer is unavailable. Reroute with a reason.";
         if (instance.record_type === "expense" && step.approver_pool_json)
-            return (await ports.expensePoolCandidates(instance, step, steps)).length
+            return (await ports.expensePoolCandidates(instance, step, steps, actor)).length
                 ? null
                 : "No eligible independent reviewer remains. Resolve this approval in Administration.";
         try {
@@ -365,7 +365,7 @@ function roleGuard(key: string, instance: RecordScope, step: Pick<ApprovalStep, 
         const permission = step.authority === "department" || step.authority === "named" ? "people_manager" : step.authority;
         return r.guard26(key, label, step.approver_user_id, instance.company_id, permission, now, now, step.authority, instance.branch_id, instance.department_id);
     }
-async function approvalView(kind: ApprovalKind, id: string, actor: Pick<StaffActor, "companyId" | "userId" | "role" | "assignmentId"> & {
+async function approvalView(kind: ApprovalKind, id: string, actor: Pick<StaffActor, "companyId" | "userId" | "role" | "assignmentId" | "holdingId" | "holdingSlug"> & {
         inspection?: true;
     }): Promise<ApprovalView> {
         if (kind === "legal")
@@ -378,7 +378,7 @@ async function approvalView(kind: ApprovalKind, id: string, actor: Pick<StaffAct
             ? (steps.find((s) => s.ordinal === instance.current_step) ?? null)
             : null;
         const poolCandidates = currentApprover?.approver_pool_json && instance?.record_type === "expense"
-            ? await ports.expensePoolCandidates(instance, currentApprover, steps)
+            ? await ports.expensePoolCandidates(instance, currentApprover, steps, actor)
             : null;
         const blockedReason = instance?.blocked_reason ??
             (currentApprover
@@ -386,7 +386,7 @@ async function approvalView(kind: ApprovalKind, id: string, actor: Pick<StaffAct
                     ? poolCandidates.length
                         ? null
                         : "No eligible independent reviewer remains. Resolve this approval in Administration."
-                    : await stepBlock(instance!, currentApprover, steps)
+                    : await stepBlock(instance!, currentApprover, steps, actor)
                 : null);
         const policyStep = !!currentApprover && (currentApprover.stage === "department_approval" && "departmentPolicyVersion" in JSON.parse(currentApprover.route_snapshot_json ?? "{}") || currentApprover.stage === "hr_approval" && !!JSON.parse(currentApprover.route_snapshot_json ?? "{}").appointedPersonId);
         const activeScope = instance ? !!await r.readApprovalViewActiveScope(actor.assignmentId, actor.userId, actor.companyId, actor.role, ports.clock.now(), ports.clock.now(), policyStep, instance.branch_id, instance.department_id) : false;
@@ -516,7 +516,7 @@ async function prepareDecision(actor: StaffActor, key: string, kind: ApprovalKin
             for (const userId of kind === "expense" && next.approver_pool_json
                 ? await ports.expensePoolCandidates(instance, next, view.steps.map((s) => s.id === step.id
                     ? { ...s, state: "approved", approver_user_id: actor.userId }
-                    : s))
+                    : s), actor)
                 : [next.approver_user_id])
                 statements.push(await ports.notification(instance, userId, kind, id, version + 1, "Approval needs your decision"));
         return { statements, final, instance, next };
@@ -586,7 +586,7 @@ export function createApprovalsApplication<Effect>(ports:ApprovalsPorts<Effect>)
                 }
             }
         }
-        const blocked = await stepBlock(instance, replacement, steps);
+        const blocked = await stepBlock(instance, replacement, steps, actor);
         if (blocked)
             throw new BusinessRuleError(422, "APPROVER_INELIGIBLE", blocked);
         const state = instance.record_type === "leave"

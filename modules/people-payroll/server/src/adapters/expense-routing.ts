@@ -1,5 +1,5 @@
 import { PP_RD19_ACTIVE_ENGAGEMENT_EXISTS_SQL } from './pp-read-tail-r19-sources';
-import { createExpenseRoute, createLegacyExpenseRoute, createSpendingUsers, createExpensePoolCandidates, createSpendingStepCandidates, type ExpenseRoutePlan, type ExpenseRoutingPorts } from "@erpx/people-payroll-server/application/expense-routing";
+import { createExpenseRoute, createLegacyExpenseRoute, createSpendingUsers, createExpensePoolCandidates, createSpendingStepCandidates, type ExpenseIdentityActor, type ExpenseRoutePlan, type ExpenseRoutingPorts } from "@erpx/people-payroll-server/application/expense-routing";
 /** Native Expense adapter; preserves legacy persistence and command semantics. */
 import {policyRead} from "@erpx/identity-access-server/public/iam-read-snapshot";
 import {nativePpGuard} from './native-people-payroll-command';
@@ -55,7 +55,7 @@ function nativeExpenseRoutingPorts(db: SqlDatabase): ExpenseRoutingPorts {
     reportingChain,
     engagementGuard: staff => ({ native: { query: PP_RD19_ACTIVE_ENGAGEMENT_EXISTS_SQL, args: [staff.engagement_id, staff.engagement_version] } }),
     roleUsers: (scope, role) => expenseRoleUsers(db, scope, role),
-    identities: (companyId, users) => personIdentityIds(db, companyId, users),
+    identities: (companyId, users, actor) => personIdentityIds(db, companyId, users, actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined),
     roster: companyId => reportingRosterFacts(db, companyId),
     today: () => new Date().toISOString().slice(0, 10),
     template: companyId => spendingTemplate(db, companyId),
@@ -74,8 +74,8 @@ function nativeExpenseRoute(plan: ExpenseRoutePlan): ApprovalRoute {
 export async function legacyExpenseRoute(db: SqlDatabase, companyId: string, userId: string, excluded: string[] = [], departmentOnly = false): Promise<ApprovalRoute> {
   return nativeExpenseRoute(await createLegacyExpenseRoute(nativeExpenseRoutingPorts(db))(companyId, userId, excluded, departmentOnly));
 }
-export async function expensePoolCandidates(db: SqlDatabase, instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[]) {
-  return createExpensePoolCandidates(nativeExpenseRoutingPorts(db))(instance, step, steps);
+export async function expensePoolCandidates(db: SqlDatabase, instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[], actor?: ExpenseIdentityActor) {
+  return createExpensePoolCandidates(nativeExpenseRoutingPorts(db))(instance, step, steps, actor);
 }
 /** Employee resource requests reuse department eligibility, without expense finance stages. */
 export function resourceRequestRoute(db: SqlDatabase, companyId: string, requester: string, preparer: string) {
@@ -89,6 +89,6 @@ export async function expenseRoute(db: SqlDatabase, companyId: string, userId: s
   return nativeExpenseRoute(await createExpenseRoute(nativeExpenseRoutingPorts(db))(companyId, userId, excluded, departmentOnly, kind));
 }
 /** Revalidate saved participants; never resolve a new reporting chain behind an existing decision. */
-export async function spendingStepCandidates(db: SqlDatabase, scope: RecordScope, requester: string, preparers: string[], step: { stage?: string; requiredRole?: string; candidateUserIds?: string[]; snapshot?: Record<string, unknown> }, decisions: string[]) {
-  return createSpendingStepCandidates(nativeExpenseRoutingPorts(db))(scope, requester, preparers, step, decisions);
+export async function spendingStepCandidates(db: SqlDatabase, scope: RecordScope, requester: string, preparers: string[], step: { stage?: string; requiredRole?: string; candidateUserIds?: string[]; snapshot?: Record<string, unknown> }, decisions: string[], actor?: ExpenseIdentityActor) {
+  return createSpendingStepCandidates(nativeExpenseRoutingPorts(db))(scope, requester, preparers, step, decisions, actor);
 }
