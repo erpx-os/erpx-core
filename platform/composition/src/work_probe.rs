@@ -159,6 +159,10 @@ use erpx_work_projection_server::public::work_snapshot_sources::{
     BenefitElectionWorkRow, SupportAlertWorkRow as WpSupportAlertWorkRow,
 };
 use sqlx::{PgConnection, Row};
+use erpx_work_projection_server::public::other_flow_work::{
+    OtherFlowKind, OtherFlowResolved, OtherFlowWorkRow,
+};
+use erpx_workflow_server::public::flow_work::EnrichedFlowFact;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -927,6 +931,584 @@ impl erpx_workflow_server::public::flow_resolution::CommerceOrderFlowFactsPort
     }
 }
 
+// ---------------------------------------------------------------------------
+// otherFlowWork composition binding adapters (R7T6W12 draft).
+// Mirrors the OrderFlowGuard template above: project the workflow
+// FlowResolutionActor onto the owner actor, call the owner read,
+// map the purchased access 1:1 (None = enforcement disabled).
+
+fn other_flow_purchased_access(
+    new_work: bool,
+    settle_existing: bool,
+    history: bool,
+) -> erpx_workflow_server::public::flow_resolution::PurchasedAccess {
+    erpx_workflow_server::public::flow_resolution::PurchasedAccess {
+        new_work,
+        settle_existing,
+        history,
+    }
+}
+
+fn inventory_flow_actor(
+    actor: &erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+) -> erpx_inventory_server::public::flow_purchase_guard::InventoryFlowActor {
+    erpx_inventory_server::public::flow_purchase_guard::InventoryFlowActor {
+        user_id: actor.user_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        role: actor.role.clone(),
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        has_inventory_read: actor.has_inventory_read,
+    }
+}
+
+/// Inventory purchase facts over the composition `purchase_axes`
+/// helper (the CountPurchasedAccess pattern, kept local so this
+/// binding needs no visibility change in inventory_count_reads).
+struct OtherFlowInventoryPurchaseFacts {
+    holding: HoldingId,
+}
+
+impl erpx_inventory_server::public::flow_purchase_guard::InventoryPurchaseAccessPort
+    for OtherFlowInventoryPurchaseFacts
+{
+    fn purchased_accesses<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company: &'a str,
+        capabilities: &'a [&'a str],
+        mode: erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<
+        'a,
+        std::collections::BTreeMap<
+            String,
+            erpx_inventory_server::public::flow_purchase_guard::InventoryPurchasedAccess,
+        >,
+        BusinessError,
+    > {
+        Box::pin(async move {
+            let company_id = CompanyId::new(company)?;
+            let package_mode = match mode {
+                erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Disabled => {
+                    PackageEnforcementMode::Disabled
+                }
+                erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Shadow => {
+                    PackageEnforcementMode::Shadow
+                }
+                erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Enforced => {
+                    PackageEnforcementMode::Enforced
+                }
+            };
+            let axes = purchase_axes(
+                connection,
+                &self.holding,
+                &company_id,
+                capabilities,
+                &[
+                    CapabilityPurpose::NewWork,
+                    CapabilityPurpose::SettleExisting,
+                    CapabilityPurpose::History,
+                ],
+                package_mode,
+                now,
+            )
+            .await?;
+            Ok(capabilities
+                .iter()
+                .map(|capability| {
+                    (
+                        (*capability).to_owned(),
+                        erpx_inventory_server::public::flow_purchase_guard::InventoryPurchasedAccess {
+                            new_work: axis(&axes, capability, CapabilityPurpose::NewWork),
+                            settle_existing: axis(&axes, capability, CapabilityPurpose::SettleExisting),
+                            history: axis(&axes, capability, CapabilityPurpose::History),
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+}
+
+/// Workflow marked-count authority bridge: the workflow trait takes
+/// `FlowResolutionActor` + workflow `MarkedCountKind`, the inventory
+/// owner port takes `InventoryFlowActor` + inventory kind. Variants
+/// map 1:1; the delegate is the owner PG port.
+struct OtherFlowMarkedAuthority;
+
+impl erpx_workflow_server::public::flow_resolution::MarkedCountAuthorityPort
+    for OtherFlowMarkedAuthority
+{
+    fn require_marked_authority<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        kind: erpx_workflow_server::public::flow_resolution::MarkedCountKind,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let kind = match kind {
+                erpx_workflow_server::public::flow_resolution::MarkedCountKind::Service => {
+                    erpx_inventory_server::public::marked_count_authority::MarkedCountKind::Service
+                }
+                erpx_workflow_server::public::flow_resolution::MarkedCountKind::Pos => {
+                    erpx_inventory_server::public::marked_count_authority::MarkedCountKind::Pos
+                }
+                erpx_workflow_server::public::flow_resolution::MarkedCountKind::Manufacturing => {
+                    erpx_inventory_server::public::marked_count_authority::MarkedCountKind::Manufacturing
+                }
+                erpx_workflow_server::public::flow_resolution::MarkedCountKind::Initial => {
+                    erpx_inventory_server::public::marked_count_authority::MarkedCountKind::Initial
+                }
+            };
+            let actor = inventory_flow_actor(actor);
+            let port =
+                erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort::new();
+            <erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort as erpx_inventory_server::public::marked_count_authority::MarkedCountAuthorityPort>::require_marked_authority(&port, connection, &actor, kind, now).await
+        })
+    }
+}
+
+/// Inventory count/transfer purchase guard over the owner reads.
+/// The workflow `authority` argument is not forwarded: the owner
+/// count read consumes the inventory marked port directly, and the
+/// bridge above delegates to that same port, so both paths converge.
+struct OtherFlowInventoryGuard {
+    holding: HoldingId,
+}
+
+impl erpx_workflow_server::public::flow_resolution::InventoryFlowPurchaseGuard
+    for OtherFlowInventoryGuard
+{
+    fn count_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        id: &'a str,
+        _authority: &'a dyn erpx_workflow_server::public::flow_resolution::MarkedCountAuthorityPort,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+        Box::pin(async move {
+            let actor = inventory_flow_actor(actor);
+            let facts = OtherFlowInventoryPurchaseFacts {
+                holding: self.holding.clone(),
+            };
+            let authority =
+                erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort::new();
+            let access = erpx_inventory_server::public::flow_purchase_guard::require_count_flow_read(
+                connection, &actor, id, now, &facts, &authority,
+            )
+            .await?;
+            Ok(access.map(|access| {
+                other_flow_purchased_access(access.new_work, access.settle_existing, access.history)
+            }))
+        })
+    }
+
+    fn transfer_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        id: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+        Box::pin(async move {
+            let actor = inventory_flow_actor(actor);
+            let facts = OtherFlowInventoryPurchaseFacts {
+                holding: self.holding.clone(),
+            };
+            let access = erpx_inventory_server::public::flow_purchase_guard::require_transfer_flow_read(
+                connection, &actor, id, now, &facts,
+            )
+            .await?;
+            Ok(access.map(|access| {
+                other_flow_purchased_access(access.new_work, access.settle_existing, access.history)
+            }))
+        })
+    }
+}
+
+fn workforce_flow_actor(
+    actor: &erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+) -> erpx_people_payroll_server::public::leave_flow_guard::WorkforceFlowActor {
+    erpx_people_payroll_server::public::leave_flow_guard::WorkforceFlowActor {
+        user_id: actor.user_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        role: actor.role.clone(),
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        has_leave_evidence_read: actor.has_leave_evidence_read,
+        has_authority_context: actor.has_authority_context,
+        session_id: actor.session_id.clone(),
+        authority_revision: actor.authority_revision,
+        assignment_version: actor.assignment_version,
+        role_revision: actor.role_revision,
+        identity_version: actor.identity_version,
+        emergency_until: actor.emergency_until,
+        hr_appointment_version: actor.hr_appointment_version,
+    }
+}
+
+/// One workforce guard for both leave and payroll limbs (the
+/// combined resolver shares one `W`). The payroll owner read is
+/// actor-scoped: the trait record id is not bound.
+struct OtherFlowWorkforceGuard;
+
+impl erpx_workflow_server::public::flow_resolution::WorkforceFlowPurchaseGuard
+    for OtherFlowWorkforceGuard
+{
+    fn payroll_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        _id: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+        Box::pin(async move {
+            let actor = workforce_flow_actor(actor);
+            let access =
+                erpx_people_payroll_server::public::leave_flow_guard::require_payroll_flow_access(
+                    connection, &actor, now,
+                )
+                .await?;
+            Ok(access.map(|access| {
+                other_flow_purchased_access(access.new_work, access.settle_existing, access.history)
+            }))
+        })
+    }
+
+    fn leave_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        id: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+        Box::pin(async move {
+            let actor = workforce_flow_actor(actor);
+            let access =
+                erpx_people_payroll_server::public::leave_flow_guard::require_leave_flow_read(
+                    connection, &actor, id, now,
+                )
+                .await?;
+            Ok(access.map(|access| {
+                other_flow_purchased_access(access.new_work, access.settle_existing, access.history)
+            }))
+        })
+    }
+}
+
+/// Finance legacy-journal fence (company-bound only; `()` result).
+struct OtherFlowJournalGuard;
+
+impl erpx_workflow_server::public::flow_resolution::JournalFlowGuard for OtherFlowJournalGuard {
+    fn journal_guard<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        id: &'a str,
+        _now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            erpx_finance_server::public::journal_flow_guard::require_journal_flow_read(
+                connection, &actor.company_id, id,
+            )
+            .await
+        })
+    }
+}
+
+/// Finance legacy-invoice fence; a passed fence admits with `None`
+/// (the landed port carries no purchase fact).
+struct OtherFlowInvoiceGuard;
+
+impl erpx_workflow_server::public::flow_resolution::InvoiceFlowGuard for OtherFlowInvoiceGuard {
+    fn invoice_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        id: &'a str,
+        _now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::PurchasedAccess>, BusinessError> {
+        Box::pin(async move {
+            erpx_finance_server::public::invoice_flow::require_invoice_flow_read(
+                connection, &actor.company_id, id,
+            )
+            .await?;
+            Ok(None)
+        })
+    }
+}
+
+/// Invoice facts: records definitions request, finance posted-by,
+/// people-payroll strict spending pools. All three owner reads are
+/// company/actor-scoped exactly as the trait binds them.
+struct OtherFlowInvoiceFacts;
+
+impl erpx_workflow_server::public::flow_resolution::InvoiceFlowFactsPort
+    for OtherFlowInvoiceFacts
+{
+    fn invoice_request<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        source_id: Option<&'a str>,
+        _now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<erpx_workflow_server::public::flow_resolution::InvoiceRequestFact>, BusinessError> {
+        Box::pin(async move {
+            let fact = erpx_records_server::public::flow_routing_request::read_definitions_request(
+                connection, &actor.company_id, source_id,
+            )
+            .await?;
+            Ok(fact.map(|fact| {
+                erpx_workflow_server::public::flow_resolution::InvoiceRequestFact {
+                    requester_user_id: fact.requester_user_id,
+                    created_by: fact.created_by,
+                    approval_json: fact.approval_json,
+                }
+            }))
+        })
+    }
+
+    fn invoice_journal_posted_by<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        journal_id: &'a str,
+        _now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
+        Box::pin(async move {
+            erpx_finance_server::public::invoice_flow::read_workflow_journal_posted_by(
+                connection, &actor.company_id, journal_id,
+            )
+            .await
+        })
+    }
+
+    fn invoice_spending_users<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        role: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+        Box::pin(async move {
+            erpx_people_payroll_server::public::spending_users::spending_user_ids(
+                connection, &actor.company_id, branch_id, department_id, role, now,
+            )
+            .await
+        })
+    }
+}
+
+/// People-local route fact onto the workflow fact; the people
+/// scope is dropped (the workflow fact carries none) and the
+/// snapshot policy flag reduces to key presence, mirroring
+/// `snapshot_has_department_policy` in the owner facts port.
+fn other_flow_route_fact(
+    route: erpx_people_payroll_server::public::expense_route::ExpenseRouteFact,
+) -> erpx_workflow_server::public::flow_resolution::ExpenseRouteFact {
+    erpx_workflow_server::public::flow_resolution::ExpenseRouteFact {
+        steps: route
+            .steps
+            .into_iter()
+            .map(|step| {
+                erpx_workflow_server::public::flow_resolution::ExpenseRouteStepFact {
+                    user_id: step.user_id,
+                    authority: step.authority,
+                    candidate_user_ids: step.candidate_user_ids,
+                    required_role: step.required_role,
+                    stage: step.stage,
+                    snapshot_department_policy: step
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.as_object())
+                        .is_some_and(|object| object.contains_key("departmentPolicyVersion")),
+                }
+            })
+            .collect(),
+        blocked_reason: route.blocked_reason,
+    }
+}
+
+/// Request facts over the people-payroll route ports. Purchase
+/// route = modern `expense_route` at `SpendingKind::Purchase`;
+/// department route = `legacy_expense_route(department_only)`.
+/// Step candidates bridge the workflow bool policy flag back to a
+/// snapshot carrying only the version key: the department/head
+/// snapshot fields are not present on the workflow fact, so a
+/// department-policy step revalidates through the person branch
+/// and fails closed to no candidates (recorded parity delta; the
+/// faithful fix is snapshot JSON on the workflow fact).
+struct OtherFlowRequestFacts;
+
+impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort
+    for OtherFlowRequestFacts
+{
+    fn request_purchase_route<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        _actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        company: &'a str,
+        owner: &'a str,
+        excluded: &'a [&'a str],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, erpx_workflow_server::public::flow_resolution::ExpenseRouteFact, BusinessError> {
+        Box::pin(async move {
+            let excluded: Vec<String> = excluded.iter().map(|value| (*value).to_owned()).collect();
+            let mut department = erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
+            let route = erpx_people_payroll_server::public::expense_route::expense_route(
+                connection,
+                &mut department,
+                company,
+                owner,
+                &excluded,
+                false,
+                erpx_people_payroll_server::public::expense_route::SpendingKind::Purchase,
+                now,
+            )
+            .await?;
+            Ok(other_flow_route_fact(route))
+        })
+    }
+
+    fn request_department_route<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        _actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        company: &'a str,
+        owner: &'a str,
+        excluded: &'a [&'a str],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, erpx_workflow_server::public::flow_resolution::ExpenseRouteFact, BusinessError> {
+        Box::pin(async move {
+            let excluded: Vec<String> = excluded.iter().map(|value| (*value).to_owned()).collect();
+            let mut department = erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
+            let route = erpx_people_payroll_server::public::expense_route::legacy_expense_route(
+                connection, &mut department, company, owner, &excluded, true, now,
+            )
+            .await?;
+            Ok(other_flow_route_fact(route))
+        })
+    }
+
+    fn request_spending_step_candidates<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        owner: &'a str,
+        preparers: &'a [&'a str],
+        step: &'a erpx_workflow_server::public::flow_resolution::RequestRouteStepFact,
+        decisions: &'a [&'a str],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
+        Box::pin(async move {
+            let scope = erpx_people_payroll_server::public::spending_users::SpendingScope {
+                company_id: actor.company_id.clone(),
+                branch_id: branch_id.map(str::to_owned),
+                department_id: department_id.map(str::to_owned),
+            };
+            let snapshot = if step.snapshot_department_policy {
+                let mut object = serde_json::Map::new();
+                object.insert(
+                    "departmentPolicyVersion".to_owned(),
+                    serde_json::Value::Bool(true),
+                );
+                Some(serde_json::Value::Object(object))
+            } else {
+                None
+            };
+            let saved = erpx_people_payroll_server::public::expense_route::SavedStepFact {
+                stage: step.stage.clone(),
+                required_role: step.required_role.clone(),
+                candidate_user_ids: step.candidate_user_ids.clone(),
+                snapshot,
+            };
+            let preparers: Vec<String> = preparers.iter().map(|value| (*value).to_owned()).collect();
+            let decisions: Vec<String> = decisions.iter().map(|value| (*value).to_owned()).collect();
+            let mut department = erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
+            let mut identities = erpx_people_payroll_server::public::expense_ports::PgExpenseIdentityPort;
+            erpx_people_payroll_server::public::expense_route::spending_step_candidates(
+                connection,
+                &mut department,
+                &mut identities,
+                &scope,
+                owner,
+                &preparers,
+                &saved,
+                &decisions,
+                now,
+            )
+            .await
+        })
+    }
+}
+
+/// Payroll read actor from the sealed selected context (mirrors
+/// `people_payroll::payroll_actor`): Company is the authenticated
+/// selection, never client-supplied.
+fn other_flow_payroll_actor(
+    current: &AuthorizedWorkContext,
+) -> erpx_people_payroll_server::public::payroll_summary::PayrollReadActor {
+    let workspace = current.selection().workspace();
+    erpx_people_payroll_server::public::payroll_summary::PayrollReadActor {
+        company_id: workspace.company_id.clone(),
+        branch_id: workspace.branch_id.clone(),
+        department_id: workspace.department_id.clone(),
+        permissions: current.command_iam_metadata().permissions.clone(),
+        expires_at: current.expires_at(),
+    }
+}
+
+/// Finance other-flow purchase access (non-reference invoice /
+/// journal): disabled enforcement admits with `None`; otherwise
+/// the `finance.accounting` history/settle axes gated by the
+/// current-assignment scope verdict (the finance_expansion
+/// pattern; retained `financeFlowAccess` binds finance.accounting).
+async fn finance_other_flow_access(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    now: TimestampMillis,
+) -> Result<
+    Option<erpx_finance_server::public::other_flow_work::FinanceOtherFlowPurchaseAccess>,
+    PgTransactionError<BusinessError>,
+> {
+    let mode = crate::finance_supplier_batch::supplier_batch_purchase_mode()
+        .map_err(PgTransactionError::Business)?;
+    match mode {
+        PackageEnforcementMode::Disabled => Ok(None),
+        _ => {
+            let workspace = current.selection().workspace();
+            let axes = purchase_axes(
+                connection,
+                current.holding_id(),
+                &workspace.company_id,
+                &["finance.accounting"],
+                &[CapabilityPurpose::History, CapabilityPurpose::SettleExisting],
+                mode,
+                now,
+            )
+            .await?;
+            let in_scope = finance_current_scope(connection, current).await?;
+            Ok(Some(
+                erpx_finance_server::public::other_flow_work::FinanceOtherFlowPurchaseAccess {
+                    history: in_scope && axis(&axes, "finance.accounting", CapabilityPurpose::History),
+                    settle_existing: in_scope
+                        && axis(&axes, "finance.accounting", CapabilityPurpose::SettleExisting),
+                },
+            ))
+        }
+    }
+}
+
+
 pub(crate) fn flow_resolution_actor(current: &AuthorizedWorkContext) -> erpx_workflow_server::public::flow_resolution::FlowResolutionActor {
     let selected = current.selection();
     let workspace = selected.workspace();
@@ -966,6 +1548,326 @@ pub(crate) fn flow_resolution_actor(current: &AuthorizedWorkContext) -> erpx_wor
 }
 
 impl DomainWorkProbe for WorkSnapshotProbe {
+    fn other_flow_rows<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        current: &'a AuthorizedWorkContext,
+        now: TimestampMillis,
+        kind: OtherFlowKind,
+        reference: bool,
+    ) -> PgWorkFuture<'a, Vec<OtherFlowWorkRow>, BusinessError> {
+        Box::pin(async move {
+            let workspace = current.selection().workspace();
+            match kind {
+                OtherFlowKind::Order => {
+                    // Reference mode reuses the non-reference read:
+                    // no native reference-order rows port exists
+                    // (retained commerceWorkReferenceRows delta;
+                    // the snapshot never requests reference rows).
+                    let actor = erpx_commerce_server::public::other_flow_work::CommerceOtherFlowWorkActor {
+                        company_id: workspace.company_id.as_str().to_owned(),
+                        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
+                        department_id: workspace
+                            .department_id
+                            .as_ref()
+                            .map(|id| id.as_str().to_owned()),
+                        has_commerce_read: current.has_permission("commerce.read"),
+                    };
+                    let rows = erpx_commerce_server::public::other_flow_work::read_order_other_flow_work_rows_pg(
+                        connection, &actor,
+                    )
+                    .await?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| OtherFlowWorkRow {
+                            kind,
+                            id: row.id,
+                            title: row.title,
+                            updated_at: row.updated_at,
+                            archived_at: row.archived_at,
+                            source_type: row.source_type,
+                            created_by: row.created_by,
+                        })
+                        .collect())
+                }
+                OtherFlowKind::Invoice => {
+                    let actor = erpx_finance_server::public::other_flow_work::FinanceOtherFlowWorkActor {
+                        company_id: workspace.company_id.as_str().to_owned(),
+                        has_finance_read: current.has_permission("finance.read"),
+                    };
+                    let rows = if reference {
+                        erpx_finance_server::public::other_flow_work::read_reference_invoice_other_flow_work_rows_pg(connection, &actor).await?
+                    } else {
+                        let access = finance_other_flow_access(connection, current, now).await?;
+                        erpx_finance_server::public::other_flow_work::read_invoice_other_flow_work_rows_pg(
+                            connection, &actor, access.as_ref(),
+                        )
+                        .await?
+                    };
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| OtherFlowWorkRow {
+                            kind,
+                            id: row.id,
+                            title: row.title,
+                            updated_at: row.updated_at,
+                            archived_at: row.archived_at,
+                            source_type: row.source_type,
+                            created_by: row.created_by,
+                        })
+                        .collect())
+                }
+                OtherFlowKind::Journal => {
+                    let actor = erpx_finance_server::public::other_flow_work::FinanceOtherFlowWorkActor {
+                        company_id: workspace.company_id.as_str().to_owned(),
+                        has_finance_read: current.has_permission("finance.read"),
+                    };
+                    let access = if reference {
+                        None
+                    } else {
+                        finance_other_flow_access(connection, current, now).await?
+                    };
+                    let rows = erpx_finance_server::public::other_flow_work::read_journal_other_flow_work_rows_pg(
+                        connection, &actor, access.as_ref(),
+                    )
+                    .await?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| OtherFlowWorkRow {
+                            kind,
+                            id: row.id,
+                            title: row.title,
+                            updated_at: row.updated_at,
+                            archived_at: row.archived_at,
+                            source_type: row.source_type,
+                            created_by: row.created_by,
+                        })
+                        .collect())
+                }
+                OtherFlowKind::Payroll => {
+                    let actor = other_flow_payroll_actor(current);
+                    let rows = erpx_people_payroll_server::public::payroll_work_rows::read_payroll_other_flow_work_rows_pg(
+                        connection, &actor, now,
+                    )
+                    .await?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| OtherFlowWorkRow {
+                            kind,
+                            id: row.id,
+                            title: row.title,
+                            updated_at: row.updated_at,
+                            archived_at: row.archived_at,
+                            source_type: row.source_type,
+                            created_by: row.created_by,
+                        })
+                        .collect())
+                }
+            }
+        })
+    }
+
+    fn other_flow_require_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        current: &'a AuthorizedWorkContext,
+        kind: OtherFlowKind,
+        id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            match kind {
+                OtherFlowKind::Payroll => {
+                    // The trait carries no `now`; the owner access
+                    // read takes the wall clock (selected-context
+                    // expiry is rechecked inside against that time).
+                    let now = TimestampMillis::new(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|elapsed| elapsed.as_millis() as i64)
+                            .unwrap_or(0),
+                    );
+                    let actor = other_flow_payroll_actor(current);
+                    erpx_people_payroll_server::public::payroll_run::require_payroll_run_access_on(
+                        connection, &actor, id, now,
+                    )
+                    .await?;
+                    Ok(())
+                }
+                OtherFlowKind::Journal => {
+                    let selected = current.selection();
+                    let workspace = selected.workspace();
+                    let assignment = selected.assignment();
+                    let actor = erpx_finance_server::public::FinanceActor {
+                        user_id: current.user_id().clone(),
+                        holding_id: current.holding_id().clone(),
+                        company_id: workspace.company_id.clone(),
+                        assignment_id: assignment.id.clone(),
+                    };
+                    let id = RecordId::new(id.to_owned()).map_err(|_| {
+                        BusinessError::new(
+                            FailureKind::NotFound,
+                            "FLOW_NOT_FOUND",
+                            "The referenced record is unavailable in the current workspace.",
+                        )
+                    })?;
+                    erpx_finance_server::public::journal_detail::read_journal_detail(
+                        connection, &actor, &id,
+                    )
+                    .await?;
+                    Ok(())
+                }
+                // No native single-record detail read is bound for
+                // these kinds yet (order detail is repository-
+                // generic; finance has no single-invoice detail
+                // read). Reference mode stays loud instead of
+                // fabricating access; the snapshot never requests
+                // it (reference=false, the only native caller).
+                OtherFlowKind::Order | OtherFlowKind::Invoice => {
+                    Err(PgTransactionError::Business(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "WORK_PROJECTION_SOURCE_UNBOUND",
+                        "The Work Projection probe is not bound for this source.",
+                    )))
+                }
+            }
+        })
+    }
+
+    fn other_flow_facts<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        current: &'a AuthorizedWorkContext,
+        now: TimestampMillis,
+        refs: &'a [(OtherFlowKind, String)],
+    ) -> PgWorkFuture<'a, Vec<OtherFlowResolved>, BusinessError> {
+        Box::pin(async move {
+            let routing = erpx_workflow_server::public::flow_resolution::PgEnrichedFlowRouting::new(
+                erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
+                    erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                        OtherFlowInventoryGuard {
+                            holding: current.holding_id().clone(),
+                        },
+                        OtherFlowMarkedAuthority,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                        OtherFlowWorkforceGuard,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                        OtherFlowJournalGuard,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                        OrderFlowGuard {
+                            holding: current.holding_id().clone(),
+                        },
+                        OrderFlowFactsAdapter,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                        OtherFlowInvoiceGuard,
+                        OtherFlowInvoiceFacts,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                        crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                        crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                        OtherFlowWorkforceGuard,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                        OtherFlowRequestFacts,
+                    ),
+                ),
+            );
+            let actor = flow_resolution_actor(current);
+            let batch_refs: Vec<erpx_workflow_server::public::flow_resolution::FlowResolutionRef> = refs
+                .iter()
+                .map(|(kind, id)| {
+                    erpx_workflow_server::public::flow_resolution::FlowResolutionRef {
+                        flow_kind: kind.as_str().to_owned(),
+                        id: id.clone(),
+                    }
+                })
+                .collect();
+            let facts = routing
+                .resolve_enriched_batch(connection, &actor, &batch_refs, now)
+                .await?;
+            // The source zips survivors with facts by index and a
+            // resolved slot cannot hold None, so a mid-list refusal
+            // cannot drop just that row here. Truncate at the first
+            // refusal: the admitted prefix keeps exact pairing and
+            // the tail drops (fail-closed over-drop, never a wrong
+            // pairing). The faithful fix is an Option fact in the
+            // source probe; see the R7T6W12 report.
+            let mut resolved = Vec::with_capacity(facts.len());
+            for fact in facts {
+                match fact {
+                    Some(fact) => resolved.push(OtherFlowResolved { fact }),
+                    None => break,
+                }
+            }
+            Ok(resolved)
+        })
+    }
+
+    fn enriched_flow_facts<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        current: &'a AuthorizedWorkContext,
+        now: TimestampMillis,
+        refs: &'a [(String, String)],
+    ) -> PgWorkFuture<'a, Vec<Option<EnrichedFlowFact>>, BusinessError> {
+        Box::pin(async move {
+            let routing = erpx_workflow_server::public::flow_resolution::PgEnrichedFlowRouting::new(
+                erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
+                    erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                        OtherFlowInventoryGuard {
+                            holding: current.holding_id().clone(),
+                        },
+                        OtherFlowMarkedAuthority,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                        OtherFlowWorkforceGuard,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                        OtherFlowJournalGuard,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                        OrderFlowGuard {
+                            holding: current.holding_id().clone(),
+                        },
+                        OrderFlowFactsAdapter,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                        OtherFlowInvoiceGuard,
+                        OtherFlowInvoiceFacts,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                        crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                        crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                        OtherFlowWorkforceGuard,
+                    ),
+                    erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                        OtherFlowRequestFacts,
+                    ),
+                ),
+            );
+            let actor = flow_resolution_actor(current);
+            let batch_refs: Vec<erpx_workflow_server::public::flow_resolution::FlowResolutionRef> = refs
+                .iter()
+                .map(|(flow_kind, id)| {
+                    erpx_workflow_server::public::flow_resolution::FlowResolutionRef {
+                        flow_kind: flow_kind.clone(),
+                        id: id.clone(),
+                    }
+                })
+                .collect();
+            routing
+                .resolve_enriched_batch(connection, &actor, &batch_refs, now)
+                .await
+        })
+    }
+
     fn support_ticket_rows<'a>(
         &'a self,
         connection: &'a mut PgConnection,
