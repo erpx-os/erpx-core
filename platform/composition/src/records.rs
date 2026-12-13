@@ -214,6 +214,18 @@ pub(crate) async fn finance_accounting_history(
     mode: PackageEnforcementMode,
     now: TimestampMillis,
 ) -> Result<FinanceHistoryOutcome, PgTransactionError<BusinessError>> {
+    capability_history(connection, company, "finance.accounting", mode, now).await
+}
+
+/// Company-level capability `history` decision on an open connection,
+/// shared by the finance guard and search-time owner gates.
+pub(crate) async fn capability_history(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    capability: &str,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+) -> Result<FinanceHistoryOutcome, PgTransactionError<BusinessError>> {
     if mode == PackageEnforcementMode::Disabled {
         return Ok(FinanceHistoryOutcome {
             allowed: true,
@@ -222,7 +234,7 @@ pub(crate) async fn finance_accounting_history(
     }
     let catalogue = current_package_catalogue()?;
     let check = PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
-        .check("finance.accounting", CapabilityPurpose::History, mode, now)
+        .check(capability, CapabilityPurpose::History, mode, now)
         .await?;
     if mode == PackageEnforcementMode::Shadow {
         eprintln!(
@@ -231,7 +243,7 @@ pub(crate) async fn finance_accounting_history(
                 "event": "commercial.purchase.shadow",
                 "phase": "read",
                 "companyId": company.as_str(),
-                "capability": "finance.accounting",
+                "capability": capability,
                 "purpose": "history",
                 "code": check.decision.as_ref().map(|decision| decision.code),
                 "purchaseRevision": check.revision,

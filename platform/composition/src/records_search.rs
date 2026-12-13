@@ -526,6 +526,58 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     binds,
                                 });
                             }
+                            // Enforced projects source scope (B8): projects
+                            // mode only; NOT(native project source) OR
+                            // visible (kind by records.read x finance.read,
+                            // user/assignment/role/branch/dept binds), plus
+                            // the projects.wbs history generic gate, per TS
+                            // projectSourceReadScope (records surface).
+                            if package_mode("ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                use erpx_operations_server::public::native_operations_read as operations_read;
+                                let records_perm = current
+                                    .permissions()
+                                    .iter()
+                                    .any(|permission| permission == "records.read");
+                                let finance_perm = current
+                                    .permissions()
+                                    .iter()
+                                    .any(|permission| permission == "finance.read");
+                                let kind = match (records_perm, finance_perm) {
+                                    (true, true) => operations_read::RD_PROJECT_VISIBLE_SOURCE_RECORDS_RECORDS_FINANCE,
+                                    (true, false) => operations_read::RD_PROJECT_VISIBLE_SOURCE_RECORDS_RECORDS,
+                                    (false, true) => operations_read::RD_PROJECT_VISIBLE_SOURCE_RECORDS_FINANCE,
+                                    (false, false) => operations_read::RD_PROJECT_VISIBLE_SOURCE_RECORDS_NONE,
+                                };
+                                let visible = operations_read::read_statement(kind)
+                                    .ok_or_else(unavailable)?;
+                                let wbs_history = crate::records::capability_history(
+                                    connection,
+                                    &workspace.company_id,
+                                    "projects.wbs",
+                                    PackageEnforcementMode::Enforced,
+                                    search_time,
+                                )
+                                .await
+                                .map_err(|_| unavailable())?
+                                .allowed;
+                                owner_predicates.push(OwnerPredicate {
+                                    sql: format!(
+                                        "(NOT (EXISTS(SELECT 1 FROM ({}) project_source_identity WHERE project_source_identity.id=workspace_records.id)) OR {}) AND (module_id<>'projects' OR {})",
+                                        erpx_projects_server::public::evaluation_read_sources::native_sources(),
+                                        visible.sql,
+                                        if wbs_history { "TRUE" } else { "FALSE" },
+                                    ),
+                                    binds: vec![
+                                        Some(actor.user_id.clone()),
+                                        Some(actor.assignment_id.clone()),
+                                        Some(selected.assignment().role.clone()),
+                                        actor.branch_id.clone(),
+                                        actor.department_id.clone(),
+                                    ],
+                                });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
