@@ -459,13 +459,11 @@ mod tests {
         }
     }
 
-    fn request(body: &str, key: &str, origin: Option<&str>) -> QuickAccessSaveRequest<'_> {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, "account.example.test".parse().unwrap());
+    fn request<'a>(headers: &'a HeaderMap, body: &'a str, key: &'a str, origin: Option<&'a str>) -> QuickAccessSaveRequest<'a> {
         QuickAccessSaveRequest {
             host: "account.example.test",
             area: "my-access",
-            headers: &headers,
+            headers,
             query: None,
             body: body.as_bytes(),
             key,
@@ -485,6 +483,8 @@ mod tests {
     #[tokio::test]
     async fn save_projects_the_exact_retired_wire_and_scope() {
         let saved = Arc::new(Mutex::new(Vec::new()));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "account.example.test".parse().unwrap());
         let wire = save_quick_access_command(
             &Authority {
                 seen: Arc::new(Mutex::new(Vec::new())),
@@ -493,6 +493,7 @@ mod tests {
                 saved: saved.clone(),
             },
             request(
+                &headers,
                 r#"{"pinnedIds":["overview"],"expectedVersion":1}"#,
                 "save-account-0001",
                 None,
@@ -519,12 +520,14 @@ mod tests {
         let authority = Authority {
             seen: Arc::new(Mutex::new(Vec::new())),
         };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "account.example.test".parse().unwrap());
         let unknown = save_quick_access_command(
             &authority,
             &writer,
             QuickAccessSaveRequest {
                 area: "billing",
-                ..request("{}", "save-account-0001", None)
+                ..request(&headers, "{}", "save-account-0001", None)
             },
         )
         .await
@@ -534,19 +537,19 @@ mod tests {
         let origin = save_quick_access_command(
             &authority,
             &writer,
-            request("{}", "save-account-0001", Some("https://evil.example.test")),
+            request(&headers, "{}", "save-account-0001", Some("https://evil.example.test")),
         )
         .await
         .unwrap_err();
         assert_eq!(origin.code, "ORIGIN_FORBIDDEN");
 
-        let key = save_quick_access_command(&authority, &writer, request("{}", "bad", None))
+        let key = save_quick_access_command(&authority, &writer, request(&headers, "{}", "bad", None))
             .await
             .unwrap_err();
         assert_eq!(key.code, "COMMAND_KEY_REQUIRED");
 
         let json =
-            save_quick_access_command(&authority, &writer, request("{", "save-account-0001", None))
+            save_quick_access_command(&authority, &writer, request(&headers, "{", "save-account-0001", None))
                 .await
                 .unwrap_err();
         assert_eq!(json.code, "INVALID_JSON");
@@ -555,6 +558,7 @@ mod tests {
             &authority,
             &writer,
             request(
+                &headers,
                 r#"{"pinnedIds":[],"expectedVersion":0,"extra":1}"#,
                 "save-account-0001",
                 None,

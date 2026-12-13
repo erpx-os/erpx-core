@@ -35,5 +35,8 @@ pub mod native_lane_29;
 pub mod native_r3_page_layouts_read;
 pub mod native_r3_me_page_layouts;
 pub mod native_r3_platform_page_layouts;
+pub mod native_r3_front_quick_access_get;
+pub mod native_r3_portal_quick_access;
 pub mod native_r3_quick_access_get;
+pub mod native_r3_quick_access_save;
 pub mod work_snapshot_read;
