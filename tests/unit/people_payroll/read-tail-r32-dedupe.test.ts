@@ -65,8 +65,16 @@ describe('People Payroll read-tail r32 two-column projection family dedupe', () 
 
   test('the shared module declares the read fragment exactly once', () => {
     const s = src('pp-read-tail-r32-sources.ts');
+    const json = src('pp-read-tail-r32-sources.json');
     expect((s.match(/export const /g) ?? []).length).toBe(1);
-    expect(s.includes('SELECT ${cols} FROM ${table} WHERE ${c1}=? AND ${c2}=?')).toBe(true);
+    // The Rust JSON contract owns the template bytes; the TS adapter carries no copy.
+    expect(s).not.toContain('SELECT ');
+    expect(s).toContain("from './pp-read-tail-r32-sources.json'");
+    expect(s).toContain('ppRd32TwoColProjection');
+    const contract = JSON.parse(json) as Record<string, string>;
+    expect(Object.keys(contract)).toEqual(['ppRd32TwoColProjection']);
+    expect(contract.ppRd32TwoColProjection).toBe('SELECT {cols} FROM {table} WHERE {c1}=? AND {c2}=?');
+    expect(src('pp_read_tail_r32_sources.rs')).toContain('render_pp_rd32_two_col_projection');
   });
 
   test('lock-bearing and cross-owner reads in touched files remain untouched', () => {
@@ -89,6 +97,6 @@ describe('People Payroll read-tail r32 two-column projection family dedupe', () 
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1409);
-    expect(total).toBe(137);
+    expect(total).toBe(69);
   });
 });
