@@ -192,6 +192,41 @@
       ]
     },
     {
+      "id": "agent.read-tail-r23-dedupe.unit",
+      "lane": "unit",
+      "owner": "agent",
+      "modules": [
+        "agent"
+      ],
+      "files": [
+        "tests/unit/agent/read-tail-r23-dedupe.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Agent r23 home-name kind must stay single-sourced on native registry."
+      },
+      "apps": [],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/billing-ui",
+        "@erpx/manage-erpx-server",
+        "@erpx/platform-contracts",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/records-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
       "id": "agent.ai-providers.integration",
       "lane": "integration",
       "owner": "agent",
@@ -117310,6 +117345,104 @@
       }
     },
     {
+      "id": "pos.rust-native-pos-work-reads-transport.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/native-pos-work-reads-transport.test.rs"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Native POS work-read owner transport retains fail-closed Company config, exact positional binds, bounded private responses and bounded owner error mapping."
+      },
+      "framework": "cargo",
+      "cargo": {
+        "package": "erpx-pos-server",
+        "targets": [
+          "pos_work_reads_transport"
+        ]
+      },
+      "verificationInputs": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "modules/pos/server/Cargo.toml"
+      ],
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
       "id": "pos.rust-pos-workspace-http.unit",
       "lane": "unit",
       "owner": "pos",
@@ -118259,6 +118392,33 @@
       "id": "procurement.read-tail-r19-dedupe.unit",
       "files": [
         "tests/unit/procurement/read-tail-r19-dedupe.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "procurement",
+      "modules": [
+        "procurement"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Procurement r36 calendar/package-obligation reads must match retired TS literals."
+      },
+      "apps": [
+        "supply"
+      ],
+      "packages": [
+        "@erpx/procurement-server"
+      ],
+      "id": "procurement.read-tail-r36-dedupe.unit",
+      "files": [
+        "tests/unit/procurement/read-tail-r36-dedupe.test.ts"
       ],
       "framework": "vitest"
     },
