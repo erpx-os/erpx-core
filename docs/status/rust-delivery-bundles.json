@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37771,
+    "revision": 37786,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T06:41:44.758Z",
-      "expiresAt": "2026-12-13T07:11:44.758Z",
+      "heartbeatAt": "2026-12-13T07:06:17.594Z",
+      "expiresAt": "2026-12-13T07:36:17.594Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -45629,8 +45629,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:48.407Z",
-          "heartbeatAt": "2026-12-13T06:42:48.407Z",
-          "expiresAt": "2026-12-13T07:12:48.407Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": "4b1723460963f08f7c236e7fb223b3c1d56d269f",
@@ -50438,8 +50438,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:51.505Z",
-          "heartbeatAt": "2026-12-13T06:42:51.505Z",
-          "expiresAt": "2026-12-13T07:12:51.505Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -56240,8 +56240,15 @@
         "resources": [
           "shared-integration"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:06:18.276Z",
+          "heartbeatAt": "2026-12-13T07:06:18.276Z",
+          "expiresAt": "2026-12-13T07:36:18.276Z",
+          "generation": 354
+        },
         "baseSha": "9e3a6cf036f2d864126c1e641b4cd80233a34e4a",
         "implementedCommit": "234c965648d0c5abb6eea32062a3dce267244a0b",
         "lastPushedSha": "234c965648d0c5abb6eea32062a3dce267244a0b",
@@ -56262,7 +56269,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "X05 ranked inventory at 11a218e9bd: strict audit 0 is narrow-shape only; TS-authored SQL remains 8 direct-prepare + 30 bare one/all + 466 fragment lines/184 files (177 reachable, 7 dead). Top slices: audit hardening, finance bare one/all (21), POS/PMS obligations fragments, ecommerce prepares (5), inventory read-tail-sql",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -121915,8 +121922,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:43:01.818Z",
-          "heartbeatAt": "2026-12-13T06:43:01.818Z",
-          "expiresAt": "2026-12-13T07:13:01.818Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -237144,7 +237151,7 @@
         "owner": "field_service",
         "title": "field_service read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -237155,28 +237162,21 @@
         "resources": [
           "owner:field_service"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T06:42:41.554Z",
-          "heartbeatAt": "2026-12-13T06:42:41.554Z",
-          "expiresAt": "2026-12-13T07:12:41.554Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ebe08961254ae38189a9aae94e9a37c20c10286d",
+        "lastPushedSha": "ebe08961254ae38189a9aae94e9a37c20c10286d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Verified floor 3; blocked on retire.records.registry-fallback; claim released",
+        "blocker": "released with work preserved",
+        "nextAction": "OCW760 verified no-op upstream; close",
         "handoff": {
-          "runId": "run-20261125-e",
-          "agentId": "wH4n437",
-          "at": "2026-11-25T03:49:47.216Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Verified floor 3; blocked on retire.records.registry-fallback; claim released"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:06:50.352Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "OCW760 verified no-op upstream; close"
         },
         "scopeRefinementRequired": false
       },
@@ -239560,8 +239560,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T06:42:46.410Z",
-          "expiresAt": "2026-12-13T07:12:46.410Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -242661,8 +242661,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:49.955Z",
-          "heartbeatAt": "2026-12-13T06:42:49.955Z",
-          "expiresAt": "2026-12-13T07:12:49.955Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -243304,8 +243304,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:43:03.985Z",
-          "heartbeatAt": "2026-12-13T06:43:03.985Z",
-          "expiresAt": "2026-12-13T07:13:03.985Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -243346,8 +243346,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:50.660Z",
-          "heartbeatAt": "2026-12-13T06:42:50.660Z",
-          "expiresAt": "2026-12-13T07:12:50.660Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -244052,8 +244052,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:39.928Z",
-          "heartbeatAt": "2026-12-13T06:42:39.928Z",
-          "expiresAt": "2026-12-13T07:12:39.928Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -267005,8 +267005,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:43:02.771Z",
-          "heartbeatAt": "2026-12-13T06:43:02.771Z",
-          "expiresAt": "2026-12-13T07:13:02.771Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -267237,8 +267237,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:54.094Z",
-          "heartbeatAt": "2026-12-13T06:42:54.094Z",
-          "expiresAt": "2026-12-13T07:12:54.094Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -275456,8 +275456,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:52.807Z",
-          "heartbeatAt": "2026-12-13T06:42:52.807Z",
-          "expiresAt": "2026-12-13T07:12:52.807Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -277393,21 +277393,14 @@
       {
         "goalId": "G3",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T06:42:44.467Z",
-          "heartbeatAt": "2026-12-13T06:42:44.467Z",
-          "expiresAt": "2026-12-13T07:12:44.467Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "3b6461c45a4fe32d26bbe086773fb6a2396c76d3",
-        "lastPushedSha": "3b6461c45a4fe32d26bbe086773fb6a2396c76d3",
+        "implementedCommit": "ebe08961254ae38189a9aae94e9a37c20c10286d",
+        "lastPushedSha": "ebe08961254ae38189a9aae94e9a37c20c10286d",
         "checks": [
           {
             "sourceSha": "3b6461c45a4fe32d26bbe086773fb6a2396c76d3",
@@ -277449,14 +277442,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261207-g5-lead-r23",
-          "agentId": "g5-lead",
-          "at": "2026-12-07T02:48:33.502Z",
-          "previousStatus": "blocked",
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:06:51.623Z",
+          "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
-          "nextAction": "Three account/security Next route files are already absent at HEAD and the cutover flags are complete, but the identity_access.product-sso.integration gate is still red at 65 passed / 11 failed after rebuilding target/debug/erpx-server with --features private-development-api. Blocked on two native-transport parity defects outside this task's allowedPaths: the identity owner-write outcome drops every RETURNING payload (throttle.ts always 429s; recovery/invitation job claims never return a row) and the private-api test composition registers no Organization Company target for /api/v1/companies/{id}/organization/owner-write. See the recorded check for the exact files and line numbers."
+          "nextAction": "OCW764 verified complete upstream at HEAD; close"
         },
         "scopeRefinementRequired": false,
         "id": "cutover.identity.account-routes",
@@ -277480,7 +277473,7 @@
           "owner:identity_access",
           "route:account"
         ],
-        "nextAction": "Three account/security Next route files are already absent at HEAD and the cutover flags are complete, but the identity_access.product-sso.integration gate is still red at 65 passed / 11 failed after rebuilding target/debug/erpx-server with --features private-development-api. Blocked on two native-transport parity defects outside this task's allowedPaths: the identity owner-write outcome drops every RETURNING payload (throttle.ts always 429s; recovery/invitation job claims never return a row) and the private-api test composition registers no Organization Company target for /api/v1/companies/{id}/organization/owner-write. See the recorded check for the exact files and line numbers.",
+        "nextAction": "OCW764 verified complete upstream at HEAD; close",
         "cutover": {
           "clientParity": true,
           "routeAuthority": true,
@@ -277527,17 +277520,24 @@
       {
         "goalId": "G3",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:06:18.856Z",
+          "heartbeatAt": "2026-12-13T07:06:18.856Z",
+          "expiresAt": "2026-12-13T07:36:18.856Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261127-codex-api",
           "agentId": "deepseek-existing",
@@ -286313,8 +286313,15 @@
           "feed-native-page-presentation",
           "work-navigation-read"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:06:21.101Z",
+          "heartbeatAt": "2026-12-13T07:06:21.101Z",
+          "expiresAt": "2026-12-13T07:36:21.101Z",
+          "generation": 354
+        },
         "baseSha": "8fc9167d641ef1d354884e6cbc4baac5f4c7a1cd",
         "implementedCommit": "63ed5785b8ddfda62c74ef6fc1f269e9dc732a76",
         "lastPushedSha": "7bebafd004103bd021247ca36dfa4c9a56c4743a",
@@ -286415,7 +286422,7 @@
             "removalCondition": "Replace the remaining navigation-only TypeScript source policy path with native Inventory source admission once every purchase, initial count origin, and current workflow stage has parity. Keep unrelated Inventory command consumers until their own owner cutovers."
           }
         ],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-main-ux-runtime",
           "agentId": "hy4-dev-work",
@@ -287749,14 +287756,21 @@
         "resources": [
           "consumer:work-projection-leave-settings"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:06:20.447Z",
+          "heartbeatAt": "2026-12-13T07:06:20.447Z",
+          "expiresAt": "2026-12-13T07:36:20.447Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
         "lastPushedSha": "0169ab515c7c10e7e88f84381aef132d2157d02c",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "OCW704 blocked: TS client nativeLeavePolicySettingsHistory does not exist; lead creates owner client then cutover",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -295351,8 +295365,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:47.501Z",
-          "heartbeatAt": "2026-12-13T06:42:47.501Z",
-          "expiresAt": "2026-12-13T07:12:47.501Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": "580a69473dc96a9c70e972aa046ad82ff0a4ae9f",
@@ -295589,7 +295603,7 @@
         "owner": "files",
         "title": "Move non-Field attachment scan retention to the native worker",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295603,17 +295617,10 @@
         "resources": [
           "resource:files-scanner"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T06:42:42.855Z",
-          "heartbeatAt": "2026-12-13T06:42:42.855Z",
-          "expiresAt": "2026-12-13T07:12:42.855Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": "242bb3d37e36549ac36108ca0525aeb31f884319",
-        "implementedCommit": "3bcaabd32efdbb90422922ff8ee60255f591067d",
-        "lastPushedSha": "3bcaabd32efdbb90422922ff8ee60255f591067d",
+        "implementedCommit": "ebe08961254ae38189a9aae94e9a37c20c10286d",
+        "lastPushedSha": "ebe08961254ae38189a9aae94e9a37c20c10286d",
         "checks": [
           {
             "command": "Non-Field native partition exact PostgreSQL proof",
@@ -295635,17 +295642,17 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261202-g5-axum",
-          "agentId": "codex-lead",
-          "at": "2026-12-02T11:45:33.403Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Wire native non-Field worker and sync transport; separately diagnose legacy cleanup fixture native runtime and Field upload actor. Cwd-only patch pushed. No scanner TS retirement yet."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:06:54.033Z",
+          "previousStatus": "blocked",
+          "reason": "released with work preserved",
+          "nextAction": "OCW762 owner-local slice complete; task blocked on lead-owned composition wiring (generic owner mount)"
         },
         "scopeRefinementRequired": false,
-        "nextAction": "Wire native non-Field worker and sync transport; separately diagnose legacy cleanup fixture native runtime and Field upload actor. Cwd-only patch pushed. No scanner TS retirement yet."
+        "nextAction": "OCW762 owner-local slice complete; task blocked on lead-owned composition wiring (generic owner mount)"
       },
       {
         "id": "cutover.identity.companies-active-route",
@@ -302156,8 +302163,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:42.264Z",
-          "heartbeatAt": "2026-12-13T06:42:42.264Z",
-          "expiresAt": "2026-12-13T07:12:42.264Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -314557,7 +314564,7 @@
         "owner": "marketing",
         "title": "Retire public and SSR Marketing candidate TypeScript paths",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -314569,7 +314576,14 @@
         "resources": [
           "lane:cutover.marketing.selected-candidate-read"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:06:19.852Z",
+          "heartbeatAt": "2026-12-13T07:06:19.852Z",
+          "expiresAt": "2026-12-13T07:36:19.852Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
         "lastPushedSha": "0169ab515c7c10e7e88f84381aef132d2157d02c",
@@ -314577,7 +314591,7 @@
         "retainedLegacy": [],
         "scopeRefinementRequired": false,
         "nextAction": "OCW703 blocked: disabled-mode work cannot complete inside allowlist without fabricating; lead re-scopes consumer cutover",
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -350441,8 +350455,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:43:00.630Z",
-          "heartbeatAt": "2026-12-13T06:43:00.630Z",
-          "expiresAt": "2026-12-13T07:13:00.630Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -354497,7 +354511,7 @@
         "owner": "people_payroll",
         "title": "People-payroll financial product entry prod shapes",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -354523,28 +354537,21 @@
         "resources": [
           "owner:people_payroll"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T06:42:55.556Z",
-          "heartbeatAt": "2026-12-13T06:42:55.556Z",
-          "expiresAt": "2026-12-13T07:12:55.556Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "ebe08961254ae38189a9aae94e9a37c20c10286d",
+        "lastPushedSha": "ebe08961254ae38189a9aae94e9a37c20c10286d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Prod built/eng shapes verified fully native (8 kinds, binds 24/28); Rust financial_dynamic + native_read_sql 1+41 passed, vitest 93 passed. Lead re-verify, close task, retire claim.",
+        "blocker": "released with work preserved",
+        "nextAction": "OCW773 verified complete in tree, no edits; close",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r14",
-          "agentId": "g5-lead",
-          "at": "2026-12-10T18:29:21.486Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Prod built/eng shapes verified fully native (8 kinds, binds 24/28); Rust financial_dynamic + native_read_sql 1+41 passed, vitest 93 passed. Lead re-verify, close task, retire claim."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:06:52.866Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "OCW773 verified complete in tree, no edits; close"
         },
         "scopeRefinementRequired": false
       },
@@ -362413,8 +362420,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:43.422Z",
-          "heartbeatAt": "2026-12-13T06:42:43.422Z",
-          "expiresAt": "2026-12-13T07:12:43.422Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -362632,14 +362639,21 @@
         "resources": [
           "owner:commerce-fragcut2"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:06:21.677Z",
+          "heartbeatAt": "2026-12-13T07:06:21.677Z",
+          "expiresAt": "2026-12-13T07:36:21.677Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
         "lastPushedSha": "a77c386f33aac8e4dd8a0be94fc8052e8d87c122",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "freeze no-edit verified; re-scope with real path modules/commerce/server/src/adapters/inventory-executive-owner-projections.ts + consumers + Rust kinds",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -362742,8 +362756,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:40.847Z",
-          "heartbeatAt": "2026-12-13T06:42:40.847Z",
-          "expiresAt": "2026-12-13T07:12:40.847Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -363295,8 +363309,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T05:24:26.299Z",
-          "heartbeatAt": "2026-12-13T06:41:44.758Z",
-          "expiresAt": "2026-12-13T07:11:44.758Z",
+          "heartbeatAt": "2026-12-13T07:06:17.594Z",
+          "expiresAt": "2026-12-13T07:36:17.594Z",
           "generation": 354
         },
         "baseSha": null,
@@ -363963,17 +363977,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 7,
-        "in_progress": 20,
-        "ready_for_integration": 75,
+        "in_progress": 21,
+        "ready_for_integration": 78,
         "integrating": 1,
         "migrated": 2869,
-        "blocked": 384,
+        "blocked": 380,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:06:07.708Z",
+    "updatedAt": "2026-12-13T07:06:54.043Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
