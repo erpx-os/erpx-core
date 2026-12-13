@@ -189398,9 +189398,9 @@
   },
   {
    "lane": "unit",
-   "owner": "customer_authority",
+   "owner": "customer_360",
    "modules": [
-    "customer_authority"
+    "customer_360"
    ],
    "fixture": "none",
    "requires": {
@@ -189409,14 +189409,14 @@
    },
    "ci": {
     "critical": true,
-    "reason": "Customer authority existence probes must stay one helper."
+    "reason": "Customer-360 r4 guards must delegate to canonical native-transport."
    },
    "apps": [
     "sales",
     "portal"
    ],
    "packages": [
-    "@erpx/customer-authority-server"
+    "@erpx/customer-360-server"
    ],
    "id": "customer_360.read-tail-r4-dedupe.unit",
    "files": [

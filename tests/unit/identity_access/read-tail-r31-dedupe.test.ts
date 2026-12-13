@@ -212,14 +212,17 @@ describe('Identity access private-file denial native witness', () => {
   });
 
   test('preserves the owner source lease without issuing a native read in TypeScript', () => {
-    const locks = privateFileDenialAuthoritySourceLocks(database) as unknown as { sql: string }[];
+    const locks = privateFileDenialAuthoritySourceLocks(database);
     expect(locks).toHaveLength(1);
-    expect(locks[0]!.sql).toBe('LOCK TABLE iam_permissions IN SHARE MODE');
+    // The lease is a planned native statement (no raw `.sql` in TS); pin the
+    // kind here and the exact LOCK text in the Rust registry.
+    expect(readAbsent('adapters/native-private-file-denial-authority.ts')).toContain(`'pc_lock_iam_permissions_share'`);
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_LOCK_IAM_PERMISSIONS_SHARE: &str = "LOCK TABLE iam_permissions IN SHARE MODE"');
   });
 });
 
 describe('Identity access read-tail r31 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 35', () => {
+  test('retirement:ts-statements pins the current owner count of 32', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -230,7 +233,7 @@ describe('Identity access read-tail r31 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(372);
-    expect(total).toBe(47);
+    expect(total).toBe(32);
   });
 });
 
