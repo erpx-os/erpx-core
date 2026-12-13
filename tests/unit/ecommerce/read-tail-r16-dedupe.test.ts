@@ -3,6 +3,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import contract from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources.json' with { type: 'json' };
+import {
+  GD_LISTING_VERSION,
+  RD_LISTING_CHANNEL_ROW,
+  RD_LISTING_IMAGE,
+  RD_LISTING_WITNESS,
+  ecommerceNativeListingGuard,
+  ecommerceNativeListingRead,
+} from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r16-sources';
+import { OperationalAttachmentEcommerceFacts } from '../../../modules/ecommerce/server/src/adapters/attachments-operational-facts';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -82,6 +91,72 @@ describe('Ecommerce read-tail r16 listing-evidence native cutover', () => {
     }
     expect(head.guard).toMatch(/^EXISTS\(SELECT 1 FROM /);
     expect(head.guard).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+  });
+});
+
+function recorder() {
+  const calls: { sql: string; values: unknown[] }[] = [];
+  const db = {
+    prepare(sql: string) {
+      return {
+        bind(...values: unknown[]) {
+          calls.push({ sql, values });
+          return { first: async () => null } as never;
+        },
+      };
+    },
+  };
+  return { db: db as never, calls };
+}
+
+describe('Ecommerce read-tail r16 runtime bridge contract', () => {
+  test('reads prepare the frozen contract SQL on the caller unit with ordered binds', () => {
+    for (const [kind, sql] of [
+      [RD_LISTING_WITNESS, head.witness],
+      [RD_LISTING_IMAGE, head.image],
+      [RD_LISTING_CHANNEL_ROW, head.row],
+    ] as const) {
+      const { db, calls } = recorder();
+      ecommerceNativeListingRead(db, kind, ['listing-1', 'company-1']);
+      expect(calls).toEqual([{ sql, values: ['listing-1', 'company-1'] }]);
+    }
+  });
+
+  test('version guard packages the frozen EXISTS as a native assertion descriptor', () => {
+    const { db, calls } = recorder();
+    const guard = ecommerceNativeListingGuard(db, 'key-1', 'attachment-owner-0', GD_LISTING_VERSION, ['listing-1', 'company-1', 7]);
+    expect(guard.kind).toBe('wf_native_command_assertions_3');
+    expect(guard.values).toEqual(['key-1', 'attachment-owner-0', 'listing-1', 'company-1', 7, head.guard]);
+    expect(calls).toEqual([]);
+  });
+
+  test('witness guard wraps the frozen read as a jsonb equality assertion', () => {
+    const { db } = recorder();
+    const guard = ecommerceNativeListingGuard(db, 'key-1', 'ecommerce-file-source', RD_LISTING_WITNESS, ['listing-1', 'company-1', '{"id":"listing-1"}']);
+    expect(guard.kind).toBe('wf_native_command_assertions_3');
+    expect(guard.values).toEqual(['key-1', 'ecommerce-file-source', 'listing-1', 'company-1', '{"id":"listing-1"}', `(${head.witness})::jsonb=?::jsonb`]);
+  });
+
+  test('operational facts prepare the channel-row read and the version guard', async () => {
+    const { db, calls } = recorder();
+    const facts = OperationalAttachmentEcommerceFacts(db);
+    await expect(facts.readEcommerceListings1({ targetId: 'listing-1', companyId: 'company-1' })).resolves.toBeNull();
+    expect(calls).toEqual([{ sql: head.row, values: ['listing-1', 'company-1'] }]);
+    const guard = facts.versionGuard('key-1', 'ecommerce_listing', 'listing-1', 'company-1', 3, 0) as unknown as { kind: string; values: readonly unknown[] } | null;
+    expect(guard?.kind).toBe('wf_native_command_assertions_3');
+    expect(guard?.values).toEqual(['key-1', 'attachment-owner-0', 'listing-1', 'company-1', 3, head.guard]);
+  });
+
+  test('kind categories and bind arity fail closed without preparing', () => {
+    const { db, calls } = recorder();
+    expect(() => ecommerceNativeListingRead(db, GD_LISTING_VERSION, ['listing-1', 'company-1', 7])).toThrow('ECOMMERCE_NATIVE_READ_KIND_REQUIRED');
+    expect(() => ecommerceNativeListingRead(db, RD_LISTING_WITNESS, ['listing-1'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    expect(() => ecommerceNativeListingRead(db, RD_LISTING_IMAGE, ['listing-1', 'company-1', 'extra'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    expect(() => ecommerceNativeListingGuard(db, 'key-1', 'step', RD_LISTING_IMAGE, ['listing-1', 'company-1'])).toThrow('ECOMMERCE_NATIVE_GUARD_KIND_REQUIRED');
+    expect(() => ecommerceNativeListingGuard(db, 'key-1', 'step', RD_LISTING_CHANNEL_ROW, ['listing-1', 'company-1'])).toThrow('ECOMMERCE_NATIVE_GUARD_KIND_REQUIRED');
+    expect(() => ecommerceNativeListingGuard(db, 'key-1', 'step', RD_LISTING_WITNESS, ['listing-1', 'company-1'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    expect(() => ecommerceNativeListingGuard(db, 'key-1', 'step', GD_LISTING_VERSION, ['listing-1', 'company-1'])).toThrow('ECOMMERCE_NATIVE_PLAN_BINDS_INVALID');
+    expect(calls).toEqual([]);
   });
 });
 
