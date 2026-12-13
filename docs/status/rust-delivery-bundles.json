@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37999,
+    "revision": 38002,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T08:32:06.609Z",
-      "expiresAt": "2026-12-13T09:02:06.609Z",
+      "heartbeatAt": "2026-12-13T08:32:26.930Z",
+      "expiresAt": "2026-12-13T09:02:26.930Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T08:32:06.609Z",
-          "expiresAt": "2026-12-13T09:02:06.609Z",
+          "heartbeatAt": "2026-12-13T08:32:26.930Z",
+          "expiresAt": "2026-12-13T09:02:26.930Z",
           "generation": 354
         },
         "baseSha": null,
@@ -360656,7 +360656,7 @@
         "owner": "shared.integration",
         "title": "Delete legacy Next ready routes after native operator readiness verification",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "scope": "Delete the 22 legacy apps/*/src/app/api/ready/route.ts files plus platform/workplace ready route listed in cutover.runtime.public-operator-readiness retainedLegacy, only after native readiness is verified across development gateway, compiled release and direct standalone/probe entrypoints (same condition recorded per retained entry). One milestone deletion; platform/workplace route goes with the same verification.",
         "allowedPaths": [
           "apps/account/src/app/api/ready/route.ts",
@@ -360689,21 +360689,21 @@
         "requiredPorts": [],
         "workflowIds": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "After cutover.runtime.public-operator-readiness migrates, verify native readiness (gateway/release/standalone+probe), then delete the 22 legacy ready routes in one milestone and run the strict audit + ready-route checks.",
-        "claim": {
+        "blocker": "released with work preserved",
+        "nextAction": "zero-residual verified 22/22 absent; native readiness serving; suite 5/5",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": "6fb8f6db2b01becfa2730a336dd5ae8bee3665b2",
+        "lastPushedSha": "6fb8f6db2b01becfa2730a336dd5ae8bee3665b2",
+        "checks": [],
+        "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T08:27:48.319Z",
-          "heartbeatAt": "2026-12-13T08:32:06.609Z",
-          "expiresAt": "2026-12-13T09:02:06.609Z",
-          "generation": 354
+          "at": "2026-12-13T08:32:36.725Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "zero-residual verified 22/22 absent; native readiness serving; suite 5/5"
         },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
-        "handoff": null,
         "scopeRefinementRequired": false
       },
       {
@@ -364256,8 +364256,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T08:32:07.886Z",
-          "heartbeatAt": "2026-12-13T08:32:07.886Z",
-          "expiresAt": "2026-12-13T09:02:07.886Z",
+          "heartbeatAt": "2026-12-13T08:32:26.930Z",
+          "expiresAt": "2026-12-13T09:02:26.930Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364298,8 +364298,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T08:32:09.068Z",
-          "heartbeatAt": "2026-12-13T08:32:09.068Z",
-          "expiresAt": "2026-12-13T09:02:09.069Z",
+          "heartbeatAt": "2026-12-13T08:32:26.930Z",
+          "expiresAt": "2026-12-13T09:02:26.930Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364322,8 +364322,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 4,
-        "ready_for_integration": 125,
+        "in_progress": 3,
+        "ready_for_integration": 126,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 366,
@@ -364332,7 +364332,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T08:32:09.078Z",
+    "updatedAt": "2026-12-13T08:32:36.732Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
