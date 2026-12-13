@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38786,
+    "revision": 38788,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -316402,7 +316402,7 @@
         "owner": "finance",
         "title": "Qualify configured Field-first receipt routing and missing owner behavior",
         "kind": "coordination",
-        "status": "integrating",
+        "status": "done",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -316412,21 +316412,22 @@
         "resources": [
           "lane:verify.finance.field-receipt-owner-availability"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T17:43:26.252Z",
-          "heartbeatAt": "2026-12-13T18:22:18.818Z",
-          "expiresAt": "2026-12-13T18:52:18.818Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "lastPushedSha": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "checks": [],
+        "implementedCommit": "5a3fbfa3f7aeee4e0da81533fd3853f75db11506",
+        "lastPushedSha": "5a3fbfa3f7aeee4e0da81533fd3853f75db11506",
+        "checks": [
+          {
+            "command": "bun run test:unit -- tests/unit/finance/native-catchall-payments.test.ts tests/unit/finance/native-service-invoice.test.ts (18 files 164/164)",
+            "result": "passed",
+            "sourceSha": "5a3fbfa3f7aeee4e0da81533fd3853f75db11506",
+            "sourceKind": "committed",
+            "note": "R7T8W90 re-run at 5a3fbfa3f7; gap named: runtime-404 unit coverage 0 (inspection-verified only); PG fixture not run (ERPX_TEST_ADMIN_URL unset)"
+          }
+        ],
         "retainedLegacy": [],
         "scopeRefinementRequired": false,
-        "nextAction": "OCW723 verified on allowlisted consumer side; no change required; close",
+        "nextAction": "Train9 done-close (coordination, Option D): consumer evidence green 164/164; runtime-404 coverage gap named honestly (R7T8W90).",
         "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -319530,7 +319531,7 @@
         "owner": "files",
         "title": "Files legacy cleanup deletes exactly the non-Field source bytes the integration oracle expects",
         "kind": "coordination",
-        "status": "integrating",
+        "status": "done",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -319543,21 +319544,21 @@
         "resources": [
           "lane:verify.files.legacy-cleanup-byte-deletion-oracle"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T17:43:26.844Z",
-          "heartbeatAt": "2026-12-13T18:22:18.818Z",
-          "expiresAt": "2026-12-13T18:52:18.818Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "e5f08b21c513a8e6a5b3141240922e37ef68bab6",
-        "lastPushedSha": "e5f08b21c513a8e6a5b3141240922e37ef68bab6",
+        "implementedCommit": "5a3fbfa3f7aeee4e0da81533fd3853f75db11506",
+        "lastPushedSha": "5a3fbfa3f7aeee4e0da81533fd3853f75db11506",
         "checks": [
           {
             "command": "bun scripts/testing/test.ts integration --suite=files.rust-attachment-scan-postgres.integration",
             "result": "26 passed / 0 failed (74.68s) on e5f08b21c5; deleted==1 oracle passes, pin deleted==0 passes"
+          },
+          {
+            "command": "cargo test --test attachment_scan_postgres (28/28 serial incl. deleted==1 + pin deleted==0 oracles)",
+            "result": "passed",
+            "sourceSha": "5a3fbfa3f7aeee4e0da81533fd3853f75db11506",
+            "sourceKind": "committed",
+            "note": "R7T8W91 re-run 28/28 at 5a3fbfa3f7 (supersedes recorded 26/26 at e5f08b21c5); R7T8W40 targeted pair 2/2"
           }
         ],
         "retainedLegacy": [],
@@ -319570,7 +319571,7 @@
           "reason": "released with work preserved",
           "nextAction": "Integration suite 26/26 green on e5f08b21c5 (deleted==1 + pin deleted==0 oracles pass). Retained legacy cleanup/reserve TS retires with native Files cutover gates."
         },
-        "nextAction": "Integration suite 26/26 green on e5f08b21c5 (deleted==1 + pin deleted==0 oracles pass). Retained legacy cleanup/reserve TS retires with native Files cutover gates."
+        "nextAction": "Train9 done-close (coordination, Option D): byte-deletion oracle suite green 28/28; recording only, no source change (R7T8W91/W40)."
       },
       {
         "id": "coordination.integration-env-sourcing-method",
@@ -366214,7 +366215,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T18:27:49.608Z",
+    "updatedAt": "2026-12-13T18:28:07.572Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
