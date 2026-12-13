@@ -335,7 +335,9 @@ pub struct NotRequiredInput {
 impl NotRequiredInput {
     pub fn parse(raw: &Value) -> Result<Self, BusinessError> {
         let mut input: Self = parse(raw)?;
-        if !valid_id(&input.position_id) || input.expected_version < 1 {
+        // TS oracle: `positionId` is `z.string().min(1)` with no length cap;
+        // an unknown id then conflicts as a changed task, not a bad request.
+        if input.position_id.is_empty() || input.expected_version < 1 {
             return Err(request_invalid());
         }
         input.reason = valid_reason(&input.reason).ok_or_else(request_invalid)?;

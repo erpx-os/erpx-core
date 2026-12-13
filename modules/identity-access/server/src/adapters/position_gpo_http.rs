@@ -418,7 +418,8 @@ async fn preview(
         if !origin_allowed(&request, target) {
             return Err(origin_forbidden());
         }
-        let _ = strict_key(request.headers())?;
+        // Preview is read-only evidence: the TS transport sends no key, so a
+        // missing Idempotency-Key must not fail the reviewed preview.
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
         let input = PositionGpoInput::parse(&body)?;
@@ -485,7 +486,7 @@ async fn unmap_preview(
         if !origin_allowed(&request, target) {
             return Err(origin_forbidden());
         }
-        let _ = strict_key(request.headers())?;
+        // Read-only preview: no Idempotency-Key is required (see `preview`).
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
         let input = UnmapInput::parse(&body)?;
