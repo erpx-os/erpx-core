@@ -961,6 +961,86 @@
     },
     {
       "method": "POST",
+      "path": "finance/invoices/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}/void"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}/post"
+    },
+    {
+      "method": "POST",
+      "path": "finance/invoices/{id}/confirm-no-charge"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/begin-close"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/cancel-close"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/close"
+    },
+    {
+      "method": "POST",
+      "path": "finance/periods/{id}/reopen"
+    },
+    {
+      "method": "POST",
+      "path": "finance/opening-balances/preview"
+    },
+    {
+      "method": "POST",
+      "path": "finance/opening-balances/import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/due-drafts"
+    },
+    {
+      "method": "POST",
+      "path": "finance/due-drafts/{id}/retry"
+    },
+    {
+      "method": "POST",
+      "path": "finance/due-drafts/{id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/{id}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/{id}/release"
+    },
+    {
+      "method": "POST",
+      "path": "finance/payments/{id}/confirm"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank/statements/import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank/statements/generic-import"
+    },
+    {
+      "method": "POST",
+      "path": "finance/bank/transactions/{id}/reconcile"
+    },
+    {
+      "method": "POST",
       "path": "billing/plans/change"
     },
     {
