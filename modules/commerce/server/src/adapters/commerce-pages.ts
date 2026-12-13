@@ -5,7 +5,7 @@ import { commerceFinancePageSources } from "@erpx/finance-server/public/commerce
 import { commerceInventoryPageSources } from "@erpx/inventory-server/public/commerce-page-sources";
 
 import { readListPage, readListPageRows } from "@erpx/work-projection-server/public/list-page";
-import { nativeCommerceReadAll, nativeCommerceReadPlan } from './native-commerce-read';
+import { nativeCommerceReadAll } from './native-commerce-read';
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 
@@ -64,6 +64,37 @@ function nativeWarehousePage(write: SqlDatabase, actor: WorkContext, policy: {
     });
 }
 
+/** The orders page executes through the native read-execute route
+ * (`commerce_rd_orders_page_rows`); binds keep the retired order. The
+ * descending cursor/limit policy is applied in the same order the retired
+ * list-page wrapper enforced, as in the product and warehouse pages. */
+function nativeOrdersPage(write: SqlDatabase, actor: WorkContext, query: {
+    view: string;
+    q?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+}, policy: {
+    scope: unknown;
+    cursor?: string;
+}) {
+    const search = query.q ?? '';
+    return readListPageRows<CommercePageRow>({ ...policy, descending: true }, async ({ cursor, descending, limit }) => {
+        const rows = await nativeCommerceReadAll<CommercePageRow>(
+            'commerce_rd_orders_page_rows',
+            [actor.companyId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId, query.view, search, search, query.status ?? '', query.status ?? '', query.startDate ?? '', query.startDate ?? '', query.endDate ?? '', query.endDate ?? ''],
+            write,
+        );
+        rows.sort(pageOrder);
+        if (descending) rows.reverse();
+        const paged = cursor ? rows.filter(row => {
+            const cmp = pageOrder(row, { id: cursor.id, page_key: cursor.key } as CommercePageRow);
+            return descending ? cmp < 0 : cmp > 0;
+        }) : rows;
+        return paged.slice(0, limit);
+    });
+}
+
 export async function commercePages(write: SqlDatabase, actor: WorkContext, query: {
     view: string;
     kind?: string;
@@ -77,19 +108,14 @@ export async function commercePages(write: SqlDatabase, actor: WorkContext, quer
     startDate?: string;
     endDate?: string;
 }) {
-    const s = { args: [actor.companyId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId] };
     const search = query.q ?? '', branchArgs = [actor.companyId, actor.branchId, actor.branchId];
     const partyKind = query.kind === 'customer' || query.kind === 'supplier' ? query.kind : '';
     const orderView = ['sales', 'quote', 'purchase'].includes(query.view);
-    /** r896: the orders list is planned by the mounted owner command-plan
-     * port (`commerce_rd_orders_page_rows`); binds keep the retired order. */
-    const ordersPlan = orderView ? await nativeCommerceReadPlan('commerce_rd_orders_page_rows', [...s.args, query.view, search, search, query.status ?? '', query.status ?? '', query.startDate ?? '', query.startDate ?? '', query.endDate ?? '', query.endDate ?? '']) : null;
     const lists: Record<string, {
         sql: string;
         args: unknown[];
         descending?: boolean;
     }> = {
-        ...(ordersPlan ? { orders: { sql: ordersPlan.sql, args: ordersPlan.values, descending: true } } : {}),
         products: { sql: 'SELECT	*,sku AS page_key FROM commerce_products WHERE company_id=?', args: [actor.companyId] },
         parties: commerceFinancePageSources.parties(actor.companyId, partyKind),
         warehouses: { sql: 'SELECT	*,name AS page_key FROM commerce_warehouses WHERE company_id=? AND (?::text IS NULL OR branch_id=?)', args: branchArgs },
@@ -97,7 +123,9 @@ export async function commercePages(write: SqlDatabase, actor: WorkContext, quer
     const list = orderView ? 'orders' : query.view;
     const pageScope = [actor.companyId, actor.branchId, list, query.view, ...(list === 'parties' ? [partyKind] : []), search, ...(query.status ? [query.status] : []), query.startDate ?? '', query.endDate ?? ''];
     const [page, movementPage] = await Promise.all([
-        list === 'products'
+        list === 'orders'
+            ? nativeOrdersPage(write, actor, query, { cursor: query.cursor, scope: pageScope })
+            : list === 'products'
             ? nativeProductPage(write, actor, { cursor: query.cursor, scope: pageScope })
             : list === 'warehouses'
                 ? nativeWarehousePage(write, actor, { cursor: query.cursor, scope: pageScope })

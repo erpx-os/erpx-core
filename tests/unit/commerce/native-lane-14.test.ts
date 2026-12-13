@@ -236,6 +236,17 @@ describe('native Commerce lane 14 workflow order reads', () => {
     expect(source).toContain('"commerce_rd_exec_metric_sales_fulfillment_rate_default"');
     expect(source).toContain('"commerce_rd_exec_metric_open_po_receipts_branch"');
   });
+
+  it('executes the orders page kind natively instead of planning it for the list-page wrapper', () => {
+    const source = fs.readFileSync(
+      path.join(root, 'modules/commerce/server/src/adapters/commerce-pages.ts'),
+      'utf8',
+    );
+    expect(source).toContain('nativeCommerceReadAll');
+    expect(source).toContain("'commerce_rd_orders_page_rows'");
+    expect(source).not.toContain('nativeCommerceReadPlan(');
+    expect(source).not.toContain('ordersPlan');
+  });
 });
 
 describe('native Commerce lane 14 multi-holding Sales reads', () => {
