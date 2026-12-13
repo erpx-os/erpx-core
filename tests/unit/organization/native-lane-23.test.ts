@@ -18,20 +18,6 @@ const ROOT = process.cwd();
 const RETIRED_FILE = resolve(ROOT, 'modules/organization/server/src/adapters/directory-projection-facts.ts');
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
-const NODES_SQL = `SELECT n.id,n.company_id,n.kind,n.slug,n.display_name,n.parent_id,n.branch_id
-      FROM organization_nodes n JOIN organization_nodes c
-        ON c.id=n.company_id AND c.kind='company' AND c.status='active'
-      WHERE n.status='active' ORDER BY n.company_id,n.kind,n.display_name,n.id`;
-const LEVELS_SQL = `SELECT l.id,l.company_id,l.code,l.name,l.level_number
-      FROM staff_levels l JOIN organization_nodes c
-        ON c.id=l.company_id AND c.kind='company' AND c.status='active'
-      WHERE l.active=1 ORDER BY l.company_id,l.level_number NULLS LAST,l.name,l.id`;
-const POSITIONS_SQL = `SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.level_id,
-        p.reports_to_position_id,p.is_ceo
-      FROM organization_positions p JOIN organization_nodes c
-        ON c.id=p.company_id AND c.kind='company' AND c.status='active'
-      WHERE p.active=1 ORDER BY p.company_id,p.title,p.id`;
-
 const DEV_HOLDINGS = [
   {
     origin: 'https://acme.jesadakorn.com',
@@ -88,12 +74,6 @@ describe('native lane 23 — organization directory hierarchy', () => {
     expect(source).not.toContain('nativeDirectoryNodes');
     expect(source).not.toContain('nativeDirectoryLevels');
     expect(source).not.toContain('nativeDirectoryPositions');
-  });
-
-  it('pins the rendered SQL oracle that the Rust owner now executes', () => {
-    expect(sha(NODES_SQL)).toBe('3209884176699884550af2180cbd61c52e95bc0551d804b8ddd218e9596201ff');
-    expect(sha(LEVELS_SQL)).toBe('3ec6b658baae8dfb915c182e229783d147d3ee30133b899a96e5e444e5641f53');
-    expect(sha(POSITIONS_SQL)).toBe('00e25fe99020172a9ba538ced87e7c32eea4220f09ebe07c3ec061bf67a1fee9');
   });
 
   it('fails closed without a native configuration', async () => {
@@ -197,12 +177,6 @@ describe('native lane 23 — organization directory hierarchy', () => {
 });
 
 describe('native lane 23 — organization node references', () => {
-  const REF_SQL = {
-    audience: "SELECT id,kind,branch_id FROM organization_nodes WHERE id=? AND company_id=? AND status='active'",
-    units: 'SELECT id,display_name AS name,kind,branch_id AS "branchId" FROM organization_nodes\n    WHERE company_id=? AND status=\'active\' AND kind IN (\'branch\',\'department\') ORDER BY display_name,id',
-    attachment: "SELECT company_id,CASE WHEN kind='branch' THEN id ELSE branch_id END branch_id,NULL::text department_id,hierarchy_revision AS version,kind\n      FROM organization_nodes WHERE id=? AND company_id=? AND kind IN ('company','headquarters','branch','department')",
-  };
-
   const REF_PAYLOAD = {
     data: {
       node: { id: 'node-1', kind: 'branch', branch_id: 'node-1' },
@@ -217,22 +191,16 @@ describe('native lane 23 — organization node references', () => {
     },
   };
 
-  it('retired all three node-reference literals and kept only the client', () => {
-    for (const [name, file] of [
-      ['audience', 'collaboration-inbox-sources.ts'],
-      ['units', 'iam-unit-facts.ts'],
-      ['attachment', 'attachments-finance-facts.ts'],
+  it('no SQL remains in the node-reference adapters and only the client is kept', () => {
+    for (const file of [
+      'collaboration-inbox-sources.ts',
+      'iam-unit-facts.ts',
+      'attachments-finance-facts.ts',
     ] as const) {
       const source = readFileSync(resolve(ROOT, 'modules/organization/server/src/adapters', file), 'utf8');
-      expect(source).not.toContain(REF_SQL[name]);
+      expect(source).not.toContain('SELECT ');
       expect(source).toContain('nativeNodeReferences');
     }
-  });
-
-  it('pins the retired node-reference SQL oracles', () => {
-    expect(sha(REF_SQL.audience)).toBe('f735e1687f8991d098fb440a9b42ac848db5e518ba2d55897bffc2b07c814f09');
-    expect(sha(REF_SQL.units)).toBe('4487d2a30b78b49145077dc6003ffbbd729d64b0f72dbc66238724cfb903f336');
-    expect(sha(REF_SQL.attachment)).toBe('1a550056dc4a644104b5b7fadcdfd2581362ad20ae24a30bfad8a7914021e7c3');
   });
 
   it('strictly projects the native node-reference payload through the wrapper', async () => {
@@ -292,58 +260,20 @@ describe('native lane 23 — organization node references', () => {
 });
 
 describe('native lane 23 — organization executive evidence', () => {
-  const EVIDENCE_SQL = {
-    connection:
-      `SELECT n.id,n.kind,n.display_name,n.branch_id,b.display_name branch_name
-    FROM organization_nodes n LEFT JOIN organization_nodes b ON b.id=n.branch_id AND b.company_id=n.company_id AND b.status='active'
-    WHERE n.company_id=? AND n.status='active' AND n.kind IN ('company','branch','department')
-      AND (n.branch_id IS NULL OR b.id IS NOT NULL)
-      AND (?::text IS NULL OR n.id=? OR n.branch_id=?)
-      AND (?::text IS NULL OR n.id=?) ORDER BY n.kind,n.display_name,n.id`,
-    contextNodes:
-      `SELECT id,kind,display_name,parent_id,branch_id FROM organization_nodes WHERE company_id=? AND status='active' AND (kind='company' OR ((?::text IS NULL OR id=? OR branch_id=?) AND (?::text IS NULL OR id=? OR (kind='branch' AND id=(SELECT branch_id FROM organization_nodes WHERE id=? AND company_id=?))))) ORDER BY kind,display_name,id LIMIT 501`,
-    contextPositions:
-      `SELECT p.id,p.title,p.branch_id,p.department_id,p.level_id,p.reports_to_position_id,l.level_number FROM organization_positions p JOIN staff_levels l ON l.id=p.level_id AND l.company_id=p.company_id WHERE p.company_id=? AND p.active=1 AND l.active=1 AND (?::text IS NULL OR p.branch_id=? OR p.branch_id IS NULL) AND (?::text IS NULL OR p.department_id=? OR p.department_id IS NULL) ORDER BY l.level_number,p.title,p.id LIMIT 501`,
-    nodeEvidence:
-      `SELECT n.id,n.kind,n.slug,n.display_name,n.status,n.hierarchy_revision,p.display_name parent_name,
-  b.display_name branch_name FROM organization_nodes n
-  LEFT JOIN organization_nodes p ON p.id=n.parent_id AND p.company_id=n.company_id
-  LEFT JOIN organization_nodes b ON b.id=CASE WHEN n.kind='branch' THEN n.id ELSE n.branch_id END AND b.company_id=n.company_id
-  WHERE n.company_id=? AND n.kind IN ('branch','department') AND n.status='active'
-    AND (?::text IS NULL OR n.id=? OR n.branch_id=?) AND (?::text IS NULL OR n.id=?)`,
-    pending:
-      `SELECT c.id,c.action,c.node_kind,c.display_name,c.state,c.version,c.created_at,c.updated_at,
-  COALESCE(b.display_name,'Company-wide') branch_name FROM organization_node_changes c
-  LEFT JOIN organization_nodes b ON b.id=c.branch_id AND b.company_id=c.company_id
-  WHERE c.company_id=? AND c.state='submitted' AND (?::text IS NULL OR c.branch_id=?)`,
-  };
   const EVIDENCE_FILES = [
-    ['connection', 'executive-connection-facts.ts'],
-    ['contextNodes', 'executive-context-sources.ts'],
-    ['contextPositions', 'executive-context-sources.ts'],
-    ['nodeEvidence', 'executive-main-evidence-sources.ts'],
-    ['pending', 'executive-main-evidence-sources.ts'],
+    'executive-connection-facts.ts',
+    'executive-context-sources.ts',
+    'executive-main-evidence-sources.ts',
   ] as const;
 
   const EVIDENCE_PAYLOAD = { data: { rows: [{ id: 'node-1', kind: 'branch', display_name: 'Branch' }] } };
 
-  it('retired every executive evidence SQL literal and kept only the client', () => {
-    const sources = new Map<string, string>();
-    for (const file of new Set(EVIDENCE_FILES.map(([, name]) => name))) {
-      sources.set(file, readFileSync(resolve(ROOT, 'modules/organization/server/src/adapters', file), 'utf8'));
+  it('no SQL remains in the executive evidence adapters and only the client is kept', () => {
+    for (const file of EVIDENCE_FILES) {
+      const source = readFileSync(resolve(ROOT, 'modules/organization/server/src/adapters', file), 'utf8');
+      expect(source).not.toContain('SELECT ');
+      expect(source).toContain('nativeExecutiveEvidence');
     }
-    for (const [key, file] of EVIDENCE_FILES) {
-      expect(sources.get(file)).not.toContain(EVIDENCE_SQL[key]);
-      expect(sources.get(file)).toContain('nativeExecutiveEvidence');
-    }
-  });
-
-  it('pins the retired executive evidence SQL oracles', () => {
-    expect(sha(EVIDENCE_SQL.connection)).toBe('270124c0154df0b1f42c8a76baa46168719ff009c88362a3ea46ed875af54f4a');
-    expect(sha(EVIDENCE_SQL.contextNodes)).toBe('217fcab9daf0f888e232b67e858e8536754a0e5a839b0a21664e969494dd6170');
-    expect(sha(EVIDENCE_SQL.contextPositions)).toBe('13d40c34f8423ea329375fac2892fc96d31f56b7687a4416100393ba5979ff49');
-    expect(sha(EVIDENCE_SQL.nodeEvidence)).toBe('1f2cc5c5dff8a615f55fdfd0d0334c75006d0e69f856f56ec9e121f1c5ae4f0b');
-    expect(sha(EVIDENCE_SQL.pending)).toBe('00ac378a2a99356eb5a98f4b6ff6ad020baa19dc2c9e04fab09f1b0d189664f5');
   });
 
   it('strictly projects the native evidence payload through the wrapper', async () => {
