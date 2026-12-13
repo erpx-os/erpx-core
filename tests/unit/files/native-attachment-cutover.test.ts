@@ -71,10 +71,10 @@ afterEach(() => {
 });
 
 describe('native Files attachment Next cutover', () => {
-  it('retains the TypeScript path only when no native configuration exists', async () => {
+  it('fails closed when no native configuration exists', async () => {
     expect(nativeAttachmentReadConfigured()).toBe(false);
-    await expect(nativeAttachmentSets(request(), actor, new URLSearchParams())).resolves.toBeUndefined();
-    await expect(nativeAttachmentStatus(request(), actor, 'link-1')).resolves.toBeUndefined();
+    await expect(nativeAttachmentSets(request(), actor, new URLSearchParams())).rejects.toMatchObject({ status: 503, code: 'NATIVE_ATTACHMENT_READER_UNAVAILABLE' });
+    await expect(nativeAttachmentStatus(request(), actor, 'link-1')).rejects.toMatchObject({ status: 503, code: 'NATIVE_ATTACHMENT_READER_UNAVAILABLE' });
     expect(list).not.toHaveBeenCalled();
     expect(status).not.toHaveBeenCalled();
   });
