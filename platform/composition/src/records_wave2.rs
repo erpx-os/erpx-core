@@ -14,9 +14,6 @@ use erpx_records_server::public::native_command_http::{
     NativeCommand, NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
     NativeCommandHttpTarget, native_command_router, native_company_command_router,
 };
-use erpx_records_server::public::record_registry_http::{
-    RecordsRegistryHttpTarget, records_registry_http_router,
-};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -228,9 +225,3 @@ pub fn records_wave2_company_router(
     native_company_command_router(companies, backend)
 }
 
-/// Owner registry write router (create/update/archive/reference/transition).
-pub fn records_wave2_registry_router(
-    targets: Vec<RecordsRegistryHttpTarget>,
-) -> Result<Router, BusinessError> {
-    records_registry_http_router(targets)
-}
