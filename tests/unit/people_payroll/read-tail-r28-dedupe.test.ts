@@ -84,8 +84,16 @@ describe('People Payroll read-tail r28 parameterized family dedupe', () => {
 
   test('the shared module declares each retained fragment exactly once', () => {
     const s = src('pp-read-tail-r28-sources.ts');
+    const json = src('pp-read-tail-r28-sources.json');
     expect((s.match(/export const /g) ?? []).length).toBe(1);
-    expect(s.includes('EXISTS(SELECT 1 FROM ${table} s WHERE s.id=${idSql}${extra})')).toBe(true);
+    // The Rust JSON contract owns the template bytes; the TS adapter carries no copy.
+    expect(s).not.toContain('SELECT ');
+    expect(s).toContain("from './pp-read-tail-r28-sources.json'");
+    expect(s).toContain('ppRd28SourceExistsByIdSql');
+    const contract = JSON.parse(json) as Record<string, string>;
+    expect(Object.keys(contract)).toEqual(['ppRd28SourceExistsById']);
+    expect(contract.ppRd28SourceExistsById).toBe('EXISTS(SELECT 1 FROM {table} s WHERE s.id={idSql}{extra})');
+    expect(src('pp_read_tail_r28_sources.rs')).toContain('render_pp_rd28_source_exists_by_id');
     for (const symbol of ['ppRd28ApprovalChainSql', 'ppRd28LifecycleCasesProjectionSql', 'PP_RD28_ADVANCE_REPAYMENTS_SQL', 'PP_RD28_CONTRACTOR_COUNT_SQL', 'PP_RD28_PENDING_TIME_COUNT_SQL', 'ppRd28PersonLegalNamesSql']) {
       expect(s).not.toContain(symbol);
     }
@@ -112,6 +120,6 @@ describe('People Payroll read-tail r28 parameterized family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1432);
-    expect(total).toBe(71);
+    expect(total).toBe(70);
   });
 });
