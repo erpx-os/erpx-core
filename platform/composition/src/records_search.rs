@@ -871,6 +871,43 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     );
                                 owner_predicates.push(OwnerPredicate { sql, binds });
                             }
+                            // Enforced benefits source scope (B20):
+                            // people mode only; owner-planned fragment by
+                            // perm/rev/current-shape with the scheduled
+                            // splice, per TS benefitSourceReadScope.
+                            // Binds the no-authority current shape (search
+                            // presentation has no session authority).
+                            if package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let iam = &presentation.iam;
+                                let scheduled =
+                                    erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+                                        "benefit_source.company_id",
+                                        "benefits",
+                                    );
+                                let (sql, binds) =
+                                    erpx_benefits_server::public::benefit_source_read_scope::benefit_source_read_scope_records(
+                                        &erpx_benefits_server::public::benefit_source_read_scope::BenefitSourceReadScopeActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                            modules: actor.modules.clone(),
+                                            authority: None,
+                                            queued_assignment_version: None,
+                                            role_revision: Some(iam.role_revision),
+                                            identity_version: Some(iam.identity_version),
+                                            emergency_until: iam.emergency_until,
+                                            hr_appointment_version: iam.hr_appointment_version,
+                                        },
+                                        &scheduled,
+                                    )?;
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,

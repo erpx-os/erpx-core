@@ -1,3 +1,4 @@
+pub mod benefit_source_read_scope;
 pub mod benefit_work;
 pub mod command;
 pub mod command_http;
