@@ -781,7 +781,7 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_active_holding_profile_member']: '35746b16acd18504b015f5c77d7bed4729f0c30296721c3b56ce46bf2b412e1a',
   ['pc_approval_override_authority']: '2c25519aeadbc58af6653df9e28fd682e4759c60278fd6b543b065ab048243eb',
   ['pc_approval_override_current']: '1377166cc37d4bb5166f4d99fbe532d3defe467cf5916849f5b14913a2849d68',
-  ['pc_approval_scoped_role']: 'a69e99042703bf86fbf2587cbe47adb08029ddc5695393a7d42275629adb465d',
+  ['pc_approval_scoped_role']: '9aef7ac64c0d34e512d61b54622d1e718a89440b8231ef0456f93b31edfd9ba8',
   ['pc_collaboration_home_person_guard']: '257680a25cc907a2a0943d003636db93b9963fd74de3961c79df0b7782022a75',
   ['pc_commercial_seat_candidates']: '5dfcfc3708aa67ab3e9607829dd8fcb1c48ec1a86036dc80668a00d80fc9f068',
   ['pc_current_assignment_policy']: '5c7cf6dd3f1966e497788dc8659685b21f49b48aa7ee091abd3e2d49e9d16641',

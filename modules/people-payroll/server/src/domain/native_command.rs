@@ -11,6 +11,11 @@ use serde_json::Value;
 pub const MAX_VALUES: usize = 64;
 /// Maximum serialized size of a single bound value.
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+/// Maximum serialized size of one guard-plan bind. The expense authority
+/// snapshot guard binds the full captured authority image, which grows with
+/// Company size and can approach the 64 KiB ingress body cap; write commands
+/// keep the stricter [`MAX_VALUE_BYTES`] bound.
+pub const MAX_GUARD_VALUE_BYTES: usize = 60 * 1024;
 /// Maximum follow-up statements carried by one fixed multi-statement command.
 pub const MAX_STATEMENTS: usize = 64;
 
@@ -49,17 +54,28 @@ impl NativeCommand {
     /// a single Idempotency-Key before decoding. Write commands always bind at
     /// least one positional value.
     pub fn parse(raw: &Value) -> Result<Self, BusinessError> {
-        Self::parse_inner(raw, false)
+        Self::parse_inner(raw, false, MAX_VALUE_BYTES)
+    }
+
+    /// Strict parse of a guard-plan envelope. Registered guard kinds bind
+    /// fixed-arity caller facts; the authority-snapshot image is the one
+    /// legitimately large bind, still capped by the ingress body limit.
+    pub fn parse_guard(raw: &Value) -> Result<Self, BusinessError> {
+        Self::parse_inner(raw, false, MAX_GUARD_VALUE_BYTES)
     }
 
     /// Strict parse of an allow-listed owner read envelope. Owner reads include
     /// schema probes that bind no positional values; bind arity is still
     /// checked by the read-plan ingress against the registered statement.
     pub fn parse_read(raw: &Value) -> Result<Self, BusinessError> {
-        Self::parse_inner(raw, true)
+        Self::parse_inner(raw, true, MAX_VALUE_BYTES)
     }
 
-    fn parse_inner(raw: &Value, allow_empty: bool) -> Result<Self, BusinessError> {
+    fn parse_inner(
+        raw: &Value,
+        allow_empty: bool,
+        max_value_bytes: usize,
+    ) -> Result<Self, BusinessError> {
         let Some(kind) = raw.get("kind").and_then(Value::as_str) else {
             return Err(invalid());
         };
@@ -78,7 +94,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         for value in values {
-            if serialized_len(value) > MAX_VALUE_BYTES {
+            if serialized_len(value) > max_value_bytes {
                 return Err(invalid());
             }
         }
@@ -140,7 +156,7 @@ impl NativeCommand {
                             return Err(invalid());
                         }
                         for value in fv {
-                            if serialized_len(value) > MAX_VALUE_BYTES {
+                            if serialized_len(value) > max_value_bytes {
                                 return Err(invalid());
                             }
                         }
@@ -268,6 +284,14 @@ mod tests {
         assert_eq!(cmd.kind, "tech_provision_stmt_1");
         assert_eq!(cmd.values.len(), 3);
         assert_eq!(cmd.now, 42);
+    }
+
+    #[test]
+    fn parse_guard_admits_snapshot_sized_value() {
+        let raw = json!({"kind":"pp_guard_expense_authority_snapshot","operation":"expense-authority-snapshot","values":["c1","c1","c1","c1","c1","c1","c1","x".repeat(20_000)],"now":1});
+        let command = NativeCommand::parse_guard(&raw).expect("guard envelope");
+        assert_eq!(command.values.len(), 8);
+        assert!(NativeCommand::parse(&raw).is_err());
     }
 
     #[test]

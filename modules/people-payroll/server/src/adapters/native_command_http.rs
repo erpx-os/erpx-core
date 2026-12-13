@@ -641,7 +641,15 @@ async fn guard_plan(
                 }));
             }
         }
-        let command = NativeCommand::parse(&value)?;
+        let kind = value
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let command = if crate::adapters::native_guard_sql::guard_statement(kind).is_some() {
+            NativeCommand::parse_guard(&value)?
+        } else {
+            NativeCommand::parse(&value)?
+        };
         if !command.kind.starts_with("pp_guard_") || command.operation.is_none() {
             return Err(invalid());
         }
