@@ -38,7 +38,7 @@ describe('Projects read-tail r25 byte-identical FROM/JOIN family dedupe', () => 
   test('locks, r2-r24 helpers and groupedMetricSelect/projectDependencyBlockerLateral stay untouched', () => {
     const defs = src('project-read-projections.ts');
     for (const kept of ['projectTaskOwnerSql', 'projectTaskMemberSql',
-      'projectMemberScopeSql', 'projectMemberScopeGuard', 'projectHandoverSourceSql']) {
+      'projectHandoverSourceSql']) {
       expect(defs).toContain(kept);
     }
     const sources = src('executive-main-evidence-sources.ts');

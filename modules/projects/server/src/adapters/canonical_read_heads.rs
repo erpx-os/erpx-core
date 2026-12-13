@@ -407,9 +407,14 @@ mod tests {
         assert!(!r38.contains("SELECT "));
         assert!(r38.contains("contract.memberExists"));
         assert!(include_str!("canonical-read-heads.json").contains("\"evidenceHead\""));
-        let r39 = include_str!("read-tail-r39.ts");
-        assert!(!r39.contains("SELECT "));
-        assert!(r39.contains("contract.pointRead"));
+        // The r39 point-read filler retired with its last (dead) member-guard
+        // caller; the member-scope guard is the native Rust guard kind and
+        // the pointRead head stays a Rust-owned contract witness only.
+        let projections = include_str!("project-read-projections.ts");
+        assert!(!projections.contains("read-tail-r39"));
+        assert!(!projections.contains("projectPointReadSql"));
+        assert!(!projections.contains("projectMemberScopeGuard"));
+        assert!(!projections.contains("projectMemberScopeSql"));
         let r40 = include_str!("read-tail-r40.ts");
         assert!(!r40.contains("SELECT "));
         assert!(r40.contains("contract.selectProjectionFrom"));

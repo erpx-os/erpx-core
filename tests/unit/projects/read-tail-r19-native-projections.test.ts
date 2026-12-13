@@ -58,8 +58,8 @@ describe('Projects read-tail r19 native read-projection contract', () => {
     expect(obl).toContain('projects_lock_package_obligations');
     expect(obl.match(/SELECT /g)).toBeNull();
     expect(src('social-purchase-sources.ts').match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(src('scheduled-tasks.ts').trim()).toBe('export {};');
-    expect(src('scheduled-tasks.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    // Lane 238 retired the TS scheduled-tasks owner entirely.
+    expect(() => src('scheduled-tasks.ts')).toThrow();
   });
 
   test('retirement:ts-statements drops to 10 after the r19 canonical-head follow-up (BEFORE=30)', () => {

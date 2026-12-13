@@ -40,7 +40,7 @@ describe('Projects read-tail r26 package-actual proof guard family dedupe', () =
 
     const defs = src('project-read-projections.ts');
     for (const kept of ['projectTaskOwnerSql', 'projectTaskMemberSql',
-      'projectOwnerOrMemberColumnSql', 'projectMemberScopeSql', 'projectMemberScopeGuard',
+      'projectOwnerOrMemberColumnSql',
       'projectHandoverSourceSql', 'socialProjectAudienceSql']) {
       expect(defs).toContain(kept);
     }
@@ -53,7 +53,7 @@ describe('Projects read-tail r26 package-actual proof guard family dedupe', () =
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
   });
 

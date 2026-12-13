@@ -41,13 +41,13 @@ describe('Projects read-tail r27 member EXISTS family dedupe', () => {
   test('locks, r2-r26 helpers and spaced JOIN constants stay untouched', () => {
     const defs = src('project-read-projections.ts');
     for (const kept of ['projectTaskOwnerSql', 'projectTaskMemberSql',
-      'projectOwnerOrMemberColumnSql', 'projectMemberScopeSql', 'projectMemberScopeGuard',
+      'projectOwnerOrMemberColumnSql',
       'projectHandoverSourceSql', 'socialProjectAudienceSql']) {
       expect(defs).toContain(kept);
     }
 // r38: the protected member scope now delegates to the closed helper;
     // its byte-identical render is pinned by read-tail-r38-dedupe.test.ts.
-    expect(defs).toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
+    expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
     expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
     expect(() => src('read-tail-r23.ts')).toThrow();
@@ -60,9 +60,7 @@ describe('Projects read-tail r27 member EXISTS family dedupe', () => {
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ASSIGNMENT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_rd_task_source');
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
   });

@@ -22,8 +22,7 @@ describe('Projects read-tail r42 closed row-source head family', () => {
   test('locks, native SQL and cross-owner projections are excluded and unchanged', () => {
     const obl = src('package-obligations.ts');
     expect(obl).toContain('projects_lock_package_obligations');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('final-root-owner-projection-sources.ts')).toContain(
       'const quotedProjection = (columns: string, relation: string) => selectProjectionFrom(columns, relation);');
     // The folded head region emits no write, lock or native text.
@@ -32,11 +31,14 @@ describe('Projects read-tail r42 closed row-source head family', () => {
     // r29/r41 bare heads now delegate to the r45 owner body head; the other
     // head families keep their own definitions. Only the row-source prefix is
     // folded here.
-    for (const helper of ['read-tail-r29.ts', 'read-tail-r41.ts']) {
+    expect(() => src('read-tail-r29.ts')).toThrow();
+    for (const helper of ['read-tail-r41.ts']) {
       expect(src(helper)).toContain("from './read-tail-r45'");
       expect(src(helper).match(/SELECT /g)).toBeNull();
     }
-    for (const helper of ['read-tail-r37.ts', 'read-tail-r39.ts', 'read-tail-r40.ts']) {
+    expect(() => src('read-tail-r39.ts')).toThrow();
+    expect(() => src('read-tail-r37.ts')).toThrow();
+    for (const helper of ['read-tail-r40.ts']) {
       expect(src(helper).match(/SELECT /g)).toBeNull();
       expect(src(helper)).toContain('canonical-read-heads.json');
     }

@@ -31,8 +31,8 @@ describe('Projects read-tail r23 assignment-authority read pair dedupe', () => {
     expect(src('package-obligations.ts')).not.toContain('export const projectAssignmentScopeSql=');
     expect(src('package-obligations.ts')).not.toContain('tableRowsSql');
     const defs = src('project-read-projections.ts');
-    expect(defs).toContain('export const projectMemberScopeGuard =');
-    expect(defs).toContain('export const projectMemberScopeSql =');
+    expect(defs).not.toContain('export const projectMemberScopeGuard =');
+    expect(defs).not.toContain('export const projectMemberScopeSql =');
     expect(src('final-root-owner-projection-sources.ts')).toContain('const quotedProjection =');
     expect(src('collaboration-home-sources.ts')).not.toContain('const projectsIdTitleOptions =');
     expect(src('collaboration-home-sources.ts')).toContain('projects_rd_social_audience_options_enf_prod');

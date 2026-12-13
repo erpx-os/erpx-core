@@ -30,36 +30,27 @@ describe('Projects read-tail r28 assignment-viewer select-head dedupe', () => {
     expect(entry).not.toContain("import {assignmentViewerSelect} from './read-tail-r28';");
     expect(entry).not.toContain('(SELECT g.id assignment_id,g.user_id,g.role,clock.now_ms');
 
-    const alert = src('scheduled-tasks.ts');
-    expect(alert).not.toContain("import {assignmentViewerSelect} from './read-tail-r28';");
-    expect(alert).not.toContain('project_alert_viewer');
     // Former MATERIALIZED viewer CTE retired to the native authority read:
     // viewer head + task tail in Rust, 6 binds [assignment,user,company,
-    // version,task,company] at both scheduled-tasks call sites.
-    expect(alert).not.toContain('PROJECTS_RD_ALERT_RECIPIENT_ASSIGNMENTS');
-    expect(alert).not.toContain('PROJECTS_RD_TASK_ALERT_AUTHORITY');
-    expect(alert).not.toContain('[candidate.id,target.userId,target.companyId,candidate.version,target.id,target.companyId]');
-    expect(alert).not.toContain('[assignment.id,target.userId,target.companyId,assignment.version,target.id,target.companyId]');
-    expect(alert).not.toContain('MATERIALIZED (${assignmentViewerSelect}${packageClockSql} now_ms FROM assignments g');
-    expect(alert).not.toContain('packageClockSql');
+    // version,task,company] at both scheduled-tasks call sites. The TS
+    // scheduled owner itself retired with lane 238.
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     const native = src('native_read_sql.rs');
     expect(native).toContain('RD_TASK_ALERT_AUTHORITY: &str = "projects_rd_task_alert_authority"');
     expect(native).toContain('g.version=?) project_alert_viewer WHERE t.id=? AND t.company_id=?');
     expect(native).toContain('READ_TASK_ALERT_AUTHORITY: NativeReadStatement = NativeReadStatement { kind: RD_TASK_ALERT_AUTHORITY, sql: SQL_TASK_ALERT_AUTHORITY, bind_count: 6 }');
-    expect(alert).not.toContain('LATERAL (SELECT g.id assignment_id,g.user_id,g.role,project_alert_clock.now_ms');
-    expect(alert).not.toContain('MATERIALIZED (SELECT g.id assignment_id,g.user_id,g.role,${packageClockSql} now_ms');
   });
 
   test('locks, r2-r27 helpers and spaced JOIN constants stay untouched', () => {
     const defs = src('project-read-projections.ts');
     for (const kept of ['projectTaskOwnerSql', 'projectTaskMemberSql',
-      'projectOwnerOrMemberColumnSql', 'projectMemberScopeSql', 'projectMemberScopeGuard',
+      'projectOwnerOrMemberColumnSql',
       'projectHandoverSourceSql', 'socialProjectAudienceSql']) {
       expect(defs).toContain(kept);
     }
     // r38: the protected member scope now delegates to the closed helper;
     // its byte-identical render is pinned by read-tail-r38-dedupe.test.ts.
-    expect(defs).toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
+    expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
     expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
     expect(() => src('read-tail-r23.ts')).toThrow();
@@ -75,9 +66,7 @@ describe('Projects read-tail r28 assignment-viewer select-head dedupe', () => {
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ASSIGNMENT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
     expect(untouchedInvariants()).toBe(true);
   });
@@ -98,6 +87,5 @@ describe('Projects read-tail r28 assignment-viewer select-head dedupe', () => {
 });
 
 function untouchedInvariants(): boolean {
-  const alert = src('scheduled-tasks.ts');
-  return alert.trim() === 'export {};';
+  try { src('scheduled-tasks.ts'); return false; } catch { return true; }
 }

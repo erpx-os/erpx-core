@@ -3,7 +3,6 @@ import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 import { projectPurchaseSourceHead } from '../../../modules/projects/server/src/adapters/read-tail-r32';
 import { memberExistsSql } from '../../../modules/projects/server/src/adapters/read-tail-r38';
-import { projectPointReadSql } from '../../../modules/projects/server/src/adapters/read-tail-r39';
 import { selectProjectionFrom } from '../../../modules/projects/server/src/adapters/read-tail-r40';
 import { selectBodySql } from '../../../modules/projects/server/src/adapters/read-tail-r45';
 import { projectsClockCte } from '../../../modules/projects/server/src/adapters/clock-cte';
@@ -60,9 +59,11 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
       .toBe('EXISTS(\n        SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id)');
     expect(src('read-tail-r38.ts')).not.toContain('evidenceProjectionHead');
     expect(contract.scopeBind.split('{columns}').join('?::text company_id').split('{suffix}').join(' project_reference')).toBe('(SELECT ?::text company_id) project_reference');
-    expect(src('read-tail-r39.ts')).not.toContain('scopeBindProjection');
-    expect(projectPointReadSql('existence', 'member-guard', '__SCOPE__'))
-      .toBe('EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND __SCOPE__)');
+    // The r39 point-read filler retired with its dead member-guard caller;
+    // the pointRead head remains only as a Rust-owned contract witness.
+    expect(() => src('read-tail-r39.ts')).toThrow();
+    expect(src('project-read-projections.ts')).not.toContain('projectMemberScopeGuard');
+    expect(src('project-read-projections.ts')).not.toContain('projectPointReadSql');
     expect(selectProjectionFrom('a,b', 'staff_tasks t')).toBe('SELECT a,b FROM staff_tasks t');
     expect(selectBodySql('jsonb_agg(to_jsonb(d) ORDER BY d.id)')).toBe('SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id)');
   });
@@ -71,7 +72,6 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
     for (const [file, ref] of [
       ['read-tail-r32.ts', 'contract.purchaseSourceHead'],
       ['read-tail-r38.ts', 'contract.memberExists'],
-      ['read-tail-r39.ts', 'contract.pointRead'],
       ['read-tail-r40.ts', 'contract.selectProjectionFrom'],
       ['read-tail-r45.ts', 'contract.selectBody'],
       ['record-purchases.ts', 'heads.recordNativeIdentity'],
@@ -109,7 +109,8 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
     expect(obl).toContain('projects_lock_package_obligations');
     expect(obl.match(/SELECT /g)).toBeNull();
     expect(src('social-purchase-sources.ts').match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(src('scheduled-tasks.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    // Lane 238 retired the scheduled-tasks TS owner entirely (native alert locks).
+    expect(() => src('scheduled-tasks.ts')).toThrow();
   });
 
   // r19 follow-up: the 10-fragment remainder is purely lock semantics.
@@ -120,7 +121,6 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
   test('lock-bearing remainder is purely prerequisite-lock semantics', () => {
     const obl = src('package-obligations.ts');
     const social = src('social-purchase-sources.ts');
-    const scheduled = src('scheduled-tasks.ts');
     const lockSql = src('native_lock_sql.rs');
     for (const [name, text] of [['package-obligations', obl], ['social-purchase-sources', social]] as const) {
       expect(text, name).toContain('r19 retained lock-bearing remainder');
@@ -129,7 +129,6 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
       expect(text, name).not.toContain('LOCK TABLE');
       expect(text, name).not.toContain('canonical-read-heads.json');
     }
-    expect(scheduled.trim()).toBe('export {};');
     // Settlement: lock entry precedes registration; gate asserts company.
     expect(obl).toContain('lockProjectTaskSettlementSources');
     expect(obl).toContain('PROJECT_PACKAGE_OBLIGATION_SOURCE_REQUIRED');
@@ -146,9 +145,8 @@ describe('Projects read-tail r19 canonical-head native contract', () => {
     expect(social).toContain("nativeProjectLockStatement('projects_lock_project_members_share_exclusive',[],database)");
     expect(lockSql).toContain('"LOCK TABLE staff_projects,staff_project_members IN SHARE MODE"');
     expect(lockSql).toContain('"LOCK TABLE staff_projects,staff_project_members IN SHARE ROW EXCLUSIVE MODE"');
-    // Alert remainder retired: the scheduled-tasks owner now delegates natively.
-    expect(scheduled).not.toContain('owner.transaction(');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
+    // Alert remainder retired with the TS scheduled-tasks owner (lane 238);
+    // the native lock registry still owns the alert pin statements.
     expect(lockSql).toContain('FOR UPDATE OF t');
     expect(lockSql).toContain('SELECT id FROM staff_projects WHERE id=? AND company_id=? FOR SHARE');
     expect(lockSql).toContain('SELECT id FROM assignments WHERE id=? FOR SHARE');

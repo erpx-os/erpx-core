@@ -1,19 +1,10 @@
 import {staffProjectByRefHead} from './read-tail-r34';
 import {memberExistsSql} from './read-tail-r38';
-import {projectPointReadSql} from './read-tail-r39';
 import contract from './project-read-projections.json' with {type:'json'};
 const fill = (template: string, slot: string, value: string) => template.split(slot).join(value);
 /** Owner facts used inside existing joined task and handover snapshots. */
 export function projectTaskOwnerSql(task:string,user:string){return `EXISTS(${staffProjectByRefHead('1','hp',`${task}.project_id`,`${task}.company_id`,' ','\n      ')} AND iam_same_person(hp.owner_user_id,${user},${task}.company_id))`;}
 export function projectTaskMemberSql(task:string,user:string){return fill(fill(contract.taskMember,'{task}',task),'{user}',user);}
-/** Byte-identical owner-or-member scope shared by the Projects collaboration-home,
- * staff and executive metric reads; one definition keeps every source relation and
- * bind order identical. */
-export const projectMemberScopeSql = `(p.owner_user_id=? OR ${memberExistsSql('', 'm', 'p', 'id', '?')})`;
-/** Member-scope assertion guard shared by the Projects Social audience guard
- * and the Operations staff-task guard. The closed point-read tail now lives in
- * read-tail-r39; the scope fragment and bind order stay exactly as before. */
-export const projectMemberScopeGuard = (scope: string) => projectPointReadSql('existence','member-guard',scope);
 /** Byte-identical owner-or-member scope with column-ref viewer aliases shared by
  * the Projects social audience, social purchase, evaluation source and audience
  * statement reads. Only the aliases, id column and EXISTS gap vary; the source

@@ -4,8 +4,8 @@ import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 import { memberExistsSql } from '../../../modules/projects/server/src/adapters/read-tail-r38';
 import {
-  projectMemberScopeSql, projectOwnerOrMemberColumnSql,
-  projectHandoverSourceSql, projectTaskMemberSql, projectMemberScopeGuard,
+  projectOwnerOrMemberColumnSql,
+  projectHandoverSourceSql, projectTaskMemberSql,
 } from '../../../modules/projects/server/src/adapters/project-read-projections';
 
 const srcRoot = resolve(__dirname, '../../../modules/projects/server/src');
@@ -34,7 +34,8 @@ describe('Projects read-tail r38 closed member EXISTS and evidence super-head de
 
   test('Rank1 call sites delegate and keep former renders, names and excluded variants', () => {
     expect(src('project-read-projections.ts')).not.toContain('projectReadProjection');
-    expect(projectMemberScopeSql).toBe(`(p.owner_user_id=? OR ${memberScopeOracle})`);
+    // The TS member-scope const retired; the native guard kind owns it now.
+    expect(src('project-read-projections.ts')).not.toContain('projectMemberScopeSql');
     expect(projectOwnerOrMemberColumnSql('pr', 'a.user_id', 'pm', 'id', '\n        '))
       .toBe(`(pr.owner_user_id=a.user_id OR ${columnGapOracle})`);
     expect(projectOwnerOrMemberColumnSql('p', '?', 'member'))
@@ -45,14 +46,13 @@ describe('Projects read-tail r38 closed member EXISTS and evidence super-head de
     const defs = src('project-read-projections.ts');
     expect(defs).toContain("import {memberExistsSql} from './read-tail-r38';");
     expect(defs).not.toContain('"taskMember": memberExistsSql(\'\', \'pm\', \'t\', \'project_id\', \'?\'),');
-    expect(defs).toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).toContain("${memberExistsSql(gap, member, project, id, user)}");
     expect(defs).toContain("${memberExistsSql('', 'hm', 'hp', 'id', user)}");
     // iam_same_person variant and the staff_projects JOIN variant are excluded and unchanged.
     expect(defs).not.toContain('export function projectOwnerOrMemberSql');
     expect(projectTaskMemberSql('t', '?')).toContain('FROM staff_projects hpm JOIN staff_project_members hm');
     expect(defs).not.toContain('projectOwnerOrMemberSql(alias:string){return `(iam_same_person(${alias}.owner_user_id,?,${alias}.company_id) OR ${memberExistsSql(');
-    expect(projectMemberScopeGuard('m.user_id=?')).toBe('EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND m.user_id=?)');
+    expect(defs).not.toContain('projectMemberScopeGuard');
     expect(() => src('read-tail-r27.ts')).toThrow();
     // No residual inline member EXISTS outside the closed helper. The two formerly
     // excluded variants (iam_same_person scope, staff_projects JOIN task-member)
@@ -110,7 +110,7 @@ describe('Projects read-tail r38 closed member EXISTS and evidence super-head de
       WHERE search_dependency.company_id=p.company_id AND search_dependency.project_id=p.id
         AND search_dependency.successor_milestone_id=m.id AND prerequisite.state<>'completed'
         AND position(lower(?) in lower(prerequisite.title))>0)`;
-    expect(src('executive-milestone-cohort.ts')).not.toContain(cohortWitness);
+    expect(() => src('executive-milestone-cohort.ts')).toThrow();
     const ev = src('executive-main-evidence-sources.ts');
     // Reconstruct the BEFORE render: the sole textual difference is the head token.
     const render = (s: string) => s.split(PH).join(HEAD);
@@ -129,7 +129,7 @@ describe('Projects read-tail r38 closed member EXISTS and evidence super-head de
     expect(cohortRendered.match(/\?/g)).toBeNull();
     // Neither dependency witness was routed through the r38 member helper.
     expect(ev).not.toContain('memberExistsSql');
-    expect(src('executive-milestone-cohort.ts')).not.toContain('memberExistsSql');
+    expect(() => src('executive-milestone-cohort.ts')).toThrow();
     // The blocker lateral (a jsonb_agg projection, not an EXISTS) moved with
     // the dependency sites into the native kinds.
     expect(src('native_read_sql.rs')).toContain("SELECT jsonb_agg(jsonb_build_object('id',pr.id,'title',pr.title,'state',pr.state,'version',pr.version) ORDER BY pr.due_at,pr.title) items");
@@ -143,15 +143,13 @@ describe('Projects read-tail r38 closed member EXISTS and evidence super-head de
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
-    const scheduled = src('scheduled-tasks.ts');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(scheduled).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
     for (const [file, symbol] of [
       ['read-tail-r32.ts', 'projectPurchaseSourceHead'],
       ['read-tail-r38.ts', 'memberExistsSql'],
     ] as const) expect(src(file)).toContain(symbol);
-    for (const gone of ['read-tail-r23.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts', 'read-tail-r33.ts', 'read-tail-r37.ts']) {
+    for (const gone of ['read-tail-r23.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts', 'read-tail-r33.ts', 'read-tail-r37.ts', 'read-tail-r39.ts']) {
       expect(() => src(gone)).toThrow();
     }
     expect(src('read-tail-r34.ts')).not.toContain('staffTaskPointHead');

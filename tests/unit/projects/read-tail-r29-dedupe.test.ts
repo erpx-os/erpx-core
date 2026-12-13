@@ -40,13 +40,13 @@ describe('Projects read-tail r29 ordered image aggregate head dedupe', () => {
   test('locks, r2-r28 helpers and spaced JOIN constants stay untouched', () => {
     const defs = src('project-read-projections.ts');
     for (const kept of ['projectTaskOwnerSql', 'projectTaskMemberSql',
-      'projectOwnerOrMemberColumnSql', 'projectMemberScopeSql', 'projectMemberScopeGuard',
+      'projectOwnerOrMemberColumnSql',
       'projectHandoverSourceSql', 'socialProjectAudienceSql']) {
       expect(defs).toContain(kept);
     }
     // r38: the protected member scope now delegates to the closed helper;
     // its byte-identical render is pinned by read-tail-r38-dedupe.test.ts.
-    expect(defs).toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
+    expect(defs).not.toContain("${memberExistsSql('', 'm', 'p', 'id', '?')}");
     expect(defs).not.toContain('(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE');
     expect(src('clock-cte.ts')).toContain('export const projectsClockCte=');
     expect(() => src('read-tail-r23.ts')).toThrow();

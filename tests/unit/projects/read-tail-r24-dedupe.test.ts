@@ -20,10 +20,9 @@ describe('Projects read-tail r24 scheduled/task clock CTE family dedupe', () => 
   });
 
   test('both call sites compose the helper and keep predicates and locks unchanged', () => {
-    const alert = src('scheduled-tasks.ts');
     const task = src('task-purchases.ts');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(task).toContain("projectPurchaseSourceHead('project_task_clock','project_task','1')");
-    expect(alert).not.toContain('WITH project_alert_clock AS MATERIALIZED (SELECT');
     expect(task).not.toContain('WITH project_task_clock AS MATERIALIZED (SELECT');
     // The remainder of each source statement is unchanged.
     expect(task).toContain("projectPurchaseSourceHead('project_task_clock','project_task','1')}project_task.id=t.project_id");
@@ -37,8 +36,8 @@ describe('Projects read-tail r24 scheduled/task clock CTE family dedupe', () => 
     expect(src('package-obligations.ts')).not.toContain('export const projectAssignmentScopeSql=');
     expect(src('package-obligations.ts')).not.toContain('tableRowsSql');
     const defs = src('project-read-projections.ts');
-    expect(defs).toContain('export const projectMemberScopeGuard =');
-    expect(defs).toContain('export const projectMemberScopeSql =');
+    expect(defs).not.toContain('export const projectMemberScopeGuard =');
+    expect(defs).not.toContain('export const projectMemberScopeSql =');
     expect(src('final-root-owner-projection-sources.ts')).toContain('const quotedProjection =');
     expect(src('collaboration-home-sources.ts')).not.toContain('const projectsIdTitleOptions =');
     expect(src('collaboration-home-sources.ts')).toContain('projects_rd_social_audience_source_enf_prod');
@@ -62,9 +61,10 @@ describe('Projects read-tail r24 scheduled/task clock CTE family dedupe', () => 
 });
 
 function locksUntouched(): boolean {
-  const alert = src('scheduled-tasks.ts');
+  let alertGone = false;
+  try { src('scheduled-tasks.ts'); } catch { alertGone = true; }
   const task = src('task-purchases.ts');
-  return alert.trim() === 'export {};'
+  return alertGone
     && task.includes('taskSource(database,actor,command.id,true)')
     && task.includes('workContextGuards(database,actor,key)')
     && task.includes('iamMutationGuards(database,actor,key)')

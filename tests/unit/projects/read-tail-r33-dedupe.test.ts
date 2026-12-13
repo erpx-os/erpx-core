@@ -59,14 +59,12 @@ describe('Projects read-tail r33 point-read head and owner-or-member dedupe', ()
     expect(src('package-obligations.ts')).toContain('projects_lock_package_obligations');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(src('scheduled-tasks.ts')).not.toContain('PROJECTS_LOCK_ASSIGNMENT_SHARE');
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('task-purchases.ts')).toContain('projects_lock_task_source');
     expect(src('people-evaluation-facts.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(() => src('executive-evidence-chains.ts')).toThrow();
     expect(src('project-read-projections.ts')).toContain('projectOwnerOrMemberColumnSql');
-    expect(src('project-read-projections.ts')).toContain('projectMemberScopeGuard');
+    expect(src('project-read-projections.ts')).not.toContain('projectMemberScopeGuard');
   });
 
   test('retirement:ts-statements is 74 after r40 (BEFORE=81)', () => {

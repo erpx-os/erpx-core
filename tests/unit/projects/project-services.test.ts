@@ -684,17 +684,14 @@ it('keeps one shared definition per byte-identical Projects collaboration-home S
  expect(count('SELECT p.id,p.title FROM staff_projects p')).toBe(0);
  expect(count('${projectsIdTitleOptions}')).toBe(0);
 });
-it('keeps one byte-identical member-scope guard for the Projects assertion readers',async()=>{
+it('retires the TS member-scope fragments behind the native member-scope guard',async()=>{
  const {readFile}=await import('node:fs/promises');
- const {projectMemberScopeGuard,projectMemberScopeSql}=await import('../../../modules/projects/server/src/adapters/project-read-projections');
- const scope='(p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?))';
- expect(projectMemberScopeSql).toBe(scope);
- expect(projectMemberScopeGuard(scope)).toBe(`EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND ${scope})`);
  const count=(text:string,token:string)=>text.split(token).length-1;
  const defs=await readFile(new URL('../../../modules/projects/server/src/adapters/project-read-projections.ts',import.meta.url),'utf8');
  const home=await readFile(new URL('../../../modules/projects/server/src/adapters/collaboration-home-sources.ts',import.meta.url),'utf8');
  const ops=await readFile(new URL('../../../modules/projects/server/src/adapters/operations-staff-tasks-facts.ts',import.meta.url),'utf8');
- expect(count(defs,'export const projectMemberScopeGuard =')).toBe(1);
+ expect(count(defs,'export const projectMemberScopeGuard =')).toBe(0);
+ expect(count(defs,'export const projectMemberScopeSql =')).toBe(0);
  expect(count(home,'projects_guard_member_scope')).toBe(1);
  expect(count(ops,'projects_guard_member_scope')).toBe(1);
  expect(count(home,'projectMemberScopeGuard(projectMemberScopeSql)')).toBe(0);
