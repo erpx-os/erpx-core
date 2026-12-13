@@ -66,6 +66,10 @@ name = "pos_work_reads_postgres"
 path = "../../../tests/integration/pos/rust-pos-work-reads-postgres.test.rs"
 
 [[test]]
+name = "pos_work_reads_transport"
+path = "../../../tests/unit/pos/native-pos-work-reads-transport.test.rs"
+
+[[test]]
 name = "pos_obligation_reads_postgres"
 path = "../../../tests/integration/pos/rust-pos-obligation-reads-postgres.test.rs"
 
