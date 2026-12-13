@@ -2,7 +2,7 @@ import { recordExecutiveEvidenceAccess } from '@erpx/platform-runtime-ui/public/
 import "server-only";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { planningExecutiveEvidenceRow } from "@erpx/manufacturing-server/public/production";
+import { planningExecutiveEvidenceRow } from "@erpx/planning-server/public/scenarios";
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { sha256 } from "@erpx/platform-runtime-server/public/crypto";
