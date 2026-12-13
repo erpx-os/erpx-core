@@ -82,77 +82,57 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(composition()).toContain('erpx_pms_server::public::guest_account::pms_guest_account_router(');
   });
 
-  it('POST stay.assign/stay.move is native-only via the mounted stay-room router, fail-closed (row 2)', () => {
+  it('POST stay.assign/stay.move: mounted Rust stay-room router exists; TS route has no branch, ops stay on TS fallback (row 2)', () => {
     const source = route();
-    // Explicit rejections preserve the TS errors; stay ops never fall through.
-    expect(source).toContain('new Set(["stay.assign", "stay.move"])');
-    expect(source).toContain('nativePmsStayRoomOperations.has(operation) && hasAttachments');
-    expect(source).toContain('nativePmsStayRoomOperations.has(operation) && (actor.departmentId || actor.beta)');
-    expect(source).toContain('nativePmsStayRoomBody(canonicalRecord, operation)');
-    expect(source).toContain('stayId: input.id');
-    expect(source).toContain('"PMS_PROPERTY_REQUIRED"');
-    expect(source).toContain('"PMS_STAY_ROOM_REQUEST_INVALID"');
-    expect(source).toContain('if (!nativePmsStayRoomAvailable())');
-    expect(source).toContain('"The native Hotel stay service is unavailable."');
-    expect(source).toContain('nativePmsStayRoomCommand(request, actor, holdingSlug, stayBody, key)');
-    expect(source).toContain('/pms/stay-room');
-    expect(source).toContain('nativePmsConfiguration(raw)');
-    // The stay branch returns before the TS pmsCommand fallback.
-    expect(source.indexOf('nativePmsStayRoomCommand(request, actor, holdingSlug, stayBody, key)')).toBeLessThan(
-      source.indexOf('pmsCommand(write, actor, body, key)'),
-    );
+    // Landed reality: no TS dispatch helper for stay ops exists in the
+    // route (or anywhere in TS); browser stay.assign/stay.move calls reach
+    // the TS pmsCommand fallback and the retained engine cases below.
+    // The Rust router is mounted on its own subpath (proof below) but the
+    // gateway has no pms/stay-room entry, and the bare workspace_command
+    // dispatch flips only reservation.create (platform/composition/src/pms.rs).
+    expect(source).not.toContain('nativePmsStayRoom');
+    expect(source).not.toContain('"stay.assign"');
+    expect(source).not.toContain('"stay.move"');
+    expect(source).toContain('data: await measureReadPhase("pms_command", () => pmsCommand(write, actor, body, key))');
+    const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
+      holdingPaths: Array<{ method: string; path: string }>;
+    };
+    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms/stay-room')).toBe(false);
+    const engine = read('modules/pms/ui/src/lib/pms-engine.ts');
+    expect(engine).toContain('case "stay.assign":');
+    expect(engine).toContain('case "stay.move":');
     const http = read('modules/pms/server/src/adapters/stay_room_http.rs');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/pms/stay-room"');
     expect(http).toContain('post(command)');
     expect(composition()).toContain('erpx_pms_server::public::stay_room::pms_stay_room_router(pms_stay_room_targets)');
     // Rust domain mirrors the retained engine lifecycle errors.
     const domain = read('modules/pms/server/src/domain/stay_room.rs');
+    expect(domain).toContain('"stay.assign" => Some(Self::Assign)');
+    expect(domain).toContain('"stay.move" => Some(Self::Move)');
     expect(domain).toContain('"PMS_STAY_ROOM_REQUEST_INVALID"');
     expect(domain).toContain('"PMS_STAY_CLOSED"');
     expect(domain).toContain('"PMS_DEPARTURE_DUE"');
   });
 
-  it('POST 12 room-command ops are native-only via the mounted room-command router, fail-closed (row 3; task.complete split is row 6)', () => {
+  it('POST 12 room-command ops: mounted Rust room-command router exists; TS route has no branch, ops stay on TS fallback (row 3; task.complete is row 6)', () => {
     const source = route();
-    // Explicit rejections preserve the TS errors; the 12 ops never fall through.
-    expect(source).toContain('const nativePmsRoomCommandOperations = new Set([');
-    for (const op of [
-      'room_type.save',
-      'room.save',
-      'room.dnd',
-      'room.observe',
-      'task.create',
-      'task.assign',
-      'task.start',
-      'task.inspect',
-      'maintenance.open',
-      'maintenance.close',
-      'block.create',
-      'block.release',
-    ])
-      expect(source).toContain(`"${op}"`);
-    // task.complete (the 13th family op) is pinned separately in row 6:
-    // attachment-free it is native-only, with attachments it stays on TS
-    // for binding, which the Rust room-command transport cannot carry.
-    expect(source).toContain('nativePmsRoomCommandOperations.has(operation) && hasAttachments && operation !== "task.complete"');
-    expect(source).toContain('nativePmsRoomCommandOperations.has(operation) && (actor.departmentId || actor.beta)');
-    expect(source).toContain('"PMS_ATTACHMENT_ACTION"');
-    expect(source).toContain('"PMS_BRANCH_REQUIRED"');
-    expect(source).toContain('nativePmsRoomCommandBody(canonicalRecord, operation)');
-    expect(source).toContain('"PMS_PROPERTY_REQUIRED"');
-    expect(source).toContain('"PMS_ROOM_COMMAND_REQUEST_INVALID"');
-    expect(source).toContain('roomId: id(input.roomId)');
-    expect(source).toContain('...target("taskId")');
-    expect(source).toContain('...target("blockId")');
-    expect(source).toContain('if (!nativePmsRoomCommandAvailable())');
-    expect(source).toContain('"The native Hotel room service is unavailable."');
-    expect(source).toContain('nativePmsRoomCommand(request, actor, holdingSlug, roomBody, key)');
-    expect(source).toContain('/pms/room-command');
-    expect(source).toContain('nativePmsConfiguration(raw)');
-    // The room-command branch returns before the TS pmsCommand fallback.
-    expect(source.indexOf('nativePmsRoomCommand(request, actor, holdingSlug, roomBody, key)')).toBeLessThan(
-      source.indexOf('pmsCommand(write, actor, body, key)'),
-    );
+    // Landed reality: the TS route declares no room-command operation set
+    // and no dispatch helper; the 12 ops reach the TS pmsCommand fallback
+    // and the retained engine cases below. The Rust router is mounted on
+    // its own subpath (proof below) but the gateway has no
+    // pms/room-command entry, and bare workspace_command flips only
+    // reservation.create. task.complete (13th family op) is row 6.
+    expect(source).not.toContain('nativePmsRoomCommand');
+    expect(source).not.toContain('"room_type.save"');
+    expect(source).not.toContain('"task.complete"');
+    expect(source).toContain('data: await measureReadPhase("pms_command", () => pmsCommand(write, actor, body, key))');
+    const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
+      holdingPaths: Array<{ method: string; path: string }>;
+    };
+    expect(gateway.holdingPaths.some((entry) => entry.path === 'pms/room-command')).toBe(false);
+    const engine = read('modules/pms/ui/src/lib/pms-engine.ts');
+    for (const engineCase of ['case "room_type.save":', 'case "room.save":', 'case "task.create":', 'case "block.create":'])
+      expect(engine, engineCase).toContain(engineCase);
     const http = read('modules/pms/server/src/adapters/room_command_http.rs');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/pms/room-command"');
     expect(http).toContain('post(command)');
@@ -164,32 +144,25 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       expect(domain).toContain(`"${op}" => Some(Self::`);
   });
 
-  it('POST reservation.cancel is native-only via the mounted reservation router, fail-closed (row 4)', () => {
+  it('POST reservation.cancel: mounted Rust reservation router exists and gateway routes its subpath; TS route has no branch, op stays on TS fallback (row 4)', () => {
     const source = route();
-    // Explicit rejections preserve the TS errors; reservation.cancel never
-    // falls through to TS.
-    expect(source).toContain('new Set(["reservation.cancel", "reservation.change"])');
-    expect(source).toContain('nativePmsReservationOperations.has(operation) && hasAttachments');
-    expect(source).toContain('nativePmsReservationOperations.has(operation) && (actor.departmentId || actor.beta)');
-    expect(source).toContain('"PMS_ATTACHMENT_ACTION"');
-    expect(source).toContain('"PMS_BRANCH_REQUIRED"');
-    expect(source).toContain('nativePmsReservationBody(canonicalRecord, operation)');
-    expect(source).toContain('reservationId: input.id');
-    expect(source).toContain('fee: fee ?? 0');
-    expect(source).toContain('"PMS_PROPERTY_REQUIRED"');
-    expect(source).toContain('"PMS_RESERVATION_REQUEST_INVALID"');
-    expect(source).toContain('if (!nativePmsReservationAvailable())');
-    expect(source).toContain('"The native Hotel reservation service is unavailable."');
-    expect(source).toContain('nativePmsReservationCommand(request, actor, holdingSlug, reservationBody, key)');
-    expect(source).toContain('/pms/reservation');
-    expect(source).toContain('nativePmsConfiguration(raw)');
-    // Reservation creation stays on TS: its currency, campaign and
-    // quote/payment-pending pre-checks have no Rust equivalents yet.
+    // Landed reality: no TS reservation dispatch helper exists in the
+    // route; browser reservation.cancel reaches the TS pmsCommand
+    // fallback and the retained engine case below. The Rust reservation
+    // router is mounted on its own subpath (proof below) and the gateway
+    // routes POST pms/reservation, but no TS caller posts to it from
+    // this route. Reservation creation also stays on TS in this route.
+    expect(source).not.toContain('nativePmsReservation');
+    expect(source).not.toContain('"reservation.cancel"');
+    expect(source).not.toContain('"reservation.change"');
     expect(source).not.toContain('"reservation.create"');
-    // The reservation-cancel branch returns before the TS pmsCommand fallback.
-    expect(source.indexOf('nativePmsReservationCommand(request, actor, holdingSlug, reservationBody, key)')).toBeLessThan(
-      source.indexOf('pmsCommand(write, actor, body, key)'),
-    );
+    expect(source).toContain('data: await measureReadPhase("pms_command", () => pmsCommand(write, actor, body, key))');
+    const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
+      holdingPaths: Array<{ method: string; path: string }>;
+    };
+    expect(gateway.holdingPaths.some((entry) => entry.method === 'POST' && entry.path === 'pms/reservation')).toBe(true);
+    const engine = read('modules/pms/ui/src/lib/pms-engine.ts');
+    expect(engine).toContain('case "reservation.cancel":');
     const http = read('modules/pms/server/src/adapters/reservation_http.rs');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/pms/reservation"');
     expect(http).toContain('post(command)');
@@ -204,28 +177,20 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(domain).toContain('"reservation.cancel" => Some(Self::Cancel)');
   });
 
-  it('POST reservation.change is native-only via the mounted reservation router, fail-closed (row 5)', () => {
+  it('POST reservation.change: mounted Rust reservation router parses Change; TS route has no branch (row 5)', () => {
     const source = route();
     // The TS engine has no reservation.change case (404 PMS_UNKNOWN_OPERATION)
     // and no TS producer sends it; native routing is the S1-style capability
     // addition for guest_account.update/adjustment, not a parity move.
     expect(read('modules/pms/ui/src/lib/pms-engine.ts')).not.toContain('"reservation.change"');
     expect(read('modules/pms/ui/src/lib/pms-engine.ts')).toContain('"PMS_UNKNOWN_OPERATION"');
-    // Same explicit rejections and fail-closed gate as reservation.cancel;
-    // the change body builder maps the bounded input onto the Rust transport.
-    expect(source).toContain('operation === "reservation.change"');
-    expect(source).toContain('reservationId: input.id');
-    expect(source).toContain('rooms: (input.rooms as unknown[]).map(line)');
-    expect(source).toContain('childAges: (room.childAges as number[] | undefined) ?? []');
-    expect(source).toContain('quantity: (room.quantity as number | undefined) ?? 1');
-    expect(source).toContain('nativePmsReservationOperations.has(operation) && hasAttachments');
-    expect(source).toContain('nativePmsReservationOperations.has(operation) && (actor.departmentId || actor.beta)');
-    expect(source).toContain('if (!nativePmsReservationAvailable())');
-    expect(source).toContain('"The native Hotel reservation service is unavailable."');
-    // The reservation branch returns before the TS pmsCommand fallback.
-    expect(source.indexOf('nativePmsReservationCommand(request, actor, holdingSlug, reservationBody, key)')).toBeLessThan(
-      source.indexOf('pmsCommand(write, actor, body, key)'),
-    );
+    // Landed reality: the route has no reservation dispatch helper and no
+    // reservation.change branch; the op string never appears in the TS
+    // route and browser calls reach the TS pmsCommand fallback, where the
+    // engine still rejects it as unknown (pins above).
+    expect(source).not.toContain('nativePmsReservation');
+    expect(source).not.toContain('operation === "reservation.change"');
+    expect(source).toContain('data: await measureReadPhase("pms_command", () => pmsCommand(write, actor, body, key))');
     // Rust proof: domain parses Change, the HTTP transport decodes only the
     // bounded change fields, and composition mounts the same reservation
     // router already proven for cancel. Creation stays TS (row 6 notes).
@@ -240,30 +205,15 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(source).not.toContain('"reservation.create"');
   });
 
-  it('POST task.complete without attachments is native-only via the mounted room-command router, fail-closed; with attachments it stays on TS for binding (row 6)', () => {
+  it('POST task.complete: mounted Rust room-command router parses TaskComplete; TS route has no branch, both attachment classes stay on TS fallback (row 6)', () => {
     const source = route();
-    expect(source).toContain('"task.complete"');
-    // Shares the task.start body-builder case: taskId target, checked, notes.
-    expect(source).toContain('case "task.start":');
-    expect(source).toContain('case "task.complete": {');
-    // Attachment-bearing task.complete is not rejected with the room-command
-    // 422 and does not enter native dispatch; it falls through to the TS
-    // pmsCommand fallback below, where attachment binding lives.
-    expect(source).toContain(
-      'nativePmsRoomCommandOperations.has(operation) && hasAttachments && operation !== "task.complete"',
-    );
-    expect(source).toContain('(operation !== "task.complete" || hasAttachments === false)');
-    expect(source.indexOf('(operation !== "task.complete" || hasAttachments === false)')).toBeLessThan(
-      source.indexOf('pmsCommand(write, actor, body, key)'),
-    );
-    // Department/beta actors are still rejected explicitly before dispatch
-    // (including the attachment-bearing case, matching TS check order).
-    expect(source).toContain('nativePmsRoomCommandOperations.has(operation) && (actor.departmentId || actor.beta)');
-    expect(source).toContain('"PMS_BRANCH_REQUIRED"');
-    expect(source).toContain('if (!nativePmsRoomCommandAvailable())');
-    expect(source).toContain('"The native Hotel room service is unavailable."');
-    expect(source).toContain('nativePmsRoomCommand(request, actor, holdingSlug, roomBody, key)');
-    expect(source).toContain('/pms/room-command');
+    // Landed reality: the route has no room-command dispatch at all, so
+    // task.complete reaches the TS pmsCommand fallback with and without
+    // attachments. TS attachment binding below is the retained path for
+    // the attachment-bearing class; the shared engine case carries both.
+    expect(source).not.toContain('nativePmsRoomCommand');
+    expect(source).not.toContain('"task.complete"');
+    expect(source).toContain('data: await measureReadPhase("pms_command", () => pmsCommand(write, actor, body, key))');
     // TS retention reason: task.complete is one of only three ops allowed
     // attachment binding, with a pms_task/pms_task_completion descriptor.
     const application = read('modules/pms/server/src/application/pms.ts');
@@ -295,15 +245,17 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(source).not.toContain('"reservation.create"');
   });
 
-  it('POST fallback stays on TS pmsCommand for ops outside the native guest-account, stay-room, room-command and reservation sets', () => {
+  it('POST fallback stays on TS pmsCommand for every op except the native guest-account set dispatched above', () => {
     const source = route();
     expect(source).toContain('data: await measureReadPhase("pms_command", () => pmsCommand(write, actor, body, key))');
-    // charge.import_pos, attachment-bearing, and department/beta guest-account,
-    // stay-room, room-command and reservation ops are rejected or handled
-    // natively above; only ops outside all four native sets (incl.
-    // reservation creation) plus attachment-bearing task.complete, which
-    // stays on TS for attachment binding (row 6), reach this.
-    expect(source).not.toContain('charge.import_pos stays on');
+    // Only the guest-account set is dispatched natively in this route
+    // (charge.import_pos excluded above, attachment-bearing and
+    // department/beta stay TS to preserve exact errors). Stay-room,
+    // room-command and reservation ops have no TS route branch (rows 2-6)
+    // and also reach this fallback, as do reservation creation and
+    // attachment-bearing task.complete (row 6).
+    expect(source).toContain('charge.import_pos stays on');
+    expect(source).toContain('operation !== "charge.import_pos"');
     const application = read('modules/pms/server/src/application/pms.ts');
     expect(application).toContain('if (op === "charge.import_pos")');
     expect(application).toContain('"PMS_INTERNAL_COMMAND"');
@@ -314,7 +266,7 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     );
   });
 
-  it('row 7 pin: reservation.create is flipped on the bare Rust dispatch; night mounted in composition; GET workspace stays blocked', () => {
+  it('row 7 pin: reservation.create is flipped on the bare Rust dispatch; night mounted in composition; GET workspace override serves setup/report only', () => {
     const source = route();
     // reservation.create: the TS route branch is still absent (browser
     // traffic stays on the TS fallthrough until the W1 gateway entry),
@@ -361,14 +313,17 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(pms).toContain('PmsNightAuditHttpBackend');
     expect(read('platform/composition/src/native_lane_mounts.rs')).toContain('pms_night_audit_router');
     expect(composition()).not.toContain('night_audit');
-    // GET workspace: transport exists in pms_http.rs but composition
-    // provides no workspace override, so the trait default still fails
-    // closed (PMS_WORKSPACE_UNAVAILABLE, pinned in the first test).
-    expect(pms).not.toContain('fn workspace<');
-    expect(pms).not.toContain('fn workspace(');
+    // GET workspace: composition provides the backend override
+    // (`fn workspace` delegating to `service.workspace`); the service
+    // serves only the Setup/Report views and returns
+    // PMS_WORKSPACE_UNAVAILABLE for every other selection. The TS route
+    // GET fallback still serves browser traffic (pinned in test 3).
+    expect(pms).toContain('fn workspace<\'a>(');
+    expect(pms).toContain('PmsWorkspaceView::Setup | PmsWorkspaceView::Report');
+    expect(pms).toContain('"PMS_WORKSPACE_UNAVAILABLE"');
   });
 
-  it('row 8 pin: refreshed census — reservation.create flipped on bare dispatch; no other remaining safe native-only op (Rust grep proof)', () => {
+  it('row 8 pin: refreshed census — reservation.create flipped on bare dispatch, GET workspace serves setup/report only; no other remaining safe native-only op (Rust grep proof)', () => {
     const source = route();
     // No new dispatch exists in the retained TS workspace route. The
     // bare Rust dispatch now owns reservation.create (below); the
@@ -380,8 +335,10 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     // cashier/refund, payment, setup, housekeeping, accounting, shift,
     // credit, booking, guest accounts): none of these TS engine/application
     // operation strings appears in any Rust domain/adapter source. The
-    // already-flipped sets (guest-account, stay-room, room-command,
-    // reservation cancel/change) are excluded.
+    // already-native sets on mounted Rust routers (guest-account also
+    // dispatched from the TS route; stay-room, room-command and
+    // reservation cancel/change have no TS route branch, rows 2-6) are
+    // excluded.
     const rustCorpus = (dir: string): string =>
       readdirSync(resolve(root, dir), { withFileTypes: true })
         .flatMap((entry) =>
@@ -445,12 +402,15 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     const http = read('modules/pms/server/src/adapters/pms_http.rs');
     expect(http).toContain('"PMS_WORKSPACE_UNAVAILABLE"');
     expect(http).toContain('"PMS_WORKSPACE_COMMAND_UNAVAILABLE"');
-    // Default GET workspace: composition provides no workspace override
-    // behind the mounted bare-path transport, so every non-native
-    // selection (dashboard/setup/report/choices/calendar/detail and the
-    // other list sections) stays on TS pmsWorkspace.
-    expect(read('platform/composition/src/pms.rs')).not.toContain('fn workspace<');
-    expect(read('platform/composition/src/pms.rs')).not.toContain('fn workspace(');
+    // GET workspace: composition provides the backend override behind
+    // the mounted bare-path transport, but the service serves only the
+    // Setup/Report views; every other selection
+    // (dashboard/choices/calendar/detail and the other list sections)
+    // returns PMS_WORKSPACE_UNAVAILABLE natively and stays on TS
+    // pmsWorkspace in the browser route.
+    expect(read('platform/composition/src/pms.rs')).toContain('fn workspace<\'a>(');
+    expect(read('platform/composition/src/pms.rs')).toContain('PmsWorkspaceView::Setup | PmsWorkspaceView::Report');
+    expect(read('platform/composition/src/pms.rs')).toContain('"PMS_WORKSPACE_UNAVAILABLE"');
     expect(read('platform/composition/src/pms.rs')).toContain('fn workspace_command');
     // task.complete with attachments: the Rust room-command transport
     // carries no attachment fields, so attachment binding stays on TS
@@ -460,9 +420,11 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'modules/pms/server/src/domain/room_command.rs',
     ])
       expect(read(file), file).not.toContain('attachment');
-    // charge.import_pos stays an explicit internal-only rejection before
-    // the native guest-account call, never a browser-native flip.
-    expect(source.indexOf('operation === "charge.import_pos"')).toBeLessThan(
+    // charge.import_pos is excluded from the native guest-account call
+    // (`operation !== "charge.import_pos"` guard before it) and stays an
+    // explicit internal-only TS rejection, never a browser-native flip.
+    expect(source).toContain('operation !== "charge.import_pos"');
+    expect(source.indexOf('operation !== "charge.import_pos"')).toBeLessThan(
       source.indexOf('nativePmsGuestAccountCommand(request, actor, holdingSlug, canonicalRecord, key)'),
     );
   });
@@ -476,11 +438,13 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     for (const op of ['"reservation.create"', '"night.start"', '"night.resume"', '"night.step"'])
       expect(source, op).not.toContain(op);
     // Full remaining-op census: every TS engine/application op not already
-    // flipped (guest-account, stay-room, room-command incl. attachment-free
-    // task.complete, reservation cancel/change). Excluded, with reasons
-    // pinned below: payment.unallocated and stay.route_guest_account (only
-    // non-command Rust hits), night.* and reservation.create (mounted or
-    // parsed in Rust but blocked below).
+    // native on a mounted Rust router (guest-account, stay-room,
+    // room-command incl. task.complete, reservation cancel/change;
+    // stay-room/room-command/reservation have no TS route branch, rows
+    // 2-6). Excluded, with reasons pinned below: payment.unallocated and
+    // stay.route_guest_account (only non-command Rust hits), night.*
+    // (mounted via native_lane_mounts) and reservation.create (flipped
+    // on the bare dispatch).
     const rustCorpus = (dir: string): string =>
       readdirSync(resolve(root, dir), { withFileTypes: true })
         .flatMap((entry) =>
@@ -603,8 +567,9 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(pmsComposition).toContain('"reservation.create"');
     expect(pmsComposition).toContain('workspace_reservation_create');
     // night.start/resume/step: domain parses all three, the HTTP adapter
-    // and composition backend exist, but the router is not mounted in
-    // composition (W5), so the bare dispatch does not reach it today.
+    // and the composition backend exist, and the router is mounted via
+    // native_lane_mounts (W5), outside private_development_api; the bare
+    // workspace_command dispatch does not reach it today.
     const nightDomain = read('modules/pms/server/src/domain/night_audit.rs');
     expect(nightDomain).toContain('"night.start" => Some(Self::Start)');
     expect(nightDomain).toContain('"night.resume" => Some(Self::Resume)');
@@ -613,15 +578,17 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
     expect(read('platform/composition/src/pms.rs')).toContain('PmsNightAuditHttpBackend');
     expect(read('platform/composition/src/native_lane_mounts.rs')).toContain('pms_night_audit_router');
     expect(composition()).not.toContain('night_audit');
-    // GET workspace: transport exists in pms_http.rs but composition
-    // provides no workspace override, so the trait default still fails
-    // closed. Bare POST dispatch exists for reservation.create only;
-    // every other op keeps the fail-closed trait-default code.
+    // GET workspace: composition provides the backend override, but the
+    // service serves only the Setup/Report views and returns
+    // PMS_WORKSPACE_UNAVAILABLE for every other selection. Bare POST
+    // dispatch exists for reservation.create only; every other op keeps
+    // the fail-closed PMS_WORKSPACE_COMMAND_UNAVAILABLE code.
     const http = read('modules/pms/server/src/adapters/pms_http.rs');
     expect(http).toContain('"PMS_WORKSPACE_UNAVAILABLE"');
     expect(http).toContain('"PMS_WORKSPACE_COMMAND_UNAVAILABLE"');
-    expect(read('platform/composition/src/pms.rs')).not.toContain('fn workspace<');
-    expect(read('platform/composition/src/pms.rs')).not.toContain('fn workspace(');
+    expect(read('platform/composition/src/pms.rs')).toContain('fn workspace<\'a>(');
+    expect(read('platform/composition/src/pms.rs')).toContain('PmsWorkspaceView::Setup | PmsWorkspaceView::Report');
+    expect(read('platform/composition/src/pms.rs')).toContain('"PMS_WORKSPACE_UNAVAILABLE"');
     expect(read('platform/composition/src/pms.rs')).toContain('fn workspace_command');
     // task.complete with attachments: TS binds inside the same transaction
     // against the pre-command task version, which a split native
@@ -635,9 +602,11 @@ describe('PMS /pms route branches (retention pin, base 8daf41628b)', () => {
       'modules/pms/server/src/domain/room_command.rs',
     ])
       expect(read(file), file).not.toContain('attachment');
-    // charge.import_pos stays an explicit internal-only rejection before
-    // the native guest-account call, never a browser-native flip.
-    expect(source.indexOf('operation === "charge.import_pos"')).toBeLessThan(
+    // charge.import_pos is excluded from the native guest-account call
+    // (`operation !== "charge.import_pos"` guard before it) and stays an
+    // explicit internal-only TS rejection, never a browser-native flip.
+    expect(source).toContain('operation !== "charge.import_pos"');
+    expect(source.indexOf('operation !== "charge.import_pos"')).toBeLessThan(
       source.indexOf('nativePmsGuestAccountCommand(request, actor, holdingSlug, canonicalRecord, key)'),
     );
   });
