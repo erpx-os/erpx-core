@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38859,
+    "revision": 38861,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -278419,14 +278419,14 @@
       {
         "goalId": "G3",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "ebe08961254ae38189a9aae94e9a37c20c10286d",
-        "lastPushedSha": "ebe08961254ae38189a9aae94e9a37c20c10286d",
+        "implementedCommit": "f69a027d8ff487137daa07dbb1654a08acb33312",
+        "lastPushedSha": "f69a027d8ff487137daa07dbb1654a08acb33312",
         "checks": [
           {
             "sourceSha": "3b6461c45a4fe32d26bbe086773fb6a2396c76d3",
@@ -278465,10 +278465,35 @@
             "result": "fail",
             "sourceSha": "3b6461c45a4fe32d26bbe086773fb6a2396c76d3",
             "note": "Re-measured at e3360e8a8 after rebuilding target/debug/erpx-server with --features private-development-api (the prior binary was built by a default-feature cargo test --workspace run, so the private-api --test-config arm behind #[cfg(feature = \"private-field-api\")] at platform/composition/src/main.rs:71 was absent and every spawned test server died with NATIVE_ACCOUNT_TEST_SERVER_EXITED): 65 passed / 11 failed, up from the recorded 3 passed / 72 failed. The 11 remaining are native-transport parity defects, not fixture drift, and none are in this task's allowedPaths. (1) Eight failures are 429 IAM_RATE_LIMIT raised at modules/identity-access/server/src/adapters/throttle.ts:20. Root cause: nativePrepare(\"w_a2e9726082b9\").first() always returns null, because modules/identity-access/server/src/adapters/identity_write.rs execute() runs the owner statement with sqlx query(...).execute() and keeps only rows_affected(), so the RETURNING attempts scalar is discarded; OwnerWriteOutcome { kind, rows } has no field for it, identity_write_http.rs bounded() serialises that outcome verbatim, and native-identity-write.ts:137 first() returns null by construction. assertThrottleAllowance(null, limit) therefore always throws. The same defect silently breaks every other .first() caller of the transport: account-recovery.ts:53 (w_b56d93903546 recovery job claim), invitation-delivery.ts:21 (w_44ab5b3afcae invitation job claim) and account-access.ts:41 (w_ab23e7e4dc0e). tests/integration/identity_access/iam-throttle.test.ts is 2/2 red for the identical reason. (2) Three failures are 404 Not found from modules/organization/server/src/adapters/native-organization-owner-write.ts:63 posting /api/v1/companies/{companyId}/organization/owner-write in statement mode, reached through modules/identity-access/server/src/adapters/admin-workspace.ts:61 adminWorkRoleChoices; the ephemeral private-api test composition does not register that Company target for the Organization owner-write router mounted at organization_owner_write_http.rs:338. (3) One failure is expected 409 got 200 at tests/integration/identity_access/product-sso-auth.test.ts:282. Next slice: give the native identity owner-write outcome a RETURNING payload (11 generated kinds carry RETURNING; PgColumn.name is pub(crate) in sqlx 0.9 so a generic decode needs a per-kind returning shape or a to_jsonb CTE wrapper), then register the Organization Company target in the private-api test composition."
+          },
+          {
+            "command": "retirement:next-routes",
+            "result": "passed",
+            "sourceSha": "f69a027d8ff487137daa07dbb1654a08acb33312",
+            "before": 3,
+            "after": 0,
+            "removedEntrypoints": [
+              "apps/account/src/app/api/v1/account/security/route.ts",
+              "apps/compat/src/app/api/v1/account/security/route.ts",
+              "products/account/ui/src/routes/api/v1/account/security/route.ts"
+            ],
+            "note": "Lead ls at HEAD: all 3 Next Account Security route files absent (removed by ebe08961254a); W52 spec rank1 gate-clean."
+          },
+          {
+            "command": "bun scripts/testing/test.ts integration --suite=identity_access.rust-account-security-postgres.integration",
+            "result": "passed",
+            "sourceSha": "f69a027d8ff487137daa07dbb1654a08acb33312",
+            "note": "11 passed lead re-run at HEAD (leased PG via bun .env.local)"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=identity_access.native-account-cutover.unit --suite=identity_access.native-session-server.unit",
+            "result": "passed",
+            "sourceSha": "f69a027d8ff487137daa07dbb1654a08acb33312",
+            "note": "43 passed lead re-run at HEAD"
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -278499,7 +278524,7 @@
           "owner:identity_access",
           "route:account"
         ],
-        "nextAction": "OCW764 verified complete upstream at HEAD; close",
+        "nextAction": "Migrated: retirement:next-routes 3->0 (all Next Account Security route files absent at HEAD, lead verified); PG suite rust-account-security 11/11 + unit suites 43/43 lead re-run at f69a027d8f. W52 sweep rank-1 unconditional class-A close.",
         "cutover": {
           "clientParity": true,
           "routeAuthority": true,
@@ -366877,20 +366902,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3385,
-      "migratedPackets": 2950,
+      "migratedPackets": 2951,
       "statusCounts": {
         "pending": 13,
         "in_progress": 4,
-        "ready_for_integration": 73,
+        "ready_for_integration": 72,
         "integrating": 19,
-        "migrated": 2950,
+        "migrated": 2951,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T18:54:45.342Z",
+    "updatedAt": "2026-12-13T18:57:01.780Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
