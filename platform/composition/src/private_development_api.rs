@@ -11301,12 +11301,6 @@ async fn assemble_checked(
                     .map_err(|_| "PRIVATE_API_COMMERCE_OWNER_WRITE_CONFIGURATION_INVALID")?,
                 )
                 .merge(
-                    erpx_commerce_server::public::quality_receipt_origin_read::quality_receipt_origin_read_router_for_targets(
-                        commerce_receipt_origin_targets,
-                    )
-                    .map_err(|_| "PRIVATE_API_QUALITY_RECEIPT_ORIGIN_READ_CONFIGURATION_INVALID")?,
-                )
-                .merge(
                     erpx_commerce_server::public::records_request_page_source::commerce_currency_read_router_for_targets(
                         commerce_currency_targets,
                     )
@@ -11318,6 +11312,14 @@ async fn assemble_checked(
                     )
                     .map_err(|_| "PRIVATE_API_COMMERCE_WAVE2_CONFIGURATION_INVALID")?,
                 );
+        }
+        if !commerce_receipt_origin_targets.is_empty() {
+            router = router.merge(
+                erpx_commerce_server::public::quality_receipt_origin_read::quality_receipt_origin_read_router_for_targets(
+                    commerce_receipt_origin_targets,
+                )
+                .map_err(|_| "PRIVATE_API_QUALITY_RECEIPT_ORIGIN_READ_CONFIGURATION_INVALID")?,
+            );
         }
         if !commerce_sales_service_products_targets.is_empty() {
             router = router.merge(
