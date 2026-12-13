@@ -176,4 +176,45 @@ describe('Records read-tail r32 retirement check', () => {
     expect(total).toBe(0);
     expect(total).toBeLessThan(19);
   });
+
+  // OCW929 (retire.records.next-read-family): the retired
+  // native-employee-request-http transport had zero external callers —
+  // its Act function was byte-identical to the retained
+  // native-employee-request-act/client.ts (the live public barrel
+  // `public/native-employee-requests`), and its Save client was
+  // orphaned (no caller; the Rust save route is gateway-mounted).
+  // The records hospitality projection copy likewise had no consumer
+  // outside its own public barrel. All five files are deleted; the
+  // package.json export entries are a lead slice (outside this
+  // lane's allowlist, see REPORT.md).
+  test('dead employee-request http transport and hospitality projection stay deleted', () => {
+    for (const gone of [
+      'adapters/native-employee-request-http.ts',
+      'public/native-employee-request-http.ts',
+      'public/employee-requests-contract.ts',
+      'adapters/hospitality-owner-projection-sources.ts',
+      'public/hospitality-owner-projection-sources.ts',
+    ]) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const act = read('adapters/native-employee-request-act/client.ts');
+    expect(act).toContain('export async function nativeEmployeeRequestAct');
+    expect(act).toContain('/requests/${encodeURIComponent(id)}/actions');
+    let saveRefs = 0;
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name.endsWith('.ts')) {
+          const text = readFileSync(path, 'utf8');
+          saveRefs += (text.match(/nativeEmployeeRequestSave/g) ?? []).length;
+          expect(text, path).not.toContain('records-server/public/native-employee-request-http');
+          expect(text, path).not.toContain('records-server/adapters/hospitality-owner-projection-sources');
+          expect(text, path).not.toContain('records-server/public/hospitality-owner-projection-sources');
+        }
+      }
+    };
+    walk(srcRoot);
+    expect(saveRefs).toBe(0);
+  });
 });
