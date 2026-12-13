@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38900,
+    "revision": 38901,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -242582,9 +242582,22 @@
           "generation": 355
         },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "62e5ced541279b0e378ee39aa10a7019fa8ec997",
+        "lastPushedSha": "62e5ced541279b0e378ee39aa10a7019fa8ec997",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-legal-server --lib package_obligation",
+            "result": "passed",
+            "sourceSha": "62e5ced541279b0e378ee39aa10a7019fa8ec997",
+            "note": "8 pure tests passed (R7T10W58); env-gated PG test 1 passed against migrated H001 (lock/read/count); full SHA prefix — lead stamps at short HEAD of Step B commit 62e5ced541 (full: see git log)"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/legal/package-obligations-native.test.ts",
+            "result": "passed",
+            "sourceSha": "62e5ced541279b0e378ee39aa10a7019fa8ec997",
+            "note": "30 passed (R7T10W58)"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -242608,7 +242621,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Step B: migrate legal oracle tests (legal.test.ts:1174-1176 + retention sources) from TS bridges to Rust arm seeded via Step A executors; PAYROLL-style seed precedent. Step A landed f69a027d8f. Step C deletion after parity."
+        "nextAction": "Step A landed f69a027d8f; Step B oracles migrated 62e5ced541 (Rust PG proof 1 passed, unit 30/30). Integration suites blocked by pre-existing harness drift: system-notification router registers acme-co only vs per-test fixture companies (W66 spec running). Step C TS-bridge deletion gated on harness fix + suite green. record-prodeng-guards close queued behind this holder."
       },
       {
         "goalId": "G4",
@@ -367284,7 +367297,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:13:16.523Z",
+    "updatedAt": "2026-12-13T19:14:44.908Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
