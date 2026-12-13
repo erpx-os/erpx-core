@@ -131,6 +131,7 @@ export class NativeMessagingLinkContentError extends NativeAttachmentReadError {
 export class NativeIncidentLinkContentError extends NativeAttachmentReadError {}
 export class NativeSupportTicketLinkContentError extends NativeAttachmentReadError {}
 export class NativeBrandLinkContentError extends NativeAttachmentReadError {}
+export class NativeGenericLinkContentError extends NativeAttachmentReadError {}
 
 const failure = (code: string, status?: number, message?: string): never => {
   throw new NativeAttachmentReadError(code, status, message);
@@ -797,6 +798,7 @@ export function createNativeAttachmentReadClient(
       if (owner === 'support-incident') return verifiedOwnerLinkContent(response, NativeIncidentLinkContentError);
       if (owner === 'support-ticket') return verifiedOwnerLinkContent(response, NativeSupportTicketLinkContentError);
       if (owner === 'brand') return verifiedOwnerLinkContent(response, NativeBrandLinkContentError);
+      if (owner === 'generic') return verifiedOwnerLinkContent(response, NativeGenericLinkContentError);
       if (!oneOf(owner, ['field', 'financeJournal', 'financePayment'] as const))
         return failure('NATIVE_ATTACHMENT_READ_RESPONSE_INVALID');
       return specializedContent(response, variant);

@@ -13,6 +13,7 @@ import {
   nativeAttachmentReadConfiguration,
   nativeAttachmentReadFailure,
   NativeAttachmentReadError,
+  NativeGenericLinkContentError,
   NativeSupplierBillLinkContentError,
 } from '../../../modules/files/server/src/public/native-attachments';
 import type { NativeAttachmentPageContext } from '../../../modules/files/server/src/public/native-attachments';
@@ -777,5 +778,44 @@ describe('shared Files link content transport', () => {
       await expect(client.sharedLinkContent(incoming(rendered), actor, 'acme', 'link', 'preview'))
         .rejects.toMatchObject({ code: 'NATIVE_ATTACHMENT_RESPONSE_INVALID', status: 503 });
     }
+  });
+
+  it('verifies generic content through the verified owner branch', async () => {
+    const headers = {
+      'content-type': 'text/csv',
+      'content-disposition': "attachment; filename*=UTF-8''supplier.csv",
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+      'accept-ranges': 'none',
+    };
+    const transport = vi.fn()
+      .mockResolvedValueOnce(new Response('name,amount\nfee,100\n', {
+        headers: { ...headers, 'x-erpx-link-content-owner': 'generic', 'x-erpx-checksum-sha256': 'private' },
+      }));
+    const client = createNativeAttachmentReadClient(parsed(), transport);
+    const response = await client.sharedLinkContent(incoming(rendered), actor, 'acme', 'generic', 'original');
+    expect(await response?.text()).toBe('name,amount\nfee,100\n');
+    expect(Object.fromEntries(response!.headers)).toEqual(headers);
+  });
+
+  it('keeps selected generic denials typed and distinct from fallback', async () => {
+    for (const [status, code, message] of [
+      [404, 'ATTACHMENT_LINK_NOT_FOUND', 'File link not found.'],
+      [423, 'ATTACHMENT_NOT_AVAILABLE', 'The file is still quarantined or rejected.'],
+    ] as const) {
+      const transport = vi.fn().mockResolvedValue(Response.json({ error: { code, message } }, {
+        status, headers: { 'x-erpx-link-content-owner': 'generic' },
+      }));
+      const client = createNativeAttachmentReadClient(parsed(), transport);
+      const result = client.sharedLinkContent(incoming(rendered), actor, 'acme', 'generic', 'original');
+      await expect(result).rejects.toBeInstanceOf(NativeGenericLinkContentError);
+      await expect(result).rejects.toMatchObject({ status, code, message });
+    }
+    const transport = vi.fn().mockResolvedValue(new Response(null, {
+      status: 204, headers: { 'x-erpx-link-content-owner': 'generic' },
+    }));
+    const client = createNativeAttachmentReadClient(parsed(), transport);
+    await expect(client.sharedLinkContent(incoming(rendered), actor, 'acme', 'generic', 'original'))
+      .rejects.toMatchObject({ code: 'NATIVE_ATTACHMENT_READ_RESPONSE_INVALID' });
   });
 });

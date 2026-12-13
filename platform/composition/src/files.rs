@@ -3155,8 +3155,8 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             }
             let (branch, department) = self.scopes.slugs(request.headers)?;
             let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
-            // No mounted generic authority behind this seam: the shared
-            // dispatcher keeps its fallback, never bytes (trait contract).
+            // No generic store mounted for this target: Ok(None) maps to
+            // 204, the dispatcher's outside-owner signal.
             let Some(store) = self.service.generic_content_store.clone() else {
                 return Ok(None);
             };

@@ -244,8 +244,8 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     /// Generic (non-Project, non-specialized) link content. Return `None`
     /// only when no native Generic authority is mounted behind this seam or
     /// the link is outside the Generic owner; the router maps `None` to
-    /// 204 so the shared dispatcher keeps its existing fallback instead of
-    /// serving bytes without authority. The reply filename is the wire
+    /// 204, which the shared dispatcher treats as terminal for an
+    /// owner-selected Generic link. The reply filename is the wire
     /// filename: the preview variant already carries the `preview-`
     /// prefix (as `content_http_reply` produces from the generic content
     /// use case) and the router adds no second prefix.
