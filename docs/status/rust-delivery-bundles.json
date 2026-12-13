@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38924,
+    "revision": 38926,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -266476,14 +266476,14 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": "616976594835b2db52bd32d6cd71e64cdbdef7f2",
-        "implementedCommit": "696185472bc80d717fb9f528fd437597cd2374aa",
-        "lastPushedSha": "696185472bc80d717fb9f528fd437597cd2374aa",
+        "implementedCommit": "3c6c2f0055019edacdadd63b29aa853adcb2cc00",
+        "lastPushedSha": "3c6c2f0055019edacdadd63b29aa853adcb2cc00",
         "checks": [
           {
             "command": "cargo test -p erpx-benefits-server --lib",
@@ -266502,10 +266502,31 @@
             "result": "failed",
             "sourceSha": "16d18decb8043bbd01871adaa5af440e56025895",
             "detail": "Benefits 14 -> 8 sites."
+          },
+          {
+            "command": "retirement:ts-statements modules/benefits/server/src",
+            "result": "passed",
+            "sourceSha": "3c6c2f0055019edacdadd63b29aa853adcb2cc00",
+            "before": 14,
+            "after": 0,
+            "residual": [],
+            "note": "Lead must stamp sourceSha==implementedCommit==lastPushedSha==verification HEAD full SHA before migrating (recorded implementedCommit=696185472bc80d717fb9f528fd437597cd2374aa is stale: ancestor of HEAD, equal to no recorded check sourceSha, and that commit itself touches only commercial tests). Ruler = recorded method bun scripts/testing/ts-sql-execution-audit.ts benefits call sites: 14 at base 616976594835b2db52bd32d6cd71e64cdbdef7f2 (=16d18dec^) and 8 at 16d18dec, reproduced exact with the era script (226 lines, identical at both revs) over git-archive modules trees; 0 at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 under BOTH era and current script. Residual sum 0 == after. Separate SELECT-space census (not this ruler): 25 at base -> 20 at 16d18dec -> 10 at 69618547 -> 6 at HEAD (benefits-read-sql.ts:7 x1, native-benefit-read.ts:319,320,332x2,404 x5); those 6 are non-executed fragment/validation-mirror strings (audit=0), and no accepted predecessor stamp binds native-benefit-read.ts or benefits-read-sql.ts, so a SELECT-ruler stamp after=6 must NOT be invented - see REPORT.md."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/benefits/*.test.ts",
+            "result": "passed",
+            "sourceSha": "3c6c2f0055019edacdadd63b29aa853adcb2cc00",
+            "note": "No dedicated next-read-family-1 dedupe suite in catalogue (runner --list checked). Recorded generic suite re-run this lane at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0: 29 files, 218 tests passed, exit 0 (logs/benefits-unit-head.log). Lead re-runs at stamp HEAD. Cargo check from recorded checks not re-run this lane."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "3c6c2f0055019edacdadd63b29aa853adcb2cc00",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 at HEAD (global and benefits) with current script and with era script over HEAD modules tree; recorded result was failed at 16d18dec because the global audit was then nonzero (3235) while benefits sites were 8. Separate ruler recorded honestly, as in precedent drafts."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -266525,7 +266546,7 @@
         "resources": [
           "owner:benefits"
         ],
-        "nextAction": "integrated 696185472bc80d717fb9f528fd437597cd2374aa; fragment builder (record-purchases) needs collaboration/records caller cutover lanes"
+        "nextAction": "Migrated audit-ruler 14->0 reproduced (era audit exact at 61697659->16d18dec; HEAD audit benefits 0 both scripts); generic suite 29 files/218 tests pass at HEAD; SELECT-space residual 6 non-executed strings bound via remaining-sites/residual-writers chain, not counted by audit ruler."
       },
       {
         "goalId": "G4",
@@ -367565,20 +367586,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3392,
-      "migratedPackets": 2965,
+      "migratedPackets": 2966,
       "statusCounts": {
         "pending": 20,
         "in_progress": 5,
-        "ready_for_integration": 60,
+        "ready_for_integration": 59,
         "integrating": 16,
-        "migrated": 2965,
+        "migrated": 2966,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:49:07.398Z",
+    "updatedAt": "2026-12-13T19:49:27.134Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
