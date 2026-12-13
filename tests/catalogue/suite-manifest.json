@@ -114235,6 +114235,84 @@
       ]
     },
     {
+      "id": "pos.read-tail-r49-head-renderer-retirement.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/read-tail-r49-head-renderer-retirement.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Counted option parsing, required groups, per-choice caps, price arithmetic and legacy snapshot display must fail closed before the sale workspace accepts selections."
+      },
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/pos-ui"
+      ]
+    },
+    {
+      "id": "pos.read-tail-r47-addon-dedupe.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/read-tail-r47-addon-dedupe.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Counted option parsing, required groups, per-choice caps, price arithmetic and legacy snapshot display must fail closed before the sale workspace accepts selections."
+      },
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/pos-ui"
+      ]
+    },
+    {
+      "id": "pos.owner-projection-fragments-native.unit",
+      "lane": "unit",
+      "owner": "pos",
+      "modules": [
+        "pos"
+      ],
+      "files": [
+        "tests/unit/pos/owner-projection-fragments-native.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Counted option parsing, required groups, per-choice caps, price arithmetic and legacy snapshot display must fail closed before the sale workspace accepts selections."
+      },
+      "apps": [
+        "pos"
+      ],
+      "packages": [
+        "@erpx/pos-ui"
+      ]
+    },
+    {
       "id": "pos.ezze-catalogue.unit",
       "lane": "unit",
       "owner": "pos",
@@ -163734,6 +163812,92 @@
       "id": "talent.read-tail-r31-native-point-read.unit",
       "files": [
         "tests/unit/talent/talent-read-tail-r31-native-point-read.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "talent",
+      "modules": [
+        "talent"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Talent workspace record source must stay a native point read."
+      },
+      "apps": [
+        "recruit"
+      ],
+      "packages": [
+        "@erpx/agent-server",
+        "@erpx/assets-server",
+        "@erpx/benefits-server",
+        "@erpx/benefits-ui",
+        "@erpx/billing-ui",
+        "@erpx/brand-server",
+        "@erpx/collaboration-server",
+        "@erpx/collaboration-ui",
+        "@erpx/commerce-server",
+        "@erpx/commerce-ui",
+        "@erpx/commercial-server",
+        "@erpx/crm-server",
+        "@erpx/customer-360-server",
+        "@erpx/customer-authority-server",
+        "@erpx/ecommerce-server",
+        "@erpx/files-server",
+        "@erpx/finance-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/inventory-server",
+        "@erpx/inventory-ui",
+        "@erpx/learning-server",
+        "@erpx/legal-server",
+        "@erpx/maintenance-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/manufacturing-server",
+        "@erpx/marketing-server",
+        "@erpx/operations-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/planning-server",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/platform-workplace",
+        "@erpx/pms-server",
+        "@erpx/pos-server",
+        "@erpx/procurement-server",
+        "@erpx/procurement-ui",
+        "@erpx/projects-server",
+        "@erpx/projects-ui",
+        "@erpx/quality-server",
+        "@erpx/quality-ui",
+        "@erpx/records-server",
+        "@erpx/records-ui",
+        "@erpx/sales-server",
+        "@erpx/sales-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ],
+      "id": "talent.read-tail-r33-dedupe.unit",
+      "files": [
+        "tests/unit/talent/talent-read-tail-r33-dedupe.test.ts"
       ],
       "framework": "vitest"
     },
