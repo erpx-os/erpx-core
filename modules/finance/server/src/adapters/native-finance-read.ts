@@ -155,7 +155,7 @@ export async function nativeFinanceLock(
   return (await financePlanStatements(kind, values, 'lock-plan')).map(plan => nativeStatement(db, plan));
 }
 type FinanceLockContext = { db?: SqlDatabase };
-type FinanceLock = SqlStatement & { __nativeWrite: true; withContext(next: FinanceLockContext): FinanceLock };
+type FinanceLock = SqlStatement & { __nativeWrite: true; withContext(next: FinanceLockContext): FinanceLock; planStatement(): Promise<SqlStatement> };
 /** Owner-planned caller-unit lock descriptor. Plans on execution so callers
  * can keep synchronous effect arrays and batch the returned statement in
  * order with the surrounding guards and writes. */
@@ -171,6 +171,12 @@ export function nativeFinanceLockEffect(kind: string, values: readonly unknown[]
   const descriptor: FinanceLock = {
     __nativeWrite: true as const,
     withContext(next: FinanceLockContext) { Object.assign(context, next); return descriptor; },
+    async planStatement() {
+      const db = context.db;
+      if (!db) return unavailable();
+      const [statement] = await financePlanStatements(kind, bound, 'lock-plan');
+      return nativeStatement(db, statement!);
+    },
     bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
     async run<T = Record<string, unknown>>() { return await execute() as SqlResult<T>; },
     async first<T = Record<string, unknown>>() { return ((await execute()).results[0] ?? null) as T | null; },
@@ -180,7 +186,7 @@ export function nativeFinanceLockEffect(kind: string, values: readonly unknown[]
   return descriptor;
 }
 type FinanceGuardContext = { db?: SqlDatabase; companyId?: string };
-type FinanceGuard = SqlStatement & { __nativeWrite: true; withContext(next: FinanceGuardContext): FinanceGuard };
+type FinanceGuard = SqlStatement & { __nativeWrite: true; withContext(next: FinanceGuardContext): FinanceGuard; planStatement(): Promise<SqlStatement> };
 export function nativeFinanceGuard(kind: string, key: string, step: string, values: readonly unknown[]): FinanceGuard {
   const context: FinanceGuardContext = {};
   const execute = async (): Promise<SqlResult> => {
@@ -190,6 +196,12 @@ export function nativeFinanceGuard(kind: string, key: string, step: string, valu
   const descriptor = {
     __nativeWrite: true as const,
     withContext(next: FinanceGuardContext) { Object.assign(context, next); return descriptor; },
+    async planStatement() {
+      const db = context.db;
+      if (!db) return unavailable();
+      const [statement] = await financePlanStatements(kind, values, 'command-plan', key, step);
+      return nativeStatement(db, statement!);
+    },
     bind() { return descriptor; },
     async run<T = Record<string, unknown>>() { return await execute() as SqlResult<T>; },
     async first<T = Record<string, unknown>>() { await execute(); return null as T | null; },
