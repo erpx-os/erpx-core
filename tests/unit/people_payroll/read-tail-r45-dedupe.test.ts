@@ -3,8 +3,6 @@ import { readFileSync, readdirSync, type Dirent } from 'node:fs';
 import {
   ppRd45CompRevisionProjection,
   ppRd45EngagementProjection,
-  ppRd45PeopleProjection,
-  ppRd45ReceiptMarkerProjection,
 } from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r45-sources';
 
 const src = (name: string) => readFileSync(new URL(`../../../modules/people-payroll/server/src/adapters/${name}`, import.meta.url), 'utf8');
@@ -16,19 +14,19 @@ const uses = (name: string, symbol: string) => (src(name).match(new RegExp(symbo
 
 const render = {
   ppRd45EngagementProjection: (a: string[]) => ppRd45EngagementProjection(a[0]),
-  ppRd45PeopleProjection: (a: string[]) => ppRd45PeopleProjection(a[0]),
   ppRd45CompRevisionProjection: (a: string[]) => ppRd45CompRevisionProjection(a[0]),
-  ppRd45ReceiptMarkerProjection: (a: string[]) => ppRd45ReceiptMarkerProjection(a[0], a[1]),
 };
 type Sym = keyof typeof render;
 type Row = { file: string; sym: Sym; args: string[]; literal: string; call: string };
 
 // Each literal is copied verbatim from the pre-r45 inline head. Byte-identity
 // oracles only; they are never live query sources. Bind arrays stay unchanged.
+// The people, run-by-id and receipt-marker families moved to native read-plan
+// kinds (see `migrated` below and people-purchases.ts); their TS builders were
+// deleted with zero remaining callers. Only the two live TS builders remain.
 const compCols = '"id","engagement_id","effective_from","effective_to","pay_frequency","base_amount_minor","hourly_rate_minor","expected_hours","currency","components_json","status","version","approved_by","created_by","created_at","updated_at","daily_rate_minor","standard_daily_hours"';
 const runCols = 'id,company_id,pay_group_id,country_pack_id,scope_engagement_id,period_start,period_end,pay_date,currency,mode,status,version,revision,input_digest,submitted_by,submitted_digest,adjustment_of_run_id';
 const oracles: Row[] = [
-  // Family 1 — engagement projection (4 -> 1, -3)
   {
     file: 'benefits-owner-facts.ts',
     sym: 'ppRd45EngagementProjection',
@@ -37,57 +35,12 @@ const oracles: Row[] = [
     call: `ppRd45EngagementProjection("id,person_id,company_id,branch_id,department_id,status,version,start_date")`,
   },
   {
-    file: 'calendar-people-projection-sources.ts',
-    sym: 'ppRd45EngagementProjection',
-    args: ['person_id,company_id,status,branch_id,department_id'],
-    literal: 'SELECT person_id,company_id,status,branch_id,department_id FROM hr_engagements',
-    call: `ppRd45EngagementProjection("person_id,company_id,status,branch_id,department_id")`,
-  },
-  {
-    file: 'package-obligations.ts',
-    sym: 'ppRd45EngagementProjection',
-    args: ['*'],
-    literal: 'SELECT * FROM hr_engagements',
-    call: `ppRd45EngagementProjection("*")`,
-  },
-  {
-    file: 'people-purchases.ts',
-    sym: 'ppRd45EngagementProjection',
-    args: ['id,company_id,person_id,id engagement_id'],
-    literal: 'SELECT id,company_id,person_id,id engagement_id FROM hr_engagements',
-    call: `ppRd45EngagementProjection("id,company_id,person_id,id engagement_id")`,
-  },
-  // Family 3 — people projection (2 -> 1, -1)
-  {
-    file: 'calendar-people-projection-sources.ts',
-    sym: 'ppRd45PeopleProjection',
-    args: ['id,user_id,company_id,legal_name,merged_into_id'],
-    literal: 'SELECT id,user_id,company_id,legal_name,merged_into_id FROM hr_people',
-    call: `ppRd45PeopleProjection("id,user_id,company_id,legal_name,merged_into_id")`,
-  },
-  {
-    file: 'people-purchases.ts',
-    sym: 'ppRd45PeopleProjection',
-    args: ['id,company_id,id person_id,NULL::text engagement_id'],
-    literal: 'SELECT id,company_id,id person_id,NULL::text engagement_id FROM hr_people',
-    call: `ppRd45PeopleProjection("id,company_id,id person_id,NULL::text engagement_id")`,
-  },
-  // Family 4 — comp revision projection (2 -> 1, -1)
-  {
-    file: 'package-obligations.ts',
-    sym: 'ppRd45CompRevisionProjection',
-    args: ['*'],
-    literal: 'SELECT * FROM hr_compensation_revisions',
-    call: `ppRd45CompRevisionProjection("*")`,
-  },
-  {
     file: 'platform-owner-projection-sources.ts',
     sym: 'ppRd45CompRevisionProjection',
     args: [compCols],
     literal: `SELECT ${compCols} FROM hr_compensation_revisions`,
     call: `ppRd45CompRevisionProjection("${compCols.replace(/"/g, '\\"')}")`,
   },
-  // Family 5 receipt-marker startup reads are owned by Rust native kinds; no TS builder call remains.
 ];
 
 // Callers that moved onto native read-plan kinds; the delegate column is '' when the
@@ -97,39 +50,35 @@ const migrated: Array<[string, string, string, string, string, string]> = [
   ['people-payroll.ts', 'ppRd45RunByIdProjection("id,status,currency")', 'SELECT id,status,currency FROM hr_payroll_runs WHERE id=? AND company_id=?', 'people_payroll_rd_payment_batch_source', '', '[sourceId, companyId]'],
 ];
 
-describe('People Payroll read-tail r45 five-family dedupe', () => {
-  test('the five shared builders own byte-identical, read-only literals', () => {
+describe('People Payroll read-tail r45 dedupe (two live TS builders; rest native)', () => {
+  test('the two shared builders own byte-identical, read-only literals', () => {
     expect(ppRd45EngagementProjection('"a"')).toBe('SELECT "a" FROM hr_engagements');
-    expect(ppRd45PeopleProjection('a')).toBe('SELECT a FROM hr_people');
     expect(ppRd45CompRevisionProjection('a')).toBe('SELECT a FROM hr_compensation_revisions');
-    expect(ppRd45ReceiptMarkerProjection('record_id id', 'marker')).toBe(
-      `SELECT record_id id,authority_json::jsonb->>'companyId' company_id FROM command_receipts WHERE jsonb_exists(result_json::jsonb,'marker')`,
-    );
     for (const o of oracles) {
       expect(render[o.sym](o.args), o.file + ' ' + o.sym).toBe(o.literal);
       readOnly(o.literal);
     }
-    expect(oracles.length).toBe(8);
+    expect(oracles.length).toBe(2);
   });
 
-  test('each caller uses its builder, keeps no inline head and keeps its binds', () => {
+  test('each live caller uses its builder, keeps no inline head and keeps its binds', () => {
     const shared = src('pp-read-tail-r45-sources.ts');
-    expect((shared.match(/export const ppRd45/g) ?? []).length).toBe(4);
+    expect((shared.match(/export const ppRd45/g) ?? []).length).toBe(2);
     expect(shared).not.toContain('ppRd45RunByIdProjection');
+    expect(shared).not.toContain('ppRd45PeopleProjection');
+    expect(shared).not.toContain('ppRd45ReceiptMarkerProjection');
     const expectedCounts: Record<string, [Sym, number][]> = {
       'benefits-owner-facts.ts': [['ppRd45EngagementProjection', 1]],
-      'calendar-people-projection-sources.ts': [['ppRd45PeopleProjection', 1], ['ppRd45EngagementProjection', 1]],
       'package-obligations.ts': [['ppRd45EngagementProjection', 0], ['ppRd45CompRevisionProjection', 0]],
-      'people-purchases.ts': [['ppRd45PeopleProjection', 0], ['ppRd45EngagementProjection', 0]],
+      'people-purchases.ts': [['ppRd45EngagementProjection', 0], ['ppRd45CompRevisionProjection', 0]],
       'platform-owner-projection-sources.ts': [['ppRd45CompRevisionProjection', 1]],
     };
-    for (const o of oracles) { if (o.file === 'people-purchases.ts' || o.file === 'package-obligations.ts') expect(src(o.file), o.file + ' builder call removed').not.toContain(o.call); else expect(src(o.file), o.file + ' builder call').toContain(o.call); }
-    for (const name of ['benefits-owner-facts.ts', 'calendar-people-projection-sources.ts', 'people-purchases.ts', 'platform-owner-projection-sources.ts']) {
+    for (const o of oracles) expect(src(o.file), o.file + ' builder call').toContain(o.call);
+    for (const name of ['benefits-owner-facts.ts', 'platform-owner-projection-sources.ts']) {
       expect(src(name), name + ' imports r45 builders').toContain("from './pp-read-tail-r45-sources'");
     }
+    expect(src('people-purchases.ts'), 'people-purchases.ts dead r45 import removed').not.toContain("from './pp-read-tail-r45-sources'");
     expect(src('benefits-owner-facts.ts')).not.toContain('engagements:"SELECT');
-    expect(src('calendar-people-projection-sources.ts')).not.toContain('people:"SELECT');
-    expect(src('calendar-people-projection-sources.ts')).not.toContain('engagements:"SELECT');
     expect(src('package-obligations.ts')).not.toContain('engagements:"SELECT');
     expect(src('package-obligations.ts')).not.toContain('compensation:"SELECT');
     expect(src('people-purchases.ts')).not.toContain('?"SELECT id,company_id,id person_id,NULL::text engagement_id FROM hr_people"');
@@ -182,7 +131,7 @@ describe('People Payroll read-tail r45 five-family dedupe', () => {
     expect(src('pp-read-tail-r42-sources.ts')).toContain('export const ppRd42FourColOwnerProjection');
     expect(src('pp-read-tail-r32-sources.ts')).toContain('export const ppRd32TwoColProjection');
     expect(src('pp-read-tail-r20-sources.ts')).toContain('PP_RD20_HR_ENGAGEMENTS_FROM_SQL');
-    for (const name of ['benefits-owner-facts.ts', 'calendar-people-projection-sources.ts', 'package-obligations.ts', 'people-purchases.ts', 'payroll-readiness.ts', 'people-payroll.ts', 'platform-owner-projection-sources.ts', 'project-worker-startup-source-sql.ts', 'pp-read-tail-r44-sources.ts']) {
+    for (const name of ['benefits-owner-facts.ts', 'package-obligations.ts', 'people-purchases.ts', 'payroll-readiness.ts', 'people-payroll.ts', 'platform-owner-projection-sources.ts', 'project-worker-startup-source-sql.ts', 'pp-read-tail-r44-sources.ts']) {
       expect(src(name), name + ' has no r45 symbol from another module').not.toMatch(name === 'pp-read-tail-r44-sources.ts' ? /ppRd45/ : /ppRd4[0-4][A-Za-z]+Projection\("SELECT/);
     }
   });
@@ -200,6 +149,6 @@ describe('People Payroll read-tail r45 five-family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1272);
-    expect(total).toBe(105);
+    expect(total).toBe(67);
   });
 });
