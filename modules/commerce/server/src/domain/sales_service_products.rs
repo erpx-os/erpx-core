@@ -49,13 +49,14 @@ fn text(raw: &Value, field: &str, min: usize, max: usize) -> Result<String, Busi
 
 /// TS `amount` is `^\d+(\.\d{1,2})?$`; minor units are x100.
 pub fn decimal_to_minor(raw: &str) -> Result<i64, BusinessError> {
-    let (whole, frac) = match raw.split_once('.') {
-        Some((w, f)) => (w, f),
-        None => (raw, ""),
+    let (whole, frac, dotted) = match raw.split_once('.') {
+        Some((w, f)) => (w, f, true),
+        None => (raw, "", false),
     };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || frac.len() > 2
+        || (dotted && frac.is_empty())
         || !frac.bytes().all(|b| b.is_ascii_digit())
     {
         return Err(invalid());
@@ -85,18 +86,20 @@ pub fn parse(raw: &Value) -> Result<SalesServiceProductInput, BusinessError> {
         Some(Value::String(s)) if s == "none" => {}
         _ => return Err(invalid()),
     }
+    // TS `.default(...)` applies only when the field is absent; an
+    // explicit JSON null is invalid today and stays invalid (no fallback).
     let status = match raw.get("status") {
-        None | Some(Value::Null) => "active".to_owned(),
+        None => "active".to_owned(),
         Some(Value::String(s)) if s == "active" || s == "archived" => s.clone(),
         _ => return Err(invalid()),
     };
     let tax_bps = match raw.get("taxBps") {
-        None | Some(Value::Null) => 0,
+        None => 0,
         Some(Value::Number(n)) => n.as_i64().filter(|v| (0..=10000).contains(v)).ok_or_else(invalid)?,
         _ => return Err(invalid()),
     };
     let unit = match raw.get("unit") {
-        None | Some(Value::Null) => "each".to_owned(),
+        None => "each".to_owned(),
         _ => text(raw, "unit", 1, 30)?,
     };
     Ok(SalesServiceProductInput {
@@ -259,6 +262,25 @@ mod tests {
         assert!(parse(&v).is_ok());
         v["name"] = json!("ก".repeat(161));
         assert!(parse(&v).is_err());
+    }
+
+    #[test]
+    fn rejects_null_defaults_and_trailing_dot_price() {
+        // Zod `.default()` covers absent fields only: explicit null for
+        // unit/status/taxBps is invalid, as is `price:"12."` (amount regex).
+        for patch in [
+            json!({"unit":null}),
+            json!({"status":null}),
+            json!({"taxBps":null}),
+            json!({"price":"12."}),
+        ] {
+            let mut v = raw();
+            v.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert!(parse(&v).is_err(), "{patch}");
+        }
+        // Absent fields still take the TS defaults.
+        let v = parse(&json!({"itemType":"service","sku":"SVC-1","name":"Support","price":"12.3"})).unwrap();
+        assert_eq!((v.unit.as_str(), v.status.as_str(), v.tax_bps), ("each", "active", 0));
     }
 
     #[test]

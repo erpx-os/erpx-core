@@ -63,13 +63,14 @@ fn text(raw: &Value, field: &str, min: usize, max: usize, err: &BusinessError) -
 
 /// TS `amount` `^\d+(\.\d{1,2})?$` to minor units (x100).
 pub fn decimal_to_minor(raw: &str, err: &BusinessError) -> Result<i64, BusinessError> {
-    let (whole, frac) = match raw.split_once('.') {
-        Some((w, f)) => (w, f),
-        None => (raw, ""),
+    let (whole, frac, dotted) = match raw.split_once('.') {
+        Some((w, f)) => (w, f, true),
+        None => (raw, "", false),
     };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || frac.len() > 2
+        || (dotted && frac.is_empty())
         || !frac.bytes().all(|b| b.is_ascii_digit())
     {
         return Err(err.clone());
@@ -246,6 +247,12 @@ mod tests {
         assert_eq!(v.price_minor, 990);
         assert!(parse_product(&json!({"itemType":"service","trackingMode":"lot","sku":"S1","name":"Svc","price":"1"})).is_err());
         assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1.005"})).is_err());
+        // Amount regex rejects a trailing dot; explicit nulls never take
+        // the TS `.default()` values (absent-only).
+        assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"12."})).is_err());
+        assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1","unit":null})).is_err());
+        assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1","status":null})).is_err());
+        assert!(parse_product(&json!({"sku":"S1","name":"Svc","price":"1","taxBps":null})).is_err());
     }
 
     #[test]
