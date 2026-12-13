@@ -104,7 +104,7 @@ async function readAssetSources(settings: AssetIdsSettings, actor: WorkContext, 
     image.sort((a, b) => a[0].localeCompare(b[0]));
     return { ids, digest: createHash('sha256').update(JSON.stringify(image)).digest('hex') };
 }
-async function nativeAssetSourceIds(actor: WorkContext): Promise<{ sql: string; bindings: unknown[] }> {
+async function nativeAssetSourceIds(actor: WorkContext): Promise<string[]> {
     const raw = process.env.ERPX_NATIVE_ASSETS_CONFIG;
     if (raw === undefined) return fail(503, 'NATIVE_ASSET_SOURCE_READ_UNAVAILABLE');
     const settings = assetIdsConfig(raw);
@@ -114,9 +114,7 @@ async function nativeAssetSourceIds(actor: WorkContext): Promise<{ sql: string; 
     // widening or narrowing an aggregate reader's source authority.
     const recheck = await readAssetSources(settings, actor, incoming);
     if (recheck.digest !== first.digest) return fail(409, 'NATIVE_ASSET_SOURCES_CHANGED');
-    return recheck.ids.length
-        ? { sql: recheck.ids.map(() => '?').join(','), bindings: recheck.ids }
-        : { sql: 'NULL', bindings: [] };
+    return recheck.ids;
 }
 
 /** Resolve the same three source authorities to scalar id sets for owner-planned
@@ -142,5 +140,5 @@ export async function supportTicketSourceIdSets(actor: WorkContext, db: SqlDatab
     const result = await nativeSupportReadAll<{ id: string }>(kind, pms.bindings, db);
     return result.results.map(row => String(row.id));
   };
-  return { posSale: await posIds(), asset: asset.bindings as string[], pmsRecord: await pmsIds() };
+  return { posSale: await posIds(), asset, pmsRecord: await pmsIds() };
 }

@@ -74,3 +74,49 @@ describe('support read-tail r47 valid-binding head retirement', () => {
     expect(totalSelects()).toBeLessThan(24);
   });
 });
+
+/** retire.support.next-read-family-3 verification: the recorded blocker
+ * ("EvidenceSelect 25->24; next needs bind-shape/source-id-set contract
+ * change") has landed. The executive ticket-evidence and metric kinds
+ * consume POS/asset/PMS source-id sets as JSON-array binds
+ * (`jsonb_array_elements_text(?::jsonb)`) in the native registry, the POS/PMS
+ * source-id reads are fixed-arity native kinds, and no Support TypeScript
+ * source prepares or queries SQL. The two remaining SELECT tokens are the
+ * retained cross-module projection and one doc comment (see above). */
+describe('support next-read-family-3 source-id-set contract', () => {
+  test('the bind-shape/source-id-set contract is native and fixed-arity', () => {
+    const registry = src('native_support_read_sql.rs');
+    expect(registry).toContain('pub const RD_EXEC_TICKET_EVIDENCE_SEARCH_OPEN: &str = "support_rd_exec_ticket_evidence_search_open";');
+    expect(registry).toContain('pub const RD_EXEC_TICKET_METRIC: &str = "support_rd_exec_ticket_metric";');
+    expect(registry).toContain('jsonb_array_elements_text(?::jsonb)');
+    expect(registry).toContain('pub const RD_TICKET_SOURCE_POS_IDS_ENFORCED: &str = "support_rd_ticket_source_pos_ids_enforced";');
+    expect(registry).toContain('pub const RD_TICKET_SOURCE_PMS_IDS_ENFORCED: &str = "support_rd_ticket_source_pms_ids_enforced";');
+    const bridge = src('native-support-read.ts');
+    expect(bridge).toContain("'support_rd_exec_ticket_metric': 16,");
+    expect(bridge).toContain("'support_rd_exec_ticket_evidence_search_open': 18,");
+    expect(bridge).toContain("'support_rd_exec_ticket_evidence_search_overdue': 18,");
+    expect(bridge).toContain("'support_rd_exec_ticket_evidence_read_open': 12,");
+    expect(bridge).toContain("'support_rd_exec_ticket_evidence_read_overdue': 12,");
+    const policy = src('ticket-source-read-policy.ts');
+    expect(policy).toContain("'support_rd_ticket_source_pos_ids_enforced'");
+    expect(policy).toContain("'support_rd_ticket_source_pms_ids_enforced'");
+    expect(policy).not.toContain("map(() => '?')");
+  });
+
+  test('executed TypeScript SQL in Support is zero; only the two named SELECT tokens remain', () => {
+    const filesWithSelect: string[] = [];
+    for (const rel of readdirSync(srcRoot, { recursive: true })) {
+      if (!String(rel).endsWith('.ts')) continue;
+      const text = readFileSync(resolve(srcRoot, String(rel)), 'utf8');
+      const name = String(rel).replaceAll('\\', '/');
+      expect(text, name).not.toContain('.prepare(');
+      expect(text, name).not.toContain('.query(');
+      if (text.includes('SELECT ')) filesWithSelect.push(name);
+    }
+    expect(filesWithSelect.sort()).toEqual([
+      'adapters/final-root-owner-projection-sources.ts',
+      'adapters/native-support-read.ts',
+    ]);
+    expect(totalSelects()).toBe(2);
+  });
+});
