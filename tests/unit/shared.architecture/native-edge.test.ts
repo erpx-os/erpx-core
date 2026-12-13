@@ -13,6 +13,7 @@ const edge=(transport:ReturnType<typeof vi.fn>)=>createNativeEdge(raw(),transpor
 describe('native edge config',()=>{
  it('accepts the exact loopback/Holding shape',()=>{
   expect(nativeEdgeConfig(raw())).toMatchObject({privateBaseUrl:'http://127.0.0.1:44817',timeoutMs:1000});
+  expect(nativeEdgeConfig(raw({privateBaseUrl:'http://[::1]:44817'})).privateBaseUrl).toBe('http://[::1]:44817');
   expect(nativeEdgeConfig(raw({privateBaseUrl:'http://127.0.0.1:3101',production:true})).production).toBe(true);
  });
  it('rejects non-loopback, reserved, credentialed and pathed bases before any socket',()=>{
@@ -30,6 +31,7 @@ describe('native edge config',()=>{
    raw({extra:true}),
    raw({holdings:[{origin:'http://acme.example.com',holdingSlug:'acme',holdingId:'h1'}]}),
    raw({holdings:[{origin:'https://acme.example.com:8443',holdingSlug:'acme',holdingId:'h1'}]}),
+    raw({holdings:[{origin:'https://acme.example.com/api',holdingSlug:'acme',holdingId:'h1'}]}),
    raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1',extra:1}]}),
    raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1'},{origin:'https://other.example.com',holdingSlug:'acme',holdingId:'h2'}]}),
    raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1'},{origin:'https://acme.example.com',holdingSlug:'other',holdingId:'h2'}]}),
@@ -95,6 +97,34 @@ describe('native edge forwarding',()=>{
   const transport=vi.fn().mockResolvedValue({status:204,headers:new Headers(),body:new Uint8Array()});
   const response=await edge(transport)(req(),ctx(),{path:'/x',method:'DELETE'});
   expect(response.status).toBe(204);expect(await response.text()).toBe('');
+ });
+ it('passes an empty 205 through without a body',async()=>{
+  const transport=vi.fn().mockResolvedValue({status:205,headers:new Headers(),body:new Uint8Array()});
+  const response=await edge(transport)(req(),ctx(),{path:'/x',method:'POST'});
+  expect(response.status).toBe(205);expect(await response.text()).toBe('');
+ });
+ it('fails closed on null-body statuses with a body and out-of-range statuses',async()=>{
+  const transport=vi.fn();
+  for(const bad of [
+   reply({data:1},204),
+   reply({data:1},205),
+   reply({data:1},999),
+   reply({data:1},199),
+   {status:204,headers:new Headers({'content-type':'application/json'}),body:undefined},
+  ]){transport.mockResolvedValueOnce(bad);await expect(edge(transport)(req(),ctx(),{path:'/x'})).rejects.toMatchObject({status:503,code:'NATIVE_EDGE_RESPONSE_INVALID'});}
+ });
+ it('rejects invalid caller content-type and idempotency keys before transport',async()=>{
+  const transport=vi.fn();
+  const body=new TextEncoder().encode('{}');
+  for(const contentType of ['application/json\r\nx: y','application/json\x7f','x'.repeat(8193)])await expect(edge(transport)(req(),ctx(),{path:'/x',method:'POST',body,contentType})).rejects.toMatchObject({status:422,code:'NATIVE_EDGE_REQUEST_INVALID'});
+  await expect(edge(transport)(req(),ctx(),{path:'/x',method:'POST',body,contentType:'application/json',idempotencyKey:'key\x7f'})).rejects.toMatchObject({status:422,code:'NATIVE_EDGE_REQUEST_INVALID'});
+  expect(transport).not.toHaveBeenCalled();
+ });
+ it('omits the department header when the scope carries no department slug',async()=>{
+  const transport=vi.fn().mockResolvedValue(reply({data:[]}));
+  await edge(transport)(req(),ctx({scope:{kind:'department',branchSlug:'hq'}}),{path:'/x'});
+  const headers=transport.mock.calls[0][2] as Headers;
+  expect(headers.get('x-erpx-workspace-branch')).toBe('hq');expect(headers.has('x-erpx-workspace-department')).toBe(false);
  });
  it('preserves the exact Holding Host over a real loopback socket',async()=>{
   const seen:{host?:string;company?:string;body:string}={body:''};
