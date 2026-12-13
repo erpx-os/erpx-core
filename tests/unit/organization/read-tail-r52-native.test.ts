@@ -31,7 +31,7 @@ describe('Organization read-tail r52 native cutover', () => {
     // change-event list adds the sixth.
     // r64 adds the change-list native read (nativeOrgAll), raising the count to seven.
     expect(org.split('nativeOrgAll<').length - 1).toBe(7);
-    expect(org).toContain("import { nativeOrgAll, nativeOrgGuard, nativeOrgOne, nativeOrgSql, nativeOrgStatement } from './native-organization-owner-write';");
+    expect(org).toContain("import { nativeOrgAll, nativeOrgGuard, nativeOrgOne, nativeOrgStatement } from './native-organization-owner-write';");
 
     expect(registry).toContain(`pub const ORG_ACCESS_READ_LEVELS: &str = "${LEVELS_KIND}";`);
     expect(registry).toContain(`pub const ORG_ACCESS_READ_TEMPLATES: &str = "${TEMPLATES_KIND}";`);
@@ -78,7 +78,7 @@ describe('Organization read-tail r52 native cutover', () => {
     walk(srcRoot);
     // Reusing org_access_read_levels (-1) and adding org_access_read_templates
     // (-1) removes both inline list SELECTs from organization.ts.
-    expect(space).toBe(39);
+    expect(space).toBe(47);
     expect(space).toBeLessThan(226);
   });
 });

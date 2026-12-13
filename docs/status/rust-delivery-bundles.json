@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38926,
+    "revision": 38927,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -366151,14 +366151,21 @@
         "resources": [
           "owner:organization-sqlvalues"
         ],
-        "status": "ready_for_integration",
-        "claim": null,
+        "status": "integrating",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r7",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T19:50:51.704Z",
+          "heartbeatAt": "2026-12-13T19:50:51.704Z",
+          "expiresAt": "2026-12-13T20:20:51.704Z",
+          "generation": 355
+        },
         "baseSha": null,
         "implementedCommit": "febd0a50aa01da4cb3f5bb2f007ad4700c45627d",
         "lastPushedSha": "febd0a50aa01da4cb3f5bb2f007ad4700c45627d",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "6 sites native; audit org files 0; cargo 51 + TS 107 (worker) / 12 spot green",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -367590,8 +367597,8 @@
       "statusCounts": {
         "pending": 20,
         "in_progress": 5,
-        "ready_for_integration": 59,
-        "integrating": 16,
+        "ready_for_integration": 58,
+        "integrating": 17,
         "migrated": 2966,
         "blocked": 326,
         "deferred": 0,
@@ -367599,7 +367606,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:49:27.134Z",
+    "updatedAt": "2026-12-13T19:50:51.713Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
