@@ -1530,6 +1530,253 @@ async fn manufacturing_point_gate(
     Ok(PointGate::Admit)
 }
 
+/// CRM point-read gate (NV014 A20 / NV028 slice-1c-10): mirrors TS
+/// `requireCRMWorkspaceRecordRead` — commerce-disabled admits;
+/// workspace-row hit runs the purchased read on the row target
+/// (scoped source 404 `CRM_SOURCE_NOT_FOUND`, lead opportunity probes
+/// 404, `commerce.read` assignment authority 403
+/// `CRM_ACCESS_CHANGED`, `sales.crm` history 403 `PACKAGE_REQUIRED`)
+/// plus the guest-link PMS reference-history check (404
+/// `CRM_SOURCE_NOT_FOUND`); workspace miss with an identity hit
+/// denies the same 404. Probe-less guards admit.
+async fn crm_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_crm_server::public::native_read_workspace_sql as crm_read;
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let not_found = || {
+        PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "CRM_SOURCE_NOT_FOUND",
+            "The original CRM source is unavailable in this workspace.",
+        ))
+    };
+    let workspace = crm_read::read_statement(crm_read::CRM_RD_WORKSPACE_RECORD_SOURCE)
+        .ok_or_else(record_probe_unavailable)?;
+    let workspace_sql = renumber(workspace.sql);
+    let row = sqlx::query(sqlx::AssertSqlSafe(workspace_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(row) = row else {
+        let identity = crm_read::read_statement(crm_read::CRM_RD_NATIVE_IDENTITY_EXISTS)
+            .ok_or_else(record_probe_unavailable)?;
+        let identity_sql = renumber(identity.sql);
+        let exists = sqlx::query(sqlx::AssertSqlSafe(identity_sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        return Ok(if exists {
+            not_found()
+        } else {
+            PointGate::Admit
+        });
+    };
+    let kind: String = row
+        .try_get("kind")
+        .map_err(|_| record_probe_unavailable())?;
+    let target_id: String = row
+        .try_get("target_id")
+        .map_err(|_| record_probe_unavailable())?;
+    let source_kind = match kind.as_str() {
+        "lead" => crm_read::CRM_RD_PURCHASE_SOURCE_LEAD,
+        "activity" => crm_read::CRM_RD_PURCHASE_SOURCE_ACTIVITY,
+        "account" => crm_read::CRM_RD_PURCHASE_SOURCE_ACCOUNT,
+        "contact" => crm_read::CRM_RD_PURCHASE_SOURCE_CONTACT,
+        "guest-link" => crm_read::CRM_RD_PURCHASE_SOURCE_GUEST_LINK,
+        _ => return Err(record_probe_unavailable()),
+    };
+    let source_statement =
+        crm_read::read_statement(source_kind).ok_or_else(record_probe_unavailable)?;
+    let source_sql = renumber(source_statement.sql);
+    let mut source_query = sqlx::query(sqlx::AssertSqlSafe(source_sql.as_str()))
+        .bind(target_id.as_str())
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.branch_id.as_deref());
+    let source_row = if kind == "lead" || kind == "activity" {
+        source_query
+            .bind(actor.department_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+    } else {
+        source_query
+            .bind(actor.user_id.as_str())
+            .bind(actor.department_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+    }
+    .map_err(|_| record_probe_unavailable())?;
+    let Some(source_row) = source_row else {
+        return Ok(not_found());
+    };
+    let row_company: String = source_row
+        .try_get("company_id")
+        .map_err(|_| record_probe_unavailable())?;
+    let row_branch: Option<String> = source_row
+        .try_get("branch_id")
+        .map_err(|_| record_probe_unavailable())?;
+    let row_department: Option<String> = source_row
+        .try_get("department_id")
+        .map_err(|_| record_probe_unavailable())?;
+    if kind == "guest-link"
+        && actor.branch_id.is_some()
+        && row_branch.as_deref() != actor.branch_id.as_deref()
+    {
+        return Ok(not_found());
+    }
+    if kind == "lead" {
+        let lead_exists =
+            crm_read::read_statement(crm_read::CRM_RD_OPPORTUNITY_LEAD_EXISTS)
+                .ok_or_else(record_probe_unavailable)?;
+        let lead_exists_sql = renumber(lead_exists.sql);
+        let opportunity_lead = sqlx::query(sqlx::AssertSqlSafe(lead_exists_sql.as_str()))
+            .bind(target_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some();
+        if opportunity_lead {
+            let opportunity =
+                crm_read::read_statement(crm_read::CRM_RD_PURCHASE_OPPORTUNITY_EXISTS)
+                    .ok_or_else(record_probe_unavailable)?;
+            let opportunity_sql = renumber(opportunity.sql);
+            let visible = sqlx::query(sqlx::AssertSqlSafe(opportunity_sql.as_str()))
+                .bind(target_id.as_str())
+                .bind(actor.company_id.as_str())
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| record_probe_unavailable())?
+                .is_some();
+            if !visible {
+                return Ok(PointGate::Deny(BusinessError::new(
+                    FailureKind::NotFound,
+                    "CRM_SOURCE_NOT_FOUND",
+                    "The actual original opportunity source is unavailable.",
+                )));
+            }
+        }
+    }
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "commerce.read")
+    {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "CRM_ACCESS_CHANGED",
+            "Choose a current authorized sales role.",
+        )));
+    }
+    let authority =
+        crm_read::read_statement(crm_read::CRM_RD_ASSIGNMENT_ALLOWED_COMMERCE_READ)
+            .ok_or_else(record_probe_unavailable)?;
+    let authority_sql = renumber(authority.sql);
+    let allowed = sqlx::query(sqlx::AssertSqlSafe(authority_sql.as_str()))
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(row_company.as_str())
+        .bind(row_branch.as_deref())
+        .bind(row_department.as_deref())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .map(|row| row.try_get::<bool, _>("allowed"))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if !allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "CRM_ACCESS_CHANGED",
+            "The original sales assignment is no longer current.",
+        )));
+    }
+    let outcome = capability_history(&mut connection, &company, "sales.crm", mode, clock.now())
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if !outcome.allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "Sales CRM or retained history is required.",
+        )));
+    }
+    if kind == "guest-link" {
+        let hotel_denied = || {
+            PointGate::Deny(BusinessError::new(
+                FailureKind::NotFound,
+                "CRM_SOURCE_NOT_FOUND",
+                "The original Hotel identity source is unavailable.",
+            ))
+        };
+        if !actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "pms.read")
+        {
+            return Ok(hotel_denied());
+        }
+        let reference =
+            crm_read::read_statement(crm_read::CRM_RD_REFERENCE_ALLOWED_PMS_READ)
+                .ok_or_else(record_probe_unavailable)?;
+        let reference_sql = renumber(reference.sql);
+        let reference_allowed = sqlx::query(sqlx::AssertSqlSafe(reference_sql.as_str()))
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str())
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .map(|row| row.try_get::<bool, _>("allowed"))
+            .transpose()
+            .map_err(|_| record_probe_unavailable())?
+            .unwrap_or(false);
+        if !reference_allowed {
+            return Ok(hotel_denied());
+        }
+        let hotel = capability_history(
+            &mut connection,
+            &company,
+            "pms.reservations",
+            mode,
+            clock.now(),
+        )
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+        if !hotel.allowed {
+            return Ok(hotel_denied());
+        }
+    }
+    Ok(PointGate::Admit)
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -1606,6 +1853,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match manufacturing_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match crm_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -1658,6 +1909,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match manufacturing_point_gate(&self.pool, &self.clock, actor, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match crm_point_gate(&self.pool, &self.clock, actor, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -1766,6 +2021,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match manufacturing_point_gate(&self.pool, &self.clock, actor, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match crm_point_gate(&self.pool, &self.clock, actor, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
