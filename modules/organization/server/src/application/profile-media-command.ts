@@ -36,7 +36,7 @@ export function createProfileMediaCommandApplication(ports: ProfileMediaCommandP
       let scanned;
       try { scanned = await ports.scan(bytes); } catch { throw new BusinessRuleError(503, 'PROFILE_SCANNER_UNAVAILABLE', 'Image scanning is temporarily unavailable.'); }
       if (!scanned.clean) throw new BusinessRuleError(422, 'PROFILE_IMAGE_REJECTED', 'This image did not pass security scanning.');
-      const preview = await ports.preview(bytes, mediaType);
+      const preview = await ports.preview(bytes, mediaType).catch(() => null);
       if (!preview) throw new BusinessRuleError(422, 'PROFILE_IMAGE_TYPE', 'Unable to process this image.');
       const objectKey = `${ports.actor.holdingId}/profiles/${ports.actor.userId}/${raw.kind}/${ports.identifiers.next()}.webp`;
       if (!await ports.store(objectKey, preview.bytes, preview.mediaType, digest)) throw new BusinessRuleError(503, 'PROFILE_IMAGE_STORAGE', 'Unable to store the image.');

@@ -24,8 +24,11 @@ use std::{
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::post, serde_json,
+    State, StatusCode,
+    body::{Body, to_bytes},
+    header, routing::post, serde_json,
 };
+use futures_util::StreamExt;
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, FailureKind, RecordId, TimestampMillis,
 };
@@ -764,13 +767,37 @@ pub fn profile_media_writes_router_with_ports(
         })))
 }
 
+/// Discard an unread request body before an early error response.
+/// Responding while the client is still sending makes the socket close
+/// with unread kernel data, which surfaces as a connection reset instead
+/// of the contracted error shape (observed for oversize uploads).
+/// The discard is capped well above the largest contracted upload
+/// (cover 5 MiB); beyond the cap the body is simply dropped.
+async fn drain_body(body: Body) {
+    const DRAIN_CAP: usize = 16 * 1024 * 1024;
+    let mut stream = body.into_data_stream();
+    let mut drained = 0usize;
+    while let Some(frame) = stream.next().await {
+        match frame {
+            Ok(bytes) => {
+                drained += bytes.len();
+                if drained > DRAIN_CAP {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 async fn upload(
     State(state): State<Arc<WritesState>>,
     Path((slug, kind_raw)): Path<(String, String)>,
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let result = async move {
+    let mut body = request.into_body();
+    let result = async {
         let (rows, files, kind, actor) = preamble(&state, &slug, &kind_raw, &headers).await?;
         rows.ready_write(&actor).await?;
         let meta = upload_metadata(
@@ -780,10 +807,11 @@ async fn upload(
             header_value(&headers, PROFILE_VERSION).as_deref(),
             header_value(&headers, IDEMPOTENCY_KEY).as_deref(),
         )?;
-        let body = to_bytes(request.into_body(), meta.size)
+        let taken = std::mem::replace(&mut body, Body::empty());
+        let bytes = to_bytes(taken, meta.size)
             .await
             .map_err(|_| upload_size_body())?;
-        if body.len() != meta.size {
+        if bytes.len() != meta.size {
             return Err(upload_size_body());
         }
         upload_after_ready(
@@ -793,12 +821,15 @@ async fn upload(
             &actor,
             kind,
             meta,
-            body.to_vec(),
+            bytes.to_vec(),
             uuid::Uuid::new_v4().to_string(),
         )
         .await
     }
     .await;
+    if result.is_err() {
+        drain_body(body).await;
+    }
     match result {
         Ok(version) => version_response(version),
         Err(error) => error_response(error),
@@ -1093,6 +1124,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn jpeg_passes_sniff_and_preview_input_admission() {
+        use crate::domain::preview::{PreviewInput, PreviewSourceMedia};
+        let body = jpeg_bytes();
+        assert_eq!(
+            detected_attachment_media_type(&body, "image/jpeg"),
+            Some("image/jpeg")
+        );
+        let digest = hex::encode(Sha256::digest(&body));
+        assert!(PreviewInput::new(body, PreviewSourceMedia::Jpeg, &digest).is_ok());
+    }
+
     #[tokio::test]
     async fn upload_success_stores_preview_then_commits() {
         let rows = FakeRows::new();
@@ -1354,5 +1397,21 @@ mod tests {
         .await;
         assert!(wrong_host.contains(" 404 "), "{wrong_host}");
         assert!(wrong_host.contains("\"code\":\"NOT_FOUND\""), "{wrong_host}");
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Oversize must answer the contracted 422 after draining the body;
+        // an early response over an unread 2 MiB body resets the connection.
+        let oversize_len = 2 * 1024 * 1024 + 1;
+        let mut raw = format!(
+            "POST /api/v1/holdings/acme/profiles/me/media/avatar HTTP/1.1\r\nHost: acme.jesadakorn.com\r\n{context}Content-Type: image/jpeg\r\nContent-Length: {oversize_len}\r\nx-profile-version: 0\r\nIdempotency-Key: key-00000001\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend_from_slice(&vec![0u8; oversize_len]);
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(&raw).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let oversize = String::from_utf8_lossy(&bytes);
+        assert!(oversize.contains(" 422 "), "{}", &oversize[..oversize.len().min(200)]);
+        assert!(oversize.contains("PROFILE_IMAGE_SIZE"), "{}", &oversize[..oversize.len().min(300)]);
     }
 }

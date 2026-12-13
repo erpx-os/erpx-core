@@ -158,6 +158,20 @@ fn validate_holdings(specs: &[HoldingSpec]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Object-storage environment segment for per-Holding MinIO stores.
+/// The Rust development profile is named "development", but the TS
+/// gateway prefixes objects `environments/local/...` (runtime env.ts
+/// deploymentEnvironment defaults to "local"), so map like
+/// `attachment_storage_environment` in private_development_api does;
+/// otherwise Rust stores HEAD a prefix TS never writes.
+fn storage_environment(config: &DevelopmentApiConfiguration) -> String {
+    if config.environment() == "development" {
+        std::env::var("ERPX_ENVIRONMENT").unwrap_or_else(|_| "local".to_owned())
+    } else {
+        config.environment().to_owned()
+    }
+}
+
 fn command_targets(specs: &[HoldingSpec]) -> Vec<CommandTarget> {
     specs
         .iter()
@@ -340,6 +354,7 @@ pub fn mount_publications(
     let specs = holdings(config);
     validate_holdings(&specs)?;
     let environment: PublicationEnvironment = Arc::new(|k: &str| std::env::var(k).ok());
+    let storage_env = storage_environment(config);
     let mut bundles = Vec::new();
     let mut ready = true;
     for (index, spec) in specs.iter().enumerate() {
@@ -350,7 +365,7 @@ pub fn mount_publications(
             break;
         };
         let Ok(files) =
-            MinioPublicationFileStore::from_env(config.environment(), &parsed_holding_id)
+            MinioPublicationFileStore::from_env(&storage_env, &parsed_holding_id)
         else {
             ready = false;
             break;
@@ -411,6 +426,7 @@ pub fn mount_public_content(
     }
     let specs = holdings(config);
     validate_holdings(&specs)?;
+    let storage_env = storage_environment(config);
     let mut targets = Vec::new();
     let mut ready = true;
     for (index, spec) in specs.iter().enumerate() {
@@ -422,7 +438,7 @@ pub fn mount_public_content(
             break;
         };
         let Ok(files) =
-            MinioPublicationFileStore::from_env(config.environment(), &parsed_holding_id)
+            MinioPublicationFileStore::from_env(&storage_env, &parsed_holding_id)
         else {
             ready = false;
             break;
