@@ -1939,3 +1939,27 @@ describe('native POS synchronous lock plans (r34 fixed leases)', () => {
     expect(adapter('native_pos_lock_sql.rs')).toContain('assert_eq!(plans.len(), 5)');
   });
 });
+
+describe('POS workspace reads stay on the main-owner Holding transport', () => {
+  it('issues exactly the four fail-closed kinds with actor-bound Company and no SQL', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../../modules/pos/server/src/adapters/native-pos-registers-statement.ts', import.meta.url), 'utf8');
+    expect(source).toContain("from '@erpx/collaboration-server/public/native/native-notification-statement'");
+    expect(source).not.toContain('native-owner-write');
+    for (const kind of ['pos_registers', 'pos_sale', 'pos_registers_front', 'pos_settings']) {
+      expect(source.match(new RegExp(`kind: '${kind}'`, 'g'))).toHaveLength(1);
+    }
+    expect(source.match(/companyId: actor\.companyId/g)).toHaveLength(4);
+    expect(source.match(/userId: actor\.userId/g)).toHaveLength(4);
+    expect(source).not.toMatch(/\b(SELECT|INSERT INTO|UPDATE pos_|DELETE FROM)\b/);
+  });
+
+  it('routes the four workspace reads through the registers helpers with the hydrated actor', async () => {
+    const { readFileSync } = await import('node:fs');
+    const source = readFileSync(new URL('../../../modules/pos/server/src/adapters/pos.ts', import.meta.url), 'utf8');
+    expect(source).toContain('nativePosRegistersStatement(db, actor)');
+    expect(source).toContain('nativePosSaleStatement(db, actor, facts.saleId)');
+    expect(source).toContain('nativePosSettingsStatement(db, actor)');
+    expect(source).toContain('nativePosRegistersFrontStatement(db, actor)');
+  });
+});
