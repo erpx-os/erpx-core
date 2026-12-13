@@ -41,11 +41,11 @@ describe('support read-tail r47 valid-binding head retirement', () => {
   test('the native kinds own the valid-binding head and every tail', () => {
     const registry = src('native_support_read_sql.rs');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
-    expect(registry).toContain('tail_bind_counts: &[1, 4, 9]');
+    expect(registry).toContain('assert!(read_statement(kind).is_none(), "deregistered fragment kinds are not executable reads");');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_BINDING: &str = "support_rd_ticket_portal_binding";');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_WORKSPACE: &str = "support_rd_ticket_portal_workspace";');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
-    expect(registry).toContain('assert_eq!(FRAGMENTS.len(), 2);');
+    expect(registry).toContain('assert_eq!(SQL_TICKET_PORTAL_VALID_BINDINGS.matches(\'?\').count(), 0);');
     expect(registry).toContain('assert_eq!(STATEMENTS.len(), 72);');
     const customer = src('ticket-portal-customer.ts');
     expect(customer).toContain('support_rd_ticket_portal_customer_binding');
@@ -136,7 +136,7 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
   test('the portal customer purchase scope is the zero-bind native fragment inside the customer-binding kinds', () => {
     const registry = src('native_support_read_sql.rs');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = "support_rd_ticket_portal_customer_purchase";');
-    expect(registry).toContain('tail_bind_counts: &[0]');
+    expect(registry).toContain('assert_eq!(SQL_TICKET_PORTAL_CUSTOMER_PURCHASE.matches(\'?\').count(), 0);');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING: &str = "support_rd_ticket_portal_customer_binding";');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_PROD: &str =');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_CUSTOMER_BINDING_ENG: &str =');
