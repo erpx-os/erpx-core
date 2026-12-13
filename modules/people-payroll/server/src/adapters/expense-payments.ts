@@ -11,7 +11,7 @@ import { hospitalityOwnerProjectionSources as organizationProjectionSources } fr
 import { hospitalityOwnerProjectionSources as workflowProjectionSources } from "@erpx/workflow-server/public/hospitality-owner-projection-sources";
 import {expenseNativeEffects as filesExpenseEffects} from '@erpx/collaboration-server/public/native/native-expense-effects';
 
-import { createSaveExpensePayment, createRevokePaymentSlip } from "@erpx/people-payroll-server/application/expense-evidence";
+import { createRevokePaymentSlip } from "@erpx/people-payroll-server/application/expense-evidence";
 import { createExpensePaymentCommands } from "@erpx/people-payroll-server/application/expense-commands";
 import { expenseCommandPort, expenseMutation } from "@erpx/people-payroll-server/adapters/expense-command-port";
 /** Native Expense adapter; preserves legacy persistence and command semantics. */
@@ -89,29 +89,6 @@ function paymentGuards(
 export async function confirmExpensePayment(actor: WorkContext, id: string, input: z.infer<typeof expensePaymentSchema>, key: string, expenseId?: string) {
   const { write } = await holdingResources(actor.holdingId);
   return withExpensePurchasedCommand(write, actor, {key,purpose:"settle-existing"}, tx => nativeExpensePayments(tx).confirmExpensePayment(actor, id, input, key, expenseId));
-}
-function originalNativeExpensePaymentPreparation(write: SqlDatabase) {
-  return createSaveExpensePayment({
-    ...expenseCommandPort(write),
-    payment: (actor, id) => paymentFromDatabase(write, actor, id, true),
-    money: decimalToMinor,
-    evidence: (actor, id, version, key) => preparePaymentEvidence(write, actor, id, version, key, "expense_payment_preparation"),
-    async prepareSaving(actor, key, id, input, expense, amount, capturedEvidence) {
-      const evidence = capturedEvidence as Awaited<ReturnType<typeof preparePaymentEvidence>>;
-      return expenseMutation({ id, version: input.expectedVersion + 1 }, [
-      ...paymentGuards(write, actor, key, expense),
-      ...(evidence?.guards ?? []),
-      nativePpGuard(PP_GUARD_EXPENSE_PAYMENT_DRAFT_VERSION, key, "payment-draft-version", [id, input.expectedVersion]),
-      nativePpStatement('pp_expense_payments_stmt_1')
-        .bind(input.date, amount, input.reference, Date.now(), id),
-      ...(evidence?.steps ?? []),
-    ]);
-    },
-  });
-}
-export async function saveExpensePayment(actor: WorkContext, id: string, input: z.infer<typeof expensePaymentSchema>, key: string, expenseId: string) {
-  const { write } = await holdingResources(actor.holdingId);
-  return withExpensePurchasedCommand(write, actor, {key,purpose:"settle-existing"}, tx => nativeExpensePaymentPreparation(tx)(actor, id, input, key, expenseId));
 }
 function originalNativeExpensePaymentSlipRemoval(write: SqlDatabase) {
   return createRevokePaymentSlip({
@@ -207,8 +184,6 @@ function originalNativeExpensePayments(write: SqlDatabase) {
     },
   });
 }
-
-function nativeExpensePaymentPreparation(database: SqlDatabase){return (...args:Parameters<ReturnType<typeof originalNativeExpensePaymentPreparation>>)=>withExpensePurchasedCommand(database,args[0],{key:args[3],purpose:"settle-existing"},transaction=>originalNativeExpensePaymentPreparation(transaction)(...args));}
 
 function nativeExpensePaymentSlipRemoval(database: SqlDatabase){return (...args:Parameters<ReturnType<typeof originalNativeExpensePaymentSlipRemoval>>)=>withExpensePurchasedCommand(database,args[0],{key:args[5],purpose:"settle-existing"},transaction=>originalNativeExpensePaymentSlipRemoval(transaction)(...args));}
 
