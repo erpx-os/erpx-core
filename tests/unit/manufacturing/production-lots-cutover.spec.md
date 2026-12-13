@@ -913,6 +913,30 @@ HEAD. Native lots consumer verified unchanged:
 `public::lots::{post_material_lots,post_output_lots}` (lines 35, 1464,
 1572).
 
+Retire-first round 26 (registry classification for the four entries retained
+at round 25): deleted all four — `RD_MATERIAL_RESERVATION`,
+`RD_REPORT_ACTOR_LATEST`, `GUARD_CURRENT_MATERIAL_RESERVATION` from
+`public/native_command.rs` (PLANS 86→84, GUARDS 10→9) plus their TS allowlist
+members in `adapters/native-manufacturing-read.ts`, and
+`order.reservation-release` from `domain/owner_write_wave3.rs`,
+`adapters/owner_write_wave3_postgres.rs` (`kind_sql` arm) and the
+`native-owner-write.ts` union. Callerless proof: exact-wire grep over
+modules/apps/platform/products/tests finds no producer or caller (TS
+`materialReservation`/`lastReportActor`/`guardCurrentMaterialReservation`/
+`prepareReservationRelease` deleted in round 25; live TS uses plural
+`material-reservations` and `report-actor-version`); Rust production code
+referenced the kinds only through registry dispatch and tests. Native-covered:
+`platform/composition/src/manufacturing_order_commands.rs` executes the
+order+product reservation read with inline currency check (Issue pre-read,
+lines 1001–1026), the latest-report-actor query (lines 876, 1194), the
+current-reservation predicate as the Issue consume guard (lines 1371–1385),
+and the reservation release on Cancel (lines 1352–1365) — none via these
+registry kinds. `guard-independent-qc` stays live via `guardIndependentFail`
+(round 25). Updated pins: `native_command.rs` count/SQL tests,
+`native_command_sql.rs` optional-branch test, both owner-write registry
+tests, `native-manufacturing-bom-transport.test.ts` (latest-actor absence
+pins), `read-tail-r22-dedupe.test.ts` (PLANS.len() 84).
+
 Producer parity suite `manufacturing.rust-manufacturing-lots.unit`
 (`tests/unit/manufacturing/rust-manufacturing-lots.test.rs`, 13 cases) is registered
 in `tests/catalogue/suite-manifest.json` and the owner Cargo manifest.

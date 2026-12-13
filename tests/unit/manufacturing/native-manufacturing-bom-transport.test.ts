@@ -190,9 +190,9 @@ describe('Manufacturing report-actor native read cutover',()=>{
     expect(source.slice(at,at+180)).toContain("nativeManufacturingReadFirst<string>('report-actor-version',{orderId:id,version:expectedVersion},db);");
   });
   it('registers the byte-identical owner statements and keeps the transport SQL-free',()=>{
-    expect(registry).toContain(`"${latest}"`);
+    expect(registry).not.toContain(`"${latest}"`);
+    expect(registry).not.toContain('RD_REPORT_ACTOR_LATEST');
     expect(registry).toContain(`"${versioned}"`);
-    expect(registry).toContain('RD_REPORT_ACTOR_LATEST');
     expect(registry).toContain('RD_REPORT_ACTOR_VERSION');
     const at=source.indexOf('async currentReportActor');
     expect(source.slice(at,at+260)).not.toMatch(/503|UNAVAILABLE|fail closed/i);

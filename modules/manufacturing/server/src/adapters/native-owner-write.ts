@@ -24,7 +24,6 @@ type ManufacturingOwnerWriteKind =
   | 'order.reservation'
   | 'order.output-report'
   | 'order.operation-event'
-  | 'order.reservation-release'
   | 'order.transition'
   | 'order.event'
   | 'manufacturing.command-receipt';

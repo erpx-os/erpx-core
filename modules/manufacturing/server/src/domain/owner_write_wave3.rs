@@ -24,7 +24,6 @@ pub fn kind_spec(kind: &str) -> Option<(&'static str, usize, &'static str)> {
         "order.reservation" => ("order_reservation", 8, "manufacturing_material_reservations"),
         "order.output-report" => ("order_output_report", 5, "manufacturing_orders"),
         "order.operation-event" => ("order_operation_event", 9, "manufacturing_operation_events"),
-        "order.reservation-release" => ("reservation_release", 1, "manufacturing_material_reservations"),
         "order.transition" => ("order_transition", 3, "manufacturing_orders"),
         "order.event" => ("order_event", 9, "manufacturing_order_events"),
         _ => return None,
@@ -151,7 +150,6 @@ mod tests {
             ("order.reservation", 8),
             ("order.output-report", 5),
             ("order.operation-event", 9),
-            ("order.reservation-release", 1),
             ("order.transition", 3),
             ("order.event", 9),
         ];

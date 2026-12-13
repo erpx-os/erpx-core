@@ -621,16 +621,6 @@ mod tests {
         .unwrap();
         assert_eq!(detail.binds.len(), 4);
         assert!(detail.binds[2].is_none() && detail.binds[3].is_none());
-        let reservation = bind(
-            kinds::RD_MATERIAL_RESERVATION,
-            &ReadScope {
-                order_id: Some("order-1"),
-                product_id: None,
-                ..ReadScope::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(reservation.binds, vec![Some("order-1".to_owned()), None]);
         let version = bind_guard(
             kinds::GUARD_ORDER_VERSION,
             &ReadScope {

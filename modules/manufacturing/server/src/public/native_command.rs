@@ -58,12 +58,10 @@ pub const RD_PRODUCT_GENEALOGY: &str = "product-genealogy";
 pub const RD_ACCOUNTING_PROFILES: &str = "accounting-profiles";
 pub const RD_SPECIFICATIONS: &str = "specifications";
 pub const RD_OPEN_ORDERS: &str = "open-orders";
-pub const RD_MATERIAL_RESERVATION: &str = "material-reservation";
 pub const RD_SPECIFICATION_OPERATION: &str = "specification-operation";
 pub const RD_COST_SNAPSHOT: &str = "cost-snapshot";
 pub const RD_ACCOUNTING_PROFILE_APPROVED: &str = "accounting-profile-approved";
 pub const RD_ACCOUNTING_PROFILES_SOURCE: &str = "accounting-profiles-source";
-pub const RD_REPORT_ACTOR_LATEST: &str = "report-actor-latest";
 pub const RD_REPORT_ACTOR_VERSION: &str = "report-actor-version";
 pub const RD_POSTING_SOURCE_STATE: &str = "posting-source-state";
 pub const RD_ATTACHMENT_ORDER_DESCRIPTOR: &str = "attachment-order-descriptor";
@@ -136,7 +134,6 @@ pub const RD_FINANCE_JOURNAL_SOURCES: &str = "finance-journal-sources";
 pub const GUARD_APPROVED_SPECIFICATION: &str = "guard-approved-specification";
 pub const GUARD_INDEPENDENT_QC: &str = "guard-independent-qc";
 pub const GUARD_ORDER_VERSION: &str = "guard-order-version";
-pub const GUARD_CURRENT_MATERIAL_RESERVATION: &str = "guard-current-material-reservation";
 pub const GUARD_APPROVED_ACCOUNTING_PROFILE: &str = "guard-approved-accounting-profile";
 pub const GUARD_COMPLETED_ROUTING: &str = "guard-completed-routing";
 pub const GUARD_ROUTING_SEQUENCE: &str = "guard-routing-sequence";
@@ -584,23 +581,6 @@ pub const PLAN_OPEN_ORDERS: ReadPlan = ReadPlan {
     cross_owner: &[],
 };
 
-/// Exact live SQL for `productionCommandSources.materialReservation`.
-pub const PLAN_MATERIAL_RESERVATION: ReadPlan = ReadPlan {
-    kind: RD_MATERIAL_RESERVATION,
-    caller: "production.detail",
-    sql: "SELECT * FROM manufacturing_material_reservations WHERE order_id=? AND product_id=?",
-    binds: &[BindField::OrderId, BindField::ProductId],
-    scope: ScopeRequirement {
-        company: false,
-        branch: false,
-        order: true,
-        specification: false,
-        version: false,
-    },
-    authority: READ,
-    cross_owner: &[],
-};
-
 /// Exact live SQL for `productionCommandSources.operation`.
 pub const PLAN_SPECIFICATION_OPERATION: ReadPlan = ReadPlan {
     kind: RD_SPECIFICATION_OPERATION,
@@ -669,23 +649,6 @@ pub const PLAN_ACCOUNTING_PROFILES_SOURCE: ReadPlan = ReadPlan {
     cross_owner: &[],
 };
 
-/// Exact live SQL for `productionCommandSources.lastReportActor`.
-pub const PLAN_REPORT_ACTOR_LATEST: ReadPlan = ReadPlan {
-    kind: RD_REPORT_ACTOR_LATEST,
-    caller: "production.report|production.qc",
-    sql: "SELECT actor_id FROM manufacturing_order_events WHERE order_id=? AND action='report' ORDER BY version DESC LIMIT 1",
-    binds: &[BindField::OrderId],
-    scope: ScopeRequirement {
-        company: false,
-        branch: false,
-        order: true,
-        specification: false,
-        version: false,
-    },
-    authority: WRITE_REVIEW,
-    cross_owner: &[],
-};
-
 /// Exact live SQL for `productionCommandSources.currentReportActor`.
 pub const PLAN_REPORT_ACTOR_VERSION: ReadPlan = ReadPlan {
     kind: RD_REPORT_ACTOR_VERSION,
@@ -749,23 +712,6 @@ pub const GUARD_PLAN_ORDER_VERSION: ReadPlan = ReadPlan {
         order: false,
         specification: false,
         version: true,
-    },
-    authority: WRITE_REVIEW,
-    cross_owner: &[],
-};
-
-/// Exact assertion condition for the current-material-reservation witness.
-pub const GUARD_PLAN_CURRENT_MATERIAL_RESERVATION: ReadPlan = ReadPlan {
-    kind: GUARD_CURRENT_MATERIAL_RESERVATION,
-    caller: "production.issue",
-    sql: "EXISTS(SELECT 1 FROM manufacturing_material_reservations WHERE id=? AND consumed_milli=0 AND released_milli=0 AND expires_at>?)",
-    binds: &[BindField::Id, BindField::Now],
-    scope: ScopeRequirement {
-        company: false,
-        branch: false,
-        order: false,
-        specification: false,
-        version: false,
     },
     authority: WRITE_REVIEW,
     cross_owner: &[],
@@ -2051,12 +1997,10 @@ pub const PLANS: &[ReadPlan] = &[
     PLAN_ACCOUNTING_PROFILES,
     PLAN_SPECIFICATIONS,
     PLAN_OPEN_ORDERS,
-    PLAN_MATERIAL_RESERVATION,
     PLAN_SPECIFICATION_OPERATION,
     PLAN_COST_SNAPSHOT,
     PLAN_ACCOUNTING_PROFILE_APPROVED,
     PLAN_ACCOUNTING_PROFILES_SOURCE,
-    PLAN_REPORT_ACTOR_LATEST,
     PLAN_REPORT_ACTOR_VERSION,
     PLAN_POSTING_SOURCE_STATE,
     PLAN_ATTACHMENT_ORDER_DESCRIPTOR,
@@ -2265,7 +2209,6 @@ pub const GUARDS: &[ReadPlan] = &[
     GUARD_PLAN_APPROVED_SPECIFICATION,
     GUARD_PLAN_INDEPENDENT_QC,
     GUARD_PLAN_ORDER_VERSION,
-    GUARD_PLAN_CURRENT_MATERIAL_RESERVATION,
     GUARD_PLAN_APPROVED_ACCOUNTING_PROFILE,
     GUARD_PLAN_COMPLETED_ROUTING,
     GUARD_PLAN_ROUTING_SEQUENCE,
@@ -2327,10 +2270,10 @@ mod tests {
 
     #[test]
     fn closed_registry_of_caller_unit_reads_and_guards() {
-        assert_eq!(PLANS.len(), 86);
-        assert_eq!(kinds().count(), 86);
-        assert_eq!(GUARDS.len(), 10);
-        assert_eq!(guard_kinds().count(), 10);
+        assert_eq!(PLANS.len(), 84);
+        assert_eq!(kinds().count(), 84);
+        assert_eq!(GUARDS.len(), 9);
+        assert_eq!(guard_kinds().count(), 9);
         assert_eq!(LOCKS.len(), 8);
         assert_eq!(lock_kinds().count(), 8);
         for kind in kinds() {
@@ -2347,14 +2290,14 @@ mod tests {
         }
         assert_eq!(
             kinds().collect::<std::collections::BTreeSet<_>>().len(),
-            86,
+            84,
             "read kinds must be unique"
         );
         assert_eq!(
             guard_kinds()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),
-            10,
+            9,
             "guard kinds must be unique"
         );
         assert_eq!(
@@ -2546,10 +2489,6 @@ mod tests {
             "SELECT o.*,s.name specification_name FROM manufacturing_orders o JOIN manufacturing_specifications s ON s.id=o.specification_id WHERE o.company_id=? AND o.status NOT IN ('completed','cancelled') AND (?::text IS NULL OR o.branch_id=?) ORDER BY o.updated_at DESC"
         );
         assert_eq!(
-            plan(RD_MATERIAL_RESERVATION).unwrap().sql,
-            "SELECT * FROM manufacturing_material_reservations WHERE order_id=? AND product_id=?"
-        );
-        assert_eq!(
             plan(RD_SPECIFICATION_OPERATION).unwrap().sql,
             "SELECT * FROM manufacturing_specification_operations WHERE id=? AND specification_id=?"
         );
@@ -2566,10 +2505,6 @@ mod tests {
             "SELECT p.*,to_jsonb(p)::text source FROM manufacturing_accounting_profiles p WHERE company_id=? ORDER BY id"
         );
         assert_eq!(
-            plan(RD_REPORT_ACTOR_LATEST).unwrap().sql,
-            "SELECT actor_id FROM manufacturing_order_events WHERE order_id=? AND action='report' ORDER BY version DESC LIMIT 1"
-        );
-        assert_eq!(
             plan(RD_REPORT_ACTOR_VERSION).unwrap().sql,
             "SELECT actor_id FROM manufacturing_order_events WHERE order_id=? AND action='report' AND version=?"
         );
@@ -2584,10 +2519,6 @@ mod tests {
         assert_eq!(
             guard_plan(GUARD_ORDER_VERSION).unwrap().sql,
             "EXISTS(SELECT 1 FROM manufacturing_orders WHERE id=? AND version=? AND status=?)"
-        );
-        assert_eq!(
-            guard_plan(GUARD_CURRENT_MATERIAL_RESERVATION).unwrap().sql,
-            "EXISTS(SELECT 1 FROM manufacturing_material_reservations WHERE id=? AND consumed_milli=0 AND released_milli=0 AND expires_at>?)"
         );
         assert_eq!(
             guard_plan(GUARD_APPROVED_ACCOUNTING_PROFILE).unwrap().sql,

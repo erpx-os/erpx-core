@@ -48,8 +48,6 @@ pub(crate) fn kind_sql(kind: &str) -> &'static str {
         "order_operation_event" => "INSERT INTO manufacturing_operation_events\
              (id,order_id,operation_id,action,source_order_version,labor_minutes,machine_minutes,\
              evidence,created_by,created_at) VALUES($1,$2,$3,'complete',$4,$5,$6,$7,$8,$9)",
-        "reservation_release" => "UPDATE manufacturing_material_reservations \
-             SET released_milli=quantity_milli-consumed_milli WHERE order_id=$1",
         "order_transition" => "UPDATE manufacturing_orders SET status=$1,\
              version=version+1,updated_at=$2 WHERE id=$3",
         "order_event" => "INSERT INTO manufacturing_order_events \
@@ -327,7 +325,6 @@ mod tests {
             ("order_reservation", 8),
             ("order_output_report", 5),
             ("order_operation_event", 9),
-            ("reservation_release", 1),
             ("order_transition", 3),
             ("order_event", 9),
         ];
