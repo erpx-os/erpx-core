@@ -16,6 +16,9 @@ import {
   executiveTokenActiveSql,
   executiveTokenByHashSql,
   holdingBindingsSql,
+  jobsActiveHoldingBindingsSql,
+  jobsHoldingBindingByIdSql,
+  jobsUsageHoldingBindingsSql,
   reportLockSql,
   reportVersionGuardSql,
 } from '../../../platform/runtime/server/src/adapters/read-tail-sql';
@@ -719,6 +722,104 @@ describe('runtime next-read-family-1 executive connection reads', () => {
     expect(shared).toContain('holdingBindingsSql');
     expect(tails().executiveExternalTokens).toBe('SELECT {columns} FROM executive_external_tokens{suffix}');
     expect(tails().holdingBindings).toBe('SELECT {columns} FROM holding_bindings{suffix}');
+    expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
+  });
+
+  test('retirement:ts-statements stays at 0', () => {
+    expect(kpi()).toBe(0);
+  });
+});
+
+// Byte oracles rendered from the retired jobs.ts builder calls at base
+// 259a9e92: holdingBindingsSql('holding_id id,slug', " WHERE status='active'
+// ORDER BY holding_id") (billing evidence scans),
+// holdingBindingsSql('holding_id id,slug,display_name "displayName"', same
+// suffix) (usage projection) and holdingBindingsSql('holding_id, slug,
+// display_name', " WHERE holding_id=? AND status='active'") (legal sources).
+// The three statements now live verbatim in the native-bound
+// read-tail-sources.json contract; the TS jobs sweep executes the frozen
+// constants with the same binds (0, 0, 1).
+describe('runtime next-read-family-2 jobs holding-binding reads', () => {
+  const oracles = [
+    [
+      'jobsActiveHoldingBindings',
+      "SELECT holding_id id,slug FROM holding_bindings WHERE status='active' ORDER BY holding_id",
+      '4a12045fe3c6bf79a1a4bf8c5f9d5336354fc47e886fe7b4648248bb5331a44f',
+      89,
+      0,
+    ],
+    [
+      'jobsUsageHoldingBindings',
+      'SELECT holding_id id,slug,display_name "displayName" FROM holding_bindings WHERE status=\'active\' ORDER BY holding_id',
+      '9d2894e90c1c1eb303999aed52087e0e3204f6a08b9b418b0e92c0c88291a10d',
+      116,
+      0,
+    ],
+    [
+      'jobsHoldingBindingById',
+      "SELECT holding_id, slug, display_name FROM holding_bindings WHERE holding_id=? AND status='active'",
+      '92fec4bf9457cc3c1975b5d2808f8c67fbf99359455fde4be6b7074b642f450b',
+      98,
+      1,
+    ],
+  ] as const;
+
+  test('the frozen constants render byte-identically and stay read-only', () => {
+    expect(jobsActiveHoldingBindingsSql).toBe(oracles[0][1]);
+    expect(jobsUsageHoldingBindingsSql).toBe(oracles[1][1]);
+    expect(jobsHoldingBindingByIdSql).toBe(oracles[2][1]);
+    // The builder renders the same bytes the constants froze.
+    expect(holdingBindingsSql('holding_id id,slug', " WHERE status='active' ORDER BY holding_id"))
+      .toBe(jobsActiveHoldingBindingsSql);
+    expect(holdingBindingsSql('holding_id id,slug,display_name "displayName"', " WHERE status='active' ORDER BY holding_id"))
+      .toBe(jobsUsageHoldingBindingsSql);
+    expect(holdingBindingsSql('holding_id, slug, display_name', " WHERE holding_id=? AND status='active'"))
+      .toBe(jobsHoldingBindingByIdSql);
+    for (const sql of [jobsActiveHoldingBindingsSql, jobsUsageHoldingBindingsSql, jobsHoldingBindingByIdSql])
+      readOnly(sql);
+  });
+
+  test('every oracle is owned verbatim by the native JSON contract', () => {
+    const contract = tails();
+    for (const [key, sql, digest, length, bindCount] of oracles) {
+      expect(contract[key], key).toBe(sql);
+      expect(sha(sql), key).toBe(digest);
+      expect(sql.length, key).toBe(length);
+      expect((sql.match(/\?/g) ?? []).length, key).toBe(bindCount);
+    }
+    // The usage read extends the active id,slug projection with displayName.
+    expect(oracles[1][1].startsWith('SELECT holding_id id,slug')).toBe(true);
+  });
+
+  test('jobs.ts executes the constants and authors no statement text', () => {
+    const jobs = src('runtime/jobs.ts');
+    expect(jobs).toContain('controlDb.prepare(jobsActiveHoldingBindingsSql)');
+    expect(jobs).toContain('env.CONTROL_DB.prepare(jobsUsageHoldingBindingsSql)');
+    expect(jobs).toContain('jobsHoldingBindingByIdSql,');
+    for (const oracle of oracles) expect(jobs, oracle[1]).not.toContain(oracle[1]);
+    expect(jobs).not.toContain('holdingBindingsSql(');
+    expect(jobs).not.toContain("WHERE status='active' ORDER BY holding_id");
+    expect(jobs).not.toContain("WHERE holding_id=? AND status='active'");
+    // Holding isolation is unchanged: the by-id read still binds the slot id.
+    expect(jobs).toContain(').bind(slot.id).first<{ holding_id: string; slug: string; display_name: string }>();');
+  });
+
+  test('the Rust port and public facade expose every frozen statement', () => {
+    const native = rust('adapters/read_tail.rs');
+    expect(native).toContain('include_str!("read-tail-sources.json")');
+    for (const [key] of oracles) expect(native).toContain(`[serde(rename = "${key}")]`);
+    for (const symbol of ['jobs_active_holding_bindings', 'jobs_usage_holding_bindings', 'jobs_holding_binding_by_id'])
+      expect(native).toContain(`pub fn ${symbol}()`);
+    const port = rust('public/read_tail.rs');
+    for (const symbol of ['jobs_active_holding_bindings', 'jobs_usage_holding_bindings', 'jobs_holding_binding_by_id'])
+      expect(port).toContain(symbol);
+  });
+
+  test('the generic holding-bindings builder is retained for its other caller', () => {
+    const shared = src('read-tail-sql.ts');
+    expect(shared).toContain('holdingBindingsSql');
+    expect(tails().holdingBindings).toBe('SELECT {columns} FROM holding_bindings{suffix}');
+    expect(src('platform-owner-projection-sources.ts')).toContain('holdingBindingsSql(');
     expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
   });
 

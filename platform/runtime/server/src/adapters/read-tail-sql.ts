@@ -2,8 +2,8 @@
  * Runtime-owned canonical SQL contract for the closed read-tail families and
  * the report guards.
  *
- * The seven projection shapes, the two guards and the Executive connection
- * token-resolution reads live in
+ * The seven projection shapes, the two guards, the Executive connection
+ * token-resolution reads and the runtime-jobs holding-binding reads live in
  * `read-tail-sources.json`, the same asset the owner crate binds with
  * `include_str!`. This module only substitutes a caller's closed column list
  * and verbatim suffix; it authors no statement text. No relation name or
@@ -25,6 +25,9 @@ type Sources = Readonly<{
   executiveTokenByHash: string;
   executiveTokenActive: string;
   executiveConnectionHoldingBinding: string;
+  jobsActiveHoldingBindings: string;
+  jobsUsageHoldingBindings: string;
+  jobsHoldingBindingById: string;
 }>;
 
 const sources = contract as Sources;
@@ -76,3 +79,12 @@ export const executiveTokenActiveSql = sources.executiveTokenActive;
 
 /** Executive connection holding-binding slug read. */
 export const executiveConnectionHoldingBindingSql = sources.executiveConnectionHoldingBinding;
+
+/** Runtime-jobs active holding bindings (id, slug) for billing evidence scans. */
+export const jobsActiveHoldingBindingsSql = sources.jobsActiveHoldingBindings;
+
+/** Runtime-jobs active holding bindings (id, slug, displayName) for usage projection. */
+export const jobsUsageHoldingBindingsSql = sources.jobsUsageHoldingBindings;
+
+/** Runtime-jobs active holding binding by id, executed by the legal source sweep. */
+export const jobsHoldingBindingByIdSql = sources.jobsHoldingBindingById;

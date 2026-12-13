@@ -2,8 +2,9 @@
 //! guards.
 //!
 //! The seven closed projection shapes, the two report guards, the three
-//! Projects milestone-cohort fragments and the three Executive connection
-//! token-resolution reads previously lived as inline TypeScript literals.
+//! Projects milestone-cohort fragments, the three Executive connection
+//! token-resolution reads and the three runtime-jobs holding-binding reads
+//! previously lived as inline TypeScript literals.
 //! Their exact bytes now live in `read-tail-sources.json`, bound here with
 //! `include_str!` and read by the TypeScript adapters through the same
 //! contract. A caller substitutes only its closed column list, verbatim
@@ -45,6 +46,12 @@ struct Sources {
     executive_token_active: String,
     #[serde(rename = "executiveConnectionHoldingBinding")]
     executive_connection_holding_binding: String,
+    #[serde(rename = "jobsActiveHoldingBindings")]
+    jobs_active_holding_bindings: String,
+    #[serde(rename = "jobsUsageHoldingBindings")]
+    jobs_usage_holding_bindings: String,
+    #[serde(rename = "jobsHoldingBindingById")]
+    jobs_holding_binding_by_id: String,
 }
 
 static SOURCES: std::sync::OnceLock<Sources> = std::sync::OnceLock::new();
@@ -130,6 +137,22 @@ pub fn executive_token_active() -> &'static str {
 /// Closed Executive connection holding-binding slug read (one bind).
 pub fn executive_connection_holding_binding() -> &'static str {
     &sources().executive_connection_holding_binding
+}
+
+/// Closed runtime-jobs active holding-bindings read (id, slug; no binds).
+pub fn jobs_active_holding_bindings() -> &'static str {
+    &sources().jobs_active_holding_bindings
+}
+
+/// Closed runtime-jobs active holding-bindings read for usage projection
+/// (id, slug, displayName; no binds).
+pub fn jobs_usage_holding_bindings() -> &'static str {
+    &sources().jobs_usage_holding_bindings
+}
+
+/// Closed runtime-jobs active holding-binding read by id (one bind).
+pub fn jobs_holding_binding_by_id() -> &'static str {
+    &sources().jobs_holding_binding_by_id
 }
 
 #[cfg(test)]
@@ -314,6 +337,48 @@ mod tests {
     }
 
     #[test]
+    fn jobs_holding_binding_reads_are_byte_exact_and_read_only() {
+        let active = jobs_active_holding_bindings();
+        assert_eq!(
+            active,
+            "SELECT holding_id id,slug FROM holding_bindings WHERE status='active' ORDER BY holding_id"
+        );
+        assert_eq!(sha(active), "4a12045fe3c6bf79a1a4bf8c5f9d5336354fc47e886fe7b4648248bb5331a44f");
+        assert_eq!(active.len(), 89);
+        assert_eq!(active.matches('?').count(), 0);
+
+        let usage = jobs_usage_holding_bindings();
+        assert_eq!(
+            usage,
+            "SELECT holding_id id,slug,display_name \"displayName\" FROM holding_bindings WHERE status='active' ORDER BY holding_id"
+        );
+        assert_eq!(sha(usage), "9d2894e90c1c1eb303999aed52087e0e3204f6a08b9b418b0e92c0c88291a10d");
+        assert_eq!(usage.len(), 116);
+        assert_eq!(usage.matches('?').count(), 0);
+        // The usage read extends the active projection with displayName.
+        assert!(usage.starts_with("SELECT holding_id id,slug"));
+
+        let by_id = jobs_holding_binding_by_id();
+        assert_eq!(
+            by_id,
+            "SELECT holding_id, slug, display_name FROM holding_bindings WHERE holding_id=? AND status='active'"
+        );
+        assert_eq!(sha(by_id), "92fec4bf9457cc3c1975b5d2808f8c67fbf99359455fde4be6b7074b642f450b");
+        assert_eq!(by_id.len(), 98);
+        assert_eq!(by_id.matches('?').count(), 1);
+
+        for statement in [active, usage, by_id] {
+            let upper = statement.to_ascii_uppercase();
+            assert!(upper.starts_with("SELECT "), "{statement}");
+            assert!(!upper.contains("INSERT INTO"), "{statement}");
+            assert!(!upper.contains("DELETE FROM"), "{statement}");
+            assert!(!upper.contains("UPDATE "), "{statement}");
+            assert!(!upper.contains("FOR UPDATE"), "{statement}");
+            assert!(!upper.contains("FOR SHARE"), "{statement}");
+        }
+    }
+
+    #[test]
     fn typescript_helper_carries_no_statement_token() {
         let helper = include_str!("read-tail-sql.ts");
         for token in ["SELECT", "INSERT", "DELETE", "UPDATE"] {
@@ -346,6 +411,9 @@ mod tests {
             "executive_token_by_hash",
             "executive_token_active",
             "executive_connection_holding_binding",
+            "jobs_active_holding_bindings",
+            "jobs_usage_holding_bindings",
+            "jobs_holding_binding_by_id",
             "READ_TAIL_SOURCES_JSON",
         ] {
             assert!(port.contains(symbol), "port misses {symbol}");

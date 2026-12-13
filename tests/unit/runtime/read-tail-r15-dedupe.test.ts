@@ -70,8 +70,11 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
     const jobs = src('runtime/jobs.ts');
     expect(jobs).not.toContain('SELECT holding_id id,slug,display_name "displayName"');
     expect(jobs).not.toContain('SELECT holding_id, slug, display_name FROM holding_bindings');
-    expect(jobs).toContain("holdingBindingsSql('holding_id, slug, display_name'");
-    expect(jobs.match(/holdingBindingsSql\(/g) ?? []).toHaveLength(3);
+    // next-read-family-2: the three jobs reads are frozen constants now.
+    expect(jobs.match(/holdingBindingsSql\(/g) ?? []).toHaveLength(0);
+    expect(jobs).toContain('prepare(jobsActiveHoldingBindingsSql)');
+    expect(jobs).toContain('prepare(jobsUsageHoldingBindingsSql)');
+    expect(jobs).toContain('jobsHoldingBindingByIdSql,');
     const billing = src('billing-holding-facts.ts');
     expect(billing).not.toContain('FROM holding_bindings h LEFT JOIN');
     // Cut over after the r15 pin: billing reads now plan native kinds and
@@ -110,6 +113,9 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
       'executiveTokenActive',
       'executiveTokenByHash',
       'holdingBindings',
+      'jobsActiveHoldingBindings',
+      'jobsHoldingBindingById',
+      'jobsUsageHoldingBindings',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',
       'projectOwnerOrMemberColumn',

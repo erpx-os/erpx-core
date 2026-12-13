@@ -16,7 +16,7 @@ import {runtimeJobEffects,type RuntimePendingEvent} from "@erpx/workflow-server/
 import {runtimeLegalJobHealthEffects} from "@erpx/legal-server/public/runtime-job-health-effects";
 import { runNativeLegalWorker } from "@erpx/platform-runtime-server/adapters/runtime/native-legal-worker";
 import {runtimeBetaSlotActive} from "@erpx/manage-erpx-server/public/runtime-active-slot-source";
-import { holdingBindingsSql } from '../read-tail-sql';
+import { jobsActiveHoldingBindingsSql, jobsHoldingBindingByIdSql, jobsUsageHoldingBindingsSql } from '../read-tail-sql';
 import { withHolding } from '@erpx/platform-runtime-server/public/runtime/holding-scope';
 
 // Native supervisor parity for the remaining sweeps: one named drain failure
@@ -167,7 +167,7 @@ export async function billingWork(env: JobEnv) {
   const controlDb=env.CONTROL_DB;
   await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
   await isolate('billing_evidence_scans_failed',undefined,async()=>{
-    const bindings=(await controlDb.prepare(holdingBindingsSql('holding_id id,slug'," WHERE status='active' ORDER BY holding_id"))
+    const bindings=(await controlDb.prepare(jobsActiveHoldingBindingsSql)
       .all<{id:string;slug:string}>()).results
       .filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
     const hosts=new Map<string,string>();
@@ -181,7 +181,7 @@ export async function billingWork(env: JobEnv) {
   });
   if(Date.now()>=usageProjectionNextAt) {
     try {
-      const bindings=(await env.CONTROL_DB.prepare(holdingBindingsSql('holding_id id,slug,display_name "displayName"', " WHERE status='active' ORDER BY holding_id"))
+      const bindings=(await env.CONTROL_DB.prepare(jobsUsageHoldingBindingsSql)
         .all<{id:string;slug:string;displayName:string}>()).results
         .filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
       const projection=await import("@erpx/commercial-server/public/usage-projection");
@@ -277,7 +277,7 @@ export async function legalWork(env: JobEnv) {
       ['sources', async () => {
         if (!env.CONTROL_DB) return;
         const binding = await env.CONTROL_DB.prepare(
-          holdingBindingsSql('holding_id, slug, display_name', " WHERE holding_id=? AND status='active'"),
+          jobsHoldingBindingByIdSql,
         ).bind(slot.id).first<{ holding_id: string; slug: string; display_name: string }>();
         if (!binding) return;
         return (await import("@erpx/legal-server/public/legal/law-corpus")).drainLegalSourceChecks(
