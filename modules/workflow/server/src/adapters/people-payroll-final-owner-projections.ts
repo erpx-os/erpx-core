@@ -4,6 +4,6 @@ import {fragments} from './read-fragments';
 export function peoplePayrollFinalOwnerProjections(){return {
   "payroll_cancellation_flow_routes_f_from": fragments.payrollCancellationFlowRoutesFrom,
   "people_lifecycle_command_receipts_from": fragments.peopleLifecycleCommandReceiptsFrom,
-  "workflow_approvals_facts_approval_steps_from": fragments.workflowApprovalsStepsFrom,
-  "workflow_approvals_facts_approval_instances_from": fragments.workflowApprovalsInstancesFrom
+  "workflow_approvals_facts_approval_steps_from": `FROM (${fragments.approvalSteps}) approval_steps`,
+  "workflow_approvals_facts_approval_instances_from": `FROM (${fragments.approvalInstances}) approval_instances`
 } as const;}

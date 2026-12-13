@@ -28,6 +28,7 @@ import { expenseNativeEffects } from '../../../modules/workflow/server/src/adapt
 import { clearAssertionSql } from '../../../modules/workflow/server/src/adapters/native-command-assertion-sql';
 import { hospitalityOwnerProjectionSources } from '../../../modules/workflow/server/src/adapters/hospitality-owner-projection-sources';
 import { financeSourceRevisionSql } from '../../../modules/workflow/server/src/adapters/finance-ai-revision-sources';
+import { peoplePayrollFinalOwnerProjections } from '../../../modules/workflow/server/src/adapters/people-payroll-final-owner-projections';
 const financeAiRequestUsageSql = fill(fragments.financeAiRequestUsage, { from: `FROM (${requestAiUsageProjectionSql}) request_ai_usage` });
 import { nativeFlowPlanningPorts } from '../../../modules/workflow/server/src/adapters/flow-planning-ports';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -74,8 +75,6 @@ const contractOracles: Record<string, Oracle> = {
   financeAiRequestUsage: ['06cf16d1ee1bd3184d75045f923163d0ec01e956f9de51125aa90755743d31a5', 30, 0],
   payrollCancellationFlowRoutesFrom: ['2dd40b31ce9f7af5581a9ab7f6c56804c0ec11e2b01d43673da13c9bc416d2b9', 120, 0],
   peopleLifecycleCommandReceiptsFrom: ['997135dc314cc6b9702482d0a85f240c573e6906612a2bc4619f2e3e3e2a776b', 159, 0],
-  workflowApprovalsStepsFrom: ['910d557f97e4c40b2f3c754ae8e3518dab1b862f04e492afd135e4e974383b5c', 183, 0],
-  workflowApprovalsInstancesFrom: ['c2325764446a7e07f7fc747168da877ac159a115741bf5fcfb43e6d3f16ca533', 277, 0],
   projectWorkerReceipts: ['3016f19e0afb66da46057451225ff90292f486b9cbdebbba3ae1dc5358043401', 95, 0],
 };
 
@@ -98,6 +97,8 @@ const renderedOracles: Record<string, Oracle> = {
   hospitalityDecisions: ['2ea420e0cfd5d4ee44a434b794bcda4eec8e536734d586c07a81e074d03c4081', 220, 0],
   financeSourceRevision: ['42dd5c64614ccc6ffee4486464e43775ecac48015e4bba59124eccba2faeaadc', 316, 1],
   financeAiRequestUsage: ['00f3e6e24002bcfeea3bc7cbe2125c808228df5b1d86fd7b96fd411b788fd362', 179, 0],
+  workflowApprovalsStepsFrom: ['910d557f97e4c40b2f3c754ae8e3518dab1b862f04e492afd135e4e974383b5c', 183, 0],
+  workflowApprovalsInstancesFrom: ['c2325764446a7e07f7fc747168da877ac159a115741bf5fcfb43e6d3f16ca533', 277, 0],
 };
 
 // Full rendered recipient SQL for each flow kind, captured at HEAD 2c31e013
@@ -183,6 +184,8 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
       ['hospitalityDecisions', hospitalityOwnerProjectionSources.approval_decisions],
       ['financeSourceRevision', financeSourceRevisionSql],
       ['financeAiRequestUsage', financeAiRequestUsageSql],
+      ['workflowApprovalsStepsFrom', peoplePayrollFinalOwnerProjections().workflow_approvals_facts_approval_steps_from],
+      ['workflowApprovalsInstancesFrom', peoplePayrollFinalOwnerProjections().workflow_approvals_facts_approval_instances_from],
     ];
     for (const [key, sql] of rows) check(sql, renderedOracles[key]);
   });
