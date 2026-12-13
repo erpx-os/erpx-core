@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -116,7 +116,9 @@ describe('commerce read-tail r18 native settings kinds', () => {
         /prepare\(COMMERCE_(SETTINGS_BY_COMPANY|CURRENCY_BY_COMPANY|POSTING_MAPPING_STATE)_SQL\)/,
       );
     }
-    expect(read('modules/commerce/server/src/adapters/manufacturing-posting-setup.ts'), 'manufacturing-posting-setup.ts').not.toContain('nativeCommerceReadFirst');
+    // The non-delegating twin was deleted (58dac1c709); the delegating
+    // manufacturing-posting-setup-sources.ts is pinned positively above.
+    expect(existsSync(resolve(root, 'modules/commerce/server/src/adapters/manufacturing-posting-setup.ts')), 'manufacturing-posting-setup.ts retired').toBe(false);
   });
 
   it('leaves the excluded guard and warehouse fragments untouched', () => {

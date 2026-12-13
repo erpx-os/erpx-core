@@ -1582,6 +1582,26 @@
     {
       "method": "POST",
       "path": "pms/public-booking/reservations"
+    },
+    {
+      "method": "POST",
+      "path": "pos/stripe/webhook"
+    },
+    {
+      "method": "POST",
+      "path": "pos/commands/{operation}"
+    },
+    {
+      "method": "POST",
+      "path": "pos/cash/create"
+    },
+    {
+      "method": "POST",
+      "path": "pos/day/{operation}"
+    },
+    {
+      "method": "GET",
+      "path": "customers/{id}/timeline"
     }
   ],
   "platform": [
