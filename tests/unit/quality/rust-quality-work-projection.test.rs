@@ -321,6 +321,96 @@ async fn repository_work_denies_to_empty_without_read_or_for_department_scope() 
     assert!(scoped_denied.items.is_empty());
 }
 
+#[tokio::test]
+async fn repository_work_denied_actor_never_touches_repo_or_source_gate() {
+    struct FailingRepo;
+    impl QualityReadRepository for FailingRepo {
+        fn workspace<'a>(
+            &'a mut self,
+            _company: &'a CompanyId,
+            _branch: Option<&'a RecordId>,
+        ) -> QualityFuture<'a, QualityWorkspaceData> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    erpx_platform_shared_server::public::FailureKind::Unavailable,
+                    "QUALITY_REPO_TOUCHED",
+                    "Repository must not be read for a denied actor.",
+                ))
+            })
+        }
+
+        fn detail<'a>(
+            &'a mut self,
+            _company: &'a CompanyId,
+            _branch: Option<&'a RecordId>,
+            _id: &'a str,
+        ) -> QualityFuture<'a, Option<erpx_quality_server::public::quality_read::QualityDetailData>>
+        {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn detail_core<'a>(
+            &'a mut self,
+            _company: &'a CompanyId,
+            _branch: Option<&'a RecordId>,
+            _id: &'a str,
+        ) -> QualityFuture<'a, Option<QualityDetailCoreData>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+    struct FailingSource;
+    impl SourceAccess for FailingSource {
+        fn source_access(
+            &self,
+            _hold_id: &str,
+        ) -> Result<Option<QualitySourceAccess>, BusinessError> {
+            Err(BusinessError::new(
+                erpx_platform_shared_server::public::FailureKind::Unavailable,
+                "QUALITY_SOURCE_TOUCHED",
+                "Source gate must not be consulted for a denied actor.",
+            ))
+        }
+    }
+
+    // Sanity: an allowed actor does reach the failing repository, so the
+    // empty results below cannot pass vacuously.
+    let allowed = actor(&["quality.read"]);
+    let error = quality_work_with_same_person(
+        &allowed,
+        &mut FailingRepo,
+        &FailingSource,
+        |user| user == "inspector",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "QUALITY_REPO_TOUCHED");
+
+    // No `quality.read`, and department scope with `quality.read`: both
+    // deny to empty without error, repository read, or source-gate call.
+    let unreadable = actor(&["quality.inspect"]);
+    let denied = quality_work_with_same_person(
+        &unreadable,
+        &mut FailingRepo,
+        &FailingSource,
+        |user| user == "inspector",
+    )
+    .await
+    .unwrap();
+    assert!(denied.items.is_empty());
+
+    let mut scoped = actor(&["quality.read"]);
+    scoped.department_id = Some(RecordId::new("department").unwrap());
+    let scoped_denied = quality_work_with_same_person(
+        &scoped,
+        &mut FailingRepo,
+        &FailingSource,
+        |user| user == "inspector",
+    )
+    .await
+    .unwrap();
+    assert!(scoped_denied.items.is_empty());
+}
+
 #[test]
 fn failed_injected_source_access_propagates_as_a_business_error() {
     struct Failing;
