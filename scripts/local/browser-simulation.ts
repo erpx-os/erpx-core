@@ -599,7 +599,11 @@ if(mode==='prepare'||diagnostic){
     throw new Error('RELEASE_FILE_CHECKSUM_MISMATCH');
   }
   workingDirectory=join(directory,'release');await copyReleaseArtifact(releaseRoot,workingDirectory);
-  webEntrypoint=join(workingDirectory,'server.js');jobsBundle=join(workingDirectory,'tools/jobs.mjs');webArgs=[webEntrypoint];
+  // Current releases ship entry.mjs, which answers /api/ready from the native
+  // operator readiness authority (preset origin below, or its own spawn).
+  // Launching server.js directly would bypass it and 404 readiness, since no
+  // Next /api/ready route remains. Pre-entry releases keep the server.js path.
+  webEntrypoint=existsSync(join(workingDirectory,'entry.mjs'))?join(workingDirectory,'entry.mjs'):join(workingDirectory,'server.js');jobsBundle=join(workingDirectory,'tools/jobs.mjs');webArgs=[webEntrypoint];
   Object.assign(environment,{NODE_ENV:'production',PORT:String(port),HOSTNAME:'127.0.0.1',NEXT_DEPLOYMENT_ID:release.deploymentId});
   Object.assign(environment,{ERPX_ENGINEERING_VERIFICATION_RUN:run,ERPX_ENGINEERING_SOURCE_FINGERPRINT:state.sourceFingerprint});
   state.release={id:release.id,fileManifestSha256:release.fileManifestSha256};
@@ -791,7 +795,7 @@ if(mode==='prepare'||diagnostic){
   delete state.nativeAccount;
  }
  const webMarker=state.webEntrypoint??join(app,'node_modules/next/dist/bin/next'),jobsMarker=state.jobsEntrypoint??join(app,'.runtime/jobs/jobs.mjs');
- if(![join(app,'node_modules/next/dist/bin/next'),join(directory,'release/server.js'),
+ if(![join(app,'node_modules/next/dist/bin/next'),join(directory,'release/server.js'),join(directory,'release/entry.mjs'),
    ...(!state.workspaceApps?[join(state.release?join(directory,'release'):app,'.runtime/browser-sso-gateway/gateway.mjs')]:[]),
    ...(state.workspaceApps&&state.executionMode==='development-smoke'&&!state.release?[join(app,'.runtime/workspace-gateway/gateway.mjs')]:[])].includes(webMarker)||
    ![join(app,'.runtime/jobs/jobs.mjs'),join(directory,'release/tools/jobs.mjs')].includes(jobsMarker))throw new Error('BROWSER_ENTRYPOINT_MISMATCH');

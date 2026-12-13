@@ -23,6 +23,53 @@ async function keyFor(id:string,bundler:string){
  for(const name of ['scripts/local/app-task.ts','scripts/local/isolated-app-build.ts','scripts/local/standalone-links.ts','scripts/local/app-artifact-cache.ts','scripts/local/workspace-copy-input.ts'])hash.update(name).update(await readFile(join(root,name)));
  return {runtime,key:hash.digest('hex'),modules};
 }
+/** Isolated entrypoint: owns the explicit 3200-3299 port, answers /api/ready
+ * from the native operator readiness loopback authority (preset origin wins,
+ * otherwise spawn tools/erpx-operator-readiness), and proxies everything else
+ * to the standalone server.js on an internal loopback port. No Next /api/ready
+ * route remains, so importing server.js in-process would 404 readiness. */
+export function isolatedEntrySource(id:string){
+ const lines=[
+  "import {spawn} from 'node:child_process';",
+  "import {existsSync} from 'node:fs';",
+  "import {createServer as createHttpServer,request as httpRequest} from 'node:http';",
+  "import {connect as netConnect,createServer as createNetServer} from 'node:net';",
+  "import {join,dirname} from 'node:path';",
+  "import {createInterface} from 'node:readline';",
+  "import {fileURLToPath} from 'node:url';",
+  "const entryDir=dirname(fileURLToPath(import.meta.url));",
+  "const port=Number(process.env.PORT);",
+  "if(!Number.isInteger(port)||port<3200||port>3299)throw new Error('EXPLICIT_OWNED_APP_PORT_REQUIRED');",
+  "await new Promise((done,reject)=>{const probe=createNetServer();probe.once('error',reject);probe.listen(port,'127.0.0.1',()=>probe.close(done));});",
+  "process.env.HOSTNAME='127.0.0.1';",
+  "process.env.ERPX_RESOURCE_ROOT??=join(entryDir,'../..');",
+  "process.env.ERPX_REPOSITORY_ROOT??=process.env.ERPX_RESOURCE_ROOT;",
+  `process.env.ERPX_APP_ID=${JSON.stringify(id)};`,
+  "process.env.ERPX_APP_PORT=String(port);",
+  "function validOrigin(value){try{const u=new URL(value);return u.protocol==='http:'&&u.hostname==='127.0.0.1'&&Number(u.port)>1023&&Number(u.port)<=65535&&u.pathname==='/';}catch{return false;}}",
+  "let origin=validOrigin(process.env.ERPX_OPERATOR_READINESS_ORIGIN)?process.env.ERPX_OPERATOR_READINESS_ORIGIN:undefined;",
+  "let readinessChild;",
+  "const readinessBin=process.env.ERPX_OPERATOR_READINESS_BIN??join(process.env.ERPX_RESOURCE_ROOT,'tools','erpx-operator-readiness');",
+  "function absolute(name){const value=process.env[name]??'';return value.startsWith('/');}",
+  "if(!origin&&existsSync(readinessBin)&&absolute('ERPX_DATA_DIR')&&absolute('ERPX_DATABASE_MANIFEST')){",
+  " readinessChild=spawn(readinessBin,[],{cwd:process.env.ERPX_RESOURCE_ROOT,env:process.env,stdio:['ignore','pipe','inherit']});",
+  " origin=await new Promise((resolve,reject)=>{const lines=createInterface({input:readinessChild.stdout});const timer=setTimeout(()=>reject(new Error('OPERATOR_READINESS_START_TIMEOUT')),5000);lines.once('line',line=>{clearTimeout(timer);if(validOrigin(line))resolve(line);else reject(new Error('OPERATOR_READINESS_INVALID_ADDRESS'));});readinessChild.once('error',reject);readinessChild.once('exit',()=>reject(new Error('OPERATOR_READINESS_EXITED')));});",
+  "}",
+  "process.on('exit',()=>{try{readinessChild?.kill('SIGTERM');}catch{}});",
+  "async function freePort(){return await new Promise((resolve,reject)=>{const probe=createNetServer();probe.once('error',reject);probe.listen(0,'127.0.0.1',()=>{const value=probe.address().port;probe.close(()=>resolve(value));});});}",
+  "const internalPort=await freePort();",
+  "const next=spawn(process.execPath,[join(entryDir,'server.js')],{cwd:entryDir,env:{...process.env,HOSTNAME:'127.0.0.1',PORT:String(internalPort)},stdio:'inherit'});",
+  "for(const signal of ['SIGINT','SIGTERM'])process.on(signal,s=>{try{readinessChild?.kill(signal);}catch{}next.kill(signal);});",
+  "next.on('exit',code=>{try{readinessChild?.kill('SIGTERM');}catch{}process.exit(code??1);});",
+  "async function waitForNext(){for(let i=0;i<600;i++){if(next.exitCode!==null)return false;const ok=await new Promise(resolve=>{const socket=netConnect(internalPort,'127.0.0.1');socket.once('connect',()=>{socket.end();resolve(true);});socket.once('error',()=>resolve(false));});if(ok)return true;await new Promise(r=>setTimeout(r,100));}return false;}",
+  "if(!await waitForNext()){try{next.kill('SIGTERM');}catch{}throw new Error('ENTRY_NEXT_NOT_LISTENING');}",
+  "function proxy(target,req,res,ready){const headers={...req.headers};delete headers.host;delete headers.connection;if(ready){delete headers.cookie;delete headers['x-forwarded-host'];delete headers['x-forwarded-for'];}headers.host=target.host;const up=httpRequest({hostname:target.hostname,port:target.port,path:req.url,method:req.method,headers},upRes=>{res.writeHead(upRes.statusCode??502,upRes.headers);upRes.pipe(res);});up.once('error',()=>{if(ready&&!res.headersSent){res.writeHead(503,{'Cache-Control':'no-store','Content-Type':'application/json'});res.end(JSON.stringify({status:'unavailable'}));}else if(!res.headersSent){res.writeHead(502);res.end();}else res.destroy();});req.pipe(up);}",
+  "const nativeTarget=origin?new URL(origin):undefined;",
+  "const nextTarget=new URL('http://127.0.0.1:'+internalPort);",
+  "createHttpServer((req,res)=>{const path=(req.url||'/').split('?')[0];if(path==='/api/ready'){if(!nativeTarget){if(req.method==='OPTIONS'){res.writeHead(204,{Allow:'GET, HEAD, OPTIONS'});res.end();}else if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405,{Allow:'GET, HEAD, OPTIONS'});res.end();}else{res.writeHead(503,{'Cache-Control':'no-store','Content-Type':'application/json'});res.end(req.method==='HEAD'?undefined:JSON.stringify({status:'unavailable'}));}return;}proxy(nativeTarget,req,res,true);return;}proxy(nextTarget,req,res,false);}).listen(port,'127.0.0.1');",
+ ];
+ return lines.join('\n')+'\n';
+}
 /** Build from a private source copy: Next may rewrite next-env and route types. */
 export async function buildIsolatedApp(id:string,bundler='webpack',engineering?:{caseRoot:string;buildSource:string;nonce:string}){
  if(!['webpack','turbopack'].includes(bundler))throw new Error('UNKNOWN_APP_BUNDLER');
@@ -76,11 +123,11 @@ export async function buildIsolatedApp(id:string,bundler='webpack',engineering?:
   await cp(join(snapshot,'public'),join(standaloneApp,'public'),{recursive:true,mode:constants.COPYFILE_FICLONE});
   await cp(join(snapshot,'public'),join(standalone,'public'),{recursive:true,mode:constants.COPYFILE_FICLONE});
   await cp(join(snapshot,'migrations/postgres'),join(standalone,'migrations/postgres'),{recursive:true,mode:constants.COPYFILE_FICLONE});
-  const readinessSource=[join(root,'target/release/erpx-operator-readiness'),join(root,'target/debug/erpx-operator-readiness')].find(candidate=>existsSync(candidate));
+  const readinessSource=[join(resolve(process.env.CARGO_TARGET_DIR??join(root,'target')),'release/erpx-operator-readiness'),join(root,'target/release/erpx-operator-readiness'),join(root,'target/debug/erpx-operator-readiness')].find(candidate=>existsSync(candidate));
   if(readinessSource){await mkdir(join(standalone,'tools'),{recursive:true,mode:0o755});await cp(readinessSource,join(standalone,'tools/erpx-operator-readiness'),{mode:constants.COPYFILE_FICLONE});await chmod(join(standalone,'tools/erpx-operator-readiness'),0o755);}
   const extractor=await Bun.build({entrypoints:[join(snapshot,'scripts/legal/extract_docx.mjs')],outdir:join(standalone,'scripts/legal'),target:'node',format:'esm',naming:'extract_docx.mjs',env:'disable',define:{'process.env.NODE_ENV':JSON.stringify('production')}});
   if(!extractor.success)throw new Error('APP_LEGAL_EXTRACTOR_BUILD_FAILED');
-  await writeFile(join(standaloneApp,'entry.mjs'),`import {fileURLToPath} from 'node:url';\nimport {createServer} from 'node:net';\nimport {spawn} from 'node:child_process';\nimport {existsSync} from 'node:fs';\nimport {join,isAbsolute} from 'node:path';\nimport {createInterface} from 'node:readline';\nconst port=Number(process.env.PORT);\nif(!Number.isInteger(port)||port<3200||port>3299)throw Error('EXPLICIT_OWNED_APP_PORT_REQUIRED');\nawait new Promise((done,reject)=>{const probe=createServer();probe.once('error',reject);probe.listen(port,'127.0.0.1',()=>probe.close(done));});\nprocess.env.HOSTNAME='127.0.0.1';\nprocess.env.ERPX_RESOURCE_ROOT??=fileURLToPath(new URL('../../',import.meta.url));\nprocess.env.ERPX_REPOSITORY_ROOT??=process.env.ERPX_RESOURCE_ROOT;\nprocess.env.ERPX_APP_ID=${JSON.stringify(id)};\nprocess.env.ERPX_APP_PORT=String(port);\nconst readinessBin=process.env.ERPX_OPERATOR_READINESS_BIN??join(process.env.ERPX_RESOURCE_ROOT,'tools','erpx-operator-readiness');\nlet readinessChild;\nif(process.env.ERPX_OPERATOR_READINESS_ORIGIN===undefined&&existsSync(readinessBin)&&isAbsolute(process.env.ERPX_DATA_DIR??'')&&isAbsolute(process.env.ERPX_DATABASE_MANIFEST??'')){try{readinessChild=spawn(readinessBin,[],{cwd:process.env.ERPX_RESOURCE_ROOT,env:process.env,stdio:['ignore','pipe','ignore']});process.on('exit',()=>{try{readinessChild.kill('SIGTERM');}catch{}});process.env.ERPX_OPERATOR_READINESS_ORIGIN=await new Promise((resolve,reject)=>{const lines=createInterface({input:readinessChild.stdout});const timer=setTimeout(()=>reject(new Error('OPERATOR_READINESS_START_TIMEOUT')),5000);lines.once('line',line=>{clearTimeout(timer);if(/^http:\\/\\/127\\.0\\.0\\.1:[1-9]\\d{0,4}$/.test(line))resolve(line);else reject(new Error('OPERATOR_READINESS_INVALID_ADDRESS'));});readinessChild.once('error',reject);readinessChild.once('exit',()=>reject(new Error('OPERATOR_READINESS_EXITED')));});}catch{try{readinessChild?.kill('SIGTERM');}catch{}}}\nawait import('./server.js');\n`);
+  await writeFile(join(standaloneApp,'entry.mjs'),isolatedEntrySource(id));
   await cp(join(compiled,'static'),join(standaloneApp,'.build/static'),{recursive:true,mode:constants.COPYFILE_FICLONE});
   const links:Record<string,string>={};
   for(const path of await artifactSymbolicLinks(output)){

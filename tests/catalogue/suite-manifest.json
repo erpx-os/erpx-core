@@ -188132,6 +188132,33 @@
         "tests/unit/pms/attachments-finance-version-step.test.ts"
       ],
       "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "runtime",
+      "modules": [
+        "manage_erpx"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Native operator readiness entry must proxy /api/ready natively and fail closed (503) when the readiness binary is unavailable, never 404."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/platform-runtime-server"
+      ],
+      "id": "runtime.readiness-entry.unit",
+      "files": [
+        "tests/unit/runtime/readiness-entry.test.ts"
+      ],
+      "framework": "vitest"
     }
   ]
 }

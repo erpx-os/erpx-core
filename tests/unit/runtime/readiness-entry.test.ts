@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isolatedEntrySource } from "../../../scripts/local/isolated-app-build";
+
+const source = isolatedEntrySource("launcher");
+
+describe("isolated app entry readiness proxy", () => {
+  it("owns the explicit owned port and binds loopback only", () => {
+    expect(source).toContain("port<3200||port>3299");
+    expect(source).toContain("EXPLICIT_OWNED_APP_PORT_REQUIRED");
+    expect(source).toContain("listen(port,'127.0.0.1')");
+  });
+
+  it("answers /api/ready from the native operator readiness process", () => {
+    expect(source).toContain("tools','erpx-operator-readiness'");
+    expect(source).toContain("ERPX_OPERATOR_READINESS_ORIGIN");
+    expect(source).toContain("path==='/api/ready'");
+    expect(source).toContain("proxy(nativeTarget,req,res,true)");
+    // Ready proxying must not forward browser credentials or forwarded-for.
+    expect(source).toContain("delete headers.cookie");
+    expect(source).toContain("delete headers['x-forwarded-for']");
+    // The standalone server is a child on an internal port, never imported.
+    expect(source).toContain("join(entryDir,'server.js')");
+    expect(source).not.toContain("import('./server.js')");
+  });
+
+  it("degrades readiness explicitly when no native authority is configured", () => {
+    expect(source).toContain("if(!nativeTarget)");
+    expect(source).toContain("JSON.stringify({status:'unavailable'})");
+    expect(source).toContain("{Allow:'GET, HEAD, OPTIONS'}");
+  });
+
+  it("renders the configured app id and is valid node syntax", () => {
+    expect(source).toContain(`process.env.ERPX_APP_ID="launcher";`);
+    const dir = mkdtempSync(join(tmpdir(), "erpx-readiness-entry-"));
+    try {
+      const file = join(dir, "entry.mjs");
+      writeFileSync(file, source);
+      const check = Bun.spawnSync([process.execPath, "--check", file]);
+      expect(check.exitCode).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
