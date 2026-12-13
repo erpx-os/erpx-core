@@ -4,12 +4,15 @@
 //! Idempotency-Key, bounded exact JSON input and business-error mapping. Current
 //! Account/Holding authority, purchase capability and the serializable owner
 //! unit remain composition responsibilities supplied through the backend trait.
+use crate::adapters::native_r3_followup_workspace::{
+    AuthorizedFollowupWorkspace, WorkspaceQuery,
+};
 use crate::domain::followups::{
     ChangeFollowup, CreateFollowup, FollowupAction, request_invalid, source_changed,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    body::to_bytes, header, post, serde_json,
+    body::to_bytes, get, header, post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use serde_json::Value;
@@ -21,6 +24,9 @@ const COMMAND_KEY_MAX: usize = 200;
 
 pub type FollowupHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+pub type FollowupWorkspaceHttpFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<AuthorizedFollowupWorkspace, BusinessError>> + Send + 'a>>;
 
 #[derive(Clone, Debug)]
 pub enum FollowupHttpCommand {
@@ -55,6 +61,19 @@ pub trait FollowupHttpBackend: Send + Sync {
         &'a self,
         request: FollowupHttpRequest<'a>,
     ) -> FollowupHttpFuture<'a, FollowupHttpResponse>;
+
+    /// Native follow-up workspace read. Composition delegates to the
+    /// `native_r3_followup_workspace` backend (same host/slug/headers/query
+    /// signature); the default fails closed until that override is wired.
+    fn workspace<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+        _query: &'a WorkspaceQuery,
+    ) -> FollowupWorkspaceHttpFuture<'a> {
+        Box::pin(async { Err(workspace_unavailable()) })
+    }
 }
 
 pub struct FollowupHttpTarget {
@@ -92,6 +111,65 @@ fn command_key_required() -> BusinessError {
         "COMMAND_KEY_REQUIRED",
         "Use a valid Idempotency-Key for this action.",
     )
+}
+
+fn workspace_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "CUSTOMER_FOLLOWUP_WORKSPACE_UNAVAILABLE",
+        "The native customer follow-up workspace read is unavailable.",
+    )
+}
+
+fn valid_order_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && !value
+            .chars()
+            .any(|char| char.is_control() || matches!(char, '/' | '\\' | '?' | '#'))
+}
+
+/// Workspace view shape the TS route forwarder accepts: exact key subset,
+/// required view keys, array/boolean/object types (its `purchase` is optional).
+fn valid_workspace(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object
+            .keys()
+            .all(|key| {
+                [
+                    "order",
+                    "items",
+                    "recipients",
+                    "canCreate",
+                    "canManage",
+                    "userId",
+                    "purchase",
+                ]
+                .contains(&key.as_str())
+            })
+            && [
+                "order",
+                "items",
+                "recipients",
+                "canCreate",
+                "canManage",
+                "userId",
+            ]
+            .iter()
+            .all(|key| object.contains_key(*key))
+            && object
+                .get("order")
+                .is_some_and(|value| value.is_null() || value.is_object())
+            && object.get("items").is_some_and(Value::is_array)
+            && object.get("recipients").is_some_and(Value::is_array)
+            && object.get("canCreate").is_some_and(Value::is_boolean)
+            && object.get("canManage").is_some_and(Value::is_boolean)
+            && object
+                .get("userId")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+            && object.get("purchase").map_or(true, Value::is_object)
+    })
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -413,19 +491,87 @@ impl FollowupHttpState {
         }
         Ok(response.value())
     }
+
+    pub async fn workspace(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+    ) -> Response {
+        match self.workspace_inner(headers, holding_slug, query).await {
+            Ok(value) => bounded(value),
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn workspace_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+    ) -> Result<Value, BusinessError> {
+        let query = WorkspaceQuery::from_query(query);
+        if let Some(order_id) = query.order_id.as_deref() {
+            if !valid_order_id(order_id) {
+                return Err(request_invalid());
+            }
+        }
+        let target = self.target(headers, holding_slug)?;
+        let AuthorizedFollowupWorkspace { data, purchase } = target
+            .target
+            .backend
+            .workspace(target.host, &target.target.holding_slug, headers, &query)
+            .await?;
+        if !valid_workspace(&data) {
+            return Err(source_changed());
+        }
+        let mut data = data;
+        if let Some(purchase) = purchase {
+            let new_work = purchase
+                .get("newWork")
+                .and_then(Value::as_bool)
+                .ok_or_else(request_invalid)?;
+            let object = data.as_object_mut().ok_or_else(request_invalid)?;
+            let can_create = object
+                .get("canCreate")
+                .and_then(Value::as_bool)
+                .ok_or_else(request_invalid)?;
+            object.insert(
+                "canCreate".to_owned(),
+                Value::Bool(can_create && new_work),
+            );
+            object.insert("purchase".to_owned(), purchase);
+        }
+        // Exact envelope the TS route forwarder accepts: one `data` key.
+        Ok(serde_json::json!({ "data": data }))
+    }
 }
 
 pub fn customer_followups_router(targets: Vec<FollowupHttpTarget>) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/customer-followups",
-            post(create_handler),
+            get(workspace_handler).post(create_handler),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/customer-followups/{followup_id}",
             post(change_handler),
         )
         .with_state(Arc::new(FollowupHttpState::new(targets)?)))
+}
+
+async fn workspace_handler(
+    State(state): State<Arc<FollowupHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    if to_bytes(body, 0).await.is_err() {
+        return error_response(request_invalid());
+    }
+    state
+        .workspace(&parts.headers, &slug, parts.uri.query())
+        .await
 }
 
 async fn create_handler(
@@ -456,4 +602,157 @@ async fn change_handler(
     state
         .change(&parts.headers, &slug, &id, parts.uri.query(), &body)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe {
+        data: Option<Value>,
+        purchase: Option<Value>,
+    }
+
+    impl Probe {
+        fn failing() -> Self {
+            Self {
+                data: None,
+                purchase: None,
+            }
+        }
+    }
+
+    impl FollowupHttpBackend for Probe {
+        fn execute<'a>(
+            &'a self,
+            _request: FollowupHttpRequest<'a>,
+        ) -> FollowupHttpFuture<'a, FollowupHttpResponse> {
+            Box::pin(async { Err(workspace_unavailable()) })
+        }
+
+        fn workspace<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+            _query: &'a WorkspaceQuery,
+        ) -> FollowupWorkspaceHttpFuture<'a> {
+            let data = self.data.clone();
+            let purchase = self.purchase.clone();
+            Box::pin(async move {
+                Ok(AuthorizedFollowupWorkspace {
+                    data: data.ok_or_else(workspace_unavailable)?,
+                    purchase,
+                })
+            })
+        }
+    }
+
+    fn state(probe: Probe) -> FollowupHttpState {
+        FollowupHttpState::new(vec![FollowupHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(probe),
+        }])
+        .unwrap()
+    }
+
+    fn headers(host: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+        headers
+    }
+
+    fn view() -> Value {
+        serde_json::json!({
+            "order": null,
+            "items": [],
+            "recipients": [],
+            "canCreate": true,
+            "canManage": false,
+            "userId": "manager",
+        })
+    }
+
+    async fn body(response: Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn workspace_returns_the_exact_data_envelope_with_purchase_gate() {
+        let state = state(Probe {
+            data: Some(view()),
+            purchase: Some(serde_json::json!({
+                "newWork": false,
+                "settleExisting": true,
+                "history": true,
+                "revision": "r1",
+            })),
+        });
+        let (status, value) = body(
+            state
+                .workspace(&headers("acme.example.test"), "acme", Some("orderId=order-1"))
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value.as_object().unwrap().len(), 1);
+        assert_eq!(value["data"]["canCreate"], false);
+        assert_eq!(value["data"]["purchase"]["revision"], "r1");
+        assert_eq!(value["data"]["userId"], "manager");
+    }
+
+    #[tokio::test]
+    async fn workspace_without_override_fails_closed() {
+        let state = state(Probe::failing());
+        let (status, value) = body(
+            state
+                .workspace(&headers("acme.example.test"), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(value["error"]["code"], "CUSTOMER_FOLLOWUP_WORKSPACE_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn workspace_rejects_bad_order_id_and_unknown_target() {
+        let state = state(Probe {
+            data: Some(view()),
+            purchase: None,
+        });
+        let (status, _) = body(
+            state
+                .workspace(
+                    &headers("acme.example.test"),
+                    "acme",
+                    Some("orderId=a%2Fb"),
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let (status, value) = body(
+            state
+                .workspace(&headers("other.example.test"), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+    }
+
+    #[test]
+    fn workspace_router_registers_get() {
+        assert!(customer_followups_router(vec![FollowupHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(Probe::failing()),
+        }])
+        .is_ok());
+    }
 }

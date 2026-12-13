@@ -1,6 +1,7 @@
 //! Bounded Rust execution for the Sales notification read family, the
-//! purchase-authority read family and the bounded customer-followup
-//! presenter family (evidence `LIMIT 1`, profile followups `LIMIT 30`).
+//! purchase-authority read family, the bounded customer-followup
+//! presenter family (evidence `LIMIT 1`, profile followups `LIMIT 30`)
+//! and the executive followup-search family (`LIMIT ?`, schema-capped).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
@@ -33,12 +34,15 @@ pub trait SalesReadExecute: Send + Sync {
     ) -> SalesReadExecuteFuture<'a>;
 }
 
-/// The bounded notification family, purchase-authority family and
+/// The bounded notification family, purchase-authority family,
 /// customer-followup presenter family (evidence and profile followups,
-/// both hard-bounded by their statements) migrated from caller-unit plan
+/// both hard-bounded by their statements) and executive followup-search
+/// family (every statement ends `LIMIT ?`; the only caller binds
+/// `input.limit + 1` where the executive input schema caps `limit` at
+/// 50, so at most 51 rows can return) migrated from caller-unit plan
 /// transport to Rust row transport. Every other registered kind stays
 /// plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 18] = [
+pub const READ_EXECUTE_KINDS: [&str; 26] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -57,6 +61,14 @@ pub const READ_EXECUTE_KINDS: [&str; 18] = [
     "sales_rd_customer_followups_true",
     "sales_rd_customer_followups_purchase_read",
     "sales_rd_customer_followups_purchase_deny",
+    "sales_rd_executive_search_projection",
+    "sales_rd_executive_search_projection_cursor",
+    "sales_rd_executive_search_projection_query",
+    "sales_rd_executive_search_projection_query_cursor",
+    "sales_rd_executive_search_source",
+    "sales_rd_executive_search_source_cursor",
+    "sales_rd_executive_search_source_query",
+    "sales_rd_executive_search_source_query_cursor",
 ];
 
 pub fn is_read_execute_kind(kind: &str) -> bool {
@@ -253,9 +265,18 @@ mod tests {
             let statement = read_statement(kind).expect("allow-listed kind is registered");
             let upper = statement.sql.to_ascii_uppercase();
             assert!(upper.starts_with("SELECT"), "{kind}");
-            for word in ["INSERT", "UPDATE", "DELETE", "LOCK TABLE"] {
-                assert!(!upper.contains(word), "{kind} contains {word}");
+            // Token match, not substring: owner projections legitimately
+            // carry column names such as UPDATED_AT, which must not read
+            // as an UPDATE statement.
+            for word in ["INSERT", "UPDATE", "DELETE"] {
+                assert!(
+                    !upper
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .any(|token| token == word),
+                    "{kind} contains {word}"
+                );
             }
+            assert!(!upper.contains("LOCK TABLE"), "{kind} contains LOCK TABLE");
             assert_eq!(
                 statement.sql.matches('?').count(),
                 statement.bind_count,
@@ -289,14 +310,60 @@ mod tests {
             assert!(statement.sql.ends_with("LIMIT 30"), "{kind}");
             assert!(is_read_execute_kind(kind), "{kind}");
         }
-        // The unbounded sibling presenter reads stay plan-only.
+        // The unbounded sibling presenter reads stay plan-only. The
+        // executive search projection moved to read-execute in the
+        // executive-search family test below (schema-capped LIMIT).
         for kind in [
             "sales_rd_followup_list_true",
             "sales_rd_customer_followup_heads_true",
             "sales_rd_followup_recipients",
             "sales_rd_followup_events",
             "sales_rd_calendar_followups_true",
-            "sales_rd_executive_search_projection",
+        ] {
+            assert!(!is_read_execute_kind(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn executive_search_family_kinds_are_bounded_by_limit_bind() {
+        // Every executive search statement ends in `LIMIT ?`; the sole TS
+        // caller binds `input.limit + 1` and the executive input schema
+        // caps limit at 50, so no call can return more than 51 rows —
+        // safely under the 500-row read-execute transport cap with no
+        // caller-side pagination change.
+        for (kind, binds) in [
+            ("sales_rd_executive_search_projection", 9),
+            ("sales_rd_executive_search_projection_cursor", 12),
+            ("sales_rd_executive_search_projection_query", 12),
+            ("sales_rd_executive_search_projection_query_cursor", 15),
+            ("sales_rd_executive_search_source", 13),
+            ("sales_rd_executive_search_source_cursor", 16),
+            ("sales_rd_executive_search_source_query", 16),
+            ("sales_rd_executive_search_source_query_cursor", 19),
+        ] {
+            let statement = read_statement(kind).expect("executive kind is registered");
+            assert_eq!(statement.bind_count, binds, "{kind}");
+            assert!(
+                statement.sql.ends_with("ORDER BY c.due_date,c.id LIMIT ?"),
+                "{kind}"
+            );
+            assert!(is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, binds).is_ok(), "{kind}");
+            assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
+        }
+        // Siblings whose LIMIT bind is not schema-capped under the cap,
+        // or whose caller runs on an open transaction unit, stay
+        // plan-only: calendar cursor+limit can reach 10201, and the
+        // pricing resolver reads inside the commerce purchased-command
+        // transaction.
+        for kind in [
+            "sales_rd_calendar_followups_true",
+            "sales_rd_calendar_followups_purchase_read",
+            "sales_rd_calendar_followups_purchase_deny",
+            "sales_rd_pricing_list_active",
+            "sales_rd_pricing_list_active_by_id",
+            "sales_rd_package_settlement_sales",
+            "sales_rd_package_settlement_ecommerce",
         ] {
             assert!(!is_read_execute_kind(kind), "{kind}");
         }

@@ -93,6 +93,19 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(customers).toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 
+  test('executive search family executes in Rust; calendar/package/pricing stay caller-unit', () => {
+    expect(executive).toContain('nativeSalesReadRows<FollowupRow>(kind,values)');
+    expect(executive).not.toContain('nativeSalesReadAll');
+    expect(executive).toContain('salesFollowupMetricSource(db,actor)');
+    expect(executive).toContain('values.push(input.limit + 1);');
+    // Calendar LIMIT bind is cursor+limit+1 (schema maxima 10000+200), so
+    // it cannot prove the 500-row read-execute cap and stays plan-only.
+    expect(calendar).toContain('nativeSalesReadAll<');
+    // Package settlement reads run inside the asserted active transaction
+    // after source locks on the caller's unit; they stay plan-only.
+    expect(obligations).toContain("nativeSalesReadAll<{kind:string;id:string;fact:unknown;pending:boolean}>(kind,[_companyId],database)");
+  });
+
   test('evidence prefix and notification-by-fulfillment kinds are literals, transport consts gone', () => {
     expect(transport).not.toContain("export const SALES_RD_FOLLOWUP_EVIDENCE_PREFIX = 'sales_rd_followup_evidence_prefix';");
     expect(transport).not.toContain("export const SALES_RD_NOTIFICATION_BY_FULFILLMENT = 'sales_rd_notification_by_fulfillment';");
