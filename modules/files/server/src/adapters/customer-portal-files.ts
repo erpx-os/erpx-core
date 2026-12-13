@@ -1,6 +1,3 @@
-import { lastAuditOwnerProjectionSources as customer_authorityLastAuditProjectionSources } from "@erpx/customer-authority-server/public/last-audit-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as commerceProjectionSources } from "@erpx/commerce-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as supportProjectionSources } from "@erpx/support-server/public/hospitality-owner-projection-sources";
 import "server-only";
 import {createHash} from 'node:crypto';
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";

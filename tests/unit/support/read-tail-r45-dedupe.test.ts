@@ -44,11 +44,10 @@ describe('support read-tail r45 retired: assignment-access SQL owned by the nati
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r44-sql.ts'))).toBe(false);
   });
 
-  test('retirement:ts-statements is 3 with only the retained r43 renderer and cross-module projection', () => {
-    // Remaining SELECT tokens: supportTicketsProjection (embedded by other
-    // modules), readTailR43ColumnsFromSql (portal customer fragment head),
-    // and one doc comment in native-support-read.ts.
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements is 1 with only the bridge doc comment remaining', () => {
+    // Remaining SELECT token: one doc comment in native-support-read.ts.
+    // The r43 renderer and cross-module projection tokens are retired.
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(32);
   });
 });
