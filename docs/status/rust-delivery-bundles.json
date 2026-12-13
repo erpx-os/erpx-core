@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38879,
+    "revision": 38885,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -366981,6 +366981,183 @@
         "handoff": null,
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.records.plan-followup-guard",
+        "goalId": "G4",
+        "owner": "records",
+        "title": "records followup guard Rust composition consumer ownership",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "platform/composition/src/records.rs"
+        ],
+        "resources": [
+          "owner:records"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Bind 1 kind (sales_rd_followup_guard) to its live Rust caller, re-verified at HEAD 1505c8e4a0: platform/composition/src/records.rs:1166 resolves sales_read::read_statement(RD_FOLLOWUP_GUARD) (registry native_sales_read_sql.rs:473, SELECT 1 FROM customer_followups WHERE id=?, bind_count 1); 0 TS mentions re-verified. Assessment: a records-owned packet is draftable (precedent exec.records.routes owner=records scoped to platform/composition/src/records_search.rs; migrate.records.* tasks scoped platform/composition/src/records.rs), but a platform ruling is still required before add: (a) whether Rust-consumed registry kinds count under ruler (ii) at all, (b) composition-local SELECT 1 vs sales registry ownership of the guard SQL, (c) composition is lead-owned shared code. Work if ruled: records-unit consumer proof that the guard remains satisfiable (exists at records.rs:1166-1174 then source read follows) after any move, then composition owns/inlines the existence check; sales registry kind removal is a sequenced sales-side precondition (registry file OUT of scope). Parent residual draft: retire.sales.next-read-family (R7T10W29 D).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-followup-list",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales followup list plan-only reads to native execute",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/followups.ts",
+          "modules/sales/server/src/adapters/customers.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "modules/sales/server/src/adapters/native_lane_30/read_execute.rs",
+          "tests/unit/sales/native-sales-read-execute.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Move 3 list kinds (sales_rd_followup_list_true, sales_rd_followup_list_purchase_read, sales_rd_followup_list_purchase_deny) from plan-only to READ_EXECUTE_KINDS. Caller evidence re-verified at HEAD 1505c8e4a0 (parent anchor 98d534ec30): followups.ts:27 list() ternary and customers.ts:68 followupIds ternary, both sales-owned, both nativeSalesReadAll on caller db; read_execute.rs:326 and :369-371 pin these kinds plan-only today and :430-431 show the statement_for bind-count pin shape. Precondition: workspace list and followupIds contracts gain pagination or a hard row bound (today unbounded, no top-level LIMIT) plus per-kind bound pin test updating the plan-only pins. Scope guard: recipients/events in followups.ts are bound to added retire.sales.plan-followup-history (OUT); filter kinds in followup-purchases.ts are bound to added retire.sales.plan-followup-filter (OUT, evidence-dependent on this bound). Parent residual draft: retire.sales.next-read-family (R7T10W29/R7T10W48).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.crm.plan-followup-metric-source",
+        "goalId": "G4",
+        "owner": "crm",
+        "title": "crm overdue-followups metric source tier dispatch off sales fragment",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/crm/server/src/adapters/executive-metric-projections.ts",
+          "modules/crm/server/src/adapters/metric-purchases.ts",
+          "tests/unit/crm/native-crm-read-plan.test.ts"
+        ],
+        "resources": [
+          "owner:crm"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "COMPANION draft (not bound in retainedLegacy; C1 writes bind to retire.sales.plan-followup-metric only). Evidence at HEAD 1505c8e4a0: crmMetricSource overdue-followups branch at metric-purchases.ts:21 returns salesFollowupMetricSource {sql,args}; executive-metric-projections.ts:22 dispatches crm_rd_analytics_metric_overdue_followups_* kind tier on purchased.args.length and :47 re-calls crmMetricSource as a gate, planned SQL text itself unused. Work: after the sales packet additively provides gate/bind transport (precondition, sequenced first, sales files OUT of scope), replace purchased.args.length tier dispatch and the :47 gate re-call with that helper so the sales producer can stop fragment planning. dependsOn stays empty: companion id is a draft until lead adds it. Parent residual draft: retire.sales.next-read-family (R7T10W29 C1).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.sales.plan-followup-metric",
+        "goalId": "G4",
+        "owner": "sales",
+        "title": "sales followup metric fragment plan-only to gate transport",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/sales/server/src/adapters/metric-purchases.ts",
+          "modules/sales/server/src/adapters/executive-followup-evidence-sources.ts",
+          "modules/sales/server/src/adapters/native-sales-read.ts",
+          "modules/sales/server/src/adapters/native_sales_read_sql.rs",
+          "tests/unit/sales/native-followup-metric.test.ts",
+          "tests/unit/sales/native-sales-read-literals.test.ts"
+        ],
+        "resources": [
+          "owner:sales"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Retire plan-fragment planning for 2 kinds (sales_rd_followup_metric_projection, sales_rd_followup_metric_source at metric-purchases.ts:21, planned at :23 via nativeSalesPlan). Fresh consumer evidence at HEAD 1505c8e4a0: sales executive-followup-evidence-sources.ts:19 calls salesFollowupMetricSource and discards planned SQL, using only purchased.args tier dispatch into sales_rd_executive_search_* kinds; no Rust consumer of RD_FOLLOWUP_METRIC_* exists outside the sales registry (fresh grep). Sequence: (1) this packet additively provides gate/bind transport in native-sales-read.ts; (2) CRM companion retire.crm.plan-followup-metric-source (R7T10W60 draft, not in ledger) switches its tier dispatch to that helper — CRM files are OUT of this scope and sequenced by lead; (3) producer stops nativeSalesPlan, sales executive consumer switches, both registry kinds retire with pin tests updated. Parent residual draft: retire.sales.next-read-family.",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.collaboration.plan-followup-source-scope",
+        "goalId": "G4",
+        "owner": "collaboration",
+        "title": "collaboration followup source-scope fragments staff and inbox to native transport",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "modules/collaboration/server/src/adapters/inbox.ts",
+          "modules/collaboration/server/src/adapters/staff-notifications.ts"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Cut over 4 kinds (sales_rd_followup_source_scope_staff_read, sales_rd_followup_source_scope_staff_deny via staff-notifications.ts:132 and :136; sales_rd_followup_source_scope_inbox_read, sales_rd_followup_source_scope_inbox_deny via inbox.ts:167; producer followupSourceReadScope at sales followup-purchases.ts:43-47). Re-verified at HEAD 1505c8e4a0: the 0e926f0d3f (R7T10W45) cutover replaced only the Benefits scope (benefitsScope in the same two files) — sales followup calls are unchanged and lines shifted +27/+26 from R7T10W48 citations (inbox 140->167, staff 105->132). Pattern: benefitsScope precedent — mode/shadow stay caller-side, enforced delegates the fragment to Rust owner transport. Precondition sequenced first, owned outside this packet: sales provides a native fragment branch/helper for staff/inbox surfaces (sales registry/transport files OUT of scope; this packet claims collaboration files only). Then collaboration callers delegate and sales TS fragment planning for staff/inbox retires. Parent residual draft: retire.sales.next-read-family (R7T10W48 C2).",
+        "handoff": null,
+        "scopeRefinementRequired": false
+      },
+      {
+        "id": "retire.records.plan-followup-source-scope-records",
+        "goalId": "G4",
+        "owner": "records",
+        "title": "records followup source-scope fragment records surface Rust consumption pin",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "allowedPaths": [
+          "platform/composition/src/records_search.rs",
+          "tests/unit/records/native-record-search-cutover.test.ts"
+        ],
+        "resources": [
+          "owner:records"
+        ],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "nextAction": "Bind 2 kinds (sales_rd_followup_source_scope_records_read, sales_rd_followup_source_scope_records_deny) to their live Rust consumer, re-verified at HEAD 1505c8e4a0: platform/composition/src/records_search.rs:440-442 selects RD_FOLLOWUP_SOURCE_SCOPE_RECORDS_READ/DENY by commerce.read with seven projection binds (branch x2, department x2, assignment, user, role) — this resolves the R7T10W29 unverified records interpolation. No TS caller passes surface 'records' to followupSourceReadScope (fresh grep: only inbox/staff TS callers). Work in this packet: pin kind selection plus the 7 binds in the records search cutover test. Precondition sequenced outside this packet: sales retires the dead TS 'records' producer branch at followup-purchases.ts:45 (sales-owned file OUT of scope). Platform ruling still required before add (R7T10W60 REPORT): whether Rust-consumed registry kinds count under ruler (ii), and composition assignment comes from lead. Parent residual draft: retire.sales.next-read-family.",
+        "handoff": null,
+        "scopeRefinementRequired": false
       }
     ],
     "migrationProgress": {
@@ -366989,10 +367166,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3385,
+      "totalPackets": 3391,
       "migratedPackets": 2954,
       "statusCounts": {
-        "pending": 13,
+        "pending": 19,
         "in_progress": 4,
         "ready_for_integration": 70,
         "integrating": 18,
@@ -367003,7 +367180,7 @@
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:10:21.387Z",
+    "updatedAt": "2026-12-13T19:10:43.036Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
