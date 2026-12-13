@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40712,
+    "revision": 40724,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:11:21.303Z",
-      "expiresAt": "2026-12-13T23:41:21.303Z",
+      "heartbeatAt": "2026-12-13T23:12:50.648Z",
+      "expiresAt": "2026-12-13T23:42:50.648Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:11:21.303Z",
-          "expiresAt": "2026-12-13T23:41:21.303Z",
+          "heartbeatAt": "2026-12-13T23:12:50.648Z",
+          "expiresAt": "2026-12-13T23:42:50.648Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:11:21.303Z",
-          "expiresAt": "2026-12-13T23:41:21.303Z",
+          "heartbeatAt": "2026-12-13T23:12:50.648Z",
+          "expiresAt": "2026-12-13T23:42:50.648Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:11:21.303Z",
-          "expiresAt": "2026-12-13T23:41:21.303Z",
+          "heartbeatAt": "2026-12-13T23:12:50.648Z",
+          "expiresAt": "2026-12-13T23:42:50.648Z",
           "generation": 356
         },
         "baseSha": null,
@@ -336596,8 +336596,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:59:10.977Z",
-          "heartbeatAt": "2026-12-13T23:11:21.303Z",
-          "expiresAt": "2026-12-13T23:41:21.303Z",
+          "heartbeatAt": "2026-12-13T23:12:50.648Z",
+          "expiresAt": "2026-12-13T23:42:50.648Z",
           "generation": 356
         },
         "handoff": {
@@ -405434,7 +405434,7 @@
         "owner": "commerce",
         "title": "Commerce recent-customer source and prod posting shapes",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -405457,12 +405457,385 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+        "lastPushedSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 68,
+            "after": 68,
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              }
+            ],
+            "note": "W491 packet: slices landed cd55705fe0, audit 0, cargo check pass."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "note": "W491 packet; see .scratch/dev/lanes/R8W491/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 68,
+            "after": 68,
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              }
+            ],
+            "note": "W491 packet: slices landed cd55705fe0, audit 0, cargo check pass."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "note": "W491 packet; see .scratch/dev/lanes/R8W491/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/commerce/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 68,
+            "after": 68,
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "residual": [
+              {
+                "path": "modules/commerce/server/src/adapters/crm-purchase-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/entrypoint-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-owned-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-record-sources.ts",
+                "writes": 29,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-refund-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/finance-sales-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/guarded-source-dedupe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/landed-cost-purchase-sources.ts",
+                "writes": 4,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/manufacturing-existing-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/native-commerce-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/owner-source-locks.ts",
+                "writes": 2,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/projection-source-dedupe-sql.ts",
+                "writes": 7,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/quality-purchase-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/sales-goods-posting-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              },
+              {
+                "path": "modules/commerce/server/src/adapters/service-parts-posting-proof.ts",
+                "writes": 1,
+                "removalTaskId": "retire.commerce.next-read-family",
+                "removalCondition": "Retained probes removed when sibling closes; see W491 packet."
+              }
+            ],
+            "note": "W491 packet: slices landed cd55705fe0, audit 0, cargo check pass."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "note": "W491 packet; see .scratch/dev/lanes/R8W491/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Commerce exec metrics now binds-only to Rust kinds (KPI 150->143, -7 SELECT); recent-customer composes C360 planner. 14+55 vitest passed, audit-0, cargo check passed. Lead: review/integrate both slices; register untracked native-commerce-posting-fragments.test.ts suite.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-164.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
           "agentId": "g5-lead",
@@ -419610,7 +419983,7 @@
         "owner": "sales",
         "title": "sales price-list plan-only reads to native execute",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -419627,12 +420000,58 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+        "lastPushedSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "residual": [],
+            "note": "W515 packet: cargo 53/53, vitest 51/51, audit 0."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "note": "W515 packet; see .scratch/dev/lanes/R8W515/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "residual": [],
+            "note": "W515 packet: cargo 53/53, vitest 51/51, audit 0."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "note": "W515 packet; see .scratch/dev/lanes/R8W515/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/sales/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "residual": [],
+            "note": "W515 packet: cargo 53/53, vitest 51/51, audit 0."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6ed32fa878e84777ca3352cec5b52f97f10d6cbd",
+            "note": "W515 packet; see .scratch/dev/lanes/R8W515/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "R8W368 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W368/REPORT.md.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-164.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -420218,8 +420637,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:11:21.303Z",
-          "expiresAt": "2026-12-13T23:41:21.303Z",
+          "heartbeatAt": "2026-12-13T23:12:50.648Z",
+          "expiresAt": "2026-12-13T23:42:50.648Z",
           "generation": 356
         },
         "baseSha": null,
@@ -420465,8 +420884,15 @@
         "resources": [
           "owner:support"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T23:12:17.681Z",
+          "heartbeatAt": "2026-12-13T23:12:50.648Z",
+          "expiresAt": "2026-12-13T23:42:50.648Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -420489,20 +420915,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3395,
-      "migratedPackets": 3234,
+      "migratedPackets": 3236,
       "statusCounts": {
-        "pending": 6,
-        "in_progress": 5,
+        "pending": 5,
+        "in_progress": 6,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3234,
-        "blocked": 147,
+        "migrated": 3236,
+        "blocked": 145,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:11:24.084Z",
+    "updatedAt": "2026-12-13T23:12:56.034Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
