@@ -542,7 +542,6 @@
 @source "../../../../modules/identity-access/server/src/public/account-preferences.ts";
 @source "../../../../modules/identity-access/server/src/public/account-profile-native.ts";
 @source "../../../../modules/identity-access/server/src/public/account-profile.ts";
-@source "../../../../modules/identity-access/server/src/public/account-quick-access-request.ts";
 @source "../../../../modules/identity-access/server/src/public/account-quick-access.ts";
 @source "../../../../modules/identity-access/server/src/public/account-recovery.ts";
 @source "../../../../modules/identity-access/server/src/public/account-security.ts";
