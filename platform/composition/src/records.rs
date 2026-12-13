@@ -463,6 +463,95 @@ async fn talent_point_gate(
     }
 }
 
+/// Projects point-read gate (NV014 A8 / NV028 slice-1c-2): mirrors TS
+/// `requireProjectWorkspaceRecordRead` — projects mode disabled admits;
+/// module `projects` without `projects.wbs` history denies 403
+/// `PACKAGE_REQUIRED`; native-source identity miss admits; shadow
+/// observes and admits; visibility miss denies 403
+/// `PROJECT_SOURCE_FORBIDDEN`. Probe-less guards admit.
+async fn projects_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_projects_server::public::native_read_sql as projects_read;
+    let mode = package_mode("ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if module_id == "projects" {
+        let outcome =
+            capability_history(&mut connection, &company, "projects.wbs", mode, clock.now())
+                .await
+                .map_err(|_| record_probe_unavailable())?;
+        if !outcome.allowed {
+            return Ok(PointGate::Deny(BusinessError::new(
+                FailureKind::Forbidden,
+                "PACKAGE_REQUIRED",
+                "Projects history is unavailable.",
+            )));
+        }
+    }
+    let identity = projects_read::read_statement(projects_read::RD_NATIVE_SOURCE_IDENTITY)
+        .ok_or_else(record_probe_unavailable)?;
+    let identity_sql = renumber(identity.sql);
+    let exists = sqlx::query(sqlx::AssertSqlSafe(identity_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !exists {
+        return Ok(PointGate::Admit);
+    }
+    if mode == PackageEnforcementMode::Shadow {
+        let _ = capability_history(&mut connection, &company, "projects.wbs", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+        return Ok(PointGate::Admit);
+    }
+    let visibility = projects_read::read_statement(projects_read::RD_RECORD_SOURCE_VISIBILITY)
+        .ok_or_else(record_probe_unavailable)?;
+    let visibility_sql = renumber(visibility.sql);
+    let row = sqlx::query(sqlx::AssertSqlSafe(visibility_sql.as_str()))
+        .bind(actor.user_id.as_str())
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let allowed: bool = row
+        .map(|row| row.try_get(0))
+        .transpose()
+        .map_err(|_| record_probe_unavailable())?
+        .unwrap_or(false);
+    if allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            "PROJECT_SOURCE_FORBIDDEN",
+            "This Project source is unavailable in the current assignment.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -507,6 +596,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
             field_record_gate(&self.pool, module_id, id).await?;
             finance_record_gate(&self.pool, &self.clock, actor, module_id).await?;
             match talent_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match projects_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -527,6 +620,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
             field_record_gate(&self.pool, module_id, id).await?;
             finance_record_gate(&self.pool, &self.clock, actor, module_id).await?;
             match talent_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match projects_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -595,6 +692,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 return Ok(false);
             }
             match talent_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match projects_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
