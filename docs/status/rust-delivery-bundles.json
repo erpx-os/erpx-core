@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39515,
+    "revision": 39520,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:04:12.606Z",
-      "expiresAt": "2026-12-13T21:34:12.606Z",
+      "heartbeatAt": "2026-12-13T21:04:53.670Z",
+      "expiresAt": "2026-12-13T21:34:53.670Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -223948,8 +223948,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:55.327Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -244285,22 +244285,1018 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:02:52.093Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+        "lastPushedSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 117,
+            "after": 117,
+            "sourceSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/attachment-read.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/beta-management-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-home-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/department-authority-reads.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/executive-metric-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/finance-intercompany-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/front-company-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/operations-staff-policy-facts.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/org-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r27.ts",
+                "writes": 4,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r28.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r29.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r30.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r31.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r36.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r37.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families.ts",
+                "writes": 8,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-graph-guard.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 6,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r40.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r41.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r42.ts",
+                "writes": 4,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r43.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r44.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r45.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r47.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r48.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r49.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r50.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r51.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r55.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r56.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r57.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r59.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r60.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r61.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r62.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r63.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-verified-context-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-roster-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/workspace-choices.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "True impl d9a8c25f32: lifecycle worker reads to native kinds; lifecycle files SELECT=0 client.query=0 at HEAD; residual supplied-statement fragments in 9 files."
+          },
+          {
+            "command": "bun runner native-read-tail + r37/r38/r55 dedupe suites (67 passed) @24798468c5",
+            "result": "passed",
+            "sourceSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+            "note": "R8W136 verify-only, 0 files changed."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 117,
+            "after": 117,
+            "sourceSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/attachment-read.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/beta-management-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-home-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/department-authority-reads.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/executive-metric-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/finance-intercompany-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/front-company-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/operations-staff-policy-facts.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/org-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r27.ts",
+                "writes": 4,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r28.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r29.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r30.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r31.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r36.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r37.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families.ts",
+                "writes": 8,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-graph-guard.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 6,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r40.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r41.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r42.ts",
+                "writes": 4,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r43.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r44.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r45.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r47.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r48.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r49.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r50.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r51.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r55.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r56.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r57.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r59.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r60.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r61.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r62.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r63.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-verified-context-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-roster-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/workspace-choices.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "True impl d9a8c25f32: lifecycle worker reads to native kinds; lifecycle files SELECT=0 client.query=0 at HEAD; residual supplied-statement fragments in 9 files."
+          },
+          {
+            "command": "bun runner native-read-tail + r37/r38/r55 dedupe suites (67 passed) @24798468c5",
+            "result": "passed",
+            "sourceSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+            "note": "R8W136 verify-only, 0 files changed."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 117,
+            "after": 117,
+            "sourceSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/attachment-read.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/beta-management-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-home-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/department-authority-reads.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/executive-metric-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/finance-intercompany-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/front-company-facts.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/operations-staff-policy-facts.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/org-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r27.ts",
+                "writes": 4,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r28.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r29.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r30.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r31.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r36.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r37.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families.ts",
+                "writes": 8,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-graph-guard.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 6,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r40.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r41.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r42.ts",
+                "writes": 4,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r43.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r44.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r45.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r47.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r48.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r49.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r50.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r51.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r55.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r56.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r57.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r59.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r60.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r61.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r62.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r63.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-verified-context-projections.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-roster-facts.ts",
+                "writes": 3,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/workspace-choices.ts",
+                "writes": 2,
+                "removalTaskId": "retire.organization.lifecycle-position-read",
+                "removalCondition": "Removed when the named sibling retire packet closes this residual."
+              }
+            ],
+            "note": "True impl d9a8c25f32: lifecycle worker reads to native kinds; lifecycle files SELECT=0 client.query=0 at HEAD; residual supplied-statement fragments in 9 files."
+          },
+          {
+            "command": "bun runner native-read-tail + r37/r38/r55 dedupe suites (67 passed) @24798468c5",
+            "result": "passed",
+            "sourceSha": "d9a8c25f3205106bb8c8b5821972a93b51566809",
+            "note": "R8W136 verify-only, 0 files changed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -244322,7 +245318,7 @@
         "resources": [
           "owner:organization"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Reported cut landed; next family queued"
+        "nextAction": "Checkpointed Train R8-21: people-lifecycle read verified landed d9a8c25f32."
       },
       {
         "goalId": "G4",
@@ -245240,8 +246236,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:52.713Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246636,8 +247632,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:51.430Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -250406,8 +251402,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:53.389Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259210,8 +260206,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:52.073Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -262412,8 +263408,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:49.158Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -264048,8 +265044,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -266965,8 +267961,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:51.374Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -269481,8 +270477,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:54.048Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -270794,8 +271790,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:49.998Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -283594,8 +284590,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:52.728Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -308873,8 +309869,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:53.369Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": "939a0e9c5c9de7ccb9a22e5cbf0d4b5a163ebca5",
@@ -361290,8 +362286,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:56.068Z",
-          "heartbeatAt": "2026-12-13T21:04:12.606Z",
-          "expiresAt": "2026-12-13T21:34:12.606Z",
+          "heartbeatAt": "2026-12-13T21:04:53.670Z",
+          "expiresAt": "2026-12-13T21:34:53.670Z",
           "generation": 356
         },
         "baseSha": null,
@@ -382488,20 +383484,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3059,
+      "migratedPackets": 3060,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 14,
+        "in_progress": 13,
         "ready_for_integration": 5,
         "integrating": 0,
-        "migrated": 3059,
+        "migrated": 3060,
         "blocked": 303,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:04:13.840Z",
+    "updatedAt": "2026-12-13T21:04:55.818Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
