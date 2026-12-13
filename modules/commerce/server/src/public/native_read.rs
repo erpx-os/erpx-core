@@ -1,12 +1,14 @@
 //! Owner-local native read ports for the Commerce single-site configuration
 //! read family (`G4 / migrate.commerce.residual-read-port`).
 //!
-//! A plan carries the byte-exact SQL of a retained TypeScript read, its ordered
-//! bind positions and the authority facts of the caller. This is a registry,
-//! not a consumer cutover: no route is mounted, no connection is opened and no
-//! TypeScript reader is changed here. The caller runs a bound plan on its own
-//! Holding transaction, so the live TypeScript read stays authoritative until
-//! a later G4 retirement task switches it.
+//! A plan carries the byte-exact SQL of a retired TypeScript read, its ordered
+//! bind positions and the authority facts of the caller. The executing
+//! successor is `adapters::native_commerce_read_exec::resolve_read`, which
+//! resolves these dotted kinds with their exact positional binds on the
+//! mounted `/commerce/read-execute` route (and on a caller-owned connection
+//! via `PgCommerceRead`); the in-process `bind` below stays for
+//! caller-transaction units. No TypeScript SQL literal remains for this
+//! family.
 //!
 //! The family covers the owner-local, single-Company product/warehouse/settings
 //! master and configuration reads (including guard predicates) that are still

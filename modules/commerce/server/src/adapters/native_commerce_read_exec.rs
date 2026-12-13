@@ -69,7 +69,11 @@ fn valid_slug(value: &str) -> bool {
 /// Rust; purchase-boundary dynamic kinds go through `plan_commerce_dynamic`;
 /// every other kind must resolve in the read registry (standalone reads or
 /// the validated zero-bind fragment channel) with its exact bind count.
-/// Write-registry kinds never resolve here.
+/// The `G4 / migrate.commerce.residual-read-port` dotted kinds
+/// (`product.*`, `warehouse.*`, `warehouses.*`, `settings.*`) resolve through
+/// the owner-local residual registry (`public::native_read` plans) with the
+/// same positional binds, so that slice executes here instead of staying
+/// plan-only. Write-registry kinds never resolve here.
 pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> {
     if kind == RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT || kind == RD_SERVICE_PARTS_POSTING_ENTRY_BUILT
     {
@@ -81,11 +85,17 @@ pub fn resolve_read(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)
     if let Some(plan) = plan_commerce_dynamic(kind, values) {
         return Some(plan);
     }
-    let statement = read_statement(kind)?;
-    if statement.bind_count != values.len() {
+    if let Some(statement) = read_statement(kind) {
+        if statement.bind_count != values.len() {
+            return None;
+        }
+        return Some((statement.sql.to_owned(), values.to_vec()));
+    }
+    let plan = crate::public::native_read::plan(kind)?;
+    if plan.binds.len() != values.len() {
         return None;
     }
-    Some((statement.sql.to_owned(), values.to_vec()))
+    Some((plan.sql.to_owned(), values.to_vec()))
 }
 
 /// Renumber `?` placeholders to `$n` outside single-quoted and double-quoted
@@ -481,6 +491,36 @@ mod tests {
         );
         // Validated fragment channel: zero-bind settlement fragment resolves.
         assert!(resolve_read("commerce_rd_sales_settlement_lines", &[]).is_some());
+    }
+
+    #[test]
+    fn resolve_read_executes_every_residual_port_kind() {
+        use crate::public::native_read as residual;
+        for entry in residual::PLANS {
+            let values = vec![
+                Value::String("company-1".into());
+                entry.binds.len()
+            ];
+            let (sql, binds) = resolve_read(entry.kind, &values)
+                .unwrap_or_else(|| panic!("{} must execute", entry.kind));
+            assert_eq!(sql, entry.sql, "{}", entry.kind);
+            assert_eq!(binds, values, "{}", entry.kind);
+            assert_eq!(
+                sql_with_dollar_binds(&sql).matches('$').count(),
+                values.len(),
+                "{}",
+                entry.kind
+            );
+            // Exact bind count: one fewer must fail closed.
+            if !values.is_empty() {
+                assert!(
+                    resolve_read(entry.kind, &values[..values.len() - 1]).is_none(),
+                    "{} short binds",
+                    entry.kind
+                );
+            }
+        }
+        assert!(resolve_read("product.bogus", &[]).is_none());
     }
 
     #[test]
