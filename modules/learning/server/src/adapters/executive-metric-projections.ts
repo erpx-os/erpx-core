@@ -44,7 +44,7 @@ function accessQuery(id: 'learning-completions' | 'overdue-required-learning'): 
 
 function sourceQuery(query: MetricQuery, group: MetricSourceGroup): NativeLearningExecutiveMetric {
     const source = { label: group.label, ...(group.unit !== undefined ? { unit: group.unit } : {}), page: group.page, ...(group.recordId !== undefined ? { recordId: group.recordId } : {}) };
-    return query.metric === 'learning-completions' ? { ...query, source } : { ...query, source };
+    return { ...query, source };
 }
 
 // Native executive-metric reads. The mounted axum route owns scope,
