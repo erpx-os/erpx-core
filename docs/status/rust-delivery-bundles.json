@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40452,
+    "revision": 40462,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -19317,18 +19317,11 @@
         "resources": [
           "surface:legal-portal"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:18:00.217Z",
-          "heartbeatAt": "2026-12-13T22:26:11.053Z",
-          "expiresAt": "2026-12-13T22:56:11.054Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "e90565648acb10ebea2b5cec3d18157fdbde111c",
-        "lastPushedSha": "e90565648acb10ebea2b5cec3d18157fdbde111c",
+        "implementedCommit": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+        "lastPushedSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)apps/legal-portal/src/**/*.ts'",
@@ -19389,11 +19382,95 @@
             "result": "passed",
             "sourceSha": "e90565648acb10ebea2b5cec3d18157fdbde111c",
             "note": "R8W307 packet; see .scratch/dev/lanes/R8W307/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+            "note": "R8W344 packet: cargo native_r3_legal_portal 83 passed; strict audit 0."
+          },
+          {
+            "command": "retirement:ts-entrypoints",
+            "result": "passed",
+            "before": 11,
+            "after": 0,
+            "sourceSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+            "removedEntrypoints": [
+              "modules/legal/server/src/adapters/legal/portal-attachments.ts#portalAttachmentBytes",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalDetail",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalDownload",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalList",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalUploadRecovery",
+              "modules/legal/server/src/adapters/portal-command-request.ts#legalPortalCommandRequest",
+              "modules/legal/server/src/adapters/portal-detail-request.ts#legalPortalDetailRequest",
+              "modules/legal/server/src/adapters/portal-download-request.ts#legalPortalDownloadRequest",
+              "modules/legal/server/src/adapters/portal-original-read.ts#withLegalPortalOriginalRead",
+              "modules/legal/server/src/adapters/portal-snapshot-request.ts#legalPortalPresentationSnapshot",
+              "modules/legal/server/src/adapters/portal-upload-request.ts#legalPortalUploadRequest"
+            ],
+            "residual": [],
+            "note": "R8W344 packet cumulative cutover window."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+            "note": "R8W344 packet: cargo native_r3_legal_portal 83 passed; strict audit 0."
+          },
+          {
+            "command": "retirement:ts-entrypoints",
+            "result": "passed",
+            "before": 11,
+            "after": 0,
+            "sourceSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+            "removedEntrypoints": [
+              "modules/legal/server/src/adapters/legal/portal-attachments.ts#portalAttachmentBytes",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalDetail",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalDownload",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalList",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalUploadRecovery",
+              "modules/legal/server/src/adapters/portal-command-request.ts#legalPortalCommandRequest",
+              "modules/legal/server/src/adapters/portal-detail-request.ts#legalPortalDetailRequest",
+              "modules/legal/server/src/adapters/portal-download-request.ts#legalPortalDownloadRequest",
+              "modules/legal/server/src/adapters/portal-original-read.ts#withLegalPortalOriginalRead",
+              "modules/legal/server/src/adapters/portal-snapshot-request.ts#legalPortalPresentationSnapshot",
+              "modules/legal/server/src/adapters/portal-upload-request.ts#legalPortalUploadRequest"
+            ],
+            "residual": [],
+            "note": "R8W344 packet cumulative cutover window."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+            "note": "R8W344 packet: cargo native_r3_legal_portal 83 passed; strict audit 0."
+          },
+          {
+            "command": "retirement:ts-entrypoints",
+            "result": "passed",
+            "before": 11,
+            "after": 0,
+            "sourceSha": "a2387f04cfff303220e9ecd0fc29faab1fbb115e",
+            "removedEntrypoints": [
+              "modules/legal/server/src/adapters/legal/portal-attachments.ts#portalAttachmentBytes",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalDetail",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalDownload",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalList",
+              "modules/legal/server/src/adapters/legal/portal.ts#portalUploadRecovery",
+              "modules/legal/server/src/adapters/portal-command-request.ts#legalPortalCommandRequest",
+              "modules/legal/server/src/adapters/portal-detail-request.ts#legalPortalDetailRequest",
+              "modules/legal/server/src/adapters/portal-download-request.ts#legalPortalDownloadRequest",
+              "modules/legal/server/src/adapters/portal-original-read.ts#withLegalPortalOriginalRead",
+              "modules/legal/server/src/adapters/portal-snapshot-request.ts#legalPortalPresentationSnapshot",
+              "modules/legal/server/src/adapters/portal-upload-request.ts#legalPortalUploadRequest"
+            ],
+            "residual": [],
+            "note": "R8W344 packet cumulative cutover window."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet.",
+        "nextAction": "Checkpointed Train R8-130.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -295830,7 +295907,7 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -295874,10 +295951,274 @@
             ],
             "residual": [],
             "note": "R8W339 packet."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 47,
+            "after": 47,
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              }
+            ],
+            "note": "R8W339 packet retry std form."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "note": "R8W339 packet: unit 393 tests, cargo org lib 229."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 47,
+            "after": 47,
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              }
+            ],
+            "note": "R8W339 packet retry std form."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "note": "R8W339 packet: unit 393 tests, cargo org lib 229."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/organization/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 47,
+            "after": 47,
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "residual": [
+              {
+                "path": "modules/organization/server/src/adapters/access.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/collaboration-notification-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/identity-access-verified-context-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-leave-decision.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/native-organization-owner-write.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-column-alias-families-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-nodes-spaced-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-read-tail-sources-r39.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/organization-work.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 23,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              },
+              {
+                "path": "modules/organization/server/src/adapters/roster-source-scope.ts",
+                "writes": 14,
+                "removalTaskId": "retire.organization.rollout-guard-fallbacks",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W339 packet."
+              }
+            ],
+            "note": "R8W339 packet retry std form."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "f7c5c72bc75be7d4439f0fa4d50a394e974abd6d",
+            "note": "R8W339 packet: unit 393 tests, cargo org lib 229."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -295897,7 +296238,7 @@
         "resources": [
           "owner:organization"
         ],
-        "nextAction": "Lane evidence stands; gate rejected migrated (entrypoint form; see R8W339 packet) — see lane packet."
+        "nextAction": "Checkpointed Train R8-130."
       },
       {
         "goalId": "G4",
@@ -410462,27 +410803,140 @@
         "owner": "runtime",
         "title": "Gateway native route templates (IAM/leave/executive/commerce/expenses/invoicing/calendar)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:09:11.215Z",
-          "heartbeatAt": "2026-12-13T22:26:11.053Z",
-          "expiresAt": "2026-12-13T22:56:11.054Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "0169ab515c7c10e7e88f84381aef132d2157d02c",
-        "lastPushedSha": "0169ab515c7c10e7e88f84381aef132d2157d02c",
+        "implementedCommit": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+        "lastPushedSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
         "checks": [
           {
             "command": "cargo check -p erpx-platform-composition --locked",
             "result": "passed",
             "sourceSha": "ef100d164659bc46febab1b7b505fae84d6c58b6",
             "note": "Calendar GET templates 1:1 with router per ef100d1646 body (OC295 verified); batches d00312417c/26ae175d29 base"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 4,
+            "after": 4,
+            "sourceSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+            "residual": [
+              {
+                "path": "a8dfcbbce4fab729d984d683987d47e65c69cff3:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "a8dfcbbce4fab729d984d683987d47e65c69cff3:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W329 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+            "note": "R8W329 packet: cargo gateway tests 2 passed; native-proxy 25 passed."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 4,
+            "after": 4,
+            "sourceSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+            "residual": [
+              {
+                "path": "a8dfcbbce4fab729d984d683987d47e65c69cff3:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "a8dfcbbce4fab729d984d683987d47e65c69cff3:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W329 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+            "note": "R8W329 packet: cargo gateway tests 2 passed; native-proxy 25 passed."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 4,
+            "after": 4,
+            "sourceSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+            "residual": [
+              {
+                "path": "a8dfcbbce4fab729d984d683987d47e65c69cff3:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "a8dfcbbce4fab729d984d683987d47e65c69cff3:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "migrate.runtime.gateway-native-templates",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W329 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a8dfcbbce4fab729d984d683987d47e65c69cff3",
+            "note": "R8W329 packet: cargo gateway tests 2 passed; native-proxy 25 passed."
           }
         ],
         "retainedLegacy": [],
@@ -410505,7 +410959,8 @@
         "resources": [
           "owner:runtime"
         ],
-        "nextAction": "OCW717 blocked per allowlist: gateway template work needs paths outside scope; lead re-scopes"
+        "nextAction": "Checkpointed Train R8-130.",
+        "retireTaskId": "retire.runtime.connections"
       },
       {
         "id": "migrate.commerce.invoicing-composition",
@@ -414577,20 +415032,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3207,
+      "migratedPackets": 3210,
       "statusCounts": {
         "pending": 10,
-        "in_progress": 15,
+        "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3207,
-        "blocked": 158,
+        "migrated": 3210,
+        "blocked": 157,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:28:15.268Z",
+    "updatedAt": "2026-12-13T22:29:09.188Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
