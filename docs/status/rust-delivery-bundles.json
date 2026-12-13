@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37427,
+    "revision": 37429,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -156909,7 +156909,7 @@
         "owner": "talent",
         "title": "talent offer native read port",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -156921,7 +156921,14 @@
         "resources": [
           "owner:talent"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T05:33:27.898Z",
+          "heartbeatAt": "2026-12-13T05:33:27.898Z",
+          "expiresAt": "2026-12-13T06:03:27.898Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -156943,7 +156950,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Candidate image + witness cut; KPI 11->11 (shared head); next requisition source-image cut",
         "handoff": {
           "runId": "run-20261125-g",
@@ -310009,17 +310016,24 @@
       {
         "goalId": "G4",
         "owner": "support",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T05:33:26.829Z",
+          "heartbeatAt": "2026-12-13T05:33:26.829Z",
+          "expiresAt": "2026-12-13T06:03:26.829Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261202-withdraw-verified",
           "agentId": "agent_audit",
@@ -364158,17 +364172,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 9,
-        "in_progress": 48,
+        "in_progress": 49,
         "ready_for_integration": 7,
         "integrating": 1,
         "migrated": 2869,
-        "blocked": 422,
+        "blocked": 421,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T05:33:03.320Z",
+    "updatedAt": "2026-12-13T05:33:27.911Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
