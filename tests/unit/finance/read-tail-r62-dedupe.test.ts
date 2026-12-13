@@ -100,7 +100,7 @@ describe('Finance read-tail r62 protected families and retirement', () => {
     expect(read('payroll-other-remittance-facts.ts')).not.toContain('LOCK TABLE finance_charts IN SHARE MODE');
     expect(read('payroll-other-remittance-facts.ts')).toContain("'finance_lock_payroll_other_charts_share'");
     expect(read('native-finance-read.ts')).not.toContain("FINANCE_RD_SUPPLIER_BATCH_LIST = 'finance_rd_supplier_batch_list'");
-    expect(read('finance-tax-register.ts')).toContain('finance_vat_corrections');
+    expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_pending_correction_count');
         expect(() => read('finance-read-tail-r38-sql.ts')).toThrow();
     expect(read('pos-core-facts.ts')).toContain("'finance_rd_pos_customer_party_active'");
     expect(read('native_finance_read_sql.rs')).toContain("SELECT id FROM finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active'");
@@ -130,9 +130,9 @@ describe('Finance read-tail r62 protected families and retirement', () => {
     walk(srcRoot);
     // 2 head literals collapse into one renderer (-2 literals, +1 declaration: 1704 -> 1703).
     expect(CASES).toHaveLength(2);
-    expect(total).toBe(99);
-    expect(total).toBe(99);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
+    expect(total).toBe(86);
+    expect(total).toBe(86);
     expect(total).toBeLessThan(1704);
   });
 });

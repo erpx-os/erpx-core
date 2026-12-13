@@ -84,7 +84,7 @@ describe('Finance read-tail r48 protected families and retirement', () => {
     expect(read('sales.ts')).toContain("nativeFinanceLockEffect('finance_lock_sales_defaults_rowu'");
     expect(read('finance-reporting.ts')).toContain('finance_lock_reporting_revisions_rowu');
     expect(read('finance-withholding-remittance.ts')).toContain("'finance_lock_advisory_xact_hashed'");
-    expect(read('finance-tax-register.ts')).toContain('finance_current_tax_entries');
+    expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_register_missing_sources');
     expect(read('finance.ts')).toContain('nativeFinanceOwnerWrite');
     expect(read('finance-expansion-work.ts')).not.toContain('UNION ALL');
     expect(read('finance-expansion-work.ts')).toContain("'finance_rd_expansion_work_rows'");
@@ -108,7 +108,7 @@ describe('Finance read-tail r48 protected families and retirement', () => {
     };
     walk(srcRoot);
     // Ten inline SELECTs collapse into three r48 helpers (-7: 1851 -> 1844); r49 collapses 36 more into four helpers (-32: 1844 -> 1812); r50 removes seven more (-> 1805).
-    expect(total).toBe(99);
+    expect(total).toBe(86);
     expect(total).toBeLessThan(1844);
   });
 });

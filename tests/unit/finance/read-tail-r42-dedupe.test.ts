@@ -111,7 +111,7 @@ describe('Finance read-tail r42 byte-identical NEW families', () => {
     expect(read('native_finance_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
     expect(read('pos-core-facts.ts')).toContain("'finance_lock_periods_open_dates_rows'");
     expect(read('commerce-facts.ts')).toContain('finance_lock_invoice_rowu');
-    expect(read('finance-tax-register.ts')).toContain('SELECT');
+    expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_register_reconciliation_rows');
     expect(read('finance.ts')).toContain("nativeFinanceGuard('finance_guard_payment_credited_source', id, 'credited-payment-source'");
     expect(readRepo('modules/collaboration/server/src/adapters/native-finance-billing-corrections.ts')).toContain('Native-owned finance billing correction statements.');
     expect(read('finance-read-tail-r15-sql.ts')).not.toContain('CHART_BASE_CURRENCY_BY_ID_SQL');

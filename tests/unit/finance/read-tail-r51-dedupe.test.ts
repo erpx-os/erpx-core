@@ -106,7 +106,7 @@ describe('Finance read-tail r51 helper definitions and retained guards', () => {
     expect(read('native_finance_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
     expect(read('pos-core-facts.ts')).toContain("'finance_lock_periods_open_dates_rows'");
     expect(read('commerce-facts.ts')).toContain('finance_lock_invoice_rowu');
-    expect(read('finance-tax-register.ts')).toContain('SELECT');
+    expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_register_reconciliation_rows');
     expect(readRepo('modules/collaboration/server/src/adapters/native-finance-billing-corrections.ts')).toContain('Native-owned finance billing correction statements.');
   });
 
@@ -128,7 +128,7 @@ describe('Finance read-tail r51 helper definitions and retained guards', () => {
     // r54 routes 14 point reads into two helpers (-14 literals, +2 declarations: 1754 -> 1742).
     // r55 folds 18 company count literals into two helpers (-18 literals, +2 declarations: 1742 -> 1726).
     // r56 folds 11 head literals into three helpers (-11 literals, +3 declarations: 1726 -> 1718).
-    expect(total).toBe(99);
+    expect(total).toBe(86);
     expect(total).toBeLessThan(1805);
   });
 });

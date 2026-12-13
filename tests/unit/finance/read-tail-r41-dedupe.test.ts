@@ -99,7 +99,7 @@ describe('Finance read-tail r41 byte-identical NEW families', () => {
     expect(() => read('finance-read-tail-r40-sql.ts')).toThrow();
     expect(read('native_finance_read_sql.rs')).toContain('SELECT * FROM finance_payments WHERE id=? AND company_id=?');
     expect(read('native_finance_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
-    expect(read('finance-tax-register.ts')).toContain('SELECT');
+    expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_register_reconciliation_rows');
   });
 });
 

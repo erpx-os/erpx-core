@@ -113,7 +113,7 @@ describe('Finance read-tail r43 byte-identical NEW families', () => {
     expect(read('native_finance_lock_sql.rs')).toContain('SELECT pg_advisory_xact_lock(hashtextextended(?,0))');
     expect(read('finance-business-contracts.ts')).not.toContain('idCompanyStatusVersionGuard');
     expect(read('finance-read-tail-r43-sql.ts')).not.toContain('BOOKS_AGGREGATE_IMAGE_SQL');
-    expect(read('finance-tax-register.ts')).toContain('SELECT');
+    expect(read('finance-tax-register.ts')).toContain('finance_rd_tax_register_reconciliation_rows');
     expect(assets).toContain('finance_lock_assets_share');
   });
 });

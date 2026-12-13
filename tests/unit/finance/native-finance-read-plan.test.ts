@@ -23,7 +23,6 @@ import {
 import { rootOwnerExistsSql, materializedClockCteSql } from '../../../modules/finance/server/src/adapters/finance-read-tail-r19-sql';
 import { journalLineEvidenceSql } from '../../../modules/finance/server/src/adapters/finance-read-tail-r22-sql';
 import { bookRootUnionSql } from '../../../modules/finance/server/src/adapters/finance-read-tail-r23-sql';
-import { TAX_SOURCE_APPROVED_INVOICE_SQL, TAX_SOURCE_APPROVED_COMMERCE_RETURN_SQL, TAX_SOURCE_APPROVED_BILLING_CREDIT_SQL } from '../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql';
 import { workflowFinalOwnerProjections } from '../../../modules/finance/server/src/adapters/workflow-final-owner-projections';
 import {nativeFinanceReadAll, setNativeFinanceReadTransportForTest, nativeFinanceReadFirst, nativeFinanceReadScalarFirst, nativeFinanceLockEffect, nativeFinanceGuard} from '../../../modules/finance/server/src/adapters/native-finance-read';
 import { readExecutiveMetricProjection } from '../../../modules/finance/server/src/adapters/executive-metric-projections';
@@ -1097,12 +1096,8 @@ const R24_PMS_ARGS = {
 const R24_RENDERED: Record<string, string> = { 'pos-package-obligations.ts': R24_POS_SQL, 'pms-package-obligations.ts': R24_PMS_SQL };
 
 describe('finance read-tail r24 byte-identical SQL families', () => {
-  it('keeps every shared fragment byte-identical to the pre-dedupe literal', async () => {
-    const shared = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    for (const name of ['packageObligationFactsSql', 'ASSET_DEPRECIATION_COUNT_SQL', 'ASSET_POLICY_EDITION_PENDING_SQL', 'ASSET_POLICY_RUN_PENDING_SQL']) expect(shared).not.toContain(name + ' =');
-    expect(TAX_SOURCE_APPROVED_INVOICE_SQL).toBe("NOT EXISTS(SELECT 1 FROM finance_current_tax_entries t WHERE t.company_id=i.company_id AND t.source_type='invoice' AND t.source_id=i.id AND t.status='approved')");
-    expect(TAX_SOURCE_APPROVED_COMMERCE_RETURN_SQL).toBe("NOT EXISTS(SELECT 1 FROM finance_current_tax_entries t WHERE t.company_id=r.company_id AND t.source_type='commerce_return' AND t.source_id=r.id AND t.status='approved')");
-    expect(TAX_SOURCE_APPROVED_BILLING_CREDIT_SQL).toBe("NOT EXISTS(SELECT 1 FROM finance_current_tax_entries t WHERE t.company_id=r.company_id AND t.source_type='billing_credit' AND t.source_id=r.id AND t.status='approved')");
+  it('retires the shared r24 file with its dead tax fragment consts', async () => {
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
   });
 
   it('backs every call site with either the shared r24 text or a native kind and no inline literal', async () => {
@@ -1119,14 +1114,13 @@ describe('finance read-tail r24 byte-identical SQL families', () => {
     for (const lit of ["SELECT count(*) n FROM finance_asset_depreciations WHERE asset_id=?", "SELECT 1 FROM finance_asset_policy_editions WHERE asset_id=? AND status='draft'", "SELECT 1 FROM finance_asset_policy_runs WHERE asset_id=? AND status='draft'"]) expect(asset.split(lit).length - 1).toBe(0);
     for (const name of ['finance_rd_asset_policy_legacy_count', 'finance_rd_asset_policy_edition_pending', 'finance_rd_asset_policy_run_pending']) expect(asset).toContain("'" + name + "'");
     const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-tax-register.ts', import.meta.url), 'utf8');
-    expect(tax).toContain("from './finance-read-tail-r24-sql'");
+    expect(tax).not.toContain("from './finance-read-tail-r24-sql'");
     for (const lit of ["NOT EXISTS(SELECT 1 FROM finance_current_tax_entries t WHERE t.company_id=i.company_id AND t.source_type='invoice' AND t.source_id=i.id AND t.status='approved')", "NOT EXISTS(SELECT 1 FROM finance_current_tax_entries t WHERE t.company_id=r.company_id AND t.source_type='commerce_return' AND t.source_id=r.id AND t.status='approved')", "NOT EXISTS(SELECT 1 FROM finance_current_tax_entries t WHERE t.company_id=r.company_id AND t.source_type='billing_credit' AND t.source_id=r.id AND t.status='approved')"]) expect(tax.split(lit).length - 1).toBe(0);
-    for (const name of ['TAX_SOURCE_APPROVED_INVOICE_SQL', 'TAX_SOURCE_APPROVED_COMMERCE_RETURN_SQL', 'TAX_SOURCE_APPROVED_BILLING_CREDIT_SQL']) expect(tax).toContain(name);
+    for (const name of ['TAX_SOURCE_APPROVED_INVOICE_SQL', 'TAX_SOURCE_APPROVED_COMMERCE_RETURN_SQL', 'TAX_SOURCE_APPROVED_BILLING_CREDIT_SQL']) expect(tax).not.toContain(name);
   });
 
-  it('keeps the transaction locks inline and the shared helper lock-free', async () => {
-    const shared = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    expect(shared).not.toMatch(/FOR UPDATE|FOR SHARE|LOCK TABLE/);
+  it('keeps the transaction locks inline at their call sites', async () => {
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     for (const file of ['pos-package-obligations.ts', 'pms-package-obligations.ts']) {
       const text = await readFile(new URL('../../../modules/finance/server/src/adapters/' + file, import.meta.url), 'utf8');
       expect(text.split('LOCK TABLE finance_invoices,finance_payments,finance_journals,finance_journal_lines,finance_allocations IN SHARE MODE').length - 1).toBe(0);
@@ -1146,7 +1140,7 @@ describe('finance read-tail r24 byte-identical SQL families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(2038);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1204,9 +1198,9 @@ describe('finance native tax-register read-port cutover', () => {
     expect(tax).toContain('withFinancePurchasedCommand');
     expect(tax).toContain('withFinancePurchasedRead');
     expect(tax).toContain('vat-correction-volume');
-    // The retained count literal is still needed ONLY by the assertion guard;
-    // neither count caller prepares it in TypeScript any more.
-    expect(tax.split('const pendingCorrectionsSql = "SELECT COUNT(*) FROM finance_vat_corrections').length - 1).toBe(1);
+    // The pending-corrections count now lives only in the native guard and
+    // the native scalar read; neither count caller prepares it in TypeScript.
+    expect(tax.split('const pendingCorrectionsSql = "SELECT COUNT(*) FROM finance_vat_corrections').length - 1).toBe(0);
     expect(tax.split('.prepare(pendingCorrectionsSql)').length - 1).toBe(0);
     expect(tax.split('(${pendingCorrectionsSql})=0').length - 1).toBe(0);
   });
@@ -1225,8 +1219,8 @@ describe('finance native tax-register read-port cutover', () => {
     ]) expect(tax.split(literal).length - 1).toBe(0);
     expect(tax.split('.prepare(reconciliationSql)').length - 1).toBe(0);
     expect(tax.split('.prepare(missingSql)').length - 1).toBe(0);
-    expect(tax).toContain('const reconciliationSql =');
-    expect(tax).toContain('const missingSql =');
+    expect(tax).not.toContain('const reconciliationSql =');
+    expect(tax).not.toContain('const missingSql =');
   });
 });
 
@@ -1300,10 +1294,11 @@ describe('finance read-tail r30 byte-identical guard-prefix families', () => {
     expect(pos).toContain("'finance_lock_pos_bank_accounts_rowu'");
   });
 
-  it('keeps the retained tax assertion guard pendingCorrectionsSql inline', async () => {
+  it('retires the tax pending-corrections count literal to the native guard', async () => {
     const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-tax-register.ts', import.meta.url), 'utf8');
-    expect(tax).toContain('const pendingCorrectionsSql = "SELECT COUNT(*) FROM finance_vat_corrections');
+    expect(tax).not.toContain('const pendingCorrectionsSql');
     expect(tax).toContain("'finance_guard_tax_pending_corrections'");
+    expect(tax).toContain("'finance_rd_tax_pending_correction_count'");
   });
 
   it('backs every in-scope call site with a shared prefix and no inline family literal', async () => {
@@ -1349,7 +1344,7 @@ describe('finance read-tail r30 byte-identical guard-prefix families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(2027);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1378,9 +1373,9 @@ describe('finance read-tail r31 byte-identical read families', () => {
     }
   });
 
-  it('leaves the retained tax assertion guard inline', async () => {
+  it('leaves the retired tax assertion guard literal out of TypeScript', async () => {
     const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-tax-register.ts', import.meta.url), 'utf8');
-    expect(tax).toContain('const pendingCorrectionsSql = "SELECT COUNT(*) FROM finance_vat_corrections');
+    expect(tax).not.toContain('const pendingCorrectionsSql');
     expect(tax).toContain("'finance_guard_tax_pending_corrections'");
   });
 
@@ -1396,7 +1391,7 @@ describe('finance read-tail r31 byte-identical read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1989);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1443,7 +1438,7 @@ describe('finance read-tail r32 byte-identical read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1985);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1476,7 +1471,7 @@ describe('finance read-tail r33 byte-identical read families', () => {
     expect(finance).not.toContain("SELECT * FROM finance_periods WHERE id=? AND company_id=? AND state='open'");
     expect(finance).toContain("'finance_rd_fin_open_period'");
     const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-tax-register.ts', import.meta.url), 'utf8');
-    expect(tax).toContain('pendingCorrectionsSql');
+    expect(tax).toContain("'finance_rd_tax_pending_correction_count'");
   });
 
   it('retirement:ts-statements stays strictly below the r32 BEFORE=1983 baseline', () => {
@@ -1491,7 +1486,7 @@ describe('finance read-tail r33 byte-identical read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1983);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1566,7 +1561,7 @@ describe('finance read-tail r34 byte-identical read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1981);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1601,8 +1596,7 @@ describe('finance read-tail r35 parameterized workforce actor scope family', () 
   it('leaves lock variants, tax assertion guards and r15-r34 helpers untouched', async () => {
     const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
     expect(rust).toContain("SELECT 1 FROM finance_periods WHERE id=? AND company_id=? AND state='open' AND start_date<=? AND end_date>=?");
-    const r24 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    expect(r24).toContain('TAX_SOURCE_APPROVED_INVOICE_SQL');
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     const pms = await readFile(new URL('../../../modules/finance/server/src/adapters/pms-command-facts.ts', import.meta.url), 'utf8');
     expect(pms).toContain('finance_lock_periods_open_rows');
     expect(pms).not.toContain('FOR SHARE');
@@ -1623,7 +1617,7 @@ describe('finance read-tail r35 parameterized workforce actor scope family', () 
     };
     walk(root);
     expect(total).toBeLessThan(1974);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1671,8 +1665,7 @@ describe('finance read-tail r36 exact duplicate two-site SQL families', () => {
     expect(rust).toContain("EXISTS(SELECT 1 FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency='THB')");
     expect(rust).toContain('SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ');
     expect(rust).toContain("SELECT 1 FROM finance_periods WHERE id=? AND company_id=? AND state='open' AND start_date<=? AND end_date>=?");
-    const r24 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    expect(r24).toContain('TAX_SOURCE_APPROVED_INVOICE_SQL');
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
   });
 
   it('retirement:ts-statements stays strictly below the r35 BEFORE=1970 baseline', () => {
@@ -1687,7 +1680,7 @@ describe('finance read-tail r36 exact duplicate two-site SQL families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1970);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1727,8 +1720,7 @@ describe('finance read-tail r37 exact duplicate period-exists read family', () =
     await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r36-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     expect(pos).toContain("'finance_rd_report_chart_exists'");
     expect(pos).not.toContain('CHART_ID_BY_COMPANY_SQL');
-    const r24 = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    expect(r24).toContain('TAX_SOURCE_APPROVED_INVOICE_SQL');
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
   });
 
   it('retirement:ts-statements stays strictly below the r36 BEFORE=1966 baseline', () => {
@@ -1743,7 +1735,7 @@ describe('finance read-tail r37 exact duplicate period-exists read family', () =
     };
     walk(root);
     expect(total).toBeLessThan(1966);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1817,8 +1809,7 @@ describe('finance read-tail r38 byte-identical read families', () => {
     expect(pos).not.toContain('FOR UPDATE');
     const bc = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-business-contracts.ts', import.meta.url), 'utf8');
     expect(bc).toContain("'finance_guard_business_billing_run_version'");
-    const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    expect(tax).toContain('TAX_SOURCE_APPROVED_INVOICE_SQL');
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     const rust = await readFile(new URL('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs', import.meta.url), 'utf8');
     expect(rust).toContain('SELECT 1 FROM finance_periods WHERE id=? AND company_id=?');
     await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r16-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
@@ -1837,7 +1828,7 @@ describe('finance read-tail r38 byte-identical read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1965);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -1942,8 +1933,7 @@ describe('finance read-tail r39 read families', () => {
     expect(effect).not.toContain("SELECT 1 FROM money_transaction_snapshots WHERE company_id=? AND source_type=? AND source_id=? AND amount_kind=?");
     const pos = await readFile(new URL('../../../modules/finance/server/src/adapters/pos-daily-facts.ts', import.meta.url), 'utf8');
     expect(pos).toContain("'finance_rd_pos_day_stripe_base_net'");
-    const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8');
-    expect(tax).toContain('TAX_SOURCE_APPROVED_INVOICE_SQL');
+    await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
     expect(existsSync(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r38-sql.ts', import.meta.url))).toBe(false);
     await expect(readFile(new URL('../../../modules/finance/server/src/adapters/finance-read-tail-r39-sql.ts', import.meta.url), 'utf8')).rejects.toThrow();
 
@@ -1964,7 +1954,7 @@ describe('finance read-tail r39 read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1951);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -2091,7 +2081,7 @@ describe('finance read-tail r40 read families', () => {
     };
     walk(root);
     expect(total).toBeLessThan(1942);
-    expect(total).toBe(99);
+    expect(total).toBe(86);
   });
 });
 
@@ -2862,7 +2852,8 @@ describe('finance native retirement batch read cutover', () => {
       for (const literal of literals) expect(text.split(literal).length - 1).toBe(0);
     }
     const tax = await readFile(new URL('../../../modules/finance/server/src/adapters/finance-tax-register.ts', import.meta.url), 'utf8');
-    expect(tax).toContain('commerceSnapshotSources().finance_tax_register_commerce_returns_r_from');
+    expect(tax).not.toContain('commerceSnapshotSources().finance_tax_register_commerce_returns_r_from');
+    expect(tax).toContain("'finance_rd_tax_register_missing_sources'");
     const refund = await readFile(new URL('../../../modules/finance/server/src/adapters/refund-bank-evidence.ts', import.meta.url), 'utf8');
     expect(refund).toContain("'finance_lock_command_receipts_sre'");
     const commerce = await readFile(new URL('../../../modules/finance/server/src/adapters/commerce-facts.ts', import.meta.url), 'utf8');
