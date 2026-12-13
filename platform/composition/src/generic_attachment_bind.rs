@@ -755,7 +755,7 @@ pub enum SharedGenericBindOutcome {
 /// decides the owner. The caller must prepare Commercial and bind routing
 /// fences before selecting Identity, and enforce Files feature admission.
 #[cfg(feature = "existing-business")]
-pub async fn bind_ready_shared_generic_in_unit<C: Clock + Sync, I: IdentifierSource>(
+pub async fn bind_ready_shared_generic_in_unit<C: Clock + Sync, I: IdentifierSource + Send>(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
     clock: &C,
@@ -780,6 +780,36 @@ pub async fn bind_ready_shared_generic_in_unit<C: Clock + Sync, I: IdentifierSou
             current.require_permission("pms.read")?;
             bind_pms_record_in_unit(c, current, clock, identifiers, purchases, set_id, key, expected)
                 .await?
+        }
+        Some(NativeGenericBindOwner::GenericRecord) => {
+            let ports = crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new();
+            let portal = crate::generic_bind_family_versions::StaffPortalCollaborationVersions;
+            let sensitive = crate::generic_bind_family_versions::StaffSensitiveVersions;
+            let remaining = crate::generic_bind_family_versions::StaffRemainingVersions;
+            let catalogue: Vec<&str> = permission_ids().iter().map(String::as_str).collect();
+            let role_modules = current.modules().to_vec();
+            let versions = erpx_files_server::public::generic_attachment_bind::AuthorizeGenericBindVersions::new(
+                &ports,
+                &portal,
+                &sensitive,
+                &remaining,
+                &catalogue,
+                &role_modules,
+                clock.now().get(),
+            );
+            bind_generic_record_shared_in_unit(
+                c,
+                current,
+                clock,
+                identifiers,
+                &ports,
+                &versions,
+                set_id,
+                key,
+                expected,
+                route.uses_compatibility_adapter(),
+            )
+            .await?
         }
         None => {
             return Ok(SharedGenericBindOutcome::Retained {
@@ -864,9 +894,12 @@ fn dispatch_actor(current: &AuthorizedWorkContext) -> AttachmentDispatchActor {
 /// composition `FinanceVersionPort`, the dispatcher actor, catalogue and
 /// role modules, then delegates to `bind_generic_record_in_unit`. The
 /// caller supplies the authorize and version ports plus the route's
-/// compatibility-adapter flag; no staff `AttachmentDispatcherPorts` or
-/// `GenericBindVersionPort` impl exists yet (OC99 §3.1/§3.2), so this
-/// backend construction is not yet reachable from `FilesBackend`.
+/// compatibility-adapter flag. Reachable from `FilesBackend` only
+/// through the `GenericRecord` routing gate in
+/// `bind_ready_shared_generic_in_unit`, which today admits just the
+/// record targets whose dispatcher facts are bound in
+/// `StaffAttachmentDispatcherPorts`; all other Generic targets stay
+/// `Retained` for the TS fallback.
 #[cfg(feature = "existing-business")]
 #[allow(clippy::too_many_arguments)]
 pub async fn bind_generic_record_shared_in_unit<C, I, Z, V>(

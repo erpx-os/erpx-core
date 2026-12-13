@@ -2051,7 +2051,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
                    return Err(BusinessError::new(FailureKind::Conflict,"ATTACHMENT_SET_CHANGED","The attachment set routing source changed.").into());
                  }
                  erpx_files_server::public::attachment_features::require_attachments_v2()?;
-                 let mode=if routing.native_generic_owner()==Some(crate::field_attachment_link_routing::NativeGenericBindOwner::BrandPublication){PackageEnforcementMode::Disabled}else{pms_bind_purchase_mode()?};
+                 let mode=if matches!(routing.native_generic_owner(),Some(crate::field_attachment_link_routing::NativeGenericBindOwner::BrandPublication)|Some(crate::field_attachment_link_routing::NativeGenericBindOwner::GenericRecord)){PackageEnforcementMode::Disabled}else{pms_bind_purchase_mode()?};
                  let purchases=crate::generic_attachment_bind::PmsAttachmentPurchases{catalogue:&config.catalogue,mode};
                  let mut identifiers=BindIdentifiers;
                  let outcome=crate::generic_attachment_bind::bind_ready_shared_generic_in_unit(c,current,clock.as_ref(),&mut identifiers,purchases,&id,&key,expected).await?;

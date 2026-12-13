@@ -1227,7 +1227,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     ) {
                         return Err(missing().into());
                     }
-                    let mode = if native_owner == Some(NativeGenericBindOwner::BrandPublication) {
+                    let mode = if matches!(native_owner, Some(NativeGenericBindOwner::BrandPublication) | Some(NativeGenericBindOwner::GenericRecord)) {
                         erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled
                     } else {
                         pms_bind_purchase_mode()?

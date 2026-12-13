@@ -525,6 +525,9 @@ pub mod field_attachment_bind;
 pub mod generic_attachment_bind;
 
 #[cfg(feature = "field-service")]
+pub mod generic_bind_family_versions;
+
+#[cfg(feature = "field-service")]
 pub mod field_attachment_intake;
 
 #[cfg(feature = "field-service-http")]
