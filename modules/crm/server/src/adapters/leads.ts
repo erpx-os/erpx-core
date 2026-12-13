@@ -1,7 +1,7 @@
 import { nativeCrmExecute } from './native-crm-command';
 import { nativeCrmDetail, nativeCrmWorkspace } from './native-crm-workspace-detail';
 import { nativeCrmReadAll, nativeCrmReadFirst } from './native-crm-read';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import 'server-only';
 import {headers} from 'next/headers';
 import {Agent,request}from 'node:http';

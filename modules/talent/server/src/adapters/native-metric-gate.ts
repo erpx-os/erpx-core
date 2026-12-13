@@ -4,7 +4,7 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {nativeTalentReadFirst} from "./native-talent-read";
-import {talentPackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 type MetricHistory={"open-requisitions":boolean,"application-stage-counts":boolean};
 /** Native successor of the retired `talentMetricHistoryAccess` gate. The
  * enforcement mode stays an environment fact; in enforced mode the current

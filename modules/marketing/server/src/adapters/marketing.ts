@@ -23,7 +23,7 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 
 import { marketingCampaigns, marketingCostSources } from "@erpx/marketing-server/adapters/campaigns";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/purchase-command-boundary";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {marketingFormReadiness,marketingPresentationAssertions} from "@erpx/marketing-server/adapters/public-form";
 import {
   nativeMarketingPlan,

@@ -5,7 +5,7 @@ import { readablePmsSourceIds } from "@erpx/pms-server/public/pms/source";
 import { headers } from 'next/headers';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { posPackageEnforcementMode } from "@erpx/commercial-server/public/purchase-command-boundary";
+import { posPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
 import { nativeSupportReadAll } from "@erpx/support-server/adapters/native-support-read";
 
 /** Owned asset source facts for aggregate readers. The native Assets register

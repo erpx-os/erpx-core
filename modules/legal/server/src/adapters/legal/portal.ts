@@ -1,6 +1,6 @@
 import {withLegalPortalSnapshotRead} from '@erpx/legal-server/adapters/portal-snapshot-read';
 import {legalPortalPurchasePredicate,withLegalPortalPurchasedCommand,legalPortalPurchaseControls} from '@erpx/legal-server/adapters/portal-purchases';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import "server-only";
 import type {SqlDatabase,SqlStatement,FileStore} from "@erpx/platform-runtime-server/public/runtime/types";
 import {PostgresDatabase} from "@erpx/platform-runtime-server/public/runtime/postgres";

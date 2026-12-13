@@ -1,6 +1,6 @@
 import { hasPermission } from "@erpx/platform-contracts/permissions";
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
-import { posPackageEnforcementMode } from '@erpx/commercial-server/public/purchase-command-boundary';
+import { posPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
 import { nativePosPlan } from './native-owner-write';
 import contract from "./owner-projection-fragments.json" with { type: "json" };
 

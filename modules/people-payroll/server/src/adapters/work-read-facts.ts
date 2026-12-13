@@ -1,4 +1,4 @@
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/purchase-command-boundary';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {WorkRow} from "@erpx/work-projection-ui/lib/work-queue";
