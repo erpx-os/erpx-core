@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38864,
+    "revision": 38865,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -121732,7 +121732,7 @@
         "owner": "platform_administration",
         "title": "Delete duplicate feature-admin native platform executive client",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -121742,17 +121742,10 @@
         "resources": [
           "owner:platform_administration"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:35.867Z",
-          "heartbeatAt": "2026-12-13T18:46:38.515Z",
-          "expiresAt": "2026-12-13T19:16:38.515Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "607f89e6f0f125b5354f9b5cbd6c7c8c8a54fcfc",
-        "lastPushedSha": "74a431f4a712bfe585c14357f3259d5147a695ef",
+        "implementedCommit": "f66a88e49bac102da32200684fe41a7e8f53d940",
+        "lastPushedSha": "f66a88e49bac102da32200684fe41a7e8f53d940",
         "checks": [
           {
             "command": "vitest platform administration transport (15)",
@@ -121763,11 +121756,26 @@
             "command": "repo-wide import check for native-platform-executive duplicate",
             "result": "passed",
             "sourceSha": "13de291b7"
+          },
+          {
+            "command": "retirement:ts-statements census: duplicate module files matching native-platform-executive (git ls-tree)",
+            "result": "passed",
+            "sourceSha": "f66a88e49bac102da32200684fe41a7e8f53d940",
+            "before": 1,
+            "after": 0,
+            "residual": [],
+            "note": "Lead-verified: packages/feature-admin/src/public/native-platform-executive.ts present at 607f89e6f0f1^, absent at HEAD (3 historical paths all absent, R7T10W57 census). Rust platform_executive_router live."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=platform_administration.native-platform-administration-transport.unit -t \"duplicate feature-admin\"",
+            "result": "passed",
+            "sourceSha": "f66a88e49bac102da32200684fe41a7e8f53d940",
+            "note": "1 passed / 18 skipped lead re-run at HEAD. Full file 17/19: F1/F2 pre-existing post-impl sibling drift (R7T10W57), recorded honestly, not claimed green."
           }
         ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "HOLD (Train8, R7T8W03 verified no-op): duplicate absent at 3 historical paths, Rust platform_executive_router live, guard test passes isolated (full file 17/19, 2 fails pre-existing unrelated: holdings billing control deletion 91abab292b + gateway expected-list drift lead-owned). Zero-delta store-rule decision pending.",
+        "nextAction": "Migrated: duplicate native-platform-executive module retired (files 1->0 lead ls-tree verified 607f89e6f0f1^ vs HEAD); Rust platform_executive_router live; isolated guard test passes lead-verified at f66a88e49b. Full transport file 17/19 = pre-existing sibling drift F1/F2 (R7T10W57), recorded not claimed. Releases platform_administration holder (sole blocker for 3 derived tasks per R7T10W53).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -366904,20 +366912,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3385,
-      "migratedPackets": 2951,
+      "migratedPackets": 2952,
       "statusCounts": {
         "pending": 13,
         "in_progress": 4,
         "ready_for_integration": 72,
-        "integrating": 19,
-        "migrated": 2951,
+        "integrating": 18,
+        "migrated": 2952,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T18:57:42.123Z",
+    "updatedAt": "2026-12-13T19:01:38.737Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
