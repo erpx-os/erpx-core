@@ -1,6 +1,6 @@
 import {nativeFieldInboxCandidates} from './native-field-inbox';
 import {workSourceReadScope} from "@erpx/operations-server/public/record-purchases";
-import {nativeBenefitSourceScopeFragment} from "@erpx/benefits-server/adapters/native-benefit-read";
+import {nativeBenefitSourceScopeFragment} from "@erpx/benefits-server/public/record-purchases";
 import {scheduledFeaturePredicate} from "@erpx/pms-server/public/feature-availability";
 import {workforceSourceReadScope} from "@erpx/people-payroll-server/public/workforce-record-purchases";
 import {followupSourceReadScope} from "@erpx/sales-server/public/followup-purchases";
