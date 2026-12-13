@@ -24,7 +24,8 @@ const render = (s: string) => s.split(PH).join(projectDependencyRowsHead);
 describe('Projects read-tail r43 closed dependency-head family', () => {
   test('retired dependency head is gone; sites render natively', () => {
     expect(() => src('read-tail-r43.ts')).toThrow();
-    expect(src('executive-milestone-cohort.ts').trim()).toBe('export {};');
+    // executive-milestone-cohort.ts retired with the native cohort read.
+    expect(() => src('executive-milestone-cohort.ts')).toThrow();
     // The frozen head bytes remain pinned as oracles only.
     expect(projectDependencyRowsHead).toBe('SELECT 1 FROM staff_project_milestone_dependencies ');
     expect(sha256(projectDependencyRowsHead)).toBe(oracle.head);
@@ -34,12 +35,9 @@ describe('Projects read-tail r43 closed dependency-head family', () => {
 
   test('both executive sites delegate to the one head and keep BEFORE bytes', () => {
     const ev = src('executive-main-evidence-sources.ts');
-    const co = src('executive-milestone-cohort.ts');
-    // The cohort site still delegates to the one head; the search site moved
-    // with its prepare into the native dependency kinds.
-    expect(co).not.toContain("import { projectDependencyRowsHead } from './read-tail-r43';");
-    expect(co.match(/\$\{projectDependencyRowsHead\}/g) ?? []).toHaveLength(0);
-    expect(co).not.toContain('SELECT 1 FROM staff_project_milestone_dependencies ');
+    // Both sites moved into the native dependency kinds; the cohort file is
+    // retired and the search site delegates natively (asserted below).
+    expect(() => src('executive-milestone-cohort.ts')).toThrow();
     expect(ev).toContain('projects_rd_exec_dependency_search_open');
     expect(ev).not.toContain("from './read-tail-r43'");
     expect(ev).not.toContain('SELECT 1 FROM staff_project_milestone_dependencies ');
@@ -69,9 +67,8 @@ describe('Projects read-tail r43 closed dependency-head family', () => {
   test('locks, native SQL, cross-owner projections and prior helpers stay untouched', () => {
     const obl = src('package-obligations.ts');
     expect(obl).toContain('projects_lock_package_obligations');
-    const st = src('scheduled-tasks.ts');
-    expect(st).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(st).not.toContain('PROJECTS_LOCK_ALERT_SOURCE');
+    // scheduled-tasks.ts retired with the native alert locks (lane 238).
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
     expect(src('social-purchase-sources.ts')).toContain('projects_lock_project_members_share');
     // Cross-owner final-root projections delegate to r40 and do not import r43.

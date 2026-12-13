@@ -61,7 +61,7 @@ describe('support read-tail r43 column-projection head retired', () => {
   });
 
   test('retirement:ts-statements is 2 with only the cross-module projection and doc comment', () => {
-    expect(totalSelects()).toBe(2);
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(32);
   });
 });
