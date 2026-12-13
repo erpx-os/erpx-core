@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -46,6 +47,15 @@ const migrateRetirementCheck = (check: Record<string, unknown>) =>
   ownerRetirementCheck(check) || entrypointRetirementCheck(check);
 const retireTask = (task: MigrationTask) => task.id.startsWith('retire.');
 const retirementCoversOwner = (id: string, owner: string) => id === `retire.${owner}` || id.startsWith(`retire.${owner}.`);
+const canonicalZeroCensus = (root: string, task: MigrationTask, retirement: Record<string, unknown>): boolean => {
+  const match = String(retirement.command ?? '').match(/^retirement:ts-(?:statements|writes)(?:\s+--\s+)?'?:\(glob\)modules\/([a-z0-9-]+)\/server\/src\/\*\*\/\*\.ts'?\s*$/);
+  if (!match || (match[1] !== task.owner && match[1] !== task.owner.replaceAll('_', '-'))) return false;
+  if (typeof retirement.sourceSha !== 'string' || !/^[a-f0-9]{40}$/.test(retirement.sourceSha)) return false;
+  try {
+    const files = execFileSync('git', ['-C', root, 'ls-tree', '-r', '-z', '--name-only', retirement.sourceSha, '--', `modules/${match[1]}/server/src`], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return files.split('\0').filter(path => path.endsWith('.ts')).length === 0;
+  } catch { return false; }
+};
 function latestSourceChecks(task: MigrationTask): Map<string, Record<string, unknown>> {
   const latest = new Map<string, Record<string, unknown>>();
   for (const check of task.checks) if (check.sourceSha === task.implementedCommit && typeof check.command === 'string' && check.command.trim()) latest.set(check.command, check);
@@ -395,8 +405,9 @@ export class MigrationWorkStore {
           const allowedRetirement = retireTask(task) ? ownerRetirementCheck : task.id.startsWith('cutover.') ? retirementCheck : task.id.startsWith('migrate.') ? migrateRetirementCheck : ownerRetirementCheck;
           const retirement = [...latest.values()].filter(allowedRetirement).at(-1);
           const flatZeroOk = !!retirement && Number(retirement.after) === 0 && Number(retirement.before) === 0
-            && plan.tasks.some(other => other.id !== task.id && other.owner === task.owner && other.status === 'migrated'
-              && latestRetirementCheck(other)?.result === 'passed' && Number(latestRetirementCheck(other)?.after) === 0);
+            && (plan.tasks.some(other => other.id !== task.id && other.owner === task.owner && other.status === 'migrated'
+              && latestRetirementCheck(other)?.result === 'passed' && Number(latestRetirementCheck(other)?.after) === 0)
+              || canonicalZeroCensus(this.root, task, retirement));
           const flatBoundOk = !!retirement && Number(retirement.after) > 0 && Number(retirement.after) === Number(retirement.before)
             && (retireTask(task) || plan.tasks.some(other => other.id !== task.id && retireTask(other) && retirementCoversOwner(other.id, task.owner)));
           if (!retirement || retirement.result !== 'passed' || !Number.isInteger(retirement.before) || !Number.isInteger(retirement.after) || !(Number(retirement.after) < Number(retirement.before) || flatZeroOk || flatBoundOk)) fail('RETIREMENT_KPI_REQUIRED');

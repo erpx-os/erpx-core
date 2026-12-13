@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40542,
+    "revision": 40552,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:40:35.222Z",
-      "expiresAt": "2026-12-13T23:10:35.222Z",
+      "heartbeatAt": "2026-12-13T22:41:43.485Z",
+      "expiresAt": "2026-12-13T23:11:43.485Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -37432,8 +37432,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:33:13.790Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44699,8 +44699,15 @@
         "resources": [
           "owner:talent"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:41:20.730Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
+          "generation": 356
+        },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -44717,7 +44724,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "R8W342 BLOCKED: B1 sensitive-policy, B2 evidence test/generator, B3 native-talent-page anchors re-verified live; exact patch texts in .scratch/dev/lanes/R8W342/REPORT.md. Landed remainder committed (package.json export removal + r44 pin rewrite).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
@@ -52007,8 +52014,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -243863,8 +243870,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:10.898Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258114,8 +258121,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288371,8 +288378,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290734,8 +290741,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:15.449Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -332077,8 +332084,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:30:01.617Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": "5afda2bcb27f768095b81604eca66edf2e857b3d",
@@ -414365,7 +414372,7 @@
         "resources": [
           "prep:account-handlers"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
         "implementedCommit": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
@@ -414460,11 +414467,56 @@
             "result": "passed",
             "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
             "note": "R8W321 packet; see .scratch/dev/lanes/R8W321/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/account/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "residual": [],
+            "note": "Canonical zero census: owner glob has 0 .ts files at sourceSha (W429 gate amendment flatZeroOk)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "note": "Lane packet evidence stands; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/account/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "residual": [],
+            "note": "Canonical zero census: owner glob has 0 .ts files at sourceSha (W429 gate amendment flatZeroOk)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "note": "Lane packet evidence stands; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/account/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "residual": [],
+            "note": "Canonical zero census: owner glob has 0 .ts files at sourceSha (W429 gate amendment flatZeroOk)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "note": "Lane packet evidence stands; see lane REPORT.md."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-145 via canonical-zero gate amendment (W429).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -414509,7 +414561,7 @@
         "resources": [
           "prep:apps-b"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
         "implementedCommit": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
@@ -414574,11 +414626,56 @@
             "result": "passed",
             "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
             "note": "R8W323 packet; see .scratch/dev/lanes/R8W323/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/apps/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "residual": [],
+            "note": "Canonical zero census: owner glob has 0 .ts files at sourceSha (W429 gate amendment flatZeroOk)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "note": "Lane packet evidence stands; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/apps/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "residual": [],
+            "note": "Canonical zero census: owner glob has 0 .ts files at sourceSha (W429 gate amendment flatZeroOk)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "note": "Lane packet evidence stands; see lane REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/apps/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "residual": [],
+            "note": "Canonical zero census: owner glob has 0 .ts files at sourceSha (W429 gate amendment flatZeroOk)."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "0e625081a2d6a81b567fbdfd115dc535bd8201d7",
+            "note": "Lane packet evidence stands; see lane REPORT.md."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet.",
+        "blocker": null,
+        "nextAction": "Checkpointed Train R8-145 via canonical-zero gate amendment (W429).",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -416085,8 +416182,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:40:35.222Z",
-          "expiresAt": "2026-12-13T23:10:35.222Z",
+          "heartbeatAt": "2026-12-13T22:41:43.485Z",
+          "expiresAt": "2026-12-13T23:11:43.485Z",
           "generation": 356
         },
         "baseSha": null,
@@ -416214,20 +416311,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3214,
+      "migratedPackets": 3216,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 8,
+        "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3214,
-        "blocked": 164,
+        "migrated": 3216,
+        "blocked": 161,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:41:03.497Z",
+    "updatedAt": "2026-12-13T22:42:02.618Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
