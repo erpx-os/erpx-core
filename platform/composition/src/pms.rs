@@ -43,6 +43,8 @@ use erpx_pms_server::public::booking::{
     public_quote,
     queue_booking_mail_on_postgres, recover_booking_access,
     reconcile_booking_payment, staff_booking_search_on_postgres, StaffBookingScope,
+    PmsStaffBookingAuthority, StaffBookingChangeOutcome, staff_change_confirm,
+    staff_change_quote,
 };
 use erpx_pms_server::public::money_capture::PmsMoneyQuote;
 use erpx_pms_server::public::front_desk::{
@@ -71,7 +73,8 @@ use erpx_pms_server::public::pms_http::{
     PmsHttpPublicDocumentRequest, PmsHttpPublicManageRequest, PmsHttpPublicOffersRequest,
     PmsHttpPublicQuoteRequest, PmsHttpPublicRecoverRequest, PmsHttpReadRequest,
     PmsHttpRefundContextRequest, PmsHttpRefundRequest, PmsHttpResponse,
-    PmsHttpStaffBookingSearchRequest, PmsHttpStripeRefundRequest, PmsHttpWorkspaceCommandRequest,
+    PmsHttpStaffBookingChangeRequest, PmsHttpStaffBookingSearchRequest,
+    PmsHttpStripeRefundRequest, PmsHttpWorkspaceCommandRequest,
     PmsHttpWorkspaceRequest,
     PmsRefundContextSelection, PmsWorkspaceSelection, PmsWorkspaceView,
 };
@@ -1179,6 +1182,13 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository for CapturingB
         property_id: &'a str,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsPublicBookingSnapshot, Self::Error> {
         self.inner.load_locked_snapshot(property_id)
+    }
+
+    fn property_id_for_reservation<'a>(
+        &'a mut self,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, String, Self::Error> {
+        self.inner.property_id_for_reservation(reservation_id)
     }
 
     fn load_public_catalog<'a>(
@@ -3002,6 +3012,163 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             data,
                             context: serde_json::json!({}),
                         })
+                    })
+                },
+            )
+            .await
+    }
+
+    /// Staff booking-change composite behind the authorizer unit
+    /// (mirrors retained staff lane): `pms.approve` when the request
+    /// carries the override flag, else `pms.reservations`; module gate
+    /// `pms`. Quote actions run trial-only on the plain adapter;
+    /// confirm actions run on the capture-bound repository with both
+    /// Stripe ports and the mail cipher, exactly as the guest mounts.
+    /// Fails closed without booking-mail config (or cipher env on
+    /// confirm).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn staff_booking_change(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        slug: String,
+        action: String,
+        reservation_id: String,
+        reason: String,
+        override_flag: bool,
+        items: Option<Value>,
+        proposal_token: Option<String>,
+        idempotency_key: String,
+    ) -> Result<StaffBookingChangeOutcome, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        let booking_mail = self.booking_mail.clone();
+        let permission = if override_flag {
+            "pms.approve"
+        } else {
+            "pms.reservations"
+        };
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: permission.into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let booking_mail = booking_mail.clone();
+                    let slug = slug.clone();
+                    let action = action.clone();
+                    let reservation_id = reservation_id.clone();
+                    let reason = reason.clone();
+                    let items = items.clone();
+                    let proposal_token = proposal_token.clone();
+                    let idempotency_key = idempotency_key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission(permission)?;
+                        let Some(config) = booking_mail.clone() else {
+                            return Err(unavailable().into());
+                        };
+                        let actor = pms_actor(&current)?;
+                        let authority = PmsStaffBookingAuthority {
+                            user_id: actor.user_id,
+                            company_id: actor.company_id,
+                            branch_id: actor.branch_id,
+                            department_id: actor.department_id,
+                            beta: current.beta(),
+                            reservation_id,
+                            reason,
+                            override_flag,
+                        };
+                        let guard = PmsBookingPurchaseGuardImpl;
+                        let now = clock.now().get();
+                        // Owner Error is PgTransactionError<BusinessError>,
+                        // the same alias as this crate's Error (:146), so
+                        // `?` carries codes through unchanged. Branch
+                        // here exactly like the guest mounts (plain repo
+                        // for the trial-only quote :3377, capturing repo
+                        // for confirm :3412); the owner also exports the
+                        // staff_booking_change dispatch over both.
+                        if let Some(kind) = action.strip_suffix("-quote") {
+                            let mut repository =
+                                PgPmsBookingMailRepository::new(connection);
+                            // Missing items forwards Null; the owner
+                            // parse_change_items refuses PMS_CHANGE_INPUT.
+                            let raw = serde_json::json!({"items": items});
+                            let quoted = staff_change_quote(
+                                &mut repository,
+                                &guard,
+                                &config,
+                                &authority,
+                                kind,
+                                &raw,
+                                now,
+                            )
+                            .await?;
+                            Ok(StaffBookingChangeOutcome::Quote(quoted))
+                        } else {
+                            let Some(kind) = action.strip_suffix("-confirm") else {
+                                // Router allow-list makes this unreachable.
+                                return Err(BusinessError::new(
+                                    FailureKind::InvalidInput,
+                                    "PMS_STAFF_BOOKING_CHANGE_INVALID",
+                                    "Use one bounded staff booking change request.",
+                                )
+                                .into());
+                            };
+                            let Some(token) =
+                                proposal_token.filter(|token| !token.is_empty())
+                            else {
+                                return Err(BusinessError::new(
+                                    FailureKind::InvalidInput,
+                                    "PMS_STAFF_BOOKING_CHANGE_INVALID",
+                                    "Use one bounded staff booking change request.",
+                                )
+                                .into());
+                            };
+                            let Some(cipher) =
+                                PmsBookingMailCipherImpl::from_env()
+                            else {
+                                return Err(unavailable().into());
+                            };
+                            let mut repository = CapturingBookingRepository::new(
+                                PgPmsBookingMailRepository::new(connection),
+                                Arc::clone(&clock),
+                            );
+                            let stripe = PmsBookingStripeImpl::from_env();
+                            let reader = PmsBookingStripeReaderImpl::from_env();
+                            let confirmed = staff_change_confirm(
+                                &mut repository,
+                                &stripe,
+                                &reader,
+                                &cipher,
+                                &guard,
+                                &config,
+                                &authority,
+                                &slug,
+                                &token,
+                                &idempotency_key,
+                                Some(kind),
+                                now,
+                            )
+                            .await?;
+                            Ok(StaffBookingChangeOutcome::Confirm(confirmed))
+                        }
                     })
                 },
             )
@@ -5567,6 +5734,45 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 )
                 .await
                 .map_err(business)
+        })
+    }
+
+    fn staff_booking_change<'a>(
+        &'a self,
+        request: PmsHttpStaffBookingChangeRequest<'a>,
+    ) -> PmsHttpFuture<'a, PmsHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            let outcome = self
+                .service
+                .staff_booking_change(
+                    request.host,
+                    proof,
+                    selection,
+                    request.holding_slug.to_owned(),
+                    request.action.to_owned(),
+                    request.reservation_id.clone(),
+                    request.reason.clone(),
+                    request.override_flag,
+                    request.items.clone(),
+                    request.proposal_token.clone(),
+                    request.idempotency_key.clone(),
+                )
+                .await
+                .map_err(business)?;
+            let data = match outcome {
+                StaffBookingChangeOutcome::Quote(quoted) => serde_json::json!({
+                    "proposal": quoted.proposal,
+                    "token": quoted.token,
+                }),
+                StaffBookingChangeOutcome::Confirm(confirmed) => {
+                    booking_response_data(&confirmed)
+                }
+            };
+            Ok(PmsHttpResponse {
+                data,
+                context: serde_json::json!({}),
+            })
         })
     }
 
