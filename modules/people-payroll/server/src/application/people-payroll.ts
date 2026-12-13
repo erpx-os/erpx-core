@@ -394,12 +394,6 @@ export interface PeoplePayrollRepository<Effect> {
     guard148(key: string, value: "payroll-mapping", resolvedMappingId: string, companyId: string, runId: string, resolvedMappingVersion: number | null): Effect;
     guard149(key: string, value: "payroll-items", runId: string): Effect;
     guard150(key: string, value: "payroll-posting-unique", runId: string): Effect;
-    readApprovePayrollRunSubmitted(runId: string, companyId: string): Promise<{
-        submitted_by: string | null;
-    } | null>;
-    guard155(key: string, value: "run", runId: string, companyId: string, expectedVersion: number, userId: string): Effect;
-    stageApprovePayrollRunEffect(userId: string, now: number, runId: string): Effect;
-    stageApprovePayrollRunEffect2(value: string, key: string, runId: string, value2: "people.payroll.approve", userId: string, assignmentId: string, expectedVersion: number, now: number, runId2: string): Effect;
     readRequestPayrollCorrectionRun(runId: string, companyId: string): Promise<{
         id: string;
         status: string;
@@ -1339,26 +1333,6 @@ export function createPeoplePayrollApplication<Effect>(ports: PeoplePayrollPorts
         const { run, accrual, input: resolved } = await preparePayrollAccrual(actor, runId, input, `preview-${ports.identifiers.next()}`);
         return { runId, runVersion: Number(run.version), entryDate: resolved.entryDate, periodId: resolved.periodId, accountMappingId: resolved.resolvedMappingId, accountMappingVersion: resolved.resolvedMappingVersion, lines: accrual.lines, totals: accrual.totals, categories: accrual.categories };
     }
-    async function approvePayrollRun(actor: WorkContext, runId: string, expectedVersion: number, key: string) {
-        actor = ports.authorize(actor, "payroll.approve");
-        if (actor.branchId || actor.departmentId)
-            throw new BusinessRuleError(403, "COMPANY_PAYROLL_SCOPE_REQUIRED", "Company-wide payroll requires a holding-level assignment.");
-        await ports.prepare(actor.holdingId);
-        const input = { expectedVersion };
-        const previous = await ports.commands.replay(actor, key, "people.payroll.approve", runId, input);
-        if (previous)
-            return previous;
-        const submitted = await repository.readApprovePayrollRunSubmitted(runId, actor.companyId);
-        if (submitted?.submitted_by && samePerson(actor, submitted.submitted_by))
-            throw new BusinessRuleError(409, "SELF_REVIEW_FORBIDDEN", "A different person must approve the submitted payroll revision.");
-        await ports.assertPayrollSourceFresh(runId);
-        return ports.commands.commit(actor, key, "people.payroll.approve", input, runId, expectedVersion + 1, { id: runId, status: "approved", version: expectedVersion + 1 }, [
-            repository.guard155(key, "run", runId, actor.companyId, expectedVersion, actor.userId),
-            ...await ports.payrollSourceGuards(key, runId),
-            repository.stageApprovePayrollRunEffect(actor.userId, ports.clock.now(), runId),
-            repository.stageApprovePayrollRunEffect2(ports.identifiers.next(), key, runId, "people.payroll.approve", actor.userId, actor.assignmentId, expectedVersion, ports.clock.now(), runId),
-        ]);
-    }
     async function requestPayrollCorrection(actor: WorkContext, runId: string, input: z.infer<typeof payrollCorrectionRequestSchema>, key: string) {
         actor = ports.authorize(actor, "payroll.prepare");
         if (actor.branchId || actor.departmentId)
@@ -1731,5 +1705,5 @@ export function createPeoplePayrollApplication<Effect>(ports: PeoplePayrollPorts
         await ports.prepare(actor.holdingId);
         return ports.pagedRuns(actor.companyId,cursor);
     }
-    return { payrollRunsPage,payrollCostAssignments, verifyPayrollCostAssignment, listPeople, getPerson, peopleSummary, createPerson, createEngagement, createCompensation, payrollOptions, assignPayGroup, transitionCompensation, transitionEngagement, createTimeEntry, updateTimeEntry, rejectTimeEntry, approveTimeEntry, createPayGroup, createCountryPack, listCountryPacks, transitionCountryPack, prepareFinalPay, requestPayrollAdvance, decidePayrollAdvance, payrollAdvancePage, payrollAdvanceAlertTarget, payrollPostingOptions, savePayrollAccountMapping, approvePayrollAccountMapping, previewPayrollAccounting, approvePayrollRun, requestPayrollCorrection, decidePayrollCorrection, payrollCorrectionAlertTarget, exportPayrollReview, getPayrollReviewFile, createPaymentBatch, preparePaymentRetry, approvePaymentBatch, exportPaymentBatch, confirmPaymentBatch, importSyntheticPaymentResults, getPaymentFile, calculateItem };
+    return { payrollRunsPage,payrollCostAssignments, verifyPayrollCostAssignment, listPeople, getPerson, peopleSummary, createPerson, createEngagement, createCompensation, payrollOptions, assignPayGroup, transitionCompensation, transitionEngagement, createTimeEntry, updateTimeEntry, rejectTimeEntry, approveTimeEntry, createPayGroup, createCountryPack, listCountryPacks, transitionCountryPack, prepareFinalPay, requestPayrollAdvance, decidePayrollAdvance, payrollAdvancePage, payrollAdvanceAlertTarget, payrollPostingOptions, savePayrollAccountMapping, approvePayrollAccountMapping, previewPayrollAccounting, requestPayrollCorrection, decidePayrollCorrection, payrollCorrectionAlertTarget, exportPayrollReview, getPayrollReviewFile, createPaymentBatch, preparePaymentRetry, approvePaymentBatch, exportPaymentBatch, confirmPaymentBatch, importSyntheticPaymentResults, getPaymentFile, calculateItem };
 }

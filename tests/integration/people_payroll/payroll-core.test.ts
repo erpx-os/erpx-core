@@ -1,8 +1,8 @@
 import { afterEach,beforeAll,beforeEach,expect,it,vi } from "vitest";
 import { applyMigrations,env } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
-import { approvePayrollRun,createPaymentBatch,approvePaymentBatch,preparePaymentRetry,confirmPaymentBatch,exportPaymentBatch,getPaymentFile,decidePayrollCorrection,decidePayrollAdvance,exportPayrollReview,getPayrollReviewFile,payrollRunSchema,prepareFinalPay,finalPayPreparationSchema,requestPayrollCorrection,requestPayrollAdvance,payrollAdvanceRequestSchema,payrollAdvancePage,payrollPostSchema,verifyPayrollCostAssignment } from "@erpx/people-payroll-server/public/people-payroll";
-import { calculatePayrollRun,createPayrollRun,postPayroll } from "../../support/helpers/payroll-run-seed";
+import { createPaymentBatch,approvePaymentBatch,preparePaymentRetry,confirmPaymentBatch,exportPaymentBatch,getPaymentFile,decidePayrollCorrection,decidePayrollAdvance,exportPayrollReview,getPayrollReviewFile,payrollRunSchema,prepareFinalPay,finalPayPreparationSchema,requestPayrollCorrection,requestPayrollAdvance,payrollAdvanceRequestSchema,payrollAdvancePage,payrollPostSchema,verifyPayrollCostAssignment } from "@erpx/people-payroll-server/public/people-payroll";
+import { calculatePayrollRun,createPayrollRun,postPayroll,approvePayrollRunSeed } from "../../support/helpers/payroll-run-seed";
 import { submitPayrollReview } from "@erpx/people-payroll-server/public/payroll-readiness";
 import { getPayrollLiabilities, remitPayrollLiability, payrollRemittanceSchema } from "@erpx/people-payroll-server/public/payroll-remittance";
 import { listStaffNotifications } from "@erpx/collaboration-server/public/staff-notifications";
@@ -151,7 +151,7 @@ it("posts an approved payroll run into the finance ledger exactly once",async()=
   const calculated=await calculatePayrollRun(f.owner,String(created.id),key());
   expect(calculated.totals).toMatchObject({gross:100000,deductions:1000,employer:500,net:99000});
   const submitted=await submitRun(String(created.id),Number(calculated.version));
-  const approved=await approvePayrollRun(f.manager,String(created.id),Number(submitted.version),key());
+  const approved=await approvePayrollRunSeed(f.manager,String(created.id),Number(submitted.version),key());
   const mappingId=`payroll-mapping-${key()}`;
   await db.prepare("INSERT INTO hr_payroll_account_mappings(id,company_id,pay_group_id,chart_id,accounts_json,status,version,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,'approved',2,?,?,1,1)")
     .bind(mappingId,f.company,group,f.chart,JSON.stringify({chartId:f.chart,expenseAccountId:f.accounts.expense,employerExpenseAccountId:employerExpense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:taxLiability,employerContributionAccountId:employer}),f.owner.userId,f.reviewer.userId).run();
@@ -254,7 +254,7 @@ it("requires an independent correction decision and preserves every reviewed pay
   const calculated=await calculatePayrollRun(f.owner,String(created.id),key());
   const exported=await exportPayrollReview(f.owner,String(created.id),key());
   const submitted=await submitRun(String(created.id),Number(calculated.version));
-  const approved=await approvePayrollRun(f.manager,String(created.id),Number(submitted.version),key());
+  const approved=await approvePayrollRunSeed(f.manager,String(created.id),Number(submitted.version),key());
   const correctionEvidence=await seedAttachmentSet(db,f.owner,{targetType:"payroll_run",targetId:String(created.id),componentKind:"action",componentRef:"correction-request",purposeKey:"correction_support",expectedTargetVersion:Number(approved.version)}),correctionKey=key();
   const correction=await requestPayrollCorrection(f.owner,String(created.id),{expectedVersion:Number(approved.version),reason:"Approved allowance evidence arrived after review",attachmentSetIds:[correctionEvidence.setId]},correctionKey);
   expect(await attachmentBindingState(db,correctionEvidence.setId)).toMatchObject({set_state:"bound",link_state:"bound",binding_type:"payroll_correction_request",binding_id:String(correction.id)});
@@ -429,7 +429,7 @@ it("keeps the Payroll addon blocked through actual bank and statutory settlement
   const calculated=await calculatePayrollRun(f.owner,String(created.id),key());
   expect(calculated.totals).toMatchObject({gross:100000,deductions:1000,employer:500,net:99000});
   const submitted=await submitRun(String(created.id),Number(calculated.version));
-  const approved=await approvePayrollRun(f.manager,String(created.id),Number(submitted.version),key());
+  const approved=await approvePayrollRunSeed(f.manager,String(created.id),Number(submitted.version),key());
   const mappingId=`payroll-mapping-${key()}`;
   await db.prepare("INSERT INTO hr_payroll_account_mappings(id,company_id,pay_group_id,chart_id,accounts_json,status,version,created_by,approved_by,created_at,updated_at) VALUES(?,?,?,?,?,'approved',2,?,?,1,1)")
     .bind(mappingId,f.company,group,f.chart,JSON.stringify({chartId:f.chart,expenseAccountId:f.accounts.expense,employerExpenseAccountId:employerExpense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:taxLiability,employerContributionAccountId:employer}),f.owner.userId,f.reviewer.userId).run();
@@ -536,7 +536,7 @@ async function payrollOtherNativeFixture(purchased=true){
  const run=await createPayrollRun(f.owner,payrollRunSchema.parse({payGroupId:String(group.id),periodStart:'2026-09-01',periodEnd:'2026-09-30',payDate:'2026-10-01',currency:'THB'}),key()),runId=String(run.id);
  const assign=async(stepKey:string,userId:string)=>{const flow=await resolveFlow(db,administrator,'payroll',runId);return assignFlowPrimary(db,administrator,'payroll',runId,{stepKey,userId,expectedVersion:flow.version,recordVersion:flow.recordVersion,reason:'Original Company administrator assigns the actual eligible independent Payroll owner',saveDefault:false},key());};
  for(const [step,user] of [['calculate',f.owner.userId],['preview',f.owner.userId],['in_review',f.manager.userId],['approved',f.reviewer.userId]] as const)await assign(step,user);
- const calculated=await calculatePayrollRun(f.owner,runId,key());expect(calculated.totals).toMatchObject({gross:100000,deductions:2700,employer:1000,net:97300});const review=await exportPayrollReview(f.owner,runId,key()),reviewBytes=await (await getPayrollReviewFile(f.owner,runId,Number(review.revision))).object.text(),submitted=await submitRun(runId,Number(calculated.version)),approved=await approvePayrollRun(f.manager,runId,Number(submitted.version),key());
+ const calculated=await calculatePayrollRun(f.owner,runId,key());expect(calculated.totals).toMatchObject({gross:100000,deductions:2700,employer:1000,net:97300});const review=await exportPayrollReview(f.owner,runId,key()),reviewBytes=await (await getPayrollReviewFile(f.owner,runId,Number(review.revision))).object.text(),submitted=await submitRun(runId,Number(calculated.version)),approved=await approvePayrollRunSeed(f.manager,runId,Number(submitted.version),key());
  const mapping=await people.savePayrollAccountMapping(administrator,String(group.id),people.payrollAccountMappingSchema.parse({chartId:f.chart,expenseAccountId:f.accounts.expense,employerExpenseAccountId:accounts.employerExpense,netPayableAccountId:f.accounts.payable,taxPayableAccountId:accounts.tax,socialSecurityPayableAccountId:accounts.social,employerContributionAccountId:accounts.employer,benefitPayableAccountId:accounts.benefit,otherDeductionPayableAccountId:accounts.deduction}),key());
  await people.approvePayrollAccountMapping(f.reviewer,String(mapping.id),1,key());const postInput=payrollPostSchema.parse({accountMappingId:mapping.id,periodId:f.period,entryDate:'2026-09-30',expectedVersion:approved.version}),postKey=key(),posted=await postPayroll(f.reviewer,runId,postInput,postKey);
  expect(await postPayroll(f.reviewer,runId,postInput,postKey)).toEqual(posted);expect(await db.prepare('SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?').bind(posted.journalId).first()).toEqual({debit:101000,credit:101000});
@@ -724,7 +724,7 @@ it('constructs Payroll prerequisites from zero Company Finance references under 
  for(const [stepKey,userId]of [['calculate',s.payroll.userId],['preview',s.payroll.userId],['in_review',s.reviewer.userId],['approved',s.financeReviewer.userId]]as const){const flow=await resolveFlow(db,s.administrator,'payroll',run.id);await assignFlowPrimary(db,s.administrator,'payroll',run.id,{stepKey,userId,expectedVersion:flow.version,recordVersion:flow.recordVersion,reason:'Actual eligible Payroll preparer, independent reviewer and original Finance owner',saveDefault:false},key());}
  const calculated=await calculatePayrollRun(s.payroll,run.id,key());expect(calculated).toMatchObject({status:'preview',totals:{headcount:1,gross:100000,net:100000}});const digest=await db.prepare('SELECT input_digest FROM hr_payroll_runs WHERE id=? AND company_id=?').bind(run.id,f.company).first<string>('input_digest');if(typeof digest!=='string')throw Error('ACTUAL_CALCULATED_PAYROLL_DIGEST_REQUIRED');
  const submitted=await submitPayrollReview(s.payroll,run.id,{expectedVersion:calculated.version,inputDigest:digest},key());if(typeof submitted.version!=='number')throw Error('ACTUAL_SUBMITTED_PAYROLL_VERSION_REQUIRED');
- const approved=await s.people.approvePayrollRun(s.reviewer,run.id,submitted.version,key());if(typeof approved.version!=='number')throw Error('ACTUAL_APPROVED_PAYROLL_VERSION_REQUIRED');
+ const approved=await approvePayrollRunSeed(s.reviewer,run.id,submitted.version,key());if(typeof approved.version!=='number')throw Error('ACTUAL_APPROVED_PAYROLL_VERSION_REQUIRED');
  const mapping=await s.people.savePayrollAccountMapping(s.administrator,s.group.id,s.people.payrollAccountMappingSchema.parse({chartId:refs.chart.id,expenseAccountId:refs.expense.result.id,netPayableAccountId:refs.payable.result.id}),key());if(typeof mapping.id!=='string'||typeof mapping.version!=='number')throw Error('ACTUAL_PAYROLL_MAPPING_RECEIPT_REQUIRED');await s.people.approvePayrollAccountMapping(s.financeReviewer,mapping.id,mapping.version,key());
  const input=s.people.payrollPostSchema.parse({accountMappingId:mapping.id,periodId:refs.period.id,entryDate:'2026-09-30',expectedVersion:approved.version}),command=key(),posted=await postPayroll(s.financeReviewer,run.id,input,command);expect(posted).toMatchObject({id:run.id,status:'posted',netPayableMinor:100000});expect(await postPayroll(s.financeReviewer,run.id,input,command)).toEqual(posted);
  expect(await db.prepare('SELECT status,source_type,source_id,currency FROM finance_journals WHERE id=? AND company_id=?').bind(posted.journalId,f.company).first()).toEqual({status:'posted',source_type:'payroll',source_id:run.id,currency:'THB'});expect(await db.prepare('SELECT SUM(debit_minor) debit,SUM(credit_minor) credit FROM finance_journal_lines WHERE journal_id=?').bind(posted.journalId).first()).toEqual({debit:100000,credit:100000});

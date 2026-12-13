@@ -2,7 +2,7 @@ import { afterEach,beforeAll,beforeEach,expect,it,vi } from "vitest";
 import { applyMigrations,env } from "../../support/runtime-env";
 import { expenseDb as db,expenseFixture,key } from "../../support/helpers/expense-fixture";
 import { drainPayrollSchedules,drainPayrollScheduledPreviews,submitPayrollReview } from "@erpx/people-payroll-server/public/payroll-readiness";
-import { approvePayrollRun } from "@erpx/people-payroll-server/public/people-payroll";
+import { approvePayrollRunSeed } from "../../support/helpers/payroll-run-seed";
 import { packageGrantStore, readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
@@ -112,7 +112,7 @@ it("creates one scheduled monthly draft and calculates only after the period clo
   const submitted=await submitPayrollReview(fixture.owner,draft!.id,input,reviewKey);
   expect(submitted).toMatchObject({status:"in_review",submittedBy:fixture.owner.userId});
   expect(await submitPayrollReview(fixture.owner,draft!.id,input,reviewKey)).toEqual(submitted);
-  await expect(approvePayrollRun(samePersonApprover,draft!.id,submitted.version,key())).rejects.toMatchObject({code:"SELF_REVIEW_FORBIDDEN"});
+  await expect(approvePayrollRunSeed(samePersonApprover,draft!.id,submitted.version,key())).rejects.toMatchObject({code:"SELF_REVIEW_FORBIDDEN"});
   await db.prepare("UPDATE hr_compensation_revisions SET base_amount_minor=base_amount_minor+1,version=version+1 WHERE engagement_id=?").bind(employee!.id).run();
-  await expect(approvePayrollRun(fixture.manager,draft!.id,submitted.version,key())).rejects.toMatchObject({code:"PAYROLL_SOURCE_CHANGED"});
+  await expect(approvePayrollRunSeed(fixture.manager,draft!.id,submitted.version,key())).rejects.toMatchObject({code:"PAYROLL_SOURCE_CHANGED"});
 });

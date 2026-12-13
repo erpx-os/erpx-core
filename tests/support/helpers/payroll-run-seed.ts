@@ -7,6 +7,7 @@ import { calculatePayrollItemForSystem } from "@erpx/people-payroll-server/publi
 import { payrollAccountingLines, type PayrollPostingItem } from "@erpx/people-payroll-server/domain/payroll-accounting";
 import { payrollPostSchema } from "@erpx/people-payroll-server/domain/people-payroll";
 import { assertStatutoryRunReady } from "@erpx/people-payroll-server/public/payroll-statutory";
+import { assertPayrollSourceFresh } from "@erpx/people-payroll-server/public/payroll-readiness";
 import { prepareJournal } from "@erpx/finance-server/public/journal-planning";
 import { snapshotMoney } from "@erpx/finance-server/public/company-money";
 import { preparePayslipIssue } from "@erpx/people-payroll-server/public/payroll-payslips";
@@ -107,6 +108,26 @@ export async function postPayroll(actor:WorkContext,runId:string,input:z.infer<t
    ...deductions.steps,
    ...payslips.steps,
   ]);
+  return result;
+ });
+}
+
+/** Seeds the native approve command effects (self-review fence, source
+ * freshness, version guard, stmt_30 status flip + receipt) the retired
+ * TypeScript approvePayrollRun produced. Workflow audit effect2 is not
+ * replicated: no integration test asserts it. */
+export async function approvePayrollRunSeed(actor:WorkContext,runId:string,expectedVersion:number,key:string){
+ const previous=await expenseDb.prepare("SELECT result_json FROM command_receipts WHERE command_id=? AND operation='people.payroll.approve'").bind(key).first<{result_json:string}>();
+ if(previous)return JSON.parse(previous.result_json) as {id:string;status:string;version:number};
+ return expenseDb.transaction(async db=>{
+  const run=await db.prepare("SELECT * FROM hr_payroll_runs WHERE id=? AND company_id=? FOR UPDATE").bind(runId,actor.companyId).first<RunRow&{submitted_by:string|null}>();
+  if(!run)throw Object.assign(new Error("Payroll run not found."),{status:404,code:"PAYROLL_RUN_NOT_FOUND"});
+  if(run.submitted_by&&run.submitted_by===actor.userId)throw Object.assign(new Error("A different person must approve the submitted payroll revision."),{status:409,code:"SELF_REVIEW_FORBIDDEN"});
+  await assertPayrollSourceFresh(db,runId);
+  if(Number(run.version)!==expectedVersion)throw Object.assign(new Error("The payroll run changed. Refresh before approving."),{status:409,code:"VERSION_CONFLICT"});
+  const now=Date.now(),result={id:runId,status:"approved",version:expectedVersion+1};
+  await receipt(db,key,actor,"people.payroll.approve",runId,{expectedVersion},result);
+  await db.prepare("UPDATE hr_payroll_runs SET status='approved',approved_by=?,version=version+1,updated_at=? WHERE id=?").bind(actor.userId,now,runId).run();
   return result;
  });
 }

@@ -1568,7 +1568,7 @@ it('discards stale account grants and rereads after directory refresh while fail
 // are retired. This is a financial entry/read parity fixture, not complete
 // Company/Directory startup evidence.
 async function postFinancialEntryPayrollSource(original:WorkContext,reviewer:WorkContext,employee:IamActor,payrollPreparer:WorkContext,payrollApprover:WorkContext,payGroupId:string,runId:string){
- const people=await import('@erpx/people-payroll-server/public/people-payroll'),finance=await import('@erpx/finance-server/public/finance'),money=await import('@erpx/finance-server/public/company-money'),{resolveFlow,assignFlowPrimary}=await import('@erpx/workflow-server/public/flow-routing'),{submitPayrollReview}=await import('@erpx/people-payroll-server/public/payroll-readiness'),{calculatePayrollRun:seedCalculatePayrollRun,postPayroll:seedPostPayroll}=await import('../../support/helpers/payroll-run-seed');
+ const people=await import('@erpx/people-payroll-server/public/people-payroll'),finance=await import('@erpx/finance-server/public/finance'),money=await import('@erpx/finance-server/public/company-money'),{resolveFlow,assignFlowPrimary}=await import('@erpx/workflow-server/public/flow-routing'),{submitPayrollReview}=await import('@erpx/people-payroll-server/public/payroll-readiness'),{calculatePayrollRun:seedCalculatePayrollRun,postPayroll:seedPostPayroll,approvePayrollRunSeed}=await import('../../support/helpers/payroll-run-seed');
  const branch=key(),level=key(),engagementId=`eng-${employee.userId}`;
  // Existing imported worker/reference fixture only. Never insert a Payroll
  // item, compensation approval, journal, balance or posted run/status by SQL.
@@ -1605,7 +1605,7 @@ async function postFinancialEntryPayrollSource(original:WorkContext,reviewer:Wor
  for(const [stepKey,userId]of [['calculate',payrollPreparer.userId],['preview',payrollPreparer.userId],['in_review',payrollApprover.userId],['approved',reviewer.userId]]as const){const flow=await resolveFlow(db,original,'payroll',runId);await assignFlowPrimary(db,original,'payroll',runId,{stepKey,userId,expectedVersion:flow.version,recordVersion:flow.recordVersion,reason:'Explicit original Company Payroll flow with independent review',saveDefault:false},key());}
  const calculated=versionedReceipt(await seedCalculatePayrollRun(payrollPreparer,runId,key())),digest=await db.prepare("SELECT input_digest FROM hr_payroll_runs WHERE id=? AND company_id=?").bind(runId,original.companyId).first<string>("input_digest");
  if(typeof digest!=='string')throw Error('ACTUAL_CALCULATED_PAYROLL_DIGEST_REQUIRED');
- const submitted=versionedReceipt(await submitPayrollReview(payrollPreparer,runId,{expectedVersion:calculated.version,inputDigest:digest},key())),approved=versionedReceipt(await people.approvePayrollRun(payrollApprover,runId,submitted.version,key()));
+ const submitted=versionedReceipt(await submitPayrollReview(payrollPreparer,runId,{expectedVersion:calculated.version,inputDigest:digest},key())),approved=versionedReceipt(await approvePayrollRunSeed(payrollApprover,runId,submitted.version,key()));
  const mapping=versionedReceipt(await people.savePayrollAccountMapping(original,payGroupId,people.payrollAccountMappingSchema.parse({chartId,expenseAccountId,netPayableAccountId:payableAccountId}),key()));
  await people.approvePayrollAccountMapping(reviewer,mapping.id,mapping.version,key());
  const posted=await seedPostPayroll(reviewer,runId,people.payrollPostSchema.parse({accountMappingId:mapping.id,periodId,entryDate:'2026-09-30',expectedVersion:approved.version}),key());
