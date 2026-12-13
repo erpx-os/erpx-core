@@ -405,6 +405,15 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     origin: firstOrigin,
     timeoutMs: 10_000,
   });
+  // Manufacturing read-plan transport (native-manufacturing-read.ts): without
+  // this publication the bridge stays unconfigured in this harness and
+  // MANUFACTURING_NATIVE_READ_UNAVAILABLE masks the expected
+  // ATTACHMENT_TARGET_CHANGED probe in suite 06 (N404 census, 12 titles).
+  process.env.ERPX_NATIVE_MANUFACTURING_READ_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [{ origin: firstOrigin, holdingSlug: firstSlug, holdingId: first.id }],
+  });
   process.env.ERPX_NATIVE_FINANCE_COMPANY_MONEY_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
     timeoutMs: 10_000,
