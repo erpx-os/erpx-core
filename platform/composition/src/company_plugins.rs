@@ -8,7 +8,8 @@ use axum::{
     routing::get,
 };
 use erpx_commercial_server::public::company_plugins::{
-    GithubPluginCatalogue, PluginSource, install_company_plugin, list_company_plugins, withdraw_company_plugin,
+    GithubPluginCatalogue, PluginSource, install_company_plugin, list_company_plugins,
+    withdraw_company_plugin,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -175,9 +176,15 @@ async fn read(
                             )
                             .await?;
                             let site_measurement = if installed.iter().any(|installation| {
-                                matches!(installation.manifest.tile.source, PluginSource::NextSiteMeasurement)
+                                matches!(
+                                    installation.manifest.tile.source,
+                                    PluginSource::NextSiteMeasurement
+                                )
                             }) {
-                                crate::crm_activity_workspace::plugin_site_measurement(connection, context).await?
+                                crate::crm_activity_workspace::plugin_site_measurement(
+                                    connection, context,
+                                )
+                                .await?
                             } else {
                                 None
                             };
