@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40565,
+    "revision": 40570,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:48:39.109Z",
-      "expiresAt": "2026-12-13T23:18:39.109Z",
+      "heartbeatAt": "2026-12-13T22:50:52.968Z",
+      "expiresAt": "2026-12-13T23:20:52.968Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -37432,8 +37432,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:33:13.790Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44704,8 +44704,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:41:20.730Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
@@ -52014,8 +52014,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -243870,8 +243870,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:10.898Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -258121,8 +258121,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288378,8 +288378,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -290741,8 +290741,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:21:15.449Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -299986,8 +299986,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:47:07.324Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -318196,8 +318196,15 @@
         "kind": "migration",
         "dependsOn": [],
         "requiredPorts": [],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:50:49.221Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
+          "generation": 356
+        },
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
         "implementedCommit": "efe042661dc850b09848f10917a177ee42945b15",
         "lastPushedSha": "efe042661dc850b09848f10917a177ee42945b15",
@@ -318250,7 +318257,7 @@
             "removalCondition": "Retain authorized launch-choice server composition until its native owner adapter passes parity checks."
           }
         ],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -322658,22 +322665,136 @@
           "resource:gateway",
           "owner:agent"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:45:56.932Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "7eed38378155db2c16df9fdc5ef90267040c972e",
+        "lastPushedSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 4,
+            "after": 4,
+            "sourceSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+            "residual": [
+              {
+                "path": "7eed38378155db2c16df9fdc5ef90267040c972e:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "7eed38378155db2c16df9fdc5ef90267040c972e:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W395 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+            "note": "R8W395 packet: Rust R3 2/2, TS 26/26, cargo check pass; PINNED_NODE pre-existing."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 4,
+            "after": 4,
+            "sourceSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+            "residual": [
+              {
+                "path": "7eed38378155db2c16df9fdc5ef90267040c972e:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "7eed38378155db2c16df9fdc5ef90267040c972e:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W395 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+            "note": "R8W395 packet: Rust R3 2/2, TS 26/26, cargo check pass; PINNED_NODE pre-existing."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)platform/runtime/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 4,
+            "after": 4,
+            "sourceSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+            "residual": [
+              {
+                "path": "7eed38378155db2c16df9fdc5ef90267040c972e:platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "7eed38378155db2c16df9fdc5ef90267040c972e:platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/native-runtime-control-plane.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "platform/runtime/server/src/adapters/runtime/postgres.ts",
+                "writes": 1,
+                "removalTaskId": "integration.r3.next-api-native-reads",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W395 packet."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "7eed38378155db2c16df9fdc5ef90267040c972e",
+            "note": "R8W395 packet: Rust R3 2/2, TS 26/26, cargo check pass; PINNED_NODE pre-existing."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Mount the ported R3 owner reads, rebuild/restart the private native API, verify the dev gateway routes, retire only verified TypeScript handlers, and commit/push the integrated milestone.",
+        "nextAction": "Checkpointed Train R8-149.",
         "handoff": {
           "runId": "run-20261128-r3integ2",
           "agentId": "lead-opencode",
@@ -322681,7 +322802,8 @@
           "previousStatus": "in_progress",
           "reason": "Recovery: Recovered after verifying pushed milestones 06d763a5a, cd6239516 and 921e4f5a3; expired generation 231 lease, WIP preserved",
           "nextAction": "Mount the ported R3 owner reads, rebuild/restart the private native API, verify the dev gateway routes, retire only verified TypeScript handlers, and commit/push the integrated milestone."
-        }
+        },
+        "retireTaskId": "retire.runtime.connections"
       },
       {
         "id": "integration.r3.files-link-set",
@@ -417060,8 +417182,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:48:39.109Z",
-          "expiresAt": "2026-12-13T23:18:39.109Z",
+          "heartbeatAt": "2026-12-13T22:50:52.968Z",
+          "expiresAt": "2026-12-13T23:20:52.968Z",
           "generation": 356
         },
         "baseSha": null,
@@ -417192,17 +417314,17 @@
       "migratedPackets": 3218,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 9,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
         "migrated": 3218,
-        "blocked": 159,
+        "blocked": 158,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:48:39.117Z",
+    "updatedAt": "2026-12-13T22:50:55.631Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
