@@ -27,6 +27,16 @@ use erpx_customer_360_server::public::customer_portal_http::{
     CustomerPortalHttpBackend, CustomerPortalHttpCommandFuture, CustomerPortalHttpCommandRequest,
     CustomerPortalHttpFuture, CustomerPortalHttpReadRequest,
 };
+use erpx_customer_360_server::public::customer_portal_quick_access::{
+    PortalItemWire, PortalQuickAccessActor, PortalQuickAccessAuthority, PortalQuickAccessFuture,
+    PortalQuickAccessPreferenceStore, PortalQuickAccessSaveInput, PortalQuickAccessSource,
+    PortalQuickAccessVerified, PortalQuickAccessVerifyRequest, QUICK_ACCESS_SURFACE,
+    QuickAccessPreferenceWire,
+};
+use erpx_customer_360_server::public::customer_portal_quick_access_http::holding_binding_id;
+use erpx_work_projection_server::public::quick_access_preferences::{
+    SaveQuickAccessInput, read_quick_access, save_quick_access,
+};
 use erpx_customer_authority_server::public::portal_evidence::{
     PortalEvidenceWitness, prepare_portal_evidence_change, record_portal_evidence_change,
 };
@@ -678,6 +688,225 @@ impl<C: Clock + Send + Sync + 'static> CustomerPortalHttpBackend for CustomerPor
 }
 fn identity_revision(actor: &PortalCustomerActor) -> String {
     hex::encode(Sha256::digest(format!("[{},{}]", json_str(&actor.user_id), json_str(&actor.email)).as_bytes()))
+}
+
+fn quick_access_not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+/// Per-Holding portal backends behind the shared quick-access ports:
+/// authority dispatches by (host, slug); source dispatches by binding id
+/// (`context_key`), the only scope the source port receives.
+pub struct PortalQuickAccessBackends<C: Clock + Send + Sync + 'static> {
+    by_target: BTreeMap<(String, String), Arc<CustomerPortalBackend<C>>>,
+    by_context_key: BTreeMap<String, Arc<CustomerPortalBackend<C>>>,
+}
+
+impl<C: Clock + Send + Sync + 'static> PortalQuickAccessBackends<C> {
+    pub fn new(
+        entries: Vec<((String, String), String, Arc<CustomerPortalBackend<C>>)>,
+    ) -> Self {
+        let mut by_target = BTreeMap::new();
+        let mut by_context_key = BTreeMap::new();
+        for ((host, slug), context_key, backend) in entries {
+            by_context_key.insert(context_key, backend.clone());
+            by_target.insert((host, slug), backend);
+        }
+        Self {
+            by_target,
+            by_context_key,
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> PortalQuickAccessAuthority
+    for PortalQuickAccessBackends<C>
+{
+    fn verify<'a>(
+        &'a self,
+        request: PortalQuickAccessVerifyRequest<'a>,
+    ) -> PortalQuickAccessFuture<'a, PortalQuickAccessVerified> {
+        Box::pin(async move {
+            let backend = self
+                .by_target
+                .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
+                .ok_or_else(quick_access_not_found)?;
+            let now = backend.clock.now().get();
+            let (actor, session, _token, audience) = backend
+                .actor(request.host, request.headers, now)
+                .await
+                .map_err(UnitError::business)?;
+            let mut conn = backend
+                .control
+                .raw()
+                .acquire()
+                .await
+                .map_err(|_| unavailable())?;
+            let context_key = holding_binding_id(
+                &mut conn,
+                backend.holding_id.as_str(),
+                &backend.holding_slug,
+            )
+            .await?;
+            Ok(PortalQuickAccessVerified {
+                actor: PortalQuickAccessActor {
+                    user_id: actor.user_id,
+                    email: actor.email,
+                    session_id: session.session_id,
+                },
+                context_key,
+                audience,
+                environment: Some(backend.policy.environment.clone()),
+            })
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> PortalQuickAccessSource
+    for PortalQuickAccessBackends<C>
+{
+    fn items<'a>(
+        &'a self,
+        actor: &'a PortalQuickAccessActor,
+        context_key: &'a str,
+    ) -> PortalQuickAccessFuture<'a, Vec<PortalItemWire>> {
+        Box::pin(async move {
+            let backend = self
+                .by_context_key
+                .get(context_key)
+                .ok_or_else(quick_access_not_found)?;
+            let customer = PortalCustomerActor::new(
+                actor.user_id.clone(),
+                actor.email.clone(),
+                Some(PortalHolding {
+                    id: backend.holding_id.as_str().to_owned(),
+                    slug: backend.holding_slug.clone(),
+                    name: backend.holding_slug.clone(),
+                }),
+            )?;
+            let mode = mode()?;
+            let prod = production();
+            let now = backend.clock.now().get();
+            let clock = backend.clock.clone();
+            let catalogue =
+                CustomerPortalBackend::<C>::catalogue().map_err(UnitError::business)?;
+            let holding_id = backend.holding_id.as_str().to_owned();
+            let read_id = format!("customer-read-{}", uuid::Uuid::new_v4());
+            let projection = PgUnitOfWork::new(backend.holding.clone())
+                .run_once(TransactionOptions::default(), move |connection| {
+                    let customer = customer.clone();
+                    let clock = clock.clone();
+                    let holding_id = holding_id.clone();
+                    let read_id = read_id.clone();
+                    Box::pin(async move {
+                        let result: Result<CustomerPortalProjection, UnitError> = async move {
+                            lock_portal_enabled_sources(&mut *connection, mode).await?;
+                            let fence = if mode == PackageEnforcementMode::Disabled {
+                                None
+                            } else {
+                                Some(PortalPurchaseFence::bind(&mut *connection).await?)
+                            };
+                            let scope = purchase_scope(
+                                &mut *connection, &customer, mode, prod,
+                                fence.as_ref(), &*clock, &catalogue, now,
+                            )
+                            .await?;
+                            let mut unit = Unit::new(
+                                connection,
+                                clock.clone(),
+                                catalogue,
+                                mode,
+                                prod,
+                                fence,
+                                holding_id.clone(),
+                            );
+                            customer_portal_projection(
+                                &customer, &scope, &mut unit, now, &read_id,
+                            )
+                            .await
+                        }
+                        .await;
+                        result.map_err(PgTransactionError::Business)
+                    })
+                })
+                .await
+                .map_err(uow_error)
+                .map_err(UnitError::business)?;
+            Ok(projection
+                .items
+                .into_iter()
+                .map(|item| PortalItemWire {
+                    binding_id: item.binding_id,
+                    number: item.number,
+                    kind: item.kind,
+                    state: item.state,
+                    due_date: item.due_date,
+                })
+                .collect())
+        })
+    }
+}
+
+fn quick_access_store_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            "SESSION_PREFERENCE_UNAVAILABLE",
+            "Your personal shortcuts could not be saved.",
+        ),
+    }
+}
+
+/// Work Projection quick-access store executed inside
+/// `PgPortalQuickAccessPreferences`' Control transaction; no Control pool,
+/// clock, or preference SQL here (mirrors `LegalPortalPreferences`).
+pub struct CustomerPortalQuickAccessStore;
+
+impl PortalQuickAccessPreferenceStore for CustomerPortalQuickAccessStore {
+    fn read<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        user_id: &'a str,
+        context_key: &'a str,
+    ) -> PortalQuickAccessFuture<'a, QuickAccessPreferenceWire> {
+        Box::pin(async move {
+            let saved =
+                read_quick_access(connection, user_id, QUICK_ACCESS_SURFACE, context_key)
+                    .await
+                    .map_err(quick_access_store_business)?;
+            Ok(QuickAccessPreferenceWire {
+                pinned_ids: saved.pinned_ids,
+                version: saved.version,
+            })
+        })
+    }
+
+    fn save<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        input: &'a PortalQuickAccessSaveInput,
+        now: i64,
+    ) -> PortalQuickAccessFuture<'a, QuickAccessPreferenceWire> {
+        Box::pin(async move {
+            let work_input = SaveQuickAccessInput {
+                user_id: input.user_id.clone(),
+                surface: input.surface.clone(),
+                context_key: input.context_key.clone(),
+                pinned_ids: input.pinned_ids.clone(),
+                expected_version: input.expected_version,
+                available_ids: input.available_ids.clone(),
+                request_key: input.request_key.clone(),
+            };
+            let saved = save_quick_access(connection, &work_input, now)
+                .await
+                .map_err(quick_access_store_business)?;
+            Ok(QuickAccessPreferenceWire {
+                pinned_ids: saved.pinned_ids,
+                version: saved.version,
+            })
+        })
+    }
 }
 
 

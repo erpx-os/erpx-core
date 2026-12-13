@@ -5683,6 +5683,10 @@ async fn assemble_checked(
         let mut customer_360_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut customer_portal_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut customer_portal_quick_access_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut customer_portal_quick_access_backends = Vec::new();
         let mut customer_directory_targets = Vec::new();
         let mut customer_metric_targets = Vec::new();
         let mut customer_notes_targets = Vec::new();
@@ -8507,7 +8511,45 @@ async fn assemble_checked(
                                 backend: customer_portal_backend.clone(),
                             },
                         );
+                        let mut control_conn = pools[0]
+                            .raw()
+                            .acquire()
+                            .await
+                            .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?;
+                        let holding_target =
+                            erpx_customer_360_server::public::customer_portal_quick_access_http::portal_quick_access_target(
+                                &mut control_conn,
+                                holding.host.clone(),
+                                format!("https://{}", holding.host),
+                                holding.registration.slug.clone(),
+                                holding.registration.holding_id.as_str(),
+                            )
+                            .await
+                            .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?;
+                        let context_key = holding_target.context_key.clone();
+                        customer_portal_quick_access_targets.push(holding_target);
+                        customer_portal_quick_access_backends.push((
+                            (holding.host.clone(), holding.registration.slug.clone()),
+                            context_key.clone(),
+                            customer_portal_backend.clone(),
+                        ));
                         if let Some(portal) = portal_product {
+                            customer_portal_quick_access_targets.push(
+                                erpx_customer_360_server::public::customer_portal_quick_access_http::portal_quick_access_target(
+                                    &mut control_conn,
+                                    portal.host.clone(),
+                                    portal.origin.clone(),
+                                    holding.registration.slug.clone(),
+                                    holding.registration.holding_id.as_str(),
+                                )
+                                .await
+                                .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?,
+                            );
+                            customer_portal_quick_access_backends.push((
+                                (portal.host.clone(), holding.registration.slug.clone()),
+                                context_key.clone(),
+                                customer_portal_backend.clone(),
+                            ));
                             customer_portal_targets.push(
                                 erpx_customer_360_server::public::customer_portal_http::CustomerPortalHttpTarget {
                                     host: portal.host.clone(),
@@ -10920,6 +10962,29 @@ async fn assemble_checked(
             router = router.merge(
                 erpx_customer_360_server::public::customer_portal_http::customer_portal_http_router(
                     customer_portal_targets,
+                )
+                .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !customer_portal_quick_access_targets.is_empty() {
+            let quick_access_backends = Arc::new(
+                crate::customer_portal::PortalQuickAccessBackends::new(
+                    customer_portal_quick_access_backends,
+                ),
+            );
+            router = router.merge(
+                erpx_customer_360_server::public::customer_portal_quick_access_http::customer_portal_quick_access_http_router(
+                    customer_portal_quick_access_targets,
+                    quick_access_backends.clone(),
+                    quick_access_backends,
+                    Arc::new(
+                        erpx_customer_360_server::public::customer_portal_quick_access::PgPortalQuickAccessPreferences::new(
+                            pools[0].clone(),
+                            clock.clone(),
+                            Arc::new(crate::customer_portal::CustomerPortalQuickAccessStore),
+                        ),
+                    ),
                 )
                 .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?,
             );
