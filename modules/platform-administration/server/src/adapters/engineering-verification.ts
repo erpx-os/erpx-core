@@ -12,7 +12,6 @@ import { createEngineeringVerificationApplication } from "../application/enginee
 import {NativeEngineeringEnrollmentError,nativeEnrollEngineeringVerification} from "./native-engineering-enrollment-command";
 import {nativeEngineeringActiveRead,nativeEngineeringPriorRead} from "./native-engineering-verification-read/client";
 import { selectOneSql } from "./native-owner-write";
-import { releaseTableExistsSql } from "./release-predicate";
 import {fillReadHead,platformReadHeads} from "./platform-read-heads";
 import fenceContract from "./engineering-verification-sources.json" with { type: "json" };
 import { isEngineeringVerificationOrigin as acceptsOrigin, type EngineeringAttestation, type EngineeringAttestationFacts } from "../domain/engineering-verification";
@@ -115,14 +114,22 @@ function nativeEngineeringIdentityPredicate(roster:NativeEngineeringRoster){
  const allowed=writes.map(e=>`(d.datname='erpx_dev_rust_${e.token}' AND d.oid=${e.oid}::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:${e.token}')`).join(' OR ');
  return fillReadHead(fenceTemplate,{postmasterStartedMs:String(roster.postmasterStartedMs),allowed});
 }
-/** Code-owned expression and sealed hexadecimal context; guards remain inside the native transaction. */
+/** Code-owned expression and sealed hexadecimal context; guards remain inside the native transaction.
+ * @deprecated Retained only until every consumer cuts over to the native
+ * identity port (task `retire.platform_administration.retained-renderers`,
+ * wave 3). The byte-identical Rust renderer is
+ * `engineering_verification_predicate` in `engineering_verification.rs`;
+ * new callers must use the Rust-rendered fragment, never this generator. */
 export function engineeringVerificationPredicate(companyExpression: string) {
   const context = engineeringVerificationContext();
   if (!context) return "FALSE";
   const identity=context.nativeRoster?nativeEngineeringIdentityPredicate(context.nativeRoster):`current_database() IN ('erpx_browser_${context.run}_h001_db','erpx_browser_${context.run}_h002_db','erpx_browser_${context.run}_h003_db')`;
   // The persisted context sub-read is rendered through the owner-local EXISTS
-  // head; the database-identity fence above stays in this caller's own SQL.
-  return `(${identity} AND ${releaseTableExistsSql('engineering_verification_contexts engineering', `engineering.company_id=${companyExpression} AND engineering.run_id='${context.run}' AND engineering.source_fingerprint='${context.sourceFingerprint}' AND engineering.software_version='${context.softwareVersion}' AND engineering.release_manifest_sha256='${context.fileManifestSha256}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint`)})`;
+  // head directly (byte-identical to the former `releaseTableExistsSql`
+  // wrapper), so this file no longer depends on the retained
+  // `release-predicate.ts` generator slated for deletion; the
+  // database-identity fence above stays in this caller's own SQL.
+  return `(${identity} AND EXISTS(${fillReadHead(platformReadHeads.selectOneFromWhere, { from: 'engineering_verification_contexts engineering', gap: ' ', where: `engineering.company_id=${companyExpression} AND engineering.run_id='${context.run}' AND engineering.source_fingerprint='${context.sourceFingerprint}' AND engineering.software_version='${context.softwareVersion}' AND engineering.release_manifest_sha256='${context.fileManifestSha256}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint` })})`;
 }
 export async function isolatedEngineeringVerification(db: SqlDatabase, companyId: string) {
   const context = engineeringVerificationContext();
