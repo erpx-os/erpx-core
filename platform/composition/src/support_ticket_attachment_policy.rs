@@ -234,6 +234,11 @@ async fn origin_visible(
             )
             .into())
         }
+        // Migration 1048 admits only typed POS, PMS and Asset Ticket
+        // origins. A Staff Task origin belongs to the separate Staff
+        // Task Files owner (`staff_task_record_origin`) and must never
+        // be admitted as a persisted Ticket source here.
+        SourceRecordKind::StaffTask => Err(invalid_origin().into()),
         _ => Err(invalid_origin().into()),
     }
 }
@@ -286,6 +291,8 @@ pub async fn require_support_ticket_attachment_read(
 
     // The Holding source constraint requires typed Tickets to be POS, PMS,
     // or Asset. General, sales order and Field intake have no typed source.
+    // Staff Task is not a Ticket source (migration 1048); its Records
+    // origin is composed separately for the Staff Task Files owner.
     if let Some((kind, id)) = parsed_origin(&row)?
         && !origin_visible(connection, current, catalogue, modes, kind, &id, now).await?
     {
