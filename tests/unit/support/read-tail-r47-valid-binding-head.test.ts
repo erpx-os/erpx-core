@@ -209,3 +209,95 @@ describe('support next-read-family-4 portal/PMS/Workflow/Identity contracts', ()
     expect(totalSelects()).toBeLessThan(18);
   });
 });
+
+/** retire.support.next-read-family-5. Reconciliation of the recorded 18-token
+ * scope at this base: every Support-local executable fragment is already a
+ * native kind (families 1-4 above). The two remaining SELECT tokens are the
+ * cross-module `supportTicketsProjection` string and one doc comment in the
+ * bridge. The projection's only live-tree consumer is Files'
+ * `customer-portal-files.ts`, where the import is dead (the portal reads run
+ * through native `RD_FILES_PORTAL_*` kinds), so the token cannot be cut from
+ * inside the Support allowlist: deletion needs the Files import removal and
+ * the Support package-export removal (lead anchors in the OCW959 report).
+ * These pins byte-pin the retained statement, prove the zero-execution
+ * caller, and trip when the lead cutover lands. */
+describe('support next-read-family-5 cross-owner projection contract', () => {
+  test('the sole executable SELECT token is the byte-pinned tickets projection', () => {
+    const finalRoot = src('final-root-owner-projection-sources.ts');
+    const match = finalRoot.match(/supportTicketsProjection = "((?:\\.|[^"\\])*)"/);
+    expect(match).not.toBeNull();
+    const sql = match![1].replaceAll('\\"', '"');
+    const columns = [
+      'id', 'company_id', 'branch_id', 'department_id', 'order_id', 'customer_id',
+      'title', 'issue', 'owner_id', 'due_date', 'status', 'blocked_reason',
+      'resolution', 'resolved_by', 'resolved_at', 'confirmation_note_id',
+      'confirmation_note_version', 'version', 'created_by', 'created_at',
+      'updated_at', 'sla_policy_id', 'sla_policy_version', 'sla_clock_json',
+      'source_kind', 'confirmed_by', 'confirmed_at', 'confirmation_reason',
+      'source_record_json',
+    ];
+    expect(sql).toBe(`SELECT ${columns.map((c) => `"${c}"`).join(',')} FROM support_tickets`);
+    expect(sql).not.toContain(';');
+    const hospitality = src('hospitality-owner-projection-sources.ts');
+    expect(hospitality).toContain('support_tickets: supportTicketsProjection,');
+    // Exactly one executable token: every other .ts file (the bridge's doc
+    // comment aside) carries no SELECT at all.
+    for (const rel of readdirSync(srcRoot, { recursive: true })) {
+      if (!String(rel).endsWith('.ts')) continue;
+      const name = String(rel).replaceAll('\\', '/');
+      if (name === 'adapters/final-root-owner-projection-sources.ts') continue;
+      if (name === 'adapters/native-support-read.ts') continue;
+      const text = readFileSync(resolve(srcRoot, name), 'utf8');
+      expect(text, name).not.toContain('SELECT ');
+      expect(text, name).not.toContain('FROM support_tickets');
+    }
+    expect(totalSelects()).toBe(2);
+  });
+
+  test('the sole external consumer imports the projection but never executes it', () => {
+    const files = readFileSync(
+      resolve(__dirname, '../../../modules/files/server/src/adapters/customer-portal-files.ts'),
+      'utf8',
+    );
+    // Dead import only: the identifier occurs once (the import line), the
+    // support_tickets relation/key is never projected, and every portal read
+    // executes a native Files kind instead.
+    expect(files.match(/supportProjectionSources/g)?.length).toBe(1);
+    expect(files).not.toContain('support_tickets');
+    expect(files).not.toContain('.support_tickets');
+    expect(files).toContain('RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE');
+    expect(files).toContain('RD_FILES_PORTAL_TARGET_SET');
+    const pub = readFileSync(
+      resolve(srcRoot, 'public/hospitality-owner-projection-sources.ts'),
+      'utf8',
+    );
+    expect(pub).toContain('hospitalityOwnerProjectionSources');
+    // Tripwire: lead removes these exports with the Files import, then flips
+    // this family-5 describe to absence pins and deletes the TS sources.
+    const pkg = readFileSync(
+      resolve(__dirname, '../../../modules/support/server/package.json'),
+      'utf8',
+    );
+    expect(pkg).toContain('"./adapters/final-root-owner-projection-sources"');
+    expect(pkg).toContain('"./adapters/hospitality-owner-projection-sources"');
+    expect(pkg).toContain('"./public/hospitality-owner-projection-sources"');
+  });
+
+  test('every literal bridge kind used in Support sources is mirrored in the TS bridge', () => {
+    const bridge = src('native-support-read.ts');
+    const mirrored = new Set(
+      [...bridge.matchAll(/'(support_(?:rd|gd|lock)_[a-z0-9_]+)'/g)].map((m) => m[1]),
+    );
+    expect(mirrored.size).toBeGreaterThanOrEqual(70);
+    const used = new Set<string>();
+    for (const rel of readdirSync(srcRoot, { recursive: true })) {
+      if (!String(rel).endsWith('.ts')) continue;
+      const name = String(rel).replaceAll('\\', '/');
+      if (name === 'adapters/native-support-read.ts') continue;
+      const text = readFileSync(resolve(srcRoot, name), 'utf8');
+      for (const m of text.matchAll(/nativeSupport\w+\(\s*'([^']+)'/g)) used.add(m[1]);
+    }
+    expect(used.size).toBeGreaterThan(0);
+    for (const kind of used) expect(mirrored.has(kind), kind).toBe(true);
+  });
+});

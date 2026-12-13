@@ -56,7 +56,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
     expect(purchases).not.toContain('FROM command_receipts');
   });
 
-  it('pins the owner TypeScript SELECT KPI at 33 (before 34)', () => {
+  it('pins the owner TypeScript SELECT KPI at 1 (34 at the original slice)', () => {
     const src = resolve(root, 'modules/quality/server/src');
     let total = 0;
     const walk = (dir: string) => {
@@ -68,6 +68,34 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
     };
     walk(src);
     expect(total).toBe(1);
+  });
+
+  it('keeps record-purchases as the sole TypeScript producer of the unscoped kind', () => {
+    const src = resolve(root, 'modules/quality/server/src');
+    const producers: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name.endsWith('.ts') && readFileSync(path, 'utf8').includes(`"${KIND}"`)) producers.push(path.slice(src.length + 1));
+      }
+    };
+    walk(src);
+    expect(producers).toEqual(['adapters/record-purchases.ts']);
+  });
+
+  it('never exposes the committed kind on the SQL-text plan route', () => {
+    const plan = plans.slice(plans.indexOf('pub fn plan_statement('), plans.indexOf('pub fn data_statement('));
+    expect(plan).not.toContain('RD_ALERT_HOLD_ID');
+    expect(plan).not.toContain('RD_HOLD_EXISTS');
+    expect(plan).not.toContain('RD_SPEC_EXISTS');
+  });
+
+  it('pins the live composition mount for the committed read route', () => {
+    const mounts = read('platform/composition/src/native_lane_mounts.rs');
+    expect(mounts).toContain('erpx_quality_server::public::native_quality_read::router_for_holdings(');
+    expect(mounts).toContain('erpx_quality_server::public::native_quality_read::NativeQualityReadTarget');
+    expect(mounts).toContain('PRIVATE_API_QUALITY_NATIVE_READ_INVALID');
   });
 });
 

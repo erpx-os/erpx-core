@@ -217,4 +217,86 @@ describe('Records read-tail r32 retirement check', () => {
     walk(srcRoot);
     expect(saveRefs).toBe(0);
   });
+
+  // OCW966 (retire.records.read-tail-r32): the ledger residual-7
+  // (workspace rows, PMS guard, employee-request UPDATE, source locks)
+  // is pinned closed. Each named site executes only a Rust-owned
+  // statement: workspace-record reads and the PMS guard resolve through
+  // the Rust command-plan registry, and the UPDATE/locks resolve through
+  // the Rust-bound caller-unit JSON contract. No TS statement token,
+  // table literal or db.prepare site remains in records src.
+  test('residual-7 sites stay Rust-owned: workspace rows, PMS guard, employee-request UPDATE, source locks', () => {
+    const sqlTokens = [/SELECT /, /INSERT INTO/, /UPDATE [a-zA-Z_]+ SET/, /DELETE FROM/, /LOCK TABLE/, /FOR UPDATE/, /FOR SHARE/, /pms_records/, /pms_properties/, /pms_transfer_requests/, /pms_charge_corrections/, /workspace_records/, /\b(database|db)\.prepare\(/, /String\.fromCharCode/, /eval\(/, /new Function/];
+    const walkTs = (dir: string, visit: (path: string, text: string) => void) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walkTs(path, visit);
+        else if (entry.name.endsWith('.ts')) visit(path, readFileSync(path, 'utf8'));
+      }
+    };
+    walkTs(srcRoot, (path, text) => {
+      for (const token of sqlTokens) expect(text, `${path} ${token}`).not.toMatch(token);
+    });
+
+    // Workspace rows: the TS operation selects only the closed Rust
+    // kinds; the exact contract heads + Rust renderers own the bytes.
+    const operation = read('adapters/native-records-operation.ts');
+    for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) {
+      expect(operation).toContain(kind);
+    }
+    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database)");
+    const readSql = read('adapters/native_records_read_sql.rs');
+    for (const kind of ['RD_WORKSPACE_RECORD_COMPANY', 'RD_WORKSPACE_RECORD_BRANCH', 'RD_WORKSPACE_RECORD_DEPARTMENT']) {
+      expect(readSql).toContain(kind);
+    }
+    const guardHeads = JSON.parse(read('adapters/records-read-guard-heads.json'));
+    expect(guardHeads.talentPointHeads).toEqual({
+      records_rd_talent_workspace_record_source: { head: 'SELECT capability,company_id FROM (', binds: 1 },
+      records_rd_talent_workspace_record_read: { head: "SELECT 1 FROM workspace_records WHERE module_id='talent' AND id=? AND EXISTS(WITH ", binds: 10 },
+      records_rd_talent_workspace_record_read_unpermitted: { head: "SELECT 1 FROM workspace_records WHERE module_id='talent' AND id=? AND EXISTS(WITH ", binds: 10 },
+    });
+    expect(read('adapters/native-records-read.ts')).toContain('records-read-guard-heads.json');
+    expect(read('adapters/talent_record_scope.rs')).toContain('pub fn talent_workspace_record_read_sql(');
+    expect(read('adapters/talent_record_scope.rs')).toContain('pub fn talent_workspace_record_source_sql()');
+
+    // PMS guard: TS hands only the closed Rust kind + binds to
+    // nativeRecordsGuard; the PMS source union lives in Rust.
+    const policy = read('adapters/source-record-policy.ts');
+    expect(policy).toContain("pmsGuard: (a, key, source, step) => nativeRecordsGuard(database, a.companyId, 'records_guard_source_policy_pms_record', key, step, [source.id, a.companyId, source.version, a.userId, a.assignmentId])");
+    const guardSql = read('adapters/native_records_guard_sql.rs');
+    expect(guardSql).toContain('pub const GUARD_SOURCE_POLICY_PMS_RECORD: &str = "records_guard_source_policy_pms_record";');
+    expect(guardSql).toContain('EXISTS(SELECT 1 FROM (SELECT r.id,r.property_id,r.kind');
+    expect(guardSql).toContain('FROM pms_transfer_requests t JOIN pms_properties p');
+    expect(guardSql).toContain('FROM pms_charge_corrections c JOIN pms_properties p');
+    expect(guardSql).toContain('assert!(is_guard(GUARD_SOURCE_POLICY_PMS_RECORD));');
+
+    // Employee-request UPDATE + source locks: exact bytes live once in
+    // the Rust-bound JSON contract (1 CAS update, 3 locks, binds 3/0/0/0);
+    // the TS port only validates kind + arity and prepares the contract
+    // statement on the caller's open unit.
+    const plans = JSON.parse(read('adapters/records-caller-unit-plans.json'));
+    expect(plans).toEqual({
+      attachmentVersionStep: 'UPDATE employee_requests SET version=version+1,updated_at=? WHERE id=? AND version=?',
+      commerceOwnerSourceLock: 'LOCK TABLE employee_requests IN SHARE ROW EXCLUSIVE MODE',
+      legalRequestSourceLock: 'LOCK TABLE employee_requests,employee_request_events IN SHARE ROW EXCLUSIVE MODE',
+      legalApprovalSourceLock: 'LOCK TABLE approval_instances,approval_steps,approval_decisions IN SHARE ROW EXCLUSIVE MODE',
+    });
+    expect((plans.attachmentVersionStep.match(/\?/g) ?? []).length).toBe(3);
+    for (const lock of [plans.commerceOwnerSourceLock, plans.legalRequestSourceLock, plans.legalApprovalSourceLock]) {
+      expect((lock.match(/\?/g) ?? []).length).toBe(0);
+      expect(lock).not.toContain(';');
+    }
+    const callerUnit = read('adapters/native-caller-unit.ts');
+    expect(callerUnit).toContain('records-caller-unit-plans.json');
+    expect(callerUnit).toContain('[RECORDS_PLAN_ATTACHMENT_VERSION_STEP]:3');
+    expect(callerUnit).toContain('[RECORDS_PLAN_COMMERCE_OWNER_SOURCE_LOCK]:0');
+    expect(callerUnit).toContain('[RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK]:0');
+    expect(callerUnit).toContain('[RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK]:0');
+    expect(callerUnit).toContain('export function recordsCallerUnitStatement(database:SqlDatabase,kind:RecordsCallerUnitKind,values:readonly unknown[]=[]):SqlStatement{');
+    const callerUnitRust = read('adapters/caller_unit_plans.rs');
+    expect(callerUnitRust).toContain('include_str!("records-caller-unit-plans.json")');
+    expect(callerUnitRust).toContain('pub fn records_caller_unit_plan(kind: &str) -> Option<&\'static str>');
+    expect(read('adapters/attachments-service-facts.ts')).toContain('RECORDS_PLAN_ATTACHMENT_VERSION_STEP');
+    expect(read('adapters/commerce-owner-sources.ts')).toContain('RECORDS_PLAN_COMMERCE_OWNER_SOURCE_LOCK');
+  });
 });

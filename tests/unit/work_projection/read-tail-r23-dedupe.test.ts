@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+vi.mock('server-only', () => ({}));
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -152,6 +153,29 @@ describe('work_projection native read r34 cutover', () => {
     expect(bridged('OCCURRENCE_RESPONSE_SQL')).toBe(retiredSql.response);
     expect(bridged('OCCURRENCE_EXCEPTIONS_SQL')).toBe(retiredSql.exceptions);
     expect(bridged('OCCURRENCE_RESPONSES_SQL')).toBe(retiredSql.responses);
+  });
+
+  it('keeps the TS fragment pre-check a subset of the Rust planner query-shape guard', async () => {
+    const { validListPageFragment } = await import(
+      '../../../modules/work-projection/server/src/adapters/native-work-plan'
+    );
+    // TS cheap guards: non-empty, bounded, no separators/comments/marker.
+    expect(validListPageFragment('SELECT id,page_key FROM t WHERE company_id=?')).toBe(true);
+    for (const fragment of ['', 'SELECT 1; SELECT 2', 'SELECT 1 -- x', "SELECT '__ERPX_LIST_PAGE_FRAGMENT__'"])
+      expect(validListPageFragment(fragment), fragment).toBe(false);
+    // Query-shape (query-headed first token, no bare write-capable tokens
+    // outside literals) is Rust-authoritative: the planner rejects these
+    // before any splice and the bridge fails closed via plan().
+    const rust = await readFile(
+      new URL('../../../modules/work-projection/server/src/domain/native_read_registry.rs', import.meta.url),
+      'utf8',
+    );
+    expect(rust).toContain('fn valid_list_page_fragment_shape');
+    expect(rust).toContain('const WP_LIST_PAGE_WRITE_TOKENS');
+    for (const token of ['"INSERT"', '"DELETE"', '"MERGE"', '"CREATE"', '"DROP"', '"ALTER"', '"TRUNCATE"'])
+      expect(rust).toContain(token);
+    expect(rust).toContain('fn list_page_fragment_tokens');
+    expect(rust).toContain('valid_list_page_fragment_shape(fragment)');
   });
 
   it('removes the retired literals from the TypeScript adapters', async () => {
