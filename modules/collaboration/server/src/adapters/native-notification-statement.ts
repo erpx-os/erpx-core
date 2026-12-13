@@ -24,6 +24,16 @@ const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 
 // use the outside-request-scope system fallback.
 const POS_KINDS = new Set(['pos_registers', 'pos_sale', 'pos_registers_front', 'pos_settings']);
 
+// Outside a request scope the Holding route cannot be reached (no session
+// cookie to forward). Only this kind may plan through the loopback
+// Company-keyed system route, because its planner is byte-identical to the
+// Holding planner: both routes run the same organization-change owner
+// statement on a Company unit. Kind-less callers also plan the same generic
+// INSERT (same SQL and binds) on both routes. Every other kind fails closed
+// outside a request scope instead of silently changing recipients or
+// turning a read into an INSERT.
+const SYSTEM_FALLBACK_KINDS = new Set(['organization_change']);
+
 function canonicalHost(value: string | null): string | null {
   if (!value) return null;
   if (!(/^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(value) || /^\[[0-9A-Fa-f:]+\](?::[0-9]+)?$/.test(value))) return null;
@@ -154,16 +164,13 @@ export async function nativeNotificationStatement(
   now: number,
 ): Promise<SqlStatement> {
   const config = configuration();
-  // External customer notices are system statements: the company route
-  // resolves eligible staff on the owner unit and never requires a staff
-  // WorkContext. Every other kind keeps the holding-scoped browser transport.
-  const system = input.kind === 'customer_portal';
-  const target = system
-    ? undefined
-    : config.holdings.find(
-        (holding) => holding.holdingSlug === actor.holdingSlug && holding.holdingId === actor.holdingId,
-      );
-  if (!system && !target) throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
+  // Every kind, customer_portal included, keeps the Holding-scoped browser
+  // transport: the retired TS customer-portal caller migrated to the native
+  // owner, so no caller may bypass the exact Holding authority here.
+  const target = config.holdings.find(
+    (holding) => holding.holdingSlug === actor.holdingSlug && holding.holdingId === actor.holdingId,
+  );
+  if (!target) throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
   const posKind = input.kind !== undefined && POS_KINDS.has(input.kind);
   if (posKind && input.companyId !== actor.companyId)
     throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
@@ -199,10 +206,18 @@ export async function nativeNotificationStatement(
   if (posKind && (!scoped || canonicalHost(incomingHost) !== targetHost))
     throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
   // Outside a Next request scope (jobs, direct server calls) there is no
-  // session cookie to forward, so the holding route can only fail 401. The
-  // caller has already authorized the actor; plan the same INSERT through
-  // the loopback-only Company-keyed system route instead.
-  if (!system && !scoped)
+  // session cookie to forward, so the Holding route can only fail 401. The
+  // caller has already authorized the actor; only the kinds with a
+  // byte-identical Company-route planner (SYSTEM_FALLBACK_KINDS, plus the
+  // kind-less generic INSERT) may plan through the loopback system route,
+  // and only for the actor's own Company. All other kinds fail closed.
+  const systemFallback =
+    !scoped &&
+    input.companyId === actor.companyId &&
+    (input.kind === undefined || SYSTEM_FALLBACK_KINDS.has(input.kind));
+  if (!scoped && !systemFallback)
+    throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
+  if (systemFallback)
     return nativeSystemNotificationStatement(db, actor.companyId, input as Parameters<typeof nativeSystemNotificationStatement>[2], key, now);
   if (actor.branchId) headers.set('x-erpx-workspace-branch', actor.branchId);
   if (actor.departmentId) headers.set('x-erpx-workspace-department', actor.departmentId);
@@ -211,9 +226,7 @@ export async function nativeNotificationStatement(
   try {
     response = await nativeRequest(
       new URL(
-        system
-          ? `/api/v1/companies/${encodeURIComponent(input.companyId || actor.companyId)}/collaboration/notification-statement`
-          : `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/collaboration/notification-statement`,
+        `/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/collaboration/notification-statement`,
         config.privateBaseUrl,
       ),
       {
