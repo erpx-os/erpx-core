@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38885,
+    "revision": 38886,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -243647,23 +243647,111 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "integrating",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r7",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T15:31:39.857Z",
-          "heartbeatAt": "2026-12-13T19:03:43.575Z",
-          "expiresAt": "2026-12-13T19:33:43.575Z",
-          "generation": 355
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "5b74eb7d7ad7c18b2b1cfdfb9e2400296921d25f",
-        "lastPushedSha": "5b74eb7d7ad7c18b2b1cfdfb9e2400296921d25f",
-        "checks": [],
-        "retainedLegacy": [],
+        "implementedCommit": "032bae1480b06e80aceb4ab0b3244bf6b8a2adca",
+        "lastPushedSha": "032bae1480b06e80aceb4ab0b3244bf6b8a2adca",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/sales/server/src (TS-literal ruler)",
+            "result": "passed",
+            "sourceSha": "032bae1480b06e80aceb4ab0b3244bf6b8a2adca",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Ruler (i) lead ruling per R7T10W29/W60: TS-literal statements 0->0 flatZeroOk (predecessor retire.sales.notification-ingress migrated). Registry-kind surface (28 kinds) NOT counted by this ruler — retained honestly via retainedLegacy 12 entries bound to 12 pending follow-up packets (6 retire.sales.plan-* added Train 9/10 + 6 added Train 10 incl. collaboration/records/crm owners)."
+          },
+          {
+            "command": "cargo test -p erpx-sales-server --locked --lib (via bun env loading .env.local)",
+            "result": "passed",
+            "sourceSha": "032bae1480b06e80aceb4ab0b3244bf6b8a2adca",
+            "note": "133 passed lead re-run at HEAD (direct cargo shows 1 fixture-env failure ERPX_TEST_ADMIN_URL NotPresent — env artifact, not code)"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "032bae1480b06e80aceb4ab0b3244bf6b8a2adca",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 lead re-run"
+          }
+        ],
+        "retainedLegacy": [
+          {
+            "path": "modules/sales/server/src/adapters/calendar-customer-followups-facts.ts",
+            "writes": 3,
+            "removalTaskId": "retire.sales.plan-calendar-facts",
+            "removalCondition": "Work-projection caps take=cursor+limit+1 at <=500 or server-paginates (legal max today 10201 vs 500-row read-execute cap), then kinds move to READ_EXECUTE_KINDS with a bound pin test."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/commerce-facts.ts",
+            "writes": 2,
+            "removalTaskId": "retire.sales.plan-price-list",
+            "removalCondition": "Commerce re-binds CommerceSalesFacts port to autocommit reads (no locked editor transaction) and both statements gain a hard <=500 contract or pagination, then kinds move to READ_EXECUTE_KINDS."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/pricing.ts",
+            "writes": 3,
+            "removalTaskId": "retire.sales.plan-pricing-resolver",
+            "removalCondition": "Commerce re-binds resolveSalesPricing port off the purchased-command transaction unit and item reads gain a hard <=500 contract; all 3 kinds move together (no split of LIMIT 1 kind from sibling items read)."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/package-obligations.ts",
+            "writes": 2,
+            "removalTaskId": "retire.sales.plan-package-settlement",
+            "removalCondition": "Commercial/sales redesign reads off the locked settlement transaction (assertActiveTransaction precondition) plus a row bound or pagination, then kinds move to READ_EXECUTE_KINDS."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/followups.ts",
+            "writes": 2,
+            "removalTaskId": "retire.sales.plan-followup-history",
+            "removalCondition": "Workspace/history contracts gain pagination or lead-approved transport-cap raise with truncation-safe client contract, plus per-kind bound pin test."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/followup-purchases.ts",
+            "writes": 4,
+            "removalTaskId": "retire.sales.plan-followup-filter",
+            "removalCondition": "Producer followup list (B5) gains pagination or hard bound so filter bind ids become <=500-guaranteed, then kinds move to READ_EXECUTE_KINDS with bound pin test."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/followups.ts",
+            "writes": 3,
+            "removalTaskId": "retire.sales.plan-followup-list",
+            "removalCondition": "Workspace list and followupIds contracts gain pagination or a hard row bound (no top-level LIMIT today) at BOTH call sites, with per-kind bound pin test updating read_execute.rs plan-only pins, then kinds move to READ_EXECUTE_KINDS."
+          },
+          {
+            "path": "modules/sales/server/src/adapters/metric-purchases.ts",
+            "writes": 2,
+            "removalTaskId": "retire.sales.plan-followup-metric",
+            "removalCondition": "Sequence: sales additively provides gate/bind transport, CRM companion switches tier dispatch off purchased.args.length, then producer stops nativeSalesPlan fragment planning and both registry kinds retire with pin tests updated."
+          },
+          {
+            "path": "platform/composition/src/records_search.rs",
+            "writes": 2,
+            "removalTaskId": "retire.records.plan-followup-source-scope-records",
+            "removalCondition": "Records Rust unit pins kind selection + 7 binds in cutover test; sales retires dead TS 'records' producer branch (sequenced precondition); lead rules Rust-consumed registry kinds under ruler (ii)."
+          },
+          {
+            "path": "modules/collaboration/server/src/adapters/staff-notifications.ts",
+            "writes": 2,
+            "removalTaskId": "retire.collaboration.plan-followup-source-scope",
+            "removalCondition": "Sales provides native fragment transport for staff surface (sequenced precondition, sales-owned); collaboration enforced-mode delegates fragment caller-side per benefitsScope pattern (0e926f0d3f), then sales TS fragment planning for staff retires."
+          },
+          {
+            "path": "modules/collaboration/server/src/adapters/inbox.ts",
+            "writes": 2,
+            "removalTaskId": "retire.collaboration.plan-followup-source-scope",
+            "removalCondition": "Sales provides native fragment transport for inbox surface (sequenced precondition, sales-owned); collaboration enforced-mode delegates fragment caller-side per benefitsScope pattern (0e926f0d3f), then sales TS fragment planning for inbox retires."
+          },
+          {
+            "path": "platform/composition/src/records.rs",
+            "writes": 1,
+            "removalTaskId": "retire.records.plan-followup-guard",
+            "removalCondition": "Platform ruling on Rust-consumed registry kinds + composition ownership; records unit proves guard satisfiable after move, composition owns/inlines SELECT 1 check, sales registry kind retires (sequenced precondition)."
+          }
+        ],
         "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -243684,7 +243772,7 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "HOLD (Train7, R7T6W07): zero-delta verified — READS 57 (29 execute, 28 plan-only with per-family proofs in report), TS SQL audit 0 in sales adapters, cargo read_execute 7 + native_sales_read_sql 42 + vitest 11 green at 52f6ee325a. No honest before>after pair; store migrated gate unsatisfiable, done-close rejected for migration kinds. Read-execute follow-ups per family in report."
+        "nextAction": "Migrated ruler(i): TS-literal statements 0->0 flatZeroOk (predecessor notification-ingress). Registry 28-kind surface retained via retainedLegacy 12 entries (writes sum 28) bound to 12 pending follow-up packets (retire.sales.plan-* x7 incl list, retire.collaboration.plan-followup-source-scope, retire.records.plan-followup-source-scope-records, retire.records.plan-followup-guard, retire.crm.plan-followup-metric-source, retire.sales.plan-followup-metric). D-guard records packet needs platform ruling (noted in its nextAction). Cargo sales lib 133/133 + audit 0 lead-verified. Erratum: prior commit message claimed this close before sourceSha stamp fix; actual close is this update."
       },
       {
         "goalId": "G4",
@@ -367167,20 +367255,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3391,
-      "migratedPackets": 2954,
+      "migratedPackets": 2955,
       "statusCounts": {
         "pending": 19,
         "in_progress": 4,
         "ready_for_integration": 70,
-        "integrating": 18,
-        "migrated": 2954,
+        "integrating": 17,
+        "migrated": 2955,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:10:43.036Z",
+    "updatedAt": "2026-12-13T19:11:34.294Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
