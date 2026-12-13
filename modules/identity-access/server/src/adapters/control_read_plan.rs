@@ -1685,6 +1685,14 @@ pub const PC_LIFECYCLE_APPLIED_AUDIT_INSERT: &str = "pc_lifecycle_applied_audit_
 pub const SQL_LIFECYCLE_APPLIED_AUDIT_INSERT: &str = "INSERT INTO iam_audit VALUES($1,$2,'system:people-lifecycle','system:people-lifecycle','people.lifecycle.applied',$3,$4,$5)";
 pub const PC_LIFECYCLE_FAIL_REVIEW_CASE: &str = "pc_lifecycle_fail_review_case";
 pub const SQL_LIFECYCLE_FAIL_REVIEW_CASE: &str = "UPDATE iam_reviews SET status='failed',version=version+1 WHERE id IN (SELECT review_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=?) AND status='pending'";
+/// Caller-unit statement twin of the identity owner-write kind
+/// `w_ae6018c55c7e` (`clearPublishedWorkSelections`). That kind touches
+/// Holding-unit tables (`active_work_contexts`, `assignments`), so the
+/// generic owner-write executor's Control-unit transaction cannot run
+/// it; callers inside an open Company unit plan and execute it there
+/// instead. SQL literal mirrors `identity_write_generated::generated_sql`.
+pub const PC_IAM_CLEAR_PUBLISHED_WORK_SELECTIONS: &str = "pc_iam_clear_published_work_selections";
+pub const SQL_IAM_CLEAR_PUBLISHED_WORK_SELECTIONS: &str = "UPDATE active_work_contexts SET assignment_id=NULL,assignment_version=NULL,revision=revision+1 WHERE company_id=$1 AND assignment_id IN (SELECT id FROM assignments WHERE role=$2 AND company_id=$1)";
 
 pub const PC_CURRENT_ASSIGNMENT_POLICY: &str = "pc_current_assignment_policy";
 pub const SQL_CURRENT_ASSIGNMENT_POLICY: &str = "SELECT a.role,a.modules_json, COALESCE((SELECT v.permissions_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active' ORDER BY (r.company_id=a.company_id) DESC LIMIT 1),'[]'::jsonb)::text role_permissions, COALESCE((SELECT jsonb_agg(p.id) FROM iam_permissions p WHERE iam_role_allows(a.role,a.company_id,p.id)),'[]'::jsonb)::text permissions FROM assignments a WHERE a.id=? AND a.company_id=? AND a.user_id=? AND a.role=? AND iam_assignment_active(a.id,?) AND iam_principal_active(a.user_id,a.company_id,?) AND (a.scope_kind='holding' OR a.scope_kind='branch' AND a.scope_node_id=? OR a.scope_kind='department' AND a.scope_node_id=?) FOR SHARE OF a";
@@ -2670,6 +2678,13 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
                 Bind::Text,
                 Bind::Text,
                 Bind::Int,
+                Bind::Text,
+            ],
+        ),
+        PC_IAM_CLEAR_PUBLISHED_WORK_SELECTIONS => (
+            SQL_IAM_CLEAR_PUBLISHED_WORK_SELECTIONS,
+            &[
+                Bind::Text,
                 Bind::Text,
             ],
         ),

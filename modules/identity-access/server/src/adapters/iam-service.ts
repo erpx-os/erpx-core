@@ -148,7 +148,7 @@ invalidateRoleAssignments: async (facts) => {
         },
 clearPublishedWorkSelections: async (facts) => {
             const { p } = facts;
-            return void await nativeIdentityWrite("w_ae6018c55c7e", [actor.companyId, p.id]);
+            return void await executeNativeQuery(c, await planIdentityControlRead('pc_iam_clear_published_work_selections', [actor.companyId, p.id]));
         },
 recordIndependentDecision: async (facts) => {
             const { input, observedNow, id } = facts;
