@@ -188268,6 +188268,87 @@
         "tests/unit/manage_erpx/read-tail-r14-dedupe.test.ts"
       ],
       "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "operations",
+      "modules": [
+        "operations"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Operations staff-policy must emit the typed workflow route-check descriptor byte-identically."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/operations-server"
+      ],
+      "id": "operations.staff-policy-route-check.unit",
+      "files": [
+        "tests/unit/operations/staff-policy-route-check.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "talent",
+      "modules": [
+        "talent"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Talent r30 read-tail SQL must exist once in Rust and stay byte-identical."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/talent-server"
+      ],
+      "id": "talent.read-tail-r30-dedupe.unit",
+      "files": [
+        "tests/unit/talent/talent-read-tail-r30-dedupe.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "manage_erpx",
+      "modules": [
+        "manage_erpx"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Manage ERPX r9 owner read SQL must exist once in Rust and stay byte-identical."
+      },
+      "apps": [
+        "admin"
+      ],
+      "packages": [
+        "@erpx/manage-erpx-server"
+      ],
+      "id": "manage_erpx.read-tail-r9-dedupe.unit",
+      "files": [
+        "tests/unit/manage_erpx/read-tail-r9-dedupe.test.ts"
+      ],
+      "framework": "vitest"
     }
   ]
 }
