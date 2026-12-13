@@ -76,6 +76,13 @@ it('opens an order-scoped follow-up creation drawer from a genuine quotation',()
   expect(opened.searchParams.get('orderId')).toBe('quote-1');
   // Same-app navigation keeps the Sales client runtime, so the form drawer hydrates.
   expect(navigation.handoff).toBe(false);
+  const branchBase=`${base}/branches/bangkok`,branchHref=followupCreationHref(branchBase,'quote-1');
+  expect(branchHref).toBe(`${branchBase}/customers-sales/sales/followups?new=1&orderId=quote-1`);
+  expect(recordTarget(branchHref,branchBase)).toBeNull();
+  const branchNavigation=productNavigationHref(branchHref,scope),branchOpened=new URL(branchNavigation.href);
+  expect(branchOpened.pathname).toBe('/acme-co/bangkok/sales/followups');
+  expect(branchOpened.searchParams.get('orderId')).toBe('quote-1');
+  expect(branchNavigation.handoff).toBe(false);
  } finally {
   vi.unstubAllEnvs();
  }
@@ -83,12 +90,20 @@ it('opens an order-scoped follow-up creation drawer from a genuine quotation',()
 
 it('wires the quoted-order CTA to a scoped, hydrated follow-up creation drawer',()=>{
  const presenter=readFileSync('platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/commerce/orders/[id]/screen.tsx','utf8');
- expect(presenter).toContain('customerFollowupWorkspace(actor, id)');
+ // The presenter derives the CTA from the scoped order it already loaded;
+ // it must not pay for (or be hidden by) a second TS follow-up workspace read.
+ // The destination workspace below remains the authoritative re-check.
+ expect(presenter).not.toContain('customerFollowupWorkspace(actor, id)');
+ expect(presenter).not.toContain('@erpx/sales-server/public/customer-followups');
+ expect(presenter).toContain('const canAssignFollowup = !printing && (order.kind === "quote" || order.kind === "sales") && hasPermission(actor, "commerce.sales");');
  expect(presenter).toContain('{canAssignFollowup && (');
  expect(presenter).toContain('followupCreationHref(base, id)');
  expect(presenter).not.toMatch(/canAssignFollowup[^\n]*purchase\?\.newWork/);
  const view=readFileSync('modules/sales/ui/src/components/customers/sales-views.tsx','utf8');
  expect(view).toContain('linkedSource ? { ...query, kind: "all" } : query');
+ expect(view).toContain('const orderId = queryValue(query, "orderId")');
+ expect(view).toContain('customerFollowupWorkspace(actor, orderId).catch(() => null)');
+ expect(view).toContain('const sourceUnavailable = newForm && !!orderId && !source;');
  expect(view).toContain('newForm = query.new === "1" && (data.canCreateFollowup || linkedSource)');
  expect(view).toContain('showCreate && <HubCreate');
  expect(view).toMatch(/<CustomerFollowupForm base=\{base\} order=\{source\.order\}[^\n]*inlineCreate \/>/);

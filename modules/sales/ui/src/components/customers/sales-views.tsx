@@ -40,17 +40,24 @@ export async function SalesTodayView({ actor, base, query }: { actor: WorkContex
   const cookie = (await headers()).get("cookie");
   // An order-linked CTA bypasses the CRM pipeline hub gate: the follow-up
   // owner port has already scoped this actual quotation or Sales order.
-  const linkedSource = query.new === "1" && !!queryValue(query, "orderId");
+  const orderId = queryValue(query, "orderId");
+  const linkedSource = query.new === "1" && !!orderId;
   const data = await salesToday(actor, linkedSource ? { ...query, kind: "all" } : query), rows = hubPage(data.items, query);
   const newForm = query.new === "1" && (data.canCreateFollowup || linkedSource);
-  const source = newForm && query.orderId ? await customerFollowupWorkspace(actor, queryValue(query, "orderId")) : null;
-  const orders = newForm && !source ? (await workOrderRows(actor, undefined, cookie)).filter(row => ["quote", "sales"].includes(String(row.kind))) : [];
-  const showCreate = data.canCreateFollowup || (linkedSource && !!source);
+  // A linked source that the owner workspace cannot read (out of scope or
+  // package history denied) fails closed with a notice below, never the
+  // order picker and never a whole-page error.
+  const source = newForm && orderId ? await customerFollowupWorkspace(actor, orderId).catch(() => null) : null;
+  const sourceUnavailable = newForm && !!orderId && !source;
+  const orders = newForm && !source && !sourceUnavailable ? (await workOrderRows(actor, undefined, cookie)).filter(row => ["quote", "sales"].includes(String(row.kind))) : [];
+  const showCreate = data.canCreateFollowup || (linkedSource && (!!source || sourceUnavailable));
   return <>
     <div className={styles.filterRow}>
       <HubSegments base={base} hub="sales" query={query} name="owner" selected={queryValue(query, "owner", "mine")} label="Work ownership" values={[["mine", "My work"], ["team", "Team"]]} />
       {showCreate && <HubCreate base={base} hub="sales" query={query} label="New follow-up">
-        {newForm && (source ? (
+        {newForm && (sourceUnavailable ? (
+          <InlineNotice tone="warning">A follow-up cannot be assigned from this quotation or order.</InlineNotice>
+        ) : source ? (
           source.canCreate && source.order
             ? <CustomerFollowupForm base={base} order={source.order} recipients={source.recipients} purchase={source.purchase} inlineCreate />
             : <InlineNotice tone="warning">A follow-up cannot be assigned from this quotation or order.</InlineNotice>

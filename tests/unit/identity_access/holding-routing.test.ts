@@ -1,6 +1,6 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
 import {workspacePathParts} from '@erpx/work-projection-ui/lib/destination-registry';
-import {recordTarget,withoutRecordDrawer} from '@erpx/records-ui/lib/record-drawer';
+import {recordTarget,withoutRecordDrawer,followupCreationHref} from '@erpx/records-ui/lib/record-drawer';
 import {productNavigationHref} from '@erpx/work-projection-ui/lib/product-navigation';
 afterEach(()=>vi.unstubAllGlobals());
 import {holdingHostForHost,holdingAudience,holdingRoutingEnabled,holdingUiUrl,holdingPublicUiUrl,holdingFrontUiUrl,parseHoldingRoute,holdingPathMatches} from '@erpx/platform-contracts/holding-hosts';
@@ -80,6 +80,15 @@ describe('Holding addresses',()=>{
   const url=new URL(current,'https://path.invalid'),list='/bangkok/finance/documents/sales/invoices?tag=a&tag=b#list';
   url.searchParams.set('returnTo',list);expect(withoutRecordDrawer(url.pathname+url.search)).toBe(list);
   url.searchParams.set('returnTo','/chiang-mai/finance/documents/sales/invoices');expect(withoutRecordDrawer(url.pathname+url.search)).not.toContain('/chiang-mai/');
+ });
+ it('keeps an order-linked follow-up creation on its Company, branch and Sales destination',()=>{
+  vi.stubEnv('ERPX_COMPANY_ADDRESS_ROUTING','acme');
+  try{
+   const branch='/holdings/acme/branches/bangkok',href=followupCreationHref(branch,'quote-1');
+   expect(href).toBe(`${branch}/customers-sales/sales/followups?new=1&orderId=quote-1`);
+   expect(recordTarget(href,branch)).toBeNull();
+   expect(productNavigationHref(href,{audience:'sales',holdingSlug:'acme',companySlug:'acme-co'})).toEqual({href:'https://acme.jesadakorn.com/acme-co/bangkok/sales/followups?new=1&orderId=quote-1',handoff:false});
+  }finally{vi.unstubAllEnvs();}
  });
  it('uses a document navigation for another app and retains the selected Company',()=>{
   vi.stubEnv('ERPX_COMPANY_ADDRESS_ROUTING','disabled');

@@ -37,7 +37,6 @@ import {salesEditorOptions,type SalesEditorOptions} from "@erpx/commerce-server/
 
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
 import { followupCreationHref } from "@erpx/records-ui/lib/record-drawer";
-import { customerFollowupWorkspace } from "@erpx/sales-server/public/customer-followups";
 import { supplierPromiseDetail } from "@erpx/procurement-server/public/supplier-promises";
 import { ownedSupplierPromiseDetail, ownedSupplierPromiseHistory } from "@erpx/procurement-ui/public/native-supplier-promise-history-owned";
 import { SupplierBillCapture } from "@erpx/records-ui/components/loaders/modules--supplier-bill-console";
@@ -183,11 +182,11 @@ export default async function OrderPage({
   const permissions = commercePermissions(actor);
   const canEdit = order.kind === "purchase" ? permissions.purchase : permissions.sales;
   // A follow-up is a CRM action on an actual Sales source, not an order edit.
-  // The order-editor purchase flag must not hide it; the follow-up owner's own
-  // scoped workspace decides whether this source can be assigned.
-  const canAssignFollowup = !printing && order.kind !== "purchase" && hasPermission(actor, "commerce.sales")
-    ? await customerFollowupWorkspace(actor, id).then(entry => entry.canCreate === true && !!entry.order).catch(() => false)
-    : false;
+  // This page has already loaded the scoped quotation or Sales order, so the
+  // CTA needs no second follow-up workspace read: the destination workspace
+  // and the native create command re-check source scope, package admission
+  // and owner eligibility before any write.
+  const canAssignFollowup = !printing && (order.kind === "quote" || order.kind === "sales") && hasPermission(actor, "commerce.sales");
   const emptySalesOptions:SalesEditorOptions={currency:"",products:[],parties:[],warehouses:[],nodes:[],priceLists:[],priceListItems:[]};
   const options = canEdit && order.state === "draft" ? order.kind === "purchase" ? await commerceOverview(actor) : order.kind === "quote" || order.kind === "sales" ? purchase?.newWork===false ? emptySalesOptions : await salesEditorOptions(actor,order.kind) : null : null;
   const linkedRequest = await (await commercePresentationQueries(actor.holdingId)).commerceEntrypointRecordFacts().linkedRequest(actor.companyId,id);
