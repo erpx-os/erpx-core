@@ -38,6 +38,8 @@ pub mod service_package_settlement;
 pub mod availability_read;
 
 pub mod count_record_purchase;
+pub mod transfer_record_purchase;
+pub mod landed_cost_record_purchase;
 pub mod count_source_access;
 pub mod flow_purchase_guard;
 pub mod marked_count_authority;

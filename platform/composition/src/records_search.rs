@@ -791,6 +791,41 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     );
                                 owner_predicates.push(OwnerPredicate { sql, binds });
                             }
+                            // Enforced transfer + landed-cost source
+                            // scopes (B7/B12): commerce mode only; each
+                            // NOT(relevant) OR visible (assignment +
+                            // history purchases), per TS
+                            // transfer/landed-cost record purchases.
+                            if package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?
+                                == PackageEnforcementMode::Enforced
+                            {
+                                let (sql, binds) =
+                                    erpx_inventory_server::public::transfer_record_purchase::transfer_source_read_scope_records_enforced(
+                                        &erpx_inventory_server::public::transfer_record_purchase::TransferRecordActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                                let (sql, binds) =
+                                    erpx_inventory_server::public::landed_cost_record_purchase::landed_cost_source_read_scope_records_enforced(
+                                        &erpx_inventory_server::public::landed_cost_record_purchase::LandedCostRecordActor {
+                                            company_id: actor.company_id.clone(),
+                                            branch_id: actor.branch_id.clone(),
+                                            department_id: actor.department_id.clone(),
+                                            assignment_id: actor.assignment_id.clone(),
+                                            user_id: actor.user_id.clone(),
+                                            role: selected.assignment().role.clone(),
+                                            permissions: current.permissions().to_vec(),
+                                        },
+                                    );
+                                owner_predicates.push(OwnerPredicate { sql, binds });
+                            }
                             let mut read = SearchRead {
                                 holding: connection,
                                 control,
