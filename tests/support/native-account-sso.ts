@@ -683,6 +683,25 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       companyId: 'acme-co',
     })),
   });
+  // Person-identity lane-11 reads fail closed without this publication:
+  // the ambient config targets the live PDA holdings, so leased fixture
+  // companies never resolve. Fixture actors carry holdingSlug 'test' for
+  // h001 (the proxy rewrites /holdings/test/ to the manifest slug); entries
+  // carry no company pin because fixture companies are ephemeral, and the
+  // actor-threaded call sites select on (holdingId, slug).
+  process.env.ERPX_NATIVE_IDENTITY_ACCESS_LANE_11_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [
+      ...holdings.map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        host: HOLDING_HOSTS[slot.id],
+        holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        holdingId: slot.id,
+      })),
+      { origin: `https://${HOLDING_HOSTS.h001}`, host: HOLDING_HOSTS.h001, holdingSlug: 'test', holdingId: 'h001' },
+    ],
+  });
   // Records detail transport (native-employee-request-detail/client.ts):
   // without this publication the client fails closed 503 before any fetch
   // and the ambient .env.local value points at the live dev PDA. The
