@@ -54,7 +54,7 @@ use erpx_commercial_server::public::{
     purchases::{CapabilityPurpose, PackageEnforcementMode, current_package_catalogue},
 };
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -339,6 +339,130 @@ async fn finance_record_gate(
     Ok(())
 }
 
+/// `?` → `$n` placeholder renumbering for standalone kind execution on a
+/// `PgConnection` (attachment_dispatcher_ports precedent).
+fn renumber(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Point-gate outcome: `Admit` passes, `Deny` carries the owner error
+/// (404/403 — hidden by `target_visible`/`row_visible`, propagated by
+/// `authorize_source`), `Err` is a 503-class probe failure that always
+/// propagates (NV028 slice-1c-0 mapping).
+enum PointGate {
+    Admit,
+    Deny(BusinessError),
+}
+
+/// Talent point-read gate (NV014 A18 / NV028 slice-1c-1): mirrors TS
+/// `requireTalentWorkspaceRecordRead` — talent module + talent-package
+/// mode not disabled; actual-source probe miss admits; scoped read miss
+/// denies 404 `TALENT_SOURCE_NOT_FOUND`; then the source capability's
+/// `history` purchase. Probe-less guards admit (field precedent).
+async fn talent_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_records_server::public::talent_record_scope::{
+        TalentRecordScopeActor, talent_workspace_record_read_sql, talent_workspace_record_source_sql,
+    };
+    if module_id != "talent" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_TALENT_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let probe_sql = renumber(&talent_workspace_record_source_sql());
+    let row = sqlx::query(sqlx::AssertSqlSafe(probe_sql.as_str()))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(row) = row else {
+        return Ok(PointGate::Admit);
+    };
+    let capability: String = row
+        .try_get("capability")
+        .map_err(|_| record_probe_unavailable())?;
+    let permitted = actor.modules.iter().any(|value| value == "talent")
+        && actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "records.read")
+        && actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "records.review");
+    let scope_actor = TalentRecordScopeActor {
+        company_id: Some(actor.company_id.as_str()),
+        branch_id: actor.branch_id.as_deref(),
+        department_id: actor.department_id.as_deref(),
+        assignment_id: actor.assignment_id.as_str(),
+        user_id: actor.user_id.as_str(),
+        role: actor.role.as_str(),
+    };
+    let read_sql = renumber(&talent_workspace_record_read_sql(&scope_actor, permitted));
+    let allowed = sqlx::query(sqlx::AssertSqlSafe(read_sql.as_str()))
+        .bind(id)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .bind(actor.assignment_id.as_str())
+        .bind(actor.user_id.as_str())
+        .bind(actor.role.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "TALENT_SOURCE_NOT_FOUND",
+            "The actual Recruitment source is unavailable in this workspace.",
+        )));
+    }
+    let outcome = capability_history(&mut connection, &company, &capability, mode, clock.now())
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+            "This package does not permit the requested work.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -381,7 +505,11 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 return Err(module_forbidden());
             }
             field_record_gate(&self.pool, module_id, id).await?;
-            finance_record_gate(&self.pool, &self.clock, actor, module_id).await
+            finance_record_gate(&self.pool, &self.clock, actor, module_id).await?;
+            match talent_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => Ok(()),
+                PointGate::Deny(error) => Err(error),
+            }
         })
     }
 
@@ -398,7 +526,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
             }
             field_record_gate(&self.pool, module_id, id).await?;
             finance_record_gate(&self.pool, &self.clock, actor, module_id).await?;
-            Ok(true)
+            match talent_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => Ok(true),
+                PointGate::Deny(_) => Ok(false),
+            }
         })
     }
 }
@@ -463,7 +594,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
             if finance_purchase_denial(&self.pool, &self.clock, actor, &row.module_id).await?.is_some() {
                 return Ok(false);
             }
-            Ok(true)
+            match talent_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => Ok(true),
+                PointGate::Deny(_) => Ok(false),
+            }
         })
     }
 }
