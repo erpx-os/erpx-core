@@ -2281,7 +2281,7 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
         ),
         PC_WORKFLOW_ROLE_USERS => (
             SQL_WORKFLOW_ROLE_USERS,
-            &[Bind::Text, Bind::Int, Bind::Int, Bind::Text, Bind::Text, Bind::Text, Bind::Int, Bind::Int, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull],
+            &[Bind::Text, Bind::Int, Bind::Int, Bind::Text, Bind::TextOrNull, Bind::TextOrNull, Bind::Int, Bind::Int, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull, Bind::TextOrNull],
         ),
         PC_EMPLOYEE_REQUEST_LIST => (
             SQL_EMPLOYEE_REQUEST_LIST,

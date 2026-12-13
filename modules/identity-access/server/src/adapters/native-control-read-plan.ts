@@ -305,7 +305,7 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_iam_reviews_scoped']: ['text', 'int', 'text', 'int', 'text-or-null', 'text', 'text-or-null'],
   ['pc_iam_reviews_platform']: ['text', 'int', 'text', 'int', 'text-or-null', 'text', 'text-or-null'],
   ['pc_workflow_role_pools']: ['text', 'int', 'int', 'text', 'int', 'int', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null'],
-  ['pc_workflow_role_users']: ['text', 'int', 'int', 'text', 'text', 'text', 'int', 'int', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null'],
+  ['pc_workflow_role_users']: ['text', 'int', 'int', 'text', 'text-or-null', 'text-or-null', 'int', 'int', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null'],
   ['pc_employee_request_list']: ['text', 'text-or-null', 'text-or-null', 'text-or-null', 'text-or-null', 'int', 'text', 'text', 'text', 'text', 'text', 'text'],
   ['pc_iam_authority_platform']: ['text', 'text', 'text', 'text-or-null', 'int'],
   ['pc_iam_authority_company']: ['text', 'text', 'text', 'text-or-null', 'int'],
