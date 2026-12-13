@@ -29,6 +29,9 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 32 * 1024;
 
+/// Mirrors the retained bridge `Number.isSafeInteger` bound for metric ranges.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
 pub type LearningHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -148,7 +151,9 @@ impl ExecutiveMetricInput {
         }
         let projection = match (self.metric, self.from, self.to_exclusive) {
             (ExecutiveMetric::LearningCompletions, Some(from), Some(to_exclusive))
-                if from < to_exclusive =>
+                if from < to_exclusive
+                    && (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&from)
+                    && (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&to_exclusive) =>
             {
                 let breakdown = match self.breakdown {
                     ExecutiveBreakdown::Default | ExecutiveBreakdown::Month => {
@@ -900,7 +905,6 @@ fn route_text(value: &Value, maximum: usize) -> Result<String, BusinessError> {
 
 fn route_integer(value: &Value, minimum: i64) -> Result<i64, BusinessError> {
     // Mirrors the retained bridge `Number.isSafeInteger` gate.
-    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
     let number = if let Some(number) = value.as_i64() {
         number
     } else if let Some(number) = value.as_f64().filter(|number| {
@@ -1194,6 +1198,31 @@ mod tests {
                     .code,
                 "LEARNING_REQUEST_INVALID"
             );
+        }
+    }
+
+    #[test]
+    fn executive_metric_range_requires_safe_integers() {
+        let parse = |from: i64, to_exclusive: i64| {
+            let input: ExecutiveMetricInput = serde_json::from_value(serde_json::json!({
+                "metric": "learning-completions",
+                "breakdown": "month",
+                "from": from,
+                "toExclusive": to_exclusive,
+            }))
+            .unwrap();
+            input.command()
+        };
+        assert!(parse(0, 1).is_ok());
+        assert!(parse(MAX_SAFE_INTEGER - 1, MAX_SAFE_INTEGER).is_ok());
+        for (from, to_exclusive) in [
+            (MAX_SAFE_INTEGER, MAX_SAFE_INTEGER + 1),
+            (0, MAX_SAFE_INTEGER + 1),
+            (-MAX_SAFE_INTEGER - 1, 0),
+        ] {
+            let error = parse(from, to_exclusive).unwrap_err();
+            assert_eq!(error.code, "LEARNING_REQUEST_INVALID");
+            assert_eq!(error.kind, FailureKind::InvalidInput);
         }
     }
 

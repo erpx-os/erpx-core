@@ -252,13 +252,14 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
             )
             .into());
         }
-        let package_mode = match std::env::var("ERPX_LEARNING_PACKAGE_ENFORCEMENT") {
-            Err(std::env::VarError::NotPresent) => PackageEnforcementMode::Disabled,
-            Ok(value) if value == "disabled" => PackageEnforcementMode::Disabled,
-            Ok(value) if value == "shadow" => PackageEnforcementMode::Shadow,
-            Ok(value) if value == "enforced" => PackageEnforcementMode::Enforced,
-            _ => return Err(unavailable().into()),
-        };
+        // Mirrors the retained development rollout switch: invalid values
+        // fail closed as PACKAGE_ENFORCEMENT_CONFIGURATION and non-disabled
+        // modes stay local-only (PACKAGE_ENFORCEMENT_ENVIRONMENT).
+        let package_mode =
+            match crate::work_probe::package_mode("ERPX_LEARNING_PACKAGE_ENFORCEMENT") {
+                Ok(mode) => mode,
+                Err(error) => return Err(error.into()),
+            };
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
