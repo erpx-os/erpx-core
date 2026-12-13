@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40102,
+    "revision": 40106,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:54:34.602Z",
-      "expiresAt": "2026-12-13T22:24:34.602Z",
+      "heartbeatAt": "2026-12-13T21:54:59.349Z",
+      "expiresAt": "2026-12-13T22:24:59.349Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -47607,8 +47607,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:52:51.107Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -51117,8 +51117,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -120486,8 +120486,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:53:47.442Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -123531,8 +123531,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:53:48.164Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -212436,8 +212436,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:51:33.050Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -225135,8 +225135,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:52:52.901Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -233767,8 +233767,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:54:37.762Z",
-          "heartbeatAt": "2026-12-13T21:54:37.762Z",
-          "expiresAt": "2026-12-13T22:24:37.762Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -247443,8 +247443,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:52:54.344Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -248071,8 +248071,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:51:34.750Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -254427,8 +254427,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259241,8 +259241,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:52:55.331Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259761,8 +259761,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:53:50.454Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259803,8 +259803,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:53:51.100Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": "f1532d6b7593c6105ebd0a001b0cf1e76d01698e",
@@ -259871,22 +259871,280 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:48:49.080Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+        "lastPushedSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 54,
+            "after": 53,
+            "sourceSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+            "residual": [
+              {
+                "path": "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/finance-record-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 22,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              }
+            ],
+            "note": "R8W262 fold census 51->50 (SELECT-space); targeted 128/128; full suite only 5 pre-existing catch-all failures at HEAD."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+            "note": "R8W262"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 54,
+            "after": 53,
+            "sourceSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+            "residual": [
+              {
+                "path": "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/finance-record-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 22,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              }
+            ],
+            "note": "R8W262 fold census 51->50 (SELECT-space); targeted 128/128; full suite only 5 pre-existing catch-all failures at HEAD."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+            "note": "R8W262"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/inventory/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 54,
+            "after": 53,
+            "sourceSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+            "residual": [
+              {
+                "path": "modules/inventory/server/src/adapters/commercial-owner-projection-sources.ts",
+                "writes": 5,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/finance-record-sources.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/inventory-read-projections.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/pos-initial-physical-stock-count.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 22,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/supply-terminal-receipts.ts",
+                "writes": 6,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              },
+              {
+                "path": "modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.commerce-stock-owner-effects",
+                "removalCondition": "Retained probes removed when sibling closes; see R8W262 packet."
+              }
+            ],
+            "note": "R8W262 fold census 51->50 (SELECT-space); targeted 128/128; full suite only 5 pre-existing catch-all failures at HEAD."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "a3aa10a3fc698763cf2c72dd133b45921833678e",
+            "note": "R8W262"
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -259908,7 +260166,7 @@
         "resources": [
           "owner:inventory"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Count source point read 284->283; next family queued"
+        "nextAction": "Checkpointed Train R8-81."
       },
       {
         "goalId": "G4",
@@ -274105,8 +274363,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:49:45.995Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -276707,8 +276965,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:54:40.902Z",
-          "heartbeatAt": "2026-12-13T21:54:40.902Z",
-          "expiresAt": "2026-12-13T22:24:40.902Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -281595,8 +281853,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:54:41.864Z",
-          "heartbeatAt": "2026-12-13T21:54:41.864Z",
-          "expiresAt": "2026-12-13T22:24:41.864Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -281933,8 +282191,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -283396,8 +283654,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:54:42.901Z",
-          "heartbeatAt": "2026-12-13T21:54:42.901Z",
-          "expiresAt": "2026-12-13T22:24:42.901Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": "9c73c9d80e626d4e5ea86ac201a06a9970a2673b",
@@ -288410,8 +288668,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:49:49.286Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -404007,8 +404265,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T21:54:34.602Z",
-          "expiresAt": "2026-12-13T22:24:34.602Z",
+          "heartbeatAt": "2026-12-13T21:54:59.349Z",
+          "expiresAt": "2026-12-13T22:24:59.349Z",
           "generation": 356
         },
         "baseSha": null,
@@ -404069,20 +404327,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3157,
+      "migratedPackets": 3158,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 21,
+        "in_progress": 20,
         "ready_for_integration": 4,
         "integrating": 0,
-        "migrated": 3157,
+        "migrated": 3158,
         "blocked": 200,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:54:42.912Z",
+    "updatedAt": "2026-12-13T21:55:02.242Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
