@@ -189450,6 +189450,32 @@
     "tests/unit/platform_administration/read-tail-r17-dedupe.test.ts"
    ],
    "framework": "vitest"
+  },
+  {
+   "lane": "unit",
+   "owner": "support",
+   "modules": [
+    "support"
+   ],
+   "fixture": "none",
+   "requires": {
+    "jobs": false,
+    "scanner": false
+   },
+   "ci": {
+    "critical": true,
+    "reason": "Portal ticket image read must use the native support kind."
+   },
+   "apps": [
+    "support",
+    "portal"
+   ],
+   "packages": [],
+   "id": "support.read-tail-r33-dedupe.unit",
+   "files": [
+    "tests/unit/support/read-tail-r33-dedupe.test.ts"
+   ],
+   "framework": "vitest"
   }
  ]
 }
