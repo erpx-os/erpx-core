@@ -9,6 +9,9 @@
 //! TypeScript. Unbound compositions fail closed through
 //! [`NoGenericBindVersionPort`].
 
+pub use crate::adapters::attachment_command_postgres::{
+    AuthorizeGenericBindVersions, bind_generic_record,
+};
 pub use crate::adapters::generic_attachment_bind::bind_generic_record_in_unit;
 pub use crate::application::generic_attachment_bind::{
     GenericBindAuthorizePort, GenericBindResult, GenericBindVersionPort, NoGenericBindVersionPort,
