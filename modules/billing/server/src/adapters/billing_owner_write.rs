@@ -53,50 +53,12 @@ fn sql(kind: &str) -> Option<&'static str> {
         BETA_CUSTOMER => r####"SELECT customer_id FROM beta_billing WHERE holding_id=?"####,
         BETA_INBOX_STATE => r####"SELECT state FROM stripe_inbox WHERE id=?"####,
         BETA_LEGACY_CUSTOMER => r####"SELECT holding_id FROM beta_billing WHERE customer_id=?"####,
-        // Same owner-authored result set as `forecast_read::usage_snapshot`:
-        // the retired TS path wrapped this projection in a no-op Commercial
-        // subquery, so the owner now authors the read directly.
-        FORECAST_USAGE_SNAPSHOT => r####"SELECT snapshot_id,refreshed_at,source_count,storage_coverage,
-         active_seat_count,active_seat_observed_at FROM billing_usage_snapshots
-         WHERE holding_id=$1 AND month=$2"####,
-        TARGET_ROLLOUT_EFFECTIVE_PRICE => r####"SELECT id,included_original_bytes,seat_terms_status,rating_enabled
-      FROM billing_target_prices WHERE effective_month<=$1
-      ORDER BY effective_month DESC,id DESC LIMIT 1"####,
-        TARGET_ROLLOUT_RATED_SHADOW_PERIOD => r####"SELECT state,mode,total_satang,price_id,meter_snapshot_id,lines_json FROM billing_target_rated_periods WHERE holding_id=$1 AND month=$2"####,
         APPROVED_RATED_PERIOD => r####"SELECT 1 FROM billing_target_rated_periods WHERE holding_id=$1 AND month=$2 AND state='approved'"####,
         ACTIVE_TARGET_ENROLLMENT => r####"SELECT * FROM billing_enrollments WHERE holding_id=$1 AND plan_id='platform_usage' AND ended_at IS NULL"####,
         SELECTED_TARGET_PRICE => r####"SELECT * FROM billing_target_prices WHERE id=$1 AND effective_month<=$2"####,
-        CURRENT_TARGET_PRICE => r####"SELECT * FROM billing_target_prices WHERE effective_month<=$1 ORDER BY effective_month DESC,id DESC LIMIT 1"####,
-        TARGET_ROLLOUT_AVAILABLE_OPERATING_COSTS => r####"SELECT o.category,o.amount_satang,e.source_state
-       FROM billing_target_operating_costs o
-       JOIN billing_evidence e ON e.id=o.evidence_id
-       WHERE o.holding_id=$1 AND o.month=$2"####,
-        TARGET_ROLLOUT_CAPACITY_REVIEW => r####"SELECT r.*,e.source_state FROM billing_target_capacity_reviews r
-     JOIN billing_evidence e ON e.id=r.evidence_id
-     WHERE r.holding_id=$1 AND r.effective_month=$2"####,
         TARGET_STATEMENTS => r####"SELECT * FROM billing_target_statements WHERE holding_id=$1 AND month=$2"####,
-        EVIDENCE_RETAIN => r####"INSERT INTO billing_evidence(id,holding_id,filename,mime,size,sha256,actor,created_at,object_key,detected_mime,source_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING"####,
-        EVIDENCE_STORAGE_LEDGER => r####"INSERT INTO billing_evidence_storage_ledger(id,evidence_id,holding_id,object_key,bytes,state,created_at,updated_at) SELECT $1,id,holding_id,object_key,size,'stored',$2,$2 FROM billing_evidence WHERE id=$3 ON CONFLICT(object_key) DO NOTHING"####,
-        EVIDENCE_SCAN_ATTEMPT => r####"INSERT INTO billing_evidence_scan_attempts(id,evidence_id,attempt,state,created_at) VALUES($1,$2,1,'pending',$3) ON CONFLICT(evidence_id,attempt) DO NOTHING"####,
-        EVIDENCE_EVENT_QUARANTINED => r####"INSERT INTO billing_evidence_events(id,evidence_id,holding_id,actor,action,details_json,created_at) VALUES($1,$2,$3,$4,'file.quarantined',$5,$6) ON CONFLICT(id) DO NOTHING"####,
-        EVIDENCE_SCOPED_READ => r####"SELECT * FROM billing_evidence WHERE id=$1 AND holding_id=$2"####,
-        EVIDENCE_EXISTING_READ => r####"SELECT * FROM billing_evidence WHERE id=$1"####,
-        BILLING_ACCOUNT_EXISTS => r####"SELECT 1 FROM billing_accounts WHERE holding_id=$1"####,
-        SCAN_SOURCE => r####"SELECT * FROM billing_evidence WHERE id=$1"####,
         APP_FINANCE_PROJECTION => r####"SELECT invoice_satang,receivable_satang,received_satang,reversed_satang,credited_satang,stripe_status,synced_at FROM billing_test_finance_projection WHERE billing_invoice_id=$1 AND customer_holding_id=$2"####,
         RECONCILIATION_RUN => r####"INSERT INTO billing_evidence_reconciliation_runs(id,mode,upload_frozen,checksums_verified,scanner_engine,scanner_definition_at,ready,report_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)"####,
-        SCAN_CLAIM => r####"UPDATE billing_evidence_scan_attempts SET state='running',claimed_at=$1,claim_until=$2,lease_token=$3 WHERE id=(SELECT id FROM billing_evidence_scan_attempts WHERE state IN ('pending','running') AND created_at<=$1 AND (claim_until IS NULL OR claim_until<$1) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *"####,
-        SCAN_MARK_SCANNING => r####"UPDATE billing_evidence SET source_state='scanning' WHERE id=$1 AND source_state IN ('legacy_unscanned','quarantined','scan_error')"####,
-        SCAN_CLEAN_ATTEMPT => r####"UPDATE billing_evidence_scan_attempts SET state='clean',scanner_engine=?,scanner_signature=NULL,scanner_definition_at=?,completed_at=?,claim_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?"####,
-        SCAN_CLEAN_EVIDENCE => r####"UPDATE billing_evidence SET source_state='available',detected_mime=?,scanned_at=?,scanner_definition_at=? WHERE id=?"####,
-        SCAN_CLEAN_EVENT => r####"INSERT INTO billing_evidence_events(id,evidence_id,holding_id,actor,action,details_json,created_at) VALUES(?,?,?,'system:jobs','scan.available',?,?)"####,
-        SCAN_INFECTED_ATTEMPT => r####"UPDATE billing_evidence_scan_attempts SET state='infected',scanner_engine=?,scanner_signature=?,scanner_definition_at=?,completed_at=?,claim_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?"####,
-        SCAN_INFECTED_EVIDENCE => r####"UPDATE billing_evidence SET source_state='malware_rejected',detected_mime=?,scanned_at=?,scanner_definition_at=? WHERE id=?"####,
-        SCAN_INFECTED_EVENT => r####"INSERT INTO billing_evidence_events(id,evidence_id,holding_id,actor,action,details_json,created_at) VALUES(?,?,?,'system:jobs','scan.malware_rejected',?,?)"####,
-        SCAN_ERROR_ATTEMPT => r####"UPDATE billing_evidence_scan_attempts SET state='error',error_code=?,completed_at=?,claim_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?"####,
-        SCAN_ERROR_EVIDENCE => r####"UPDATE billing_evidence SET source_state='scan_error' WHERE id=?"####,
-        SCAN_ERROR_EVENT => r####"INSERT INTO billing_evidence_events(id,evidence_id,holding_id,actor,action,details_json,created_at) VALUES(?,?,?,'system:jobs','scan.error',?,?)"####,
-        SCAN_RETRY_ATTEMPT => r####"INSERT INTO billing_evidence_scan_attempts(id,evidence_id,attempt,state,created_at) VALUES(?,?,?,'pending',?) ON CONFLICT(evidence_id,attempt) DO NOTHING"####,
         MIRROR_INVOICE_STATE => r####"UPDATE billing_invoices SET status=$2,hosted_url=$3,pdf_url=$4,due_at=$5,payment_state=$6,updated_at=$7 WHERE id=$1"####,
         RELEASE_VOIDED_COSTS => r####"UPDATE billing_costs SET invoice_id=NULL WHERE invoice_id=$1"####,
         MARK_VOIDED_PERIOD_INCOMPLETE => r####"UPDATE billing_periods SET costs_complete=FALSE WHERE id=$1"####,
@@ -145,15 +107,10 @@ fn sql(kind: &str) -> Option<&'static str> {
         ENSURE_ACCOUNT => r####"INSERT INTO billing_accounts(holding_id,customer_id,created_at) SELECT $1,(SELECT customer_id FROM beta_billing WHERE holding_id=$1),$2 ON CONFLICT DO NOTHING"####,
         RETAIN_CUSTOMER => r####"UPDATE billing_accounts SET customer_id=$2 WHERE holding_id=$1"####,
         ENROLL => r####"INSERT INTO billing_enrollments(id,holding_id,plan_id,started_at) VALUES($1,$2,$3,$4)"####,
-        SCHEDULE_ENROLLMENT_CHANGE => r####"UPDATE billing_enrollments SET pending_plan=$2,pending_end=$3,effective_at=$4 WHERE id=$1"####,
         RETAIN_CONSENTED_CARD => r####"UPDATE billing_accounts SET card_json=$2,consent_at=$3,consent_actor=$4 WHERE holding_id=$1"####,
         QUEUE_MANUAL_INVOICE => r####"INSERT INTO billing_jobs(id,holding_id,invoice_id,kind,next_at,created_at) VALUES($1,$2,$3,'manual',$4,$4) ON CONFLICT DO NOTHING"####,
         WITHDRAW_CONSENT => r####"UPDATE billing_accounts SET consent_at=NULL,consent_actor=NULL WHERE holding_id=$1"####,
         SET_PAYMENT_MODE => r####"UPDATE billing_accounts SET payment_mode=$2 WHERE holding_id=$1"####,
-        INSERT_PLAN_REVISION => r####"INSERT INTO billing_plans VALUES($1,$2,$3,$4,$5,$6)"####,
-        ASSIGN_TARGET_PRICE => r####"INSERT INTO billing_target_assignments
-             (holding_id,effective_month,price_id,mode,service_started_at,assigned_by,reason,created_at)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING holding_id"####,
         ENROLL_TARGET => r####"INSERT INTO billing_enrollments(id,holding_id,plan_id,started_at) VALUES($1,$2,'platform_usage',$3)"####,
         INSERT_TARGET_INVOICE => r####"INSERT INTO billing_invoices
            (id,holding_id,period_id,kind,total_satang,lines_json,payment_mode,created_at,
@@ -174,15 +131,11 @@ fn sql(kind: &str) -> Option<&'static str> {
         BILLING_RD_TX_ROLLBACK => r####"ROLLBACK"####,
         BILLING_RD_ACTIVE_ENROLLMENT_LOCK => r####"SELECT * FROM billing_enrollments WHERE holding_id=$1 AND ended_at IS NULL FOR UPDATE"####,
         BILLING_RD_LOCKED_ACCOUNT => r####"SELECT * FROM billing_accounts WHERE holding_id=$1 FOR UPDATE"####,
-        BILLING_RD_PLAN_REVISION_LOCK => r####"SELECT pg_advisory_xact_lock(hashtextextended('billing-plans',0))"####,
         BILLING_RD_RECEIPT => r####"SELECT * FROM billing_receipts WHERE id=$1"####,
         BILLING_RD_LATEST_ENROLLMENT_PERIOD => r####"SELECT * FROM billing_periods WHERE enrollment_id=$1 ORDER BY month DESC LIMIT 1"####,
         BILLING_RD_EFFECTIVE_PLAN => r####"SELECT * FROM billing_plans WHERE id=$1 AND effective_month<=$2 ORDER BY revision DESC LIMIT 1"####,
         BILLING_RD_ACTIVE_ENROLLMENT => r####"SELECT * FROM billing_enrollments WHERE holding_id=$1 AND ended_at IS NULL"####,
         BILLING_RD_AUTOMATIC_OPEN_INVOICES => r####"SELECT * FROM billing_invoices WHERE holding_id=$1 AND status='open' AND payment_mode='auto'"####,
-        BILLING_RD_LATEST_PLAN_REVISION => r####"SELECT * FROM billing_plans WHERE id=$1 ORDER BY revision DESC LIMIT 1"####,
-        BILLING_RD_SANDBOX_HOLDING => r####"SELECT 1 FROM billing_target_sandbox_holdings WHERE holding_id=$1"####,
-        BILLING_RD_APPROVED_ROLLOUT => r####"SELECT 1 FROM billing_target_rollout_approvals WHERE holding_id=$1 AND effective_month<=$2"####,
         BILLING_RD_TARGET_ROLLOUT_ELIGIBLE => r####"SELECT 1 FROM billing_target_sandbox_holdings WHERE holding_id=$1
      UNION ALL SELECT 1 FROM billing_target_rollout_approvals
      WHERE holding_id=$1 AND effective_month<=$2 LIMIT 1"####,
@@ -359,7 +312,8 @@ mod tests {
     #[test]
     fn retired_native_command_kinds_stay_rejected() {
         // Duplicates retired fail-closed when the native owner commands
-        // (target provider/evidence, retry job, forecast read) took over.
+        // (target provider/evidence, retry job, forecast read, native
+        // evidence-scan drain) took over.
         let holding = HoldingId::new("h001").unwrap();
         for kind in [
             "available_evidence",
@@ -375,6 +329,39 @@ mod tests {
             "record_target_extra",
             "retry_job",
             "retry_legacy_event",
+            "scan_claim",
+            "scan_clean_attempt",
+            "scan_clean_event",
+            "scan_clean_evidence",
+            "scan_error_attempt",
+            "scan_error_event",
+            "scan_error_evidence",
+            "scan_infected_attempt",
+            "scan_infected_event",
+            "scan_infected_evidence",
+            "scan_mark_scanning",
+            "scan_retry_attempt",
+            "scan_source",
+            "assign_target_price",
+            "billing_account_exists",
+            "billing_rd_approved_rollout",
+            "billing_rd_latest_plan_revision",
+            "billing_rd_plan_revision_lock",
+            "billing_rd_sandbox_holding",
+            "current_target_price",
+            "evidence_existing_read",
+            "evidence_event_quarantined",
+            "evidence_retain",
+            "evidence_scan_attempt",
+            "evidence_scoped_read",
+            "evidence_storage_ledger",
+            "forecast_usage_snapshot",
+            "insert_plan_revision",
+            "schedule_enrollment_change",
+            "target_rollout_available_operating_costs",
+            "target_rollout_capacity_review",
+            "target_rollout_effective_price",
+            "target_rollout_rated_shadow_period",
         ] {
             assert!(OwnerWriteKind::parse(kind).is_err(), "{kind}");
             assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
@@ -449,75 +436,6 @@ mod tests {
         }
     }
     #[test]
-    fn forecast_usage_reads_are_owner_authored_and_fully_bound() {
-        let holding = HoldingId::new("h001").unwrap();
-        for (kind, sql, values, wrong) in [
-            (
-                FORECAST_USAGE_SNAPSHOT,
-                "SELECT snapshot_id,refreshed_at,source_count,storage_coverage,\n         active_seat_count,active_seat_observed_at FROM billing_usage_snapshots\n         WHERE holding_id=$1 AND month=$2",
-                vec![serde_json::json!("h001"), serde_json::json!("2027-01")],
-                vec![serde_json::json!("h001")],
-            ),
-        ] {
-            let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: values.clone(),
-                now: 1,
-            })
-            .unwrap_or_else(|_| panic!("{kind} is an allow-listed owner read kind"));
-            assert_eq!(statement.sql, sql);
-            assert_eq!(statement.values, values);
-            // A missing holding/month/snapshot bind cannot widen an owner read.
-            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: wrong,
-                now: 1,
-            })
-            .is_err());
-        }
-    }
-    #[test]
-    fn target_rollout_price_and_shadow_period_reads_are_owner_authored_and_fully_bound() {
-        let holding = HoldingId::new("h001").unwrap();
-        for (kind, sql, values, wrong) in [
-            (
-                TARGET_ROLLOUT_EFFECTIVE_PRICE,
-                "SELECT id,included_original_bytes,seat_terms_status,rating_enabled\n      FROM billing_target_prices WHERE effective_month<=$1\n      ORDER BY effective_month DESC,id DESC LIMIT 1",
-                vec![serde_json::json!("2027-02")],
-                vec![serde_json::json!("2027-02"), serde_json::json!("h001")],
-            ),
-            (
-                TARGET_ROLLOUT_RATED_SHADOW_PERIOD,
-                "SELECT state,mode,total_satang,price_id,meter_snapshot_id,lines_json FROM billing_target_rated_periods WHERE holding_id=$1 AND month=$2",
-                vec![serde_json::json!("h001"), serde_json::json!("2027-02")],
-                vec![serde_json::json!("h001")],
-            ),
-        ] {
-            let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: values.clone(),
-                now: 1,
-            })
-            .unwrap_or_else(|_| panic!("{kind} is an allow-listed owner read kind"));
-            assert_eq!(statement.sql, sql);
-            assert_eq!(statement.values, values);
-            // A missing or widened bind cannot broaden an owner-local read.
-            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: vec![],
-                now: 1,
-            })
-            .is_err());
-            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: wrong,
-                now: 1,
-            })
-            .is_err());
-        }
-        assert_ne!(TARGET_ROLLOUT_EFFECTIVE_PRICE, TARGET_ROLLOUT_RATED_SHADOW_PERIOD);
-    }
-    #[test]
     fn approved_rated_period_read_is_owner_authored_and_fully_bound() {
         let holding = HoldingId::new("h001").unwrap();
         let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
@@ -574,7 +492,7 @@ mod tests {
         }
     }
     #[test]
-    fn selected_and_current_target_price_reads_are_owner_authored_and_fully_bound() {
+    fn selected_target_price_reads_are_owner_authored_and_fully_bound() {
         let holding = HoldingId::new("h001").unwrap();
         for (kind, sql, values, wrong) in [
             (
@@ -582,12 +500,6 @@ mod tests {
                 "SELECT * FROM billing_target_prices WHERE id=$1 AND effective_month<=$2",
                 vec![serde_json::json!("price-1"), serde_json::json!("2027-02")],
                 vec![serde_json::json!("price-1")],
-            ),
-            (
-                CURRENT_TARGET_PRICE,
-                "SELECT * FROM billing_target_prices WHERE effective_month<=$1 ORDER BY effective_month DESC,id DESC LIMIT 1",
-                vec![serde_json::json!("2027-02")],
-                vec![serde_json::json!("2027-02"), serde_json::json!("price-1")],
             ),
         ] {
             let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
@@ -612,48 +524,7 @@ mod tests {
             })
             .is_err());
         }
-        assert_ne!(SELECTED_TARGET_PRICE, CURRENT_TARGET_PRICE);
-    }
-    #[test]
-    fn target_rollout_operating_and_capacity_reads_are_owner_authored_and_fully_bound() {
-        let holding = HoldingId::new("h001").unwrap();
-        for (kind, sql, values, wrong) in [
-            (
-                TARGET_ROLLOUT_AVAILABLE_OPERATING_COSTS,
-                "SELECT o.category,o.amount_satang,e.source_state\n       FROM billing_target_operating_costs o\n       JOIN billing_evidence e ON e.id=o.evidence_id\n       WHERE o.holding_id=$1 AND o.month=$2",
-                vec![serde_json::json!("h001"), serde_json::json!("2027-02")],
-                vec![serde_json::json!("h001")],
-            ),
-            (
-                TARGET_ROLLOUT_CAPACITY_REVIEW,
-                "SELECT r.*,e.source_state FROM billing_target_capacity_reviews r\n     JOIN billing_evidence e ON e.id=r.evidence_id\n     WHERE r.holding_id=$1 AND r.effective_month=$2",
-                vec![serde_json::json!("h001"), serde_json::json!("2027-02")],
-                vec![serde_json::json!("h001"), serde_json::json!("2027-02"), serde_json::json!("extra")],
-            ),
-        ] {
-            let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: values.clone(),
-                now: 1,
-            })
-            .unwrap_or_else(|_| panic!("{kind} is an allow-listed owner read kind"));
-            assert_eq!(statement.sql, sql);
-            assert_eq!(statement.values, values);
-            // A missing or widened bind cannot broaden an owner-local read.
-            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: vec![],
-                now: 1,
-            })
-            .is_err());
-            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: wrong,
-                now: 1,
-            })
-            .is_err());
-        }
-        assert_ne!(TARGET_ROLLOUT_AVAILABLE_OPERATING_COSTS, TARGET_ROLLOUT_CAPACITY_REVIEW);
+        assert_ne!(SELECTED_TARGET_PRICE, TARGET_STATEMENTS);
     }
     #[test]
     fn target_statements_read_is_owner_authored_and_fully_bound() {
@@ -682,70 +553,6 @@ mod tests {
             })
             .is_err());
         }
-    }
-    #[test]
-    fn api_evidence_and_account_reads_are_owner_authored_and_fully_bound() {
-        let holding = HoldingId::new("h001").unwrap();
-        for (kind, sql, values, missing) in [
-            (
-                EVIDENCE_SCOPED_READ,
-                "SELECT * FROM billing_evidence WHERE id=$1 AND holding_id=$2",
-                vec![serde_json::json!("ev-1"), serde_json::json!("h001")],
-                vec![serde_json::json!("ev-1")],
-            ),
-            (
-                EVIDENCE_EXISTING_READ,
-                "SELECT * FROM billing_evidence WHERE id=$1",
-                vec![serde_json::json!("ev-1")],
-                vec![],
-            ),
-            (
-                BILLING_ACCOUNT_EXISTS,
-                "SELECT 1 FROM billing_accounts WHERE holding_id=$1",
-                vec![serde_json::json!("h001")],
-                vec![],
-            ),
-        ] {
-            let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: values.clone(),
-                now: 1,
-            })
-            .unwrap_or_else(|_| panic!("{kind} is an allow-listed owner read kind"));
-            assert_eq!(statement.sql, sql);
-            assert_eq!(statement.values, values);
-            // A missing witness bind cannot widen an owner read.
-            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-                kind: kind.into(),
-                values: missing,
-                now: 1,
-            })
-            .is_err());
-        }
-        // The scan-source and API evidence reads are independent kinds: a
-        // caller of one cannot silently switch statement shape to the other.
-        assert_ne!(SCAN_SOURCE, EVIDENCE_EXISTING_READ);
-    }
-    #[test]
-    fn scan_source_read_is_owner_authored_and_single_bound() {
-        let holding = HoldingId::new("h001").unwrap();
-        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
-            kind: SCAN_SOURCE.into(),
-            values: vec![serde_json::json!("ev-1")],
-            now: 1,
-        })
-        .expect("scan_source is an allow-listed owner read kind");
-        assert_eq!(
-            statement.sql,
-            "SELECT * FROM billing_evidence WHERE id=$1"
-        );
-        assert_eq!(statement.values, vec![serde_json::json!("ev-1")]);
-        assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
-            kind: SCAN_SOURCE.into(),
-            values: vec![],
-            now: 1,
-        })
-        .is_err());
     }
     #[test]
     fn app_finance_projection_read_is_owner_authored_and_holding_scoped() {
@@ -779,16 +586,12 @@ mod tests {
         }
     }
     #[test]
-    fn fixed_transaction_and_plan_lock_kinds_are_owner_authored_and_unbound() {
+    fn fixed_transaction_kinds_are_owner_authored_and_unbound() {
         let holding = HoldingId::new("h001").unwrap();
         for (kind, sql) in [
             (BILLING_RD_TX_BEGIN, "BEGIN"),
             (BILLING_RD_TX_COMMIT, "COMMIT"),
             (BILLING_RD_TX_ROLLBACK, "ROLLBACK"),
-            (
-                BILLING_RD_PLAN_REVISION_LOCK,
-                "SELECT pg_advisory_xact_lock(hashtextextended('billing-plans',0))",
-            ),
         ] {
             let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
                 kind: kind.into(),
@@ -860,24 +663,6 @@ mod tests {
                 "SELECT * FROM billing_invoices WHERE holding_id=$1 AND status='open' AND payment_mode='auto'",
                 vec![serde_json::json!("h001")],
                 vec![],
-            ),
-            (
-                BILLING_RD_LATEST_PLAN_REVISION,
-                "SELECT * FROM billing_plans WHERE id=$1 ORDER BY revision DESC LIMIT 1",
-                vec![serde_json::json!("plan-1")],
-                vec![],
-            ),
-            (
-                BILLING_RD_SANDBOX_HOLDING,
-                "SELECT 1 FROM billing_target_sandbox_holdings WHERE holding_id=$1",
-                vec![serde_json::json!("h001")],
-                vec![],
-            ),
-            (
-                BILLING_RD_APPROVED_ROLLOUT,
-                "SELECT 1 FROM billing_target_rollout_approvals WHERE holding_id=$1 AND effective_month<=$2",
-                vec![serde_json::json!("h001"), serde_json::json!("2027-02")],
-                vec![serde_json::json!("h001")],
             ),
             (
                 BILLING_RD_TARGET_ROLLOUT_ELIGIBLE,

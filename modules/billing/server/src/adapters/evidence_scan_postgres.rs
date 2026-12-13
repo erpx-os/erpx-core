@@ -1,13 +1,9 @@
 //! PostgreSQL adapter for native evidence scan-drain.
 //!
-//! Statements mirror the owner-write kinds `scan_claim`, `scan_source`,
-//! `scan_mark_scanning`, `scan_clean_*`, `scan_infected_*`, `scan_error_*`
-//! and `scan_retry_attempt` in `billing_owner_write.rs` with `$n`
-//! placeholders (the owner-write `?` forms bind through the retained TS
-//! `nativeBillingOwnerBind` translation). Claim/source/mark run as single
-//! pool statements exactly like TS `nativeBillingOwnerQuery`; complete and
-//! retry run in one short transaction per attempt, like the TS
-//! `db.transaction` batches.
+//! This adapter is the sole owner of the scan-drain statements (the
+//! former owner-write scan kinds were retired fail-closed; no transport
+//! caller remains). Claim/source/mark run as single pool statements;
+//! complete and retry run in one short transaction per attempt.
 use crate::application::BillingFuture;
 use crate::application::evidence_scan::{
     BillingEvidenceScanRepository, CompleteScan, RetryScan,
@@ -262,7 +258,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sql_mirrors_owner_write_scan_kinds() {
+    fn sql_shapes_are_pinned() {
         assert!(CLAIM_SQL.contains("FOR UPDATE SKIP LOCKED LIMIT 1"));
         assert!(CLAIM_SQL.contains("state IN ('pending','running')"));
         assert_eq!(SOURCE_SQL, "SELECT * FROM billing_evidence WHERE id=$1");

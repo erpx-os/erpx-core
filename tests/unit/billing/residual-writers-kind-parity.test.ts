@@ -96,7 +96,12 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
       const sql = sqlByKind.get(kind);
       expect(sql, `${kind} has owner SQL`).toBeDefined();
     }
-    expect(projections).toContain('nativeBillingOwnerStatement(kind, values)');
+    // Lane-38 cutover: the projections adapter dispatches through the
+    // native lane-38 client; the lane-38 postgres adapter binds the kinds
+    // through the owner statement. No TS statement planning remains.
+    expect(projections).toContain('nativeBillingExecutiveMetricProjection(context, rawInput)');
+    const lane38 = await src('adapters/native_lane_38/postgres.rs');
+    expect(lane38).toContain('billing_owner_statement');
     // Per-branch bind arity must match the SQL placeholder count, parsed from
     // the actual `values = [...]` assignments (not derived from the kind name):
     // active-subscriptions binds [holdingId, now, now, holdingId, now] (5);
@@ -139,9 +144,10 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
   });
 
   // The TS writers for these kinds were already cut to native owner commands
-  // (target provider/evidence commands, retry job, forecast read); the
-  // owner-write kind duplicates were dead registry entries with no TS or
-  // Rust transport caller. Retirement removes them fail-closed.
+  // (target provider/evidence commands, retry job, forecast read, native
+  // evidence-scan drain); the owner-write kind duplicates were dead registry
+  // entries with no TS or Rust transport caller. Retirement removes them
+  // fail-closed.
   const retiredKinds: [string, string][] = [
     ['available_evidence', 'AVAILABLE_EVIDENCE'],
     ['billing_rd_successful_platform_meter', 'BILLING_RD_SUCCESSFUL_PLATFORM_METER'],
@@ -156,6 +162,39 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     ['record_target_extra', 'RECORD_TARGET_EXTRA'],
     ['retry_job', 'RETRY_JOB'],
     ['retry_legacy_event', 'RETRY_LEGACY_EVENT'],
+    ['scan_claim', 'SCAN_CLAIM'],
+    ['scan_clean_attempt', 'SCAN_CLEAN_ATTEMPT'],
+    ['scan_clean_event', 'SCAN_CLEAN_EVENT'],
+    ['scan_clean_evidence', 'SCAN_CLEAN_EVIDENCE'],
+    ['scan_error_attempt', 'SCAN_ERROR_ATTEMPT'],
+    ['scan_error_event', 'SCAN_ERROR_EVENT'],
+    ['scan_error_evidence', 'SCAN_ERROR_EVIDENCE'],
+    ['scan_infected_attempt', 'SCAN_INFECTED_ATTEMPT'],
+    ['scan_infected_event', 'SCAN_INFECTED_EVENT'],
+    ['scan_infected_evidence', 'SCAN_INFECTED_EVIDENCE'],
+    ['scan_mark_scanning', 'SCAN_MARK_SCANNING'],
+    ['scan_retry_attempt', 'SCAN_RETRY_ATTEMPT'],
+    ['scan_source', 'SCAN_SOURCE'],
+    ['assign_target_price', 'ASSIGN_TARGET_PRICE'],
+    ['billing_account_exists', 'BILLING_ACCOUNT_EXISTS'],
+    ['billing_rd_approved_rollout', 'BILLING_RD_APPROVED_ROLLOUT'],
+    ['billing_rd_latest_plan_revision', 'BILLING_RD_LATEST_PLAN_REVISION'],
+    ['billing_rd_plan_revision_lock', 'BILLING_RD_PLAN_REVISION_LOCK'],
+    ['billing_rd_sandbox_holding', 'BILLING_RD_SANDBOX_HOLDING'],
+    ['current_target_price', 'CURRENT_TARGET_PRICE'],
+    ['evidence_existing_read', 'EVIDENCE_EXISTING_READ'],
+    ['evidence_event_quarantined', 'EVIDENCE_EVENT_QUARANTINED'],
+    ['evidence_retain', 'EVIDENCE_RETAIN'],
+    ['evidence_scan_attempt', 'EVIDENCE_SCAN_ATTEMPT'],
+    ['evidence_scoped_read', 'EVIDENCE_SCOPED_READ'],
+    ['evidence_storage_ledger', 'EVIDENCE_STORAGE_LEDGER'],
+    ['forecast_usage_snapshot', 'FORECAST_USAGE_SNAPSHOT'],
+    ['insert_plan_revision', 'INSERT_PLAN_REVISION'],
+    ['schedule_enrollment_change', 'SCHEDULE_ENROLLMENT_CHANGE'],
+    ['target_rollout_available_operating_costs', 'TARGET_ROLLOUT_AVAILABLE_OPERATING_COSTS'],
+    ['target_rollout_capacity_review', 'TARGET_ROLLOUT_CAPACITY_REVIEW'],
+    ['target_rollout_effective_price', 'TARGET_ROLLOUT_EFFECTIVE_PRICE'],
+    ['target_rollout_rated_shadow_period', 'TARGET_ROLLOUT_RATED_SHADOW_PERIOD'],
   ];
 
   it('registers no dead owner kind: every allow-listed kind is TS-called', async () => {
@@ -176,9 +215,9 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     for (const m of beta.matchAll(/first(?:<[\s\S]*?>)?\('([^']+)'/g)) called.add(m[1]!);
     // Pass-2: the TS app-finance wrapper was retired (no prod importer); the
     // kind and SQL stay Rust-owned and are pinned in the finance read-tail test.
-    // The scan kinds likewise stay Rust-owned: the native scan backend owns
-    // the drain since the TypeScript drain retired.
-    const rustOnlyKinds = new Set(['app_finance_projection', 'scan_claim', 'scan_clean_attempt', 'scan_clean_event', 'scan_clean_evidence', 'scan_error_attempt', 'scan_error_event', 'scan_error_evidence', 'scan_infected_attempt', 'scan_infected_event', 'scan_infected_evidence', 'scan_mark_scanning', 'scan_retry_attempt', 'scan_source']);
+    // The scan kinds were retired with the prior pass: the native scan
+    // backend owns the drain SQL directly, with no owner-write transport.
+    const rustOnlyKinds = new Set(['app_finance_projection']);
     expect([...kinds].filter((kind) => !rustOnlyKinds.has(kind)).sort(), 'registered but never TS-called').toEqual([...called].sort());
   });
 
@@ -220,6 +259,27 @@ describe('billing residual writers: TS owner kinds parity with the Rust allow-li
     expect(forecast).toContain('effective_month<=$1 ORDER BY effective_month DESC,id DESC LIMIT 1');
     expect(forecast).toContain('effective_month>$1 ORDER BY effective_month ASC,id ASC LIMIT 1');
     expect(forecast).toContain('active_original_bytes');
+    const scan = await src('adapters/evidence_scan_postgres.rs');
+    expect(scan).toContain("state='running'");
+    expect(scan).toContain("source_state='scanning'");
+    expect(scan).toContain("state='clean'");
+    expect(scan).toContain("source_state='available'");
+    expect(scan).toContain("state='infected'");
+    expect(scan).toContain("source_state='malware_rejected'");
+    expect(scan).toContain("state='error'");
+    expect(scan).toContain("source_state='scan_error'");
+    const enrollment = await src('adapters/enrollment_command_postgres.rs');
+    expect(enrollment).toContain('UPDATE billing_enrollments SET pending_plan=$2');
+    const admin = await src('adapters/admin_command_postgres.rs');
+    expect(admin).toContain('INSERT INTO billing_plans VALUES($1,$2,$3,$4,$5,$6)');
+    expect(admin).toContain('INSERT INTO billing_target_assignments');
+    const transfer = await src('adapters/evidence_transfer_postgres.rs');
+    expect(transfer).toContain('INSERT INTO billing_evidence(id,holding_id,filename,mime,size,sha256,actor,created_at,object_key,detected_mime,source_state)');
+    expect(transfer).toContain("'file.quarantined'");
+    expect(forecast).toContain('billing_usage_snapshots');
+    const rollout = await src('adapters/target_rollout.rs');
+    expect(rollout).toContain('FROM billing_target_prices');
+    expect(rollout).toContain('billing_target_rated_periods');
   });
 
   // The adapter-level mirrorInvoice / recordBillingEvidenceReconciliation

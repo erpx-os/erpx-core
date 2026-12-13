@@ -183,22 +183,23 @@ describe('Billing target read-tail native kinds', () => {
 });
 
 describe('Billing selected/assigned target price read tail', () => {
-  it('reads selected, current and assigned prices by typed owner kinds with no local SQL', async () => {
+  it('reads selected and assigned prices by typed owner kinds with no local SQL', async () => {
     const ts = await billingTs('adapters/billing.ts');
     const targetTs = await billingTs('adapters/billing-target.ts');
     const rs = await rsOwnerKinds();
     expect(ts).not.toContain('export function nativeBillingRepository');
     // Retired from BillingRepository: application/billing.ts declares
     // neither method, so adapters/billing.ts has no TS price read. The
-    // Rust admin command owns selected/current reads through the
-    // domain/billing_owner_write.rs SELECTED/CURRENT_TARGET_PRICE kinds.
+    // selected-price read stays the SELECTED_TARGET_PRICE owner kind; the
+    // current-price owner kind was retired fail-closed (the native admin
+    // and forecast commands own that SQL directly).
     expect(ts).not.toContain('selectedTargetPrice');
     expect(ts).not.toContain('currentTargetPrice');
     expect(targetTs).toContain("assignedPrice:(value0,value1)=>nativeBillingOwnerQuery(c,'selected_target_price',[value0,value1])");
     // The identical assigned-price read shares one owner kind with the
     // selected-price read; no TypeScript SELECT is left for the family.
     expect(rs).toContain('"selected_target_price"');
-    expect(rs).toContain('"current_target_price"');
+    expect(rs).not.toContain('"current_target_price"');
     expect(ts).not.toContain('.query(');
     expect(targetTs).not.toContain('.query(');
   });

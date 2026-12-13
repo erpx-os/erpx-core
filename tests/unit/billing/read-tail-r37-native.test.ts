@@ -80,8 +80,11 @@ describe('billing r37 native owner-write reads', () => {
     }
     // The newer fixed read-family kinds share the prefix; counts include them,
     // plus the evidence read-tail and try-lock kinds retired after r37.
-    expect(domain.match(/BILLING_RD_/g)?.length).toBe(126); // 128 - retired successful-platform-meter const/list; misc12 seven exec/jobs kinds x2 occurrences
-    expect(adapter.match(/BILLING_RD_/g)?.length).toBe(106); // 108 - retired successful-platform-meter arm/test refs; misc12 seven SQL arms
+    // Residual-writers pass retired the dead duplicates (scan family,
+    // plan-revision lock/latest-revision/sandbox/approved-rollout reads):
+    // 126 -> 117 domain occurrences, 106 -> 98 adapter occurrences.
+    expect(domain.match(/BILLING_RD_/g)?.length).toBe(117);
+    expect(adapter.match(/BILLING_RD_/g)?.length).toBe(98);
   });
 
   it('routes the three remaining owner reads through nativeBillingOwnerQuery on the caller PoolClient', async () => {
