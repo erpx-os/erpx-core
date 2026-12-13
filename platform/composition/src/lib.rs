@@ -601,6 +601,8 @@ pub mod staff_task_files_social_history;
 #[cfg(feature = "existing-business")]
 pub mod support_ticket_staff_task_origin;
 #[cfg(feature = "existing-business")]
+pub mod support_ticket_files_bind;
+#[cfg(feature = "existing-business")]
 pub mod staff_task_social_owner_history;
 #[cfg(feature = "existing-business")]
 pub mod supplier_bill_attachment_history;

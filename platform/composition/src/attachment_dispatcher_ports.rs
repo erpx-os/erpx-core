@@ -45,6 +45,8 @@ use crate::media_publication_manage::PublicationDispatchActorPort;
 #[cfg(feature = "existing-business")]
 use crate::staff_task_files_owner_bind::StaffTaskFilesOwnerBind;
 #[cfg(feature = "existing-business")]
+use crate::support_ticket_files_bind::SupportTicketFilesBind;
+#[cfg(feature = "existing-business")]
 use erpx_brand_server::public::native_lane_40::{BRANCH_GUARD_SQL, COMPANY_GUARD_SQL};
 #[cfg(feature = "existing-business")]
 use erpx_commerce_server::public::native_commerce_read_sql::read_statement as commerce_read;
@@ -92,8 +94,6 @@ use erpx_files_server::public::remaining_operational_policy::{
     EcommerceListingFactsPort, MarketingAssetFacts, MarketingAssetFactsPort,
     OperationalTargetFacts,
 };
-#[cfg(feature = "existing-business")]
-use erpx_files_server::public::support_ticket_policy::UnresolvedSupportTicketFacts;
 #[cfg(feature = "existing-business")]
 use erpx_identity_access_server::public::effective_authority::effective_authority_permissions;
 #[cfg(feature = "existing-business")]
@@ -566,6 +566,7 @@ pub struct StaffAttachmentDispatcherPorts {
     finance_pms: StaffFinancePmsFacts,
     quality: StaffQualityHoldFacts,
     staff_task: StaffTaskFilesOwnerBind,
+    support: SupportTicketFilesBind,
 }
 
 #[cfg(feature = "existing-business")]
@@ -583,6 +584,7 @@ impl StaffAttachmentDispatcherPorts {
             finance_pms: StaffFinancePmsFacts,
             quality: StaffQualityHoldFacts,
             staff_task: StaffTaskFilesOwnerBind,
+            support: SupportTicketFilesBind::new(),
         }
     }
 }
@@ -675,9 +677,9 @@ impl AttachmentDispatcherPorts for StaffAttachmentDispatcherPorts {
     fn marketing(&self) -> &Self::Marketing {
         &self.marketing
     }
-    type Support = UnresolvedSupportTicketFacts;
+    type Support = SupportTicketFilesBind;
     fn support(&self) -> &Self::Support {
-        self.inner.support()
+        &self.support
     }
     unavailable_port!(Employee, employee);
     unavailable_port!(ExpenseClaim, expense_claim);

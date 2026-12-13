@@ -243,6 +243,25 @@ async fn origin_visible(
     }
 }
 
+/// Visibility seam entry for the Files Support facts bind
+/// (`support_ticket_files_bind`): replays [`origin_visible`] for the
+/// persisted Ticket kinds (POS, PMS, Asset). The `staff_task` kind
+/// never reaches this helper — the bind routes it to
+/// `support_ticket_staff_task_origin` helpers, and a persisted
+/// `staff_task` Ticket origin stays `invalid_origin` above
+/// (migration 1048).
+pub(crate) async fn support_ticket_source_visible(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    catalogue: &CommercialCatalogue,
+    modes: &TicketAttachmentPackageModes,
+    kind: SourceRecordKind,
+    id: &RecordId,
+    now: TimestampMillis,
+) -> Result<bool, Error> {
+    origin_visible(connection, current, catalogue, modes, kind, id, now).await
+}
+
 /// Require Ticket visibility (including any linked Records source) before
 /// applying the requested private evidence purpose.
 pub async fn require_support_ticket_attachment_read(
