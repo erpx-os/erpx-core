@@ -10,8 +10,9 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_work_projection_server::public::account_switcher::{
     AccountSwitcherBackend, AccountSwitcherFuture, AccountSwitcherHttpState, AccountSwitcherTarget,
-    FrontRoleScope, ProviderChoice, ProviderContext, SwitcherRole, SwitcherRoleVersion,
-    SwitcherRoles, SwitcherUser, SwitcherWorkspace, SwitcherWorkspaceKind, account_switcher_router,
+    FrontRoleScope, HoldingWorkspaceScope, ProviderChoice, ProviderContext, SwitcherRole,
+    SwitcherRoleVersion, SwitcherRoles, SwitcherUser, SwitcherWorkspace, SwitcherWorkspaceKind,
+    account_switcher_router,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -27,6 +28,15 @@ fn work_workspace() -> SwitcherWorkspace {
         key: "https://sales.example.test/launch?app=sales".into(),
         label: "Acme · Acme Co · Sales".into(),
         kind: SwitcherWorkspaceKind::Work,
+        holding: "Acme".into(),
+        company: "Acme Co".into(),
+        workspace: "Acme Co".into(),
+        branch: None,
+        scope: HoldingWorkspaceScope::Holding {
+            holding_slug: "acme".into(),
+        },
+        purchase_purpose: Some("new-work".into()),
+        source_record: false,
         product_id: "sales".into(),
         company_id: "company-1".into(),
         target: "/holdings/acme/sales/orders".into(),
@@ -38,6 +48,17 @@ fn front_workspace() -> SwitcherWorkspace {
         key: "https://pos.example.test/launch?app=pos".into(),
         label: "Acme · Acme Co · POS".into(),
         kind: SwitcherWorkspaceKind::Front,
+        holding: "Acme".into(),
+        company: "Acme Co".into(),
+        workspace: "Acme Co".into(),
+        branch: None,
+        scope: HoldingWorkspaceScope::Department {
+            holding_slug: "acme".into(),
+            branch_slug: Some("pos".into()),
+            department_slug: "counter-1".into(),
+        },
+        purchase_purpose: Some("history".into()),
+        source_record: true,
         product_id: "pos".into(),
         company_id: "company-1".into(),
         target: "/acme/pos/counter-1/orders".into(),
@@ -322,6 +343,17 @@ fn full_context_maps_workspace_roles_and_denied_provider_to_null() {
     assert_eq!(value["data"]["workspaces"].as_array().unwrap().len(), 2);
     assert_eq!(value["data"]["workspace"]["productId"], "pos");
     assert_eq!(value["data"]["workspace"]["kind"], "front");
+    assert_eq!(value["data"]["workspace"]["holding"], "Acme");
+    assert_eq!(value["data"]["workspace"]["company"], "Acme Co");
+    assert_eq!(value["data"]["workspace"]["workspace"], "Acme Co");
+    assert_eq!(value["data"]["workspace"]["scope"]["kind"], "department");
+    assert_eq!(value["data"]["workspace"]["scope"]["holdingSlug"], "acme");
+    assert_eq!(value["data"]["workspace"]["scope"]["branchSlug"], "pos");
+    assert_eq!(value["data"]["workspace"]["scope"]["departmentSlug"], "counter-1");
+    assert_eq!(value["data"]["workspace"]["purchasePurpose"], "history");
+    assert_eq!(value["data"]["workspace"]["sourceRecord"], true);
+    assert_eq!(value["data"]["workspaces"][0]["purchasePurpose"], "new-work");
+    assert_eq!(value["data"]["workspaces"][0]["sourceRecord"], false);
     assert_eq!(value["data"]["roles"][0]["id"], "assignment-front");
     assert_eq!(value["data"]["roles"][0]["version"], 4);
     assert_eq!(value["data"]["revision"], 2);
@@ -438,10 +470,10 @@ fn provider_read_failure_beyond_denied_propagates() {
 fn role_selection_rejects_wrong_origin_before_any_backend_read() {
     let fake = Fake::new();
     let state = state(fake.clone());
-    let body = selection("provider", "assignment-provider", 5, json!(HEX64));
+    let payload = selection("provider", "assignment-provider", 5, json!(HEX64));
     let response = block_on(state.select_role(
         &post_headers(HOST, "https://evil.test", Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let value = block_on(body(response));
@@ -449,7 +481,7 @@ fn role_selection_rejects_wrong_origin_before_any_backend_read() {
     assert!(fake.calls().is_empty());
 
     // Missing Origin is also forbidden (TS compares against the exact origin).
-    let response = block_on(state.select_role(&headers(HOST, None), Some(&body)));
+    let response = block_on(state.select_role(&headers(HOST, None), Some(&payload)));
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
@@ -457,11 +489,11 @@ fn role_selection_rejects_wrong_origin_before_any_backend_read() {
 fn role_selection_requires_json_content_type_then_bounded_body() {
     let fake = Fake::new();
     let state = state(fake.clone());
-    let body = selection("provider", "assignment-provider", 5, json!(HEX64));
+    let payload = selection("provider", "assignment-provider", 5, json!(HEX64));
 
     let mut plain = post_headers(HOST, ORIGIN, None);
     plain.insert("content-type", "text/plain".parse().unwrap());
-    let response = block_on(state.select_role(&plain, Some(&body)));
+    let response = block_on(state.select_role(&plain, Some(&payload)));
     assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let value = block_on(body(response));
     assert_eq!(value["error"]["code"], "JSON_REQUIRED");
@@ -484,7 +516,7 @@ fn role_selection_requires_json_content_type_then_bounded_body() {
 fn role_selection_rejects_changed_account() {
     let fake = Fake::new();
     let state = state(fake.clone());
-    let body = serde_json::to_vec(&json!({
+    let payload = serde_json::to_vec(&json!({
         "workspaceKey": "provider",
         "assignmentId": "assignment-provider",
         "revision": 5,
@@ -494,7 +526,7 @@ fn role_selection_rejects_changed_account() {
     .unwrap();
     let response = block_on(state.select_role(
         &post_headers(HOST, ORIGIN, Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let value = block_on(body(response));
@@ -507,8 +539,8 @@ fn provider_cas_fails_before_idempotency_key_validation() {
     let fake = Fake::new();
     let state = state(fake.clone());
     // Stale revision + missing key: TS checks CAS first (:86-87).
-    let body = selection("provider", "assignment-provider", 4, json!(HEX64));
-    let response = block_on(state.select_role(&post_headers(HOST, ORIGIN, None), Some(&body)));
+    let payload = selection("provider", "assignment-provider", 4, json!(HEX64));
+    let response = block_on(state.select_role(&post_headers(HOST, ORIGIN, None), Some(&payload)));
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let value = block_on(body(response));
     assert_eq!(value["error"]["code"], "PROVIDER_CONTEXT_CHANGED");
@@ -538,16 +570,16 @@ fn provider_selection_requires_captured_key_then_selects() {
         },
     }])
     .unwrap();
-    let body = selection("provider", "assignment-provider", 5, json!(HEX64));
+    let payload = selection("provider", "assignment-provider", 5, json!(HEX64));
 
-    let response = block_on(state.select_role(&post_headers(HOST, ORIGIN, None), Some(&body)));
+    let response = block_on(state.select_role(&post_headers(HOST, ORIGIN, None), Some(&payload)));
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let value = block_on(body(response));
     assert_eq!(value["error"]["code"], "IDEMPOTENCY_KEY_REQUIRED");
 
     let response = block_on(state.select_role(
         &post_headers(HOST, ORIGIN, Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::OK);
     let value = block_on(body(response));
@@ -576,10 +608,10 @@ fn provider_selection_on_admin_audience_stays_on_host() {
         backend: fake,
     }])
     .unwrap();
-    let body = selection("provider", "assignment-provider", 5, json!(HEX64));
+    let payload = selection("provider", "assignment-provider", 5, json!(HEX64));
     let response = block_on(state.select_role(
         &post_headers(ADMIN_HOST, ADMIN_ORIGIN, Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::OK);
     let value = block_on(body(response));
@@ -591,7 +623,7 @@ fn work_selection_requires_known_workspace_and_numeric_version() {
     let fake = Fake::new();
     let state = state(fake.clone());
 
-    let body = selection(
+    let payload = selection(
         "https://unknown.test/launch",
         "assignment-work",
         9,
@@ -599,7 +631,7 @@ fn work_selection_requires_known_workspace_and_numeric_version() {
     );
     let response = block_on(state.select_role(
         &post_headers(HOST, ORIGIN, Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let value = block_on(body(response));
@@ -609,10 +641,10 @@ fn work_selection_requires_known_workspace_and_numeric_version() {
         "Your workspace access changed. Review the current choices."
     );
 
-    let body = selection(&work_workspace().key, "assignment-work", 9, json!(HEX64));
+    let payload = selection(&work_workspace().key, "assignment-work", 9, json!(HEX64));
     let response = block_on(state.select_role(
         &post_headers(HOST, ORIGIN, Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::CONFLICT);
     let value = block_on(body(response));
@@ -623,10 +655,10 @@ fn work_selection_requires_known_workspace_and_numeric_version() {
 fn work_selection_same_host_keeps_target_and_cross_host_handoffs_off() {
     let fake = Fake::new();
     let state = state(fake.clone());
-    let body = selection(&work_workspace().key, "assignment-work", 9, json!(7));
+    let payload = selection(&work_workspace().key, "assignment-work", 9, json!(7));
     let response = block_on(state.select_role(
         &post_headers(HOST, ORIGIN, Some("role-key-123")),
-        Some(&body),
+        Some(&payload),
     ));
     assert_eq!(response.status(), StatusCode::OK);
     let value = block_on(body(response));
