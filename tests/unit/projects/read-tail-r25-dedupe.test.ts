@@ -53,6 +53,32 @@ describe('Projects read-tail r25 byte-identical FROM/JOIN family dedupe', () => 
     expect(src('collaboration-home-sources.ts')).toContain('projects_rd_social_audience_source_enf_prod');
   });
 
+  test('collaboration-home prod fallback is retired: every dispatch kind is native, no TS prepare remains', () => {
+    const collab = src('collaboration-home-sources.ts');
+    const native = src('native_read_sql.rs');
+    const plan = src('native_read_plan.rs');
+    // Both former prepares (options + source) dispatch natively in every
+    // render; the ENG renders carry the scheduled predicate as the single
+    // trailing wire value the native planner strictly validates.
+    expect(collab).not.toContain('.prepare(');
+    expect(collab).not.toContain('SELECT ');
+    expect(collab).toContain('[...scope.args,dispatch.scheduled]');
+    expect(collab).toContain('[...scope.args,id,dispatch.scheduled]');
+    const variants = ['', '_hr', '_auth', '_auth_hr', '_noperm', '_noperm_hr', '_noperm_auth', '_noperm_auth_hr'];
+    for (const site of ['options', 'source']) {
+      for (const variant of variants) {
+        expect(collab).toContain(`projects_rd_social_audience_${site}_enf${variant}_prod`);
+        expect(native).toContain(`projects_rd_social_audience_${site}_enf${variant}_prod`);
+        expect(collab).toContain(`projects_rd_social_audience_${site}_enf${variant}_eng`);
+        expect(plan).toContain(`projects_rd_social_audience_${site}_enf${variant}_eng`);
+      }
+    }
+    // The stale registry comments claiming a retained TS fallback for the
+    // FALSE/ENG renders are gone.
+    expect(native).not.toContain('any other render (production `FALSE`, or the dynamic');
+    expect(native).not.toContain('remains\n/// on the retained TypeScript fallback behind the caller');
+  });
+
   test('retirement:ts-statements is 74 after r40 (BEFORE=81)', () => {
     let total = 0;
     const walk = (dir: string) => {

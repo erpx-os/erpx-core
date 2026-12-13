@@ -2183,9 +2183,11 @@ const READ_RD_EXEC_POSTED_COST_SEARCH_ENFORCED_QUERY_CURSOR: NativeReadStatement
 /// with the trailing project-id bind: 12 + 8 = 20 kinds total. The
 /// scheduled-feature predicate for `projects` renders `TRUE` outside
 /// production (the census environment, as in the earlier Projects
-/// registrations); any other render (production `FALSE`, or the dynamic
-/// engineering-verification shape) is not a fixed kind and stays on the
-/// retained TypeScript fallback behind exact gated dispatch in the caller.
+/// registrations); the production `FALSE` render is registered below as
+/// the 16 `_PROD` kinds (8 options + 8 source), and the dynamic
+/// engineering-verification render is served by the validated ENG
+/// templates in `native_read_plan.rs`. No TypeScript fallback remains
+/// for either site: the caller dispatches every render to a native kind.
 /// Binds keep the retired order exactly: company/branch/department, the
 /// current-assignment scope args, owner/member user ids, then the role bind
 /// (enforced only), then the project id (site 2 only).
@@ -3364,8 +3366,10 @@ const READ_RD_SOCIAL_AUDIENCE_OPTIONS_ENF_NOPERM_AUTH_HR_PROD: NativeReadStateme
 /// (trailing project-id bind last). Census
 /// `.scratch/dev/render/projprod2-census-r2.ts` prod pass byte-identical to
 /// the earlier `projprod-r2` census on the merged tree (0 diffs). The
-/// engineering-attestation render embeds deployment literals and remains
-/// on the retained TypeScript fallback behind the caller's exact dispatch.
+/// engineering-attestation render embeds deployment literals and is
+/// served by the validated ENG templates in `native_read_plan.rs`
+/// (the same statement with the scheduled slot replaced by the strictly
+/// validated trailing wire value); no TypeScript fallback remains.
 
 pub const RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD: &str = "projects_rd_social_audience_source_enf_prod";
 const SQL_RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD: &str = r#"WITH project_audience_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)

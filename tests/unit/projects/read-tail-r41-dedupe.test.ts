@@ -69,9 +69,9 @@ describe('Projects read-tail r41 closed clock head family', () => {
   });
 
   test('locks, native SQL and cross-owner projections are excluded and unchanged', () => {
-    const st = src('scheduled-tasks.ts');
-    expect(st).not.toContain('PROJECTS_LOCK_PROJECT_SHARE');
-    expect(st).not.toContain('PROJECTS_LOCK_ASSIGNMENT_SHARE');
+    // The TS scheduled owner retired with lane 238 (pinned by r28); its
+    // former lock tokens cannot reappear through a resurrected file here.
+    expect(() => src('scheduled-tasks.ts')).toThrow();
     const po = src('package-obligations.ts');
     expect(po).toContain('projects_lock_package_obligations');
     expect(src('purchases.ts')).toContain('projects_lock_project_members_share_exclusive');
