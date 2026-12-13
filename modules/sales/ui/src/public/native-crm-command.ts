@@ -37,6 +37,10 @@ const text = (value: unknown, max = 4096): value is string =>
 const identifier = (value: unknown): value is string => text(value, 200) && value.length > 0;
 const integer = (value: unknown, min = 0): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+const isoDate = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
 
 /** Exactly the owner-complete native slice. Everything else stays retained. */
 export const NATIVE_CRM_LEAD_ACTIONS = new Set([
@@ -55,14 +59,16 @@ export const NATIVE_CRM_OPPORTUNITY_ACTIONS = new Set([
 ]);
 
 /**
- * Commands whose retained TypeScript writer was deleted. The route must fail
- * closed when the native transport is absent instead of falling back.
+ * Commands whose retained TypeScript route writers were deleted. The route
+ * must fail closed when the native transport is absent instead of falling
+ * back. Create and identity commands are not in this set: the route keeps
+ * their retained owner paths pending native bridges (see OCW605 report).
  */
 export function nativeCrmCommandRequired(input: unknown): boolean {
-  if (!record(input)) return false;
-  if (input.domain === 'opportunity') return input.action === 'link-quote' || input.action === 'win-pms';
+  if (!record(input) || typeof input.action !== 'string') return false;
+  if (input.domain === 'opportunity') return NATIVE_CRM_OPPORTUNITY_ACTIONS.has(input.action);
   if (input.domain !== undefined) return false;
-  return input.action === 'qualify';
+  return NATIVE_CRM_LEAD_ACTIONS.has(input.action);
 }
 
 export function nativeCrmCommandAvailable(): boolean {
@@ -247,10 +253,12 @@ function receipt(value: unknown, id: string, operation: NativeOperation, key: st
 
 /**
  * Send one owner-complete native CRM command. Returns `undefined` when the
- * command is not part of the native slice or configuration is absent, so the
- * caller keeps the retained TypeScript path. A configured native failure never
- * falls back. Commands whose retained writer was deleted are rejected by the
- * route through `nativeCrmCommandRequired` instead of falling back.
+ * command is not part of the native slice or configuration is absent. A
+ * configured native failure never falls back. Lead/opportunity commands are
+ * native-only: the route rejects every one in `nativeCrmCommandRequired`
+ * with 503 instead of falling back to a deleted TypeScript writer. Create
+ * and identity commands still return `undefined` here and keep their
+ * retained route paths pending native bridges.
  */
 export async function nativeCrmCommand(
   actor: WorkContext,
@@ -393,220 +401,6 @@ export async function nativeCrmCommandOrThrow(
 ): Promise<Row | undefined> {
   try {
     return await nativeCrmCommand(actor, holdingSlug, input, key, request.headers);
-  } catch (error) {
-    const failurePolicy = nativeCrmCommandFailure(error);
-    if (failurePolicy)
-      throw new ApiError(failurePolicy.status, failurePolicy.code, failurePolicy.message);
-    throw error;
-  }
-}
-
-/** Exactly the native CRM activity command slice. */
-export const NATIVE_CRM_ACTIVITY_ACTIONS = new Set(['complete', 'cancel', 'reassign']);
-
-export function nativeCrmActivityCommandAvailable(): boolean {
-  return process.env.ERPX_NATIVE_CRM_COMMAND_CONFIG !== undefined;
-}
-
-const activityTypes = new Set(['call', 'email', 'meeting', 'task']);
-const isoDate = (value: unknown): value is string =>
-  typeof value === 'string' &&
-  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-  !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
-const activityText = (value: unknown, min: number, max: number): value is string =>
-  typeof value === 'string' &&
-  value.trim().length >= min &&
-  new TextEncoder().encode(value).length <= max;
-
-type NativeActivityOperation =
-  | Readonly<{ kind: 'create'; body: Row }>
-  | Readonly<{ kind: 'change'; id: string; action: string; body: Row }>;
-
-function nativeActivityOperation(input: unknown): NativeActivityOperation {
-  if (!record(input)) return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-  if (typeof input.id === 'string') {
-    const action = input.action;
-    if (typeof action !== 'string' || !NATIVE_CRM_ACTIVITY_ACTIONS.has(action))
-      return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-    if (!activityText(input.reason, 3, 8192))
-      return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-    const body: Row = {
-      action,
-      expectedVersion: positive(input.expectedVersion, 'NATIVE_CRM_COMMAND_REQUEST_INVALID'),
-      reason: input.reason,
-    };
-    if (action === 'reassign') {
-      body.ownerId = requiredText(input.ownerId, 'NATIVE_CRM_COMMAND_REQUEST_INVALID');
-      if (!isoDate(input.dueDate))
-        return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-      body.dueDate = input.dueDate;
-    }
-    return { kind: 'change', id: identifier(input.id) ? input.id : failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422), action, body };
-  }
-  if (input.activityType === undefined || !activityTypes.has(String(input.activityType)))
-    return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-  if (!identifier(input.leadId) || !identifier(input.ownerId))
-    return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-  if (
-    !activityText(input.subject, 3, 1024) ||
-    !activityText(input.details, 3, 8192) ||
-    !isoDate(input.dueDate)
-  )
-    return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-  return {
-    kind: 'create',
-    body: {
-      leadId: input.leadId,
-      expectedVersion: positive(input.expectedVersion, 'NATIVE_CRM_COMMAND_REQUEST_INVALID'),
-      activityType: input.activityType,
-      subject: input.subject,
-      details: input.details,
-      ownerId: input.ownerId,
-      dueDate: input.dueDate,
-    },
-  };
-}
-
-function activityContext(value: unknown, actor: WorkContext): Row {
-  if (!record(value)) return failure('NATIVE_CRM_COMMAND_RESPONSE_INVALID');
-  if (
-    value.userId !== actor.userId ||
-    value.companyId !== actor.companyId ||
-    value.holdingId !== actor.holdingId
-  )
-    return failure('NATIVE_CRM_COMMAND_CONTEXT_CHANGED');
-  return value;
-}
-
-function activityReceipt(
-  value: unknown,
-  id: string,
-  operation: NativeActivityOperation,
-): Row {
-  if (
-    !exact(value, ['id', 'version', 'status']) ||
-    value.id !== id ||
-    !integer(value.version, 1) ||
-    typeof value.status !== 'string' ||
-    !['open', 'completed', 'cancelled'].includes(value.status)
-  )
-    return failure('NATIVE_CRM_COMMAND_RESPONSE_INVALID');
-  if (operation.kind === 'create' && (value.status !== 'open' || value.version !== 1))
-    return failure('NATIVE_CRM_COMMAND_RESPONSE_INVALID');
-  if (operation.kind === 'change') {
-    const expected =
-      operation.action === 'complete'
-        ? 'completed'
-        : operation.action === 'cancel'
-          ? 'cancelled'
-          : 'open';
-    if (value.status !== expected) return failure('NATIVE_CRM_COMMAND_RESPONSE_INVALID');
-  }
-  return value;
-}
-
-/**
- * Send one native CRM activity create/complete/cancel/reassign command. This
- * slice is native-only: an absent or invalid configuration fails closed and
- * never returns to the retired TypeScript writer.
- */
-export async function nativeCrmActivityCommand(
-  actor: WorkContext,
-  holdingSlug: string,
-  input: unknown,
-  key: string,
-  incoming: Pick<Headers, 'get'>,
-  transport: typeof directHttp = directHttp,
-): Promise<Row> {
-  const config = configuration();
-  if (!config) return failure('NATIVE_CRM_COMMAND_UNAVAILABLE', 503);
-  const operation = nativeActivityOperation(input);
-  const pageContext = nativeCrmPipelinePageContext(actor);
-  if (!pageContext.authority || !pageContext.iam)
-    return failure('NATIVE_CRM_COMMAND_CONTEXT_CHANGED');
-  const host = incoming.get('host');
-  const holding = host
-    ? config.holdings.find(
-        (value) =>
-          new URL(value.origin).host === host &&
-          value.holdingSlug === holdingSlug &&
-          value.holdingId === actor.holdingId,
-      )
-    : undefined;
-  if (!holding) return failure('NATIVE_CRM_COMMAND_AUTHORITY_INVALID');
-  const headers = new Headers({
-    host: host!,
-    accept: 'application/json',
-    'content-type': 'application/json',
-    'idempotency-key': key,
-    origin: new URL(holding.origin).origin,
-  });
-  const cookie = incoming.get('cookie');
-  if (cookie) {
-    if (new TextEncoder().encode(cookie).length > 8192)
-      return failure('NATIVE_CRM_COMMAND_COOKIE_LIMIT');
-    headers.set('cookie', cookie);
-  }
-  for (const [name, slug] of [
-    ['x-erpx-workspace-branch', scope(pageContext).branchSlug],
-    ['x-erpx-workspace-department', scope(pageContext).departmentSlug],
-  ] as const) {
-    if (slug !== undefined) {
-      if (!text(slug, 128) || !/^[a-z0-9_-]+$/.test(slug))
-        return failure('NATIVE_CRM_COMMAND_REQUEST_INVALID', 422);
-      headers.set(name, slug);
-    }
-  }
-  headers.set('x-erpx-context-company', actor.companyId);
-  headers.set('x-erpx-context-assignment', pageContext.assignmentId);
-  headers.set('x-erpx-context-revision', String(pageContext.authority.revision));
-  headers.set(
-    'x-erpx-context-assignment-version',
-    String(pageContext.authority.assignmentVersion),
-  );
-  const suffix = encodeURIComponent(holdingSlug);
-  const path =
-    operation.kind === 'create'
-      ? `/api/v1/holdings/${suffix}/crm/activities`
-      : `/api/v1/holdings/${suffix}/crm/activities/${encodeURIComponent(operation.id)}/changes`;
-  const id =
-    operation.kind === 'create'
-      ? `crm-activity-${key}`
-      : operation.id;
-  const url = new URL(path, config.privateBaseUrl);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
-  try {
-    const response = await transport(
-      'POST',
-      url,
-      headers,
-      JSON.stringify(operation.body),
-      controller.signal,
-    ).catch((error: unknown) => {
-      if (error instanceof NativeCrmCommandError) throw error;
-      return failure('NATIVE_CRM_COMMAND_UNAVAILABLE');
-    });
-    const value = await boundedJson(response);
-    if (!exact(value, ['data', 'context']))
-      return failure('NATIVE_CRM_COMMAND_RESPONSE_INVALID');
-    activityContext(value.context, actor);
-    return activityReceipt(value.data, id, operation);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** Route-facing wrapper that maps native activity failures to ApiError. */
-export async function nativeCrmActivityCommandOrThrow(
-  request: Request,
-  actor: WorkContext,
-  holdingSlug: string,
-  input: unknown,
-  key: string,
-): Promise<Row> {
-  try {
-    return await nativeCrmActivityCommand(actor, holdingSlug, input, key, request.headers);
   } catch (error) {
     const failurePolicy = nativeCrmCommandFailure(error);
     if (failurePolicy)

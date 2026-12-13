@@ -1,10 +1,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
-  NATIVE_CRM_ACTIVITY_ACTIONS,
   NATIVE_CRM_LEAD_ACTIONS,
   NATIVE_CRM_OPPORTUNITY_ACTIONS,
-  nativeCrmActivityCommand,
-  nativeCrmActivityCommandAvailable,
   nativeCrmCommand,
   nativeCrmCommandAvailable,
   nativeCrmCommandFailure,
@@ -52,92 +49,6 @@ describe('native CRM command transport',()=>{
     'win-pms',
   ]);
   expect(nativeCrmCommandAvailable()).toBe(false);
-  expect([...NATIVE_CRM_ACTIVITY_ACTIONS]).toEqual(['complete','cancel','reassign']);
-  expect(nativeCrmActivityCommandAvailable()).toBe(false);
- });
-
- it('forwards a native activity create with origin, idempotency and context headers',async()=>{
-  process.env.ERPX_NATIVE_CRM_COMMAND_CONFIG=config();
-  const transport=vi.fn().mockResolvedValue(ok({
-    data:{id:'crm-activity-key-1',version:1,status:'open'},
-    context:{userId:'user',companyId:'company',holdingId:'h001'},
-  }));
-  const result=await nativeCrmActivityCommand(actor,'acme',{
-    leadId:'lead-1',expectedVersion:1,activityType:'call',
-    subject:'Call the customer',details:'Discuss the delivery window',
-    ownerId:'owner-1',dueDate:'2026-11-20',
-  },'key-1',incoming(),transport);
-  expect(result).toEqual({id:'crm-activity-key-1',version:1,status:'open'});
-  const [method,url,headers,body]=transport.mock.calls[0]!;
-  expect(method).toBe('POST');
-  expect(url.toString()).toBe('http://127.0.0.1:44995/api/v1/holdings/acme/crm/activities');
-  expect(headers.get('origin')).toBe('https://acme.example.com');
-  expect(headers.get('idempotency-key')).toBe('key-1');
-  expect(headers.get('x-erpx-context-company')).toBe('company');
-  expect(headers.get('x-erpx-context-revision')).toBe('7');
-  expect(JSON.parse(body as string)).toEqual({
-    leadId:'lead-1',expectedVersion:1,activityType:'call',
-    subject:'Call the customer',details:'Discuss the delivery window',
-    ownerId:'owner-1',dueDate:'2026-11-20',
-  });
- });
-
- it('forwards native activity complete and reassign with their exact owner fields',async()=>{
-  process.env.ERPX_NATIVE_CRM_COMMAND_CONFIG=config();
-  const transport=vi.fn()
-    .mockResolvedValueOnce(ok({
-      data:{id:'activity-1',version:2,status:'completed'},
-      context:{userId:'user',companyId:'company',holdingId:'h001'},
-    }))
-    .mockResolvedValueOnce(ok({
-      data:{id:'activity-1',version:2,status:'open'},
-      context:{userId:'user',companyId:'company',holdingId:'h001'},
-    }));
-  await nativeCrmActivityCommand(actor,'acme',{
-    id:'activity-1',action:'complete',expectedVersion:1,reason:'Customer confirmed',
-  },'key-2',incoming(),transport);
-  await nativeCrmActivityCommand(actor,'acme',{
-    id:'activity-1',action:'reassign',expectedVersion:1,ownerId:'owner-2',
-    dueDate:'2026-12-01',reason:'Territory change',
-  },'key-3',incoming(),transport);
-  const [,completeUrl,,completeBody]=transport.mock.calls[0]!;
-  expect(completeUrl.toString()).toBe(
-    'http://127.0.0.1:44995/api/v1/holdings/acme/crm/activities/activity-1/changes',
-  );
-  expect(JSON.parse(completeBody as string)).toEqual({
-    action:'complete',expectedVersion:1,reason:'Customer confirmed',
-  });
-  const [,reassignUrl,,reassignBody]=transport.mock.calls[1]!;
-  expect(reassignUrl.toString()).toBe(
-    'http://127.0.0.1:44995/api/v1/holdings/acme/crm/activities/activity-1/changes',
-  );
-  expect(JSON.parse(reassignBody as string)).toEqual({
-    action:'reassign',expectedVersion:1,ownerId:'owner-2',dueDate:'2026-12-01',
-    reason:'Territory change',
-  });
- });
-
- it('fails closed when the native activity configuration is absent',async()=>{
-  const transport=vi.fn();
-  await expect(nativeCrmActivityCommand(actor,'acme',{
-    leadId:'lead-1',expectedVersion:1,activityType:'call',
-    subject:'Call the customer',details:'Discuss the delivery window',
-    ownerId:'owner-1',dueDate:'2026-11-20',
-  },'key-1',incoming(),transport)).rejects.toMatchObject({
-    code:'NATIVE_CRM_COMMAND_UNAVAILABLE',status:503,
-  });
-  expect(transport).not.toHaveBeenCalled();
- });
-
- it('rejects an out-of-slice activity action without transport',async()=>{
-  process.env.ERPX_NATIVE_CRM_COMMAND_CONFIG=config();
-  const transport=vi.fn();
-  await expect(nativeCrmActivityCommand(actor,'acme',{
-    id:'activity-1',action:'outcome',expectedVersion:1,reason:'Unsupported',
-  },'key-1',incoming(),transport)).rejects.toMatchObject({
-    code:'NATIVE_CRM_COMMAND_REQUEST_INVALID',status:422,
-  });
-  expect(transport).not.toHaveBeenCalled();
  });
 
  it('forwards a lead disqualify with exact path, body, CAS and idempotency headers',async()=>{
@@ -291,7 +202,13 @@ describe('native CRM command transport',()=>{
   expect(nativeCrmCommandRequired(qualify)).toBe(true);
   expect(nativeCrmCommandRequired(linkQuote)).toBe(true);
   expect(nativeCrmCommandRequired(winPms)).toBe(true);
-  expect(nativeCrmCommandRequired({id:'lead-1',action:'disqualify'})).toBe(false);
+  expect(nativeCrmCommandRequired({id:'lead-1',action:'disqualify'})).toBe(true);
+   expect(nativeCrmCommandRequired({id:'lead-1',action:'reassign'})).toBe(true);
+   expect(nativeCrmCommandRequired({id:'lead-1',action:'reopen'})).toBe(true);
+   expect(nativeCrmCommandRequired({id:'lead-1',domain:'opportunity',action:'negotiate'})).toBe(true);
+   expect(nativeCrmCommandRequired({id:'lead-1',domain:'opportunity',action:'lose'})).toBe(true);
+   expect(nativeCrmCommandRequired({id:'lead-1',domain:'opportunity',action:'win'})).toBe(true);
+   expect(nativeCrmCommandRequired({id:'lead-1',domain:'opportunity',action:'reopen'})).toBe(true);
   expect(nativeCrmCommandRequired({branchId:'branch',title:'New lead'})).toBe(false);
   expect(nativeCrmCommandRequired({id:'lead-1',domain:'identity',action:'create-account'}))
     .toBe(false);
