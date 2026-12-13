@@ -552,6 +552,125 @@ async fn projects_point_gate(
     }
 }
 
+/// Procurement point-read gate (NV014 A7 / NV028 slice-1c-3): mirrors TS
+/// `requireProcurementWorkspaceRecordRead` — non-procurement module or
+/// commerce-disabled admits; both exists probes miss admits; scoped
+/// probe (purchased=false; denied kind without the per-source
+/// permission) miss denies 404 `SUPPLIER_BILL_NOT_FOUND`/`RFQ_NOT_FOUND`;
+/// then `supply.purchasing` history. Probe-less guards admit.
+async fn procurement_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_procurement_server::public::native_procurement_read as procurement_read;
+    if module_id != "procurement" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let bill = {
+        let statement = procurement_read::read_statement(
+            procurement_read::RD_RECORD_BILL_MATCH_EXISTS,
+        )
+        .ok_or_else(record_probe_unavailable)?;
+        let sql = renumber(statement.sql);
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some()
+    };
+    let rfq = if bill {
+        false
+    } else {
+        let statement = procurement_read::read_statement(
+            procurement_read::RD_RECORD_RFQ_EXISTS,
+        )
+        .ok_or_else(record_probe_unavailable)?;
+        let sql = renumber(statement.sql);
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| record_probe_unavailable())?
+            .is_some()
+    };
+    if !bill && !rfq {
+        return Ok(PointGate::Admit);
+    }
+    let permission = if bill { "finance.read" } else { "commerce.read" };
+    let permitted = actor
+        .permissions
+        .iter()
+        .any(|value| value == permission);
+    let kind = match (bill, permitted) {
+        (true, true) => procurement_read::RD_RECORD_BILL_SCOPED,
+        (true, false) => procurement_read::RD_RECORD_BILL_DENIED,
+        (false, true) => procurement_read::RD_RECORD_RFQ_SCOPED,
+        (false, false) => procurement_read::RD_RECORD_RFQ_DENIED,
+    };
+    let statement =
+        procurement_read::read_statement(kind).ok_or_else(record_probe_unavailable)?;
+    let sql = renumber(statement.sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(id);
+    if permitted {
+        query = query
+            .bind(actor.company_id.as_str())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.branch_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .bind(actor.department_id.as_deref())
+            .bind(actor.assignment_id.as_str())
+            .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str());
+    }
+    let allowed = query
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !allowed {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            if bill {
+                "SUPPLIER_BILL_NOT_FOUND"
+            } else {
+                "RFQ_NOT_FOUND"
+            },
+            "The actual Procurement source was not found in this workspace.",
+        )));
+    }
+    let outcome =
+        capability_history(&mut connection, &company, "supply.purchasing", mode, clock.now())
+            .await
+            .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+            "This package does not permit the requested work.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -600,6 +719,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match projects_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match procurement_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -624,6 +747,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match projects_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match procurement_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -697,6 +824,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match projects_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match procurement_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),

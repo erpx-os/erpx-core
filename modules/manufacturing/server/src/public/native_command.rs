@@ -2223,6 +2223,11 @@ pub fn plan(kind: &str) -> Option<&'static ReadPlan> {
     PLANS.iter().find(|entry| entry.kind == kind)
 }
 
+/// Alias of [`plan`] matching the `read_statement` resolver name other owners expose.
+pub fn read_statement(kind: &str) -> Option<&'static ReadPlan> {
+    plan(kind)
+}
+
 pub fn is_owner_read(kind: &str) -> bool {
     plan(kind).is_some()
 }
