@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39545,
+    "revision": 39549,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:09:21.482Z",
-      "expiresAt": "2026-12-13T21:39:21.482Z",
+      "heartbeatAt": "2026-12-13T21:09:40.723Z",
+      "expiresAt": "2026-12-13T21:39:40.723Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -223948,8 +223948,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:55.327Z",
-          "heartbeatAt": "2026-12-13T21:09:21.482Z",
-          "expiresAt": "2026-12-13T21:39:21.482Z",
+          "heartbeatAt": "2026-12-13T21:09:40.723Z",
+          "expiresAt": "2026-12-13T21:39:40.723Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246236,8 +246236,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:52.713Z",
-          "heartbeatAt": "2026-12-13T21:09:21.482Z",
-          "expiresAt": "2026-12-13T21:39:21.482Z",
+          "heartbeatAt": "2026-12-13T21:09:40.723Z",
+          "expiresAt": "2026-12-13T21:39:40.723Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265883,8 +265883,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:09:21.482Z",
-          "expiresAt": "2026-12-13T21:39:21.482Z",
+          "heartbeatAt": "2026-12-13T21:09:40.723Z",
+          "expiresAt": "2026-12-13T21:39:40.723Z",
           "generation": 356
         },
         "baseSha": null,
@@ -268800,8 +268800,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:51.374Z",
-          "heartbeatAt": "2026-12-13T21:09:21.482Z",
-          "expiresAt": "2026-12-13T21:39:21.482Z",
+          "heartbeatAt": "2026-12-13T21:09:40.723Z",
+          "expiresAt": "2026-12-13T21:39:40.723Z",
           "generation": 356
         },
         "baseSha": null,
@@ -285639,8 +285639,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:52.728Z",
-          "heartbeatAt": "2026-12-13T21:09:21.482Z",
-          "expiresAt": "2026-12-13T21:39:21.482Z",
+          "heartbeatAt": "2026-12-13T21:09:40.723Z",
+          "expiresAt": "2026-12-13T21:39:40.723Z",
           "generation": 356
         },
         "baseSha": null,
@@ -363311,7 +363311,7 @@
         "owner": "operations",
         "title": "Operations record purchases fallback shapes",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -363324,21 +363324,459 @@
         "resources": [
           "owner:operations"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:03:56.068Z",
-          "heartbeatAt": "2026-12-13T21:09:21.482Z",
-          "expiresAt": "2026-12-13T21:39:21.482Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f071526f7e63f9a519c60545ba12039374a0f21e",
+        "lastPushedSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 302,
+            "after": 295,
+            "sourceSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/executive-metric-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/identity-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/native-operations-read.ts",
+                "writes": 84,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/project-task-record-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r53-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r56-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r57-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r61-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/record-purchases.ts",
+                "writes": 170,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-task-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-cache-deadlines.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 9,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              }
+            ],
+            "note": "3 .prepare fallbacks removed (prepare 3->0); FRAG templates registered Rust-side; fail-closed 503 probe."
+          },
+          {
+            "command": "bun runner operations unit relevant suites (164/164); cargo record_purchases (9/9) + fragment_planner (1/1)",
+            "result": "passed",
+            "sourceSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+            "note": "R8W145 @1c3a1d8a. Full unit 186p/2f: 2 pre-existing package-obligations stale pin/mock, unrelated."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 302,
+            "after": 295,
+            "sourceSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/executive-metric-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/identity-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/native-operations-read.ts",
+                "writes": 84,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/project-task-record-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r53-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r56-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r57-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r61-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/record-purchases.ts",
+                "writes": 170,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-task-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-cache-deadlines.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 9,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              }
+            ],
+            "note": "3 .prepare fallbacks removed (prepare 3->0); FRAG templates registered Rust-side; fail-closed 503 probe."
+          },
+          {
+            "command": "bun runner operations unit relevant suites (164/164); cargo record_purchases (9/9) + fragment_planner (1/1)",
+            "result": "passed",
+            "sourceSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+            "note": "R8W145 @1c3a1d8a. Full unit 186p/2f: 2 pre-existing package-obligations stale pin/mock, unrelated."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 302,
+            "after": 295,
+            "sourceSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/executive-metric-projections.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/identity-snapshot-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/native-operations-read.ts",
+                "writes": 84,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/project-task-record-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r53-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r56-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r57-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r61-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/record-purchases.ts",
+                "writes": 170,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-task-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-cache-deadlines.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-alert-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 9,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Removed when the named sibling operations retire packet closes this residual."
+              }
+            ],
+            "note": "3 .prepare fallbacks removed (prepare 3->0); FRAG templates registered Rust-side; fail-closed 503 probe."
+          },
+          {
+            "command": "bun runner operations unit relevant suites (164/164); cargo record_purchases (9/9) + fragment_planner (1/1)",
+            "result": "passed",
+            "sourceSha": "f071526f7e63f9a519c60545ba12039374a0f21e",
+            "note": "R8W145 @1c3a1d8a. Full unit 186p/2f: 2 pre-existing package-obligations stale pin/mock, unrelated."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Removed 3 empty-kind TS fallback planner calls; exact-unmodeled shapes served by Rust FRAG templates, rejection fails closed 503 with unreachability proof. Vitest 163/163 passed. Remaining same-pattern '' fallbacks in staff-task-read.ts/work-task-purchases.ts (outside scope). Lead: review/integrate, record checks in ledger, claim/release task.",
+        "nextAction": "Checkpointed Train R8-24: record-purchases fallback removal verified f071526f7e.",
         "handoff": {
           "runId": "run-20261211-g5-lead-r14",
           "agentId": "g5-lead",
@@ -384526,20 +384964,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3065,
+      "migratedPackets": 3066,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 6,
+        "in_progress": 5,
         "ready_for_integration": 5,
         "integrating": 0,
-        "migrated": 3065,
+        "migrated": 3066,
         "blocked": 305,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:09:23.815Z",
+    "updatedAt": "2026-12-13T21:09:42.765Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
