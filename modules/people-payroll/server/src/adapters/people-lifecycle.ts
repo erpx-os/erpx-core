@@ -1,6 +1,4 @@
 import { PP_GUARD_LIFECYCLE_CASE_NOOP, PP_GUARD_LIFECYCLE_CASE_VERSION_CURRENT, PP_LOCK_LIFECYCLE_CASE_PENDING_REVIEW, PP_LOCK_LIFECYCLE_CASE_ROW, PP_LOCK_LIFECYCLE_GRANT_ROW, PP_LOCK_LIFECYCLE_PACKAGE_ROW, lifecycleGrantUnassigned, lifecyclePersonUserOk, lifecyclePersonUserSame, lifecyclePositionEngagements, lifecyclePreparationTasks, lifecyclePublishedPackage, lifecycleRevisionByKey, ppLockRows } from './pp-read-tail-r67-native';
-import { ppRd25ByIdCompany } from './pp-read-tail-r25-sources';
-import { ppRd32TwoColProjection } from './pp-read-tail-r32-sources';
 import { nativePpGuard, nativePpStatement } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {projectWorkerNativeCommands,requireProjectWorkerNativeCommand,requireProjectWorkerUnit} from '@erpx/people-payroll-server/adapters/project-worker-startup-binding';
@@ -11,8 +9,6 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {withPeoplePurchasedRead,withPeoplePurchasedCommand,peoplePurchaseControls} from "@erpx/people-payroll-server/adapters/people-purchases";
 import {nativeLifecycleNotification} from './native-lifecycle-notification';
 import {peopleLifecycleAuditEffects} from '@erpx/workflow-server/public/people-lifecycle-audit-effects';
-import {peoplePayrollFinalOwnerProjections as identityaccessFinalOwnerProjections} from "@erpx/identity-access-server/public/people-payroll-final-owner-projections";
-const identityaccessFinalSources=identityaccessFinalOwnerProjections();
 import {eligibleClearanceOwner} from '@erpx/people-payroll-server/public/retirement-clearance';
 import { headers } from 'next/headers';
 import { nativeEffectiveGpoRules,nativeEffectiveGpoRulesSystem } from '@erpx/identity-access-server/public/native-position-gpo';

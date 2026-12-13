@@ -1,17 +1,10 @@
 import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import { nativePpStatement } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import { expenseAiProposals, expenseAiExisting, expenseAiProposalRow, expenseAiLease, expenseAiQueued } from './pp-read-tail-r66-native';
-import { ppRd43AiReservationProjection } from './pp-read-tail-r43-sources';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {peoplePackageEnforcementMode,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {captureExpenseQueueActor,withExpensePurchasedRead,withExpensePurchasedCommand,expenseFinalRead} from "@erpx/people-payroll-server/adapters/expense-purchases";
 import {withExpenseAiPurchasedClaim,withExpenseAiPurchasedMutation,expenseJobUnavailable} from "@erpx/people-payroll-server/adapters/expense-ai-purchases";
-import { hospitalityOwnerProjectionSources as agentProjectionSources } from "@erpx/agent-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as commerceProjectionSources } from "@erpx/commerce-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as financeProjectionSources } from "@erpx/finance-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as manage_erpxProjectionSources } from "@erpx/manage-erpx-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as recordsProjectionSources } from "@erpx/records-server/public/hospitality-owner-projection-sources";
-import { hospitalityOwnerProjectionSources as runtimeProjectionSources } from "@erpx/platform-runtime-server/public/hospitality-owner-projection-sources";
 import { expenseNativeEffects as workflowExpenseEffects } from "@erpx/workflow-server/public/expense-native-effects";
 import { createQueueExpenseAi, createRunExpenseAi, createDrainExpenseAi, type ExpenseAiJob, type ExpenseAiUsage } from "@erpx/people-payroll-server/application/expense-ai-jobs";
 import { expenseAiInstruction } from "@erpx/people-payroll-server/domain/expense-ai-processing";
@@ -24,7 +17,6 @@ import { sha256 as aiSessionHash } from "@erpx/platform-runtime-server/public/cr
 import { isTransactionalSqlDatabase, type SqlDatabase, type FileStore } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { assertProductionModuleEnabled, productionFeatureGuard } from "@erpx/pms-server/public/feature-availability";
-import {assertion} from "@erpx/workflow-server/public/command-assertions";
 import {nativePpGuard,nativePpLock} from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import {PP_LOCK_EXPENSE_AI_POLICY_ROW} from './pp-lock-tail-r68-native';
 import type { StaffActor } from "@erpx/operations-server/public/staff-policy";
@@ -230,7 +222,7 @@ function nativeExpenseAiWorker(db: SqlDatabase, files: FileStore, env: BetaEnvir
     allowed: (actor, claim, paymentId) => expenseAiAllowed(db, actor, claim, paymentId,"settle-existing"),
     async accounts(companyId) { return (await nativePeoplePayrollReadAll<{ id: string; name: string; currency: string }>('people_payroll_rd_expense_ai_accounts',[companyId],db)).results; },
     async periods(companyId) { return (await nativePeoplePayrollReadAll<{ id: string }>('people_payroll_rd_expense_ai_periods',[companyId],db)).results; },
-    async renew(id, lease) { await withExpenseAiPurchasedMutation(db,id,async database=>{await nativePpStatement('pp_expense_ai_renew').bind(Date.now()+120000,id,lease).run();}); },
+    async renew(id, lease) { await withExpenseAiPurchasedMutation(db,id,async ()=>{await nativePpStatement('pp_expense_ai_renew').bind(Date.now()+120000,id,lease).run();}); },
     async imageContent(context, batch) {
       const content: Exclude<AiMessage["content"], string> = [
           {

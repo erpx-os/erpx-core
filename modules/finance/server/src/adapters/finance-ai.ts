@@ -34,7 +34,6 @@ async function currentAuthority(db: SqlDatabase, actor: WorkContext) {
   try { await executeWithNativeEffects(db, [...iamMutationGuards(db, actor, key), clearWorkflowCommandAssertions(db, key)], {db,companyId:actor.companyId,key,now:Date.now()}); }
   catch { throw new ApiError(409, "IAM_JOB_STALE", "The authorizing assignment or access policy changed. Review the Company AI policy."); }
 }
-const financePolicyTimezoneSql="(SELECT timezone FROM finance_ai_policies WHERE company_id=expense_ai_proposals.company_id)";
 
 
 function nativeFinanceAi(db:SqlDatabase,env:BetaEnvironment,generate=generateProviderJson){const providers=new Map<string,Awaited<ReturnType<typeof resolveAiProvider>>>();return {...createFinanceAi({error:(...args)=>new ApiError(...args),permission:requirePermission,hasPermission,errorFacts:error=>error instanceof ApiError?{code:error.code,message:error.message}:{code:null,message:null},now:Date.now,id:()=>crypto.randomUUID(),businessDate:financeAiDate,hash:sha256,captureActor:actor=>captureJobAuthority(db,actor),currentAuthority:actor=>currentAuthority(db,actor),enabled:actor=>assertProductionModuleEnabled(db,actor.companyId,'finance'),provider:async(actor,kind)=>{const p=await resolveAiProvider(db,actor.companyId,env,kind,actor.holdingSlug);providers.set(JSON.stringify(p.snapshot),p);return p.snapshot;},snapshot:(actor,input,timezone)=>financeAiSnapshot(db,actor,input,timezone),revision:companyId=>financeAiRevision(db,companyId),replay:(actor,key,operation,id,input)=>replayCommand(db,actor,key,operation,id,input),renewal:(id,token)=>{  let renewing:Promise<unknown>|null=null;
@@ -104,7 +103,6 @@ scanFailed:async(policy,message,nextScan)=>{return (await nativeFinanceOwnerWrit
     await event(db, actor, id, "apply_draft", { invoiceId, sourceHash: row.source_hash, sourceVersion: row.source_version, selectedAccounts: { debitAccountId: input.debitAccountId, creditAccountId: input.creditAccountId, taxAccountId: input.taxAccountId ?? null }, reason: input.aiReason }, key),
   ];
 }};}
-const readFinanceAiPolicy=(db:SqlDatabase,actor:WorkContext)=>nativeFinanceAi(db,{}).readFinanceAiPolicy(actor);
 export const saveFinanceAiPolicy=(db:SqlDatabase,actor:WorkContext,env:BetaEnvironment,raw:unknown,key:string)=>nativeFinanceAi(db,env).saveFinanceAiPolicy(actor,raw,key);
 export const queueFinanceAi=(db:SqlDatabase,actor:WorkContext,env:BetaEnvironment,raw:unknown,key:string)=>nativeFinanceAi(db,env).queueFinanceAi(actor,raw,key);
 export const runFinanceAi=(db:SqlDatabase,env:BetaEnvironment,id:string,generate=generateProviderJson)=>nativeFinanceAi(db,env,generate).runFinanceAi(id);

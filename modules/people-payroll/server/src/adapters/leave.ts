@@ -1,7 +1,6 @@
 import { nativePpLock, nativePpGuard, nativePpStatement } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import { PP_LOCK_LEAVE_REQUEST_ROW } from './pp-lock-tail-r68-native';
-import { ppRd25ByIdCompany } from './pp-read-tail-r25-sources';
 import{nativeLeaveReadRepository,getLeave}from '@erpx/people-payroll-server/adapters/leave-read';
 export{getLeave};
 import { withWorkforcePurchasedCommand } from "@erpx/people-payroll-server/adapters/workforce-purchases";

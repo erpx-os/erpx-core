@@ -9,7 +9,7 @@ import { productHostForHost } from "@erpx/platform-runtime-ui/lib/product-hosts"
 import { calendarProductActionAllowed } from "@erpx/platform-runtime-ui/lib/product-api-policy";
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ holdingSlug: string; path?: string[] }> };
-export async function GET(_request: Request, _context: Context) {
+export async function GET() {
   return errorResponse(new ApiError(404, "NOT_FOUND", "Calendar resource not found."));
 }
 export async function POST(request: Request, context: Context) {

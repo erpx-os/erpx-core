@@ -7,7 +7,6 @@ import {activePayee} from './pp-read-tail-r53-native';
 import { payrollItemSourceRows } from './payroll-item-source-read';
 import { withPayrollPurchasedCommand, withPayrollPurchasedRead, withPayrollJobsPurchasedTransaction } from "@erpx/people-payroll-server/adapters/payroll-purchases";
 import { peoplePackageEnforcementMode, type PackageEnforcementMode } from "@erpx/commercial-server/public/purchase-command-boundary";
-import { packageClockSql, purchasedCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import "server-only";
 import { z } from "zod";
@@ -30,7 +29,7 @@ import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import { calculatePayrollItemForSystem } from '@erpx/people-payroll-server/public/people-payroll';
 import { payrollBenefitSources } from '@erpx/benefits-server/public/payroll-source-facts';
 import { systemPayrollPreviewEvents } from '@erpx/workflow-server/public/system-payroll-preview-events';
-import { payrollScheduleSchema, payrollSubmitReviewSchema, type Schedule, type Run } from '@erpx/people-payroll-server/domain/payroll-readiness';
+import { payrollSubmitReviewSchema, type Schedule, type Run } from '@erpx/people-payroll-server/domain/payroll-readiness';
 import { createPayrollReadinessApplication, type PayrollReadinessRepository, type PayrollReadinessPorts } from '@erpx/people-payroll-server/application/payroll-readiness';
 export { payrollScheduleSchema, payrollSubmitReviewSchema, type PayrollBlocker } from '@erpx/people-payroll-server/domain/payroll-readiness';
 type Permits = (companyId: string, purpose: CapabilityPurpose) => Promise<boolean>;
@@ -183,15 +182,15 @@ function context(provided?: SqlDatabase, mode: PackageEnforcementMode = "disable
         readDrainPayrollSchedulesGroups() { return nativePeoplePayrollReadAll<Schedule>(mode==='enforced'?'people_payroll_rd_ready_groups_enforced':'people_payroll_rd_ready_groups_open',[],database); },
         readDrainPayrollSchedulesExisting(company_id: string, id: string, periodStart: string, periodEnd: string) { return one('people_payroll_rd_payroll_schedule_existing', [company_id, id, periodStart, periodEnd]); },
         async stageDrainPayrollSchedulesResult(id: string, company_id: string, id2: string, periodStart: string, periodEnd: string, payDate: string, currency: string, timestamp: number, timestamp2: number, company_id2: string, id3: string, periodStart2: string, periodEnd2: string, scheduleVersion: number) {
-            const insert = (tx: SqlDatabase) => nativePpStatement('pp_payroll_readiness_stmt_3').bind(id, company_id, id2, periodStart, periodEnd, payDate, currency, timestamp, timestamp2, company_id2, id3, periodStart2, periodEnd2).run();
-            if (mode === "disabled") return insert(database);
+            const insert = () => nativePpStatement('pp_payroll_readiness_stmt_3').bind(id, company_id, id2, periodStart, periodEnd, payDate, currency, timestamp, timestamp2, company_id2, id3, periodStart2, periodEnd2).run();
+            if (mode === "disabled") return insert();
             let image: string | undefined;
             return fromNative(() => withPayrollJobsPurchasedTransaction(database, async (tx, permits) => {
                 if (!await permits(company_id,"new-work")) return {success:true,meta:{changes:0}};
                 const group = await ppLockFirst<{image:string}>(PP_LOCK_PAY_GROUP_IMAGE_SCHEDULE, [id2, company_id, scheduleVersion], tx, company_id);
                 if (!group) return {success:true,meta:{changes:0}};
                 image=group.image;
-                return insert(tx);
+                return insert();
             }, async tx => {
                 if (image && image !== ((await nativePeoplePayrollReadAll<{ image: string }>('people_payroll_rd_pay_group_image', [id2, company_id], tx)).results[0]?.image ?? null)) throw new ApiError(409,"PAYROLL_SCHEDULE_CHANGED","The payroll schedule changed before its draft committed.");
             }));

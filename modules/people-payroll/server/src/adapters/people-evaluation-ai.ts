@@ -10,7 +10,7 @@ import type { BetaEnvironment } from "@erpx/manage-erpx-server/public/beta-confi
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import {evaluationAuthority} from '@erpx/people-payroll-server/public/people-evaluation-read';
-import {evaluationDetail,readEvaluationEvidence,evaluationQuerySchema,evaluationWorkspace,type EvaluationQuery} from '@erpx/people-payroll-server/public/people-evaluation';
+import {evaluationDetail,readEvaluationEvidence,evaluationQuerySchema,evaluationWorkspace} from '@erpx/people-payroll-server/public/people-evaluation';
 import {replayCommand} from "@erpx/workflow-server/public/commands";
 import {workContextGuards,financialConstraintError} from "@erpx/workflow-server/public/command-guards";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
