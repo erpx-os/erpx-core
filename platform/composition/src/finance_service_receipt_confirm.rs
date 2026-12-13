@@ -256,8 +256,29 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
                 self.clock.now(),
             )
             .await?;
-        found.require_allowed()?;
-        self.purchase = Some((CapabilityPurpose::SettleExisting, found.witness));
+        match found.require_allowed() {
+            Ok(_witness) => {
+                self.purchase = Some((CapabilityPurpose::SettleExisting, found.witness));
+                return Ok(());
+            }
+            Err(e) => {
+                if !self.field {
+                    return Err(e.into());
+                }
+            }
+        }
+        let included = reader
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["finance.service-invoice".into()],
+                    purpose: CapabilityPurpose::SettleExisting,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                self.clock.now(),
+            )
+            .await?;
+        included.require_allowed()?;
+        self.purchase = Some((CapabilityPurpose::SettleExisting, included.witness));
         Ok(())
     }
 }
