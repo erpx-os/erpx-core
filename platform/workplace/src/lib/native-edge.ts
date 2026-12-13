@@ -17,21 +17,22 @@ const LIMIT=2*1024*1024,HEADER_LIMIT=8192;
 const fail=(status:number,code:string):never=>{throw new ApiError(status,code,'The native service is unavailable.');};
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const text=(x:unknown):x is string=>typeof x==='string'&&x.length>0;
+const safe=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=256&&[...x].every(c=>{const n=c.charCodeAt(0);return n>=32&&n<=126;});
 const exact=(v:Record<string,unknown>,keys:readonly string[])=>Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const methods=new Set(['GET','HEAD','POST','PUT','PATCH','DELETE']);
 
 export function nativeEdgeConfig(raw:string):NativeEdgeConfig{
- if(Buffer.byteLength(raw)>LIMIT)return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
+ if(typeof raw!=='string'||Buffer.byteLength(raw)>LIMIT)return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
  let x:unknown;try{x=JSON.parse(raw);}catch{return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');}
  if(!object(x)||!Object.keys(x).every(k=>['privateBaseUrl','timeoutMs','holdings','production'].includes(k))||!text(x.privateBaseUrl)||!Number.isSafeInteger(x.timeoutMs)||Number(x.timeoutMs)<250||Number(x.timeoutMs)>30000||x.production!==undefined&&typeof x.production!=='boolean'||!Array.isArray(x.holdings)||!x.holdings.length||x.holdings.length>64)return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
  let base:URL;try{base=new URL(x.privateBaseUrl);}catch{return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');}
  if(base!.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(base!.hostname)||!allowedPrivateLoopbackPort(Number(base!.port),x.production===true)||base!.origin!==x.privateBaseUrl||base!.username||base!.password)return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
- const slugs=new Set<string>(),hosts=new Set<string>();
+ const slugs=new Set<string>(),hosts=new Set<string>(),ids=new Set<string>();
  for(const h of x.holdings as unknown[]){
   if(!object(h)||!exact(h,['origin','holdingSlug','holdingId'])||!text(h.origin)||!text(h.holdingId)||!text(h.holdingSlug)||!/^[a-z0-9_-]{1,128}$/.test(h.holdingSlug))return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
   let origin:URL;try{origin=new URL(h.origin);}catch{return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');}
-  if(origin!.protocol!=='https:'||origin!.origin!==h.origin||origin!.username||origin!.password||origin!.port||!origin!.hostname.includes('.')||!origin!.hostname.split('.').every(p=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(p))||slugs.has(h.holdingSlug as string)||hosts.has(origin!.host))return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
-  slugs.add(h.holdingSlug as string);hosts.add(origin!.host);
+  if(origin!.protocol!=='https:'||origin!.origin!==h.origin||origin!.username||origin!.password||origin!.port||!origin!.hostname.includes('.')||/^\d{1,3}(?:\.\d{1,3}){3}$/.test(origin!.hostname)||!origin!.hostname.split('.').every(p=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(p))||slugs.has(h.holdingSlug as string)||hosts.has(origin!.host)||ids.has(h.holdingId as string))return fail(503,'NATIVE_EDGE_CONFIGURATION_INVALID');
+  slugs.add(h.holdingSlug as string);hosts.add(origin!.host);ids.add(h.holdingId as string);
  }
  return x as NativeEdgeConfig;
 }
@@ -53,6 +54,9 @@ export function createNativeEdge(raw:string,transport:NativeEdgeTransport=direct
   const holding=settings.holdings.find(h=>h.holdingSlug===actor.holdingSlug);
   if(!holding)return fail(503,'NATIVE_EDGE_NOT_CONFIGURED');
   if(request.headers.get('host')!==new URL(holding.origin).host||actor.holdingId!==holding.holdingId||!actor.authority)return fail(403,'NATIVE_EDGE_AUTHORITY_INVALID');
+  if(!safe(actor.companyId)||!safe(actor.assignmentId)||!Number.isSafeInteger(actor.authority.revision)||actor.authority.revision<0||!Number.isSafeInteger(actor.authority.assignmentVersion)||actor.authority.assignmentVersion<0||!object(actor.scope)||!['holding','branch','department'].includes(actor.scope.kind))return fail(403,'NATIVE_EDGE_AUTHORITY_INVALID');
+  if(actor.scope.kind!=='holding'&&actor.scope.branchSlug&&!safe(actor.scope.branchSlug))return fail(403,'NATIVE_EDGE_AUTHORITY_INVALID');
+  if(actor.scope.kind==='department'&&actor.scope.departmentSlug&&!safe(actor.scope.departmentSlug))return fail(403,'NATIVE_EDGE_AUTHORITY_INVALID');
   const captured={'x-erpx-context-company':actor.companyId,'x-erpx-context-assignment':actor.assignmentId,'x-erpx-context-revision':String(actor.authority.revision),'x-erpx-context-assignment-version':String(actor.authority.assignmentVersion)};
   // The authenticated actor is the source of truth. A rendered header that
   // disagrees is a stale work context; a missing one is simply set below.
@@ -64,6 +68,8 @@ export function createNativeEdge(raw:string,transport:NativeEdgeTransport=direct
   if((method==='GET'||method==='HEAD')&&input.body?.byteLength)return fail(422,'NATIVE_EDGE_REQUEST_INVALID');
   if(input.body&&input.body.byteLength>LIMIT)return fail(413,'NATIVE_EDGE_BODY_LIMIT');
   if(input.idempotencyKey!==undefined&&(!text(input.idempotencyKey)||input.idempotencyKey.length>128||[...input.idempotencyKey].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127)))return fail(422,'NATIVE_EDGE_REQUEST_INVALID');
+  const routePath=input.path.split('?')[0]!;
+  if(routePath.includes('#')||routePath.split('/').some(s=>{const d=s.toLowerCase().replaceAll('%2e','.');return d==='.'||d==='..';}))return fail(422,'NATIVE_EDGE_REQUEST_INVALID');
   let url:URL;try{url=new URL(input.path,settings.privateBaseUrl);}catch{return fail(422,'NATIVE_EDGE_REQUEST_INVALID');}
   if(url!.origin!==settings.privateBaseUrl||url!.username||url!.password)return fail(422,'NATIVE_EDGE_REQUEST_INVALID');
   const headers=new Headers({host:new URL(holding.origin).host,accept:'application/json',...captured});
@@ -77,17 +83,18 @@ export function createNativeEdge(raw:string,transport:NativeEdgeTransport=direct
   let result:NativeEdgeReply;
   try{result=await transport(url!,method,headers,input.body,settings.timeoutMs,LIMIT);}catch{return fail(503,'NATIVE_EDGE_UNAVAILABLE');}
   const reply=result!;
-  if(!Number.isSafeInteger(reply.status)||reply.status<200||reply.status>599||!(reply.body instanceof Uint8Array))return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');
+  if(!Number.isSafeInteger(reply.status)||reply.status<200||reply.status>599||!(reply.body instanceof Uint8Array)||reply.body.byteLength>LIMIT)return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');
   if(reply.status>=300&&reply.status<400)return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');
-  const headersOut={'Cache-Control':'private, no-store'} as const;
-  if(method==='HEAD'&&reply.status<400)return new Response(null,{status:reply.status,headers:headersOut});
+  const headersOut={'Cache-Control':'private, no-store','content-type':'application/json'} as const;
+  if(method==='HEAD')return new Response(null,{status:reply.status,headers:headersOut});
   if(reply.status===204||reply.status===205){if(reply.body.byteLength)return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');return new Response(null,{status:reply.status,headers:headersOut});}
   let v:unknown;try{v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(reply.body));}catch{return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');}
+  const bytes=Uint8Array.from(reply.body).buffer;
   if(reply.status>=400){
    if(!object(v)||!object(v.error)||!text(v.error.code)||!text(v.error.message))return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');
-   return Response.json(v,{status:reply.status,headers:headersOut});
+   return new Response(bytes,{status:reply.status,headers:headersOut});
   }
-  if(reply.headers.get('content-type')?.split(';')[0]?.trim()!=='application/json')return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');
-  return Response.json(v,{status:reply.status,headers:headersOut});
+  if(reply.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json')return fail(503,'NATIVE_EDGE_RESPONSE_INVALID');
+  return new Response(bytes,{status:reply.status,headers:headersOut});
  };
 }

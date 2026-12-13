@@ -35,7 +35,12 @@ describe('native edge config',()=>{
    raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1',extra:1}]}),
    raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1'},{origin:'https://other.example.com',holdingSlug:'acme',holdingId:'h2'}]}),
    raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1'},{origin:'https://acme.example.com',holdingSlug:'other',holdingId:'h2'}]}),
+   raw({holdings:[{origin:'https://127.0.0.1',holdingSlug:'acme',holdingId:'h1'}]}),
+   raw({holdings:[{origin:'https://acme.example.com',holdingSlug:'acme',holdingId:'h1'},{origin:'https://other.example.com',holdingSlug:'other',holdingId:'h1'}]}),
   ])expect(()=>nativeEdgeConfig(bad)).toThrowError(expect.objectContaining({status:503,code:'NATIVE_EDGE_CONFIGURATION_INVALID'}));
+ });
+ it('rejects non-string configuration with the typed configuration error',()=>{
+  for(const bad of [undefined,null,42] as never[])expect(()=>nativeEdgeConfig(bad)).toThrowError(expect.objectContaining({status:503,code:'NATIVE_EDGE_CONFIGURATION_INVALID'}));
  });
 });
 
@@ -74,7 +79,7 @@ describe('native edge forwarding',()=>{
  });
  it('rejects unsafe paths, bodied GET and oversized body without transport',async()=>{
   const transport=vi.fn();
-  for(const path of ['https://evil.example.com/x','//evil.example.com/x','/x y','relative','/x\\y',''])await expect(edge(transport)(req(),ctx(),{path})).rejects.toMatchObject({status:422});
+  for(const path of ['https://evil.example.com/x','//evil.example.com/x','/x y','relative','/x\\y','','/x#frag','/api/v1/holdings/acme/../secret','/a/%2e%2e/secret','/a/./b'])await expect(edge(transport)(req(),ctx(),{path})).rejects.toMatchObject({status:422});
   await expect(edge(transport)(req(),ctx(),{path:'/x',body:new TextEncoder().encode('{}')})).rejects.toMatchObject({status:422});
   await expect(edge(transport)(req(),ctx(),{path:'/x',method:'POST',body:new Uint8Array(2*1024*1024+1)})).rejects.toMatchObject({status:413,code:'NATIVE_EDGE_BODY_LIMIT'});
   await expect(edge(transport)(req({'cookie':'x'.repeat(8193)}),ctx(),{path:'/x'})).rejects.toMatchObject({status:503,code:'NATIVE_EDGE_HEADER_LIMIT'});
@@ -119,6 +124,33 @@ describe('native edge forwarding',()=>{
   for(const contentType of ['application/json\r\nx: y','application/json\x7f','x'.repeat(8193)])await expect(edge(transport)(req(),ctx(),{path:'/x',method:'POST',body,contentType})).rejects.toMatchObject({status:422,code:'NATIVE_EDGE_REQUEST_INVALID'});
   await expect(edge(transport)(req(),ctx(),{path:'/x',method:'POST',body,contentType:'application/json',idempotencyKey:'key\x7f'})).rejects.toMatchObject({status:422,code:'NATIVE_EDGE_REQUEST_INVALID'});
   expect(transport).not.toHaveBeenCalled();
+ });
+ it('fails closed before transport for malformed authenticated context',async()=>{
+  const transport=vi.fn();
+  for(const actor of [
+   ctx({companyId:'c1\r\nx-evil: 1'}),ctx({companyId:'cπ'}),ctx({assignmentId:''}),
+   ctx({authority:{revision:Number.NaN,assignmentVersion:3}}),ctx({authority:{revision:7,assignmentVersion:undefined}}),
+   ctx({authority:{revision:-1,assignmentVersion:3}}),ctx({scope:undefined}),ctx({scope:{kind:'platform'}}),
+   ctx({scope:{kind:'branch',branchSlug:'hq\r\nx-evil: 1'}}),ctx({scope:{kind:'department',branchSlug:'hq',departmentSlug:'people🏢'}}),
+  ])await expect(edge(transport)(req(),actor,{path:'/x'})).rejects.toMatchObject({status:403,code:'NATIVE_EDGE_AUTHORITY_INVALID'});
+  expect(transport).not.toHaveBeenCalled();
+ });
+ it('rejects an oversized reply even when the transport ignores its limit',async()=>{
+  const transport=vi.fn().mockResolvedValue(reply({data:'x'.repeat(2*1024*1024)}));
+  await expect(edge(transport)(req(),ctx(),{path:'/x'})).rejects.toMatchObject({status:503,code:'NATIVE_EDGE_RESPONSE_INVALID'});
+ });
+ it('passes valid JSON bytes through without reserialization',async()=>{
+  const transport=vi.fn().mockResolvedValue(reply('{"data":{"n":9007199254740993,"f":1.0,"e":1e2}}',200,'Application/JSON; charset=utf-8'));
+  const response=await edge(transport)(req(),ctx(),{path:'/x'});
+  expect(response.status).toBe(200);expect(await response.text()).toBe('{"data":{"n":9007199254740993,"f":1.0,"e":1e2}}');
+  expect(response.headers.get('content-type')).toBe('application/json');
+ });
+ it('passes HEAD statuses through without a body, including errors',async()=>{
+  const transport=vi.fn().mockResolvedValueOnce({status:404,headers:new Headers(),body:new Uint8Array()}).mockResolvedValueOnce(reply({data:{ok:true}}));
+  const missing=await edge(transport)(req(),ctx(),{path:'/x',method:'HEAD'});
+  expect(missing.status).toBe(404);expect(await missing.text()).toBe('');
+  const present=await edge(transport)(req(),ctx(),{path:'/x',method:'HEAD'});
+  expect(present.status).toBe(200);expect(await present.text()).toBe('');
  });
  it('omits the department header when the scope carries no department slug',async()=>{
   const transport=vi.fn().mockResolvedValue(reply({data:[]}));
