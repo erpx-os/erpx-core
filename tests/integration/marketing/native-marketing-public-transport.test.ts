@@ -67,12 +67,16 @@ describe('native Marketing anonymous public submission transport',()=>{
 
   it('fails closed when the native public configuration is absent or malformed',async()=>{
     vi.stubEnv('ERPX_NATIVE_MARKETING_PUBLIC_CONFIG','');
-    delete process.env.ERPX_NATIVE_MARKETING_CONFIG;
     expect(nativeMarketingPublicConfigured()).toBe(true);
     await expect(submitNativeMarketingPublicSubmission(input)).rejects.toMatchObject({status:503,code:'MARKETING_PUBLIC_NATIVE_CONFIG_INVALID'});
-    vi.unstubAllEnvs();delete process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG;delete process.env.ERPX_NATIVE_MARKETING_CONFIG;
+    vi.unstubAllEnvs();delete process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG;
     expect(nativeMarketingPublicConfigured()).toBe(false);
     await expect(submitNativeMarketingPublicSubmission(input)).rejects.toMatchObject({status:503,code:'MARKETING_PUBLIC_NATIVE_UNAVAILABLE'});
+    // The retired generic fallback key must never configure the public client.
+    vi.stubEnv('ERPX_NATIVE_MARKETING_CONFIG',config());
+    expect(nativeMarketingPublicConfigured()).toBe(false);
+    await expect(submitNativeMarketingPublicSubmission(input)).rejects.toMatchObject({status:503,code:'MARKETING_PUBLIC_NATIVE_UNAVAILABLE'});
+    vi.unstubAllEnvs();
     expect(()=>createNativeMarketingPublicClient('{not-json',vi.fn())).toThrow();
     expect(()=>createNativeMarketingPublicClient(config({privateBaseUrl:'http://127.0.0.1:3101'}),vi.fn())).toThrow();
   });

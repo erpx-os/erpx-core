@@ -257,6 +257,25 @@ impl erpx_marketing_server::public::public_submission::Backend
                         let catalogue =
                             current_package_catalogue().map_err(PgTransactionError::Business)?;
                         let now = TimestampMillis::new(now_ms);
+                        // Company binding (R31): the witness is keyed on the
+                        // mount-bound company, but the owner derives company
+                        // from the form row. Refuse cross-company form ids
+                        // with the owner's FORM_NOT_FOUND before admission.
+                        let form_company = sqlx::query_scalar::<_, String>(
+                            "SELECT company_id::text FROM marketing_assets \
+                             WHERE id=$1 AND kind='form'",
+                        )
+                        .bind(&application.form_id)
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+                        if form_company.as_deref() != Some(company.as_str()) {
+                            return Err(PgTransactionError::Business(BusinessError::new(
+                                FailureKind::NotFound,
+                                "FORM_NOT_FOUND",
+                                "Form not found.",
+                            )));
+                        }
                         let replayed = sqlx::query_scalar::<_, bool>(
                             "SELECT EXISTS(SELECT 1 FROM marketing_public_receipts receipt \
                              JOIN marketing_lead_candidates candidate \
