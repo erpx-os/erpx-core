@@ -44,6 +44,10 @@ describe('posts routes retained on TypeScript beta blockers', () => {
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/comments"');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}"');
     expect(http).toContain('get(read_post_detail)');
+    // The retained betaHandler("post") wraps success in
+    // canonicalDestinationLinks; the native detail read must do the same
+    // for linked-source hrefs before the gateway can admit it.
+    expect(http).toContain('canonical_destination_links(&post)');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/stories"');
     expect(http).toContain('SOCIAL_POST_DETAIL_PORT_UNAVAILABLE');
     for (const absent of [
@@ -56,6 +60,35 @@ describe('posts routes retained on TypeScript beta blockers', () => {
     const bound = read(composition);
     expect(bound).toContain("fn stories<'a>(");
     expect(bound).not.toContain('post_detail');
+  });
+
+  it('records the beta_router refusal: documented gaps, no task creator, no mount', () => {
+    const betaHttp = read('modules/collaboration/server/src/adapters/beta_http.rs');
+    expect(betaHttp).toContain('pub fn beta_router(');
+    expect(betaHttp).toContain('"/api/v1/holdings/{holding_slug}/beta/home"');
+    expect(betaHttp).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/task-source"');
+    expect(betaHttp).toContain('"/api/v1/holdings/{holding_slug}/posts/{post_id}/task"');
+    expect(betaHttp).toContain('has no route here');
+    const betaPg = read('modules/collaboration/server/src/adapters/beta_pg.rs');
+    // Collaboration-provable gaps: these need composition ports, so the
+    // native beta reads cannot claim byte parity with the TS betaHandler yet.
+    expect(betaPg).toContain('purchase presentation and handover receipts are');
+    expect(betaPg).toContain('post files and tracking state are not read here');
+    expect(betaPg).toContain('BETA_TASK_CREATOR_UNAVAILABLE');
+    expect(betaPg).toContain('pub trait BetaTaskCreator');
+    expect(betaPg).toContain('Existence-only approximation of the PMS owner read');
+    expect(read(composition)).not.toContain('BetaTaskCreator');
+    expect(read(composition)).not.toContain('PgBetaBackend');
+    expect(read(gateway)).not.toContain('beta_router(');
+    expect(read(laneMounts)).not.toContain('beta_router(');
+  });
+
+  it('keeps the stories TS route because the gateway does not gate stories', () => {
+    const stories = `products/apps/ui/src/routes/${'api/v1/holdings/[holdingSlug]/stories'}/route.ts`;
+    expect(existsSync(resolve(root, stories)), stories).toBe(true);
+    expect(read(stories)).toContain('listStories');
+    expect(read(stories)).toContain('nativeCreateStory');
+    expect(read(gateway)).not.toContain('"stories"');
   });
 
   it('mounts the social router and gates only comments and source-entry posts', () => {
