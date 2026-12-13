@@ -27,6 +27,29 @@ const literals: Readonly<Record<string, readonly string[]>> = {
 const retiredRecordKinds = ['learning_rd_native_source_identity', 'learning_rd_record_read_dev_denied', 'learning_rd_record_read_dev_permitted', 'learning_rd_record_read_prod_denied', 'learning_rd_record_read_prod_permitted', 'learning_rd_record_read_scheduled_eng_denied', 'learning_rd_record_read_scheduled_eng_permitted'] as const;
 
 describe('native Learning plan kind literals (lane 622)', () => {
+  // R8W298 retire.learning.people-evaluation-fallback: the TS slice carries
+  // no statement head; Rust owns the 18 read kinds (9/site) plus the lock
+  // via the JSON contract bound with include_str! in native_plan_sql.rs.
+  test('people-evaluation slice is dispatch-only with Rust/JSON kind parity', () => {
+    const facts = src('people-evaluation-facts.ts');
+    expect(facts.match(/\bSELECT\s|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b/g) ?? []).toEqual([]);
+    expect(facts).toContain('nativeLearningReadFirst');
+    expect(facts).toContain('nativeLearningReadAll');
+    expect(facts).toContain('nativeLearningLock');
+    const kinds = literals['people-evaluation-facts.ts'];
+    expect(kinds).toHaveLength(19);
+    const contract = JSON.parse(src('learning-plan-sources.json')) as Record<string, string>;
+    const rust = readFileSync(resolve(srcRoot, 'adapters/native_plan_sql.rs'), 'utf8');
+    for (const kind of kinds) {
+      expect(contract[kind], kind).toBeTypeOf('string');
+      expect(rust).toContain(`"${kind}"`);
+    }
+    const scheduled = kinds.filter(k => contract[k].includes('__LEARNING_SCHEDULED__'));
+    expect(scheduled).toHaveLength(8);
+    const bridge = src('native-learning-plan.ts');
+    for (const kind of scheduled) expect(bridge).toContain(`'${kind}'`);
+    expect(contract['learning_segment_people_evaluation_rollout_built']).toBeTypeOf('string');
+  });
   test('the bridge exports no kind const and every sole consumer carries its exact literals', () => {
     const bridge = src('native-learning-plan.ts');
     expect(bridge).not.toContain('export const');
