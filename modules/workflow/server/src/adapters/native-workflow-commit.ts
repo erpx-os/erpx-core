@@ -3,7 +3,6 @@ import type { CommandActor } from '@erpx/workflow-server/domain/commands';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { sha256 } from '@erpx/platform-runtime-server/public/crypto';
-import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import { assertion } from '@erpx/workflow-server/public/command-assertions';
 import { clearWorkflowCommandAssertions } from '@erpx/workflow-server/public/command-assertion-effects';
@@ -15,7 +14,6 @@ import { createWorkflowCommandGuards, workflowActiveContext, workflowActiveGrant
 import {
   isNativeWorkflowWrite,
   nativeWorkflowWrite,
-  planNativeWorkflowWrite,
   type NativeWorkflowWrite,
 } from './native-workflow-write';
 
@@ -109,9 +107,15 @@ export async function nativeWorkflowCommit<Result>(
     // committing, preserving the caller's unit.
     const resolved: SqlStatement[] = [];
     for (const effect of family) {
-      resolved.push(isNativeWorkflowWrite(effect)
-        ? nativeStatement(database, await planNativeWorkflowWrite(effect.withContext(context)))
-        : effect);
+      const candidate = effect as SqlStatement & { planStatement?: () => Promise<SqlStatement>; sql?: unknown };
+      if (typeof candidate.planStatement === 'function') {
+        if (isNativeWorkflowWrite(effect)) effect.withContext(context);
+        resolved.push(await candidate.planStatement());
+        continue;
+      }
+      if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string')
+        throw new ApiError(503, 'NATIVE_WORKFLOW_GUARD_UNPLANNED', 'A Workflow command guard cannot be planned into the commit batch.');
+      resolved.push(effect);
     }
     await database.batch(resolved);
     return result;

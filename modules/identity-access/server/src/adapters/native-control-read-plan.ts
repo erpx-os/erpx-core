@@ -4,7 +4,7 @@ import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http'
 import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
-import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
+import { assertionPlan, planNativeWorkflowWrite } from '@erpx/workflow-server/public/command-assertions';
 
 /**
  * Strict private transport for the identity_access Control read-plan port.
@@ -982,17 +982,19 @@ export function planIdentityGuard(
   values: readonly unknown[],
 ): SqlStatement {
   const bound = [...values];
-  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
+  const planStatement = async (): Promise<SqlStatement> => {
     const plan = await planIdentityControlRead(kind, bound);
-    return assertionPlan(database, key, step, plan)
-      .withContext({ db: database, companyId, key, now: Date.now() })
-      .run();
+    const guard = assertionPlan(database, key, step, plan)
+      .withContext({ db: database, companyId, key, now: Date.now() });
+    return nativeStatement(database, await planNativeWorkflowWrite(guard));
   };
-  const statement: SqlStatement = {
+  const execute = async (): Promise<SqlResult<Record<string, unknown>>> => planStatement().then(statement => statement.run());
+  const statement: SqlStatement & { planStatement: typeof planStatement } = {
     bind(...extra: unknown[]) {
       bound.push(...extra);
       return statement;
     },
+    planStatement,
     async run<T = Record<string, unknown>>() {
       return (await execute()) as SqlResult<T>;
     },
@@ -1026,6 +1028,18 @@ export function planIdentityAssertion(
 ): SqlStatement {
   let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const bound = [...values];
+  const planStatement = async (): Promise<SqlStatement> => {
+    const plan = await planIdentityControlRead(kind, bound);
+    const db = context?.db ?? database;
+    const guard = assertionPlan(db, context?.key ?? key, step, plan).withContext({
+      ...context,
+      db,
+      companyId: context?.companyId ?? '',
+      key: context?.key ?? key,
+      now: context?.now ?? Date.now(),
+    });
+    return nativeStatement(db, await planNativeWorkflowWrite(guard));
+  };
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const plan = await planIdentityControlRead(kind, bound);
     const guard = assertionPlan(context?.db ?? database, context?.key ?? key, step, plan);
@@ -1043,6 +1057,7 @@ export function planIdentityAssertion(
     values: bound,
     bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
     withContext(next: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
+    planStatement,
     run() { return execute(); },
     async first() { await execute(); return null; },
     async all() { return execute() as unknown as SqlResult; },
@@ -1058,11 +1073,12 @@ export function planIdentityStatement(
   const bound = [...values];
   const statement = async () =>
     nativeStatement(database, await planIdentityControlRead(kind, bound));
-  const sql: SqlStatement = {
+  const sql: SqlStatement & { planStatement: typeof statement } = {
     bind(...extra: unknown[]) {
       bound.push(...extra);
       return sql;
     },
+    planStatement: statement,
     async run<T = Record<string, unknown>>() {
       return (await statement()).run<T>();
     },

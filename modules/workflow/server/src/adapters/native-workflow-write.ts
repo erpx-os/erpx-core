@@ -1,6 +1,6 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeRun } from '@erpx/platform-runtime-server/public/native-plan';
+import { executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 /**
@@ -30,6 +30,7 @@ export type NativeWorkflowWrite = SqlStatement & {
   readonly values: readonly unknown[];
   context?: NativeWorkflowContext;
   withContext(context: NativeWorkflowContext): NativeWorkflowWrite;
+  planStatement(): Promise<SqlStatement>;
 };
 
 function configuration(): Settings {
@@ -136,6 +137,11 @@ export function nativeWorkflowWrite(kind: string, values: readonly unknown[]): N
     values,
     context: undefined,
     withContext(context) { descriptor.context = context; return descriptor; },
+    async planStatement() {
+      if (!descriptor.context?.db)
+        throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_AUTHORITY_INVALID', 'No native Workflow authority is configured.');
+      return nativeStatement(descriptor.context.db, await planNativeWorkflowWrite(descriptor));
+    },
     bind(...extra) {
       (descriptor as unknown as { values: unknown[] }).values = [...descriptor.values, ...extra];
       return descriptor;
