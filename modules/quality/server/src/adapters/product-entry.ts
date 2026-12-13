@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
@@ -31,7 +32,7 @@ async function strictSourceScope(database:SqlDatabase,actor:WorkContext,target:Q
   const version=captured?.assignmentVersion??actor.authority?.assignmentVersion??actor.iam?.queuedAssignmentVersion??0;
   if(actor.departmentId||!Number.isSafeInteger(version)||version<1)throw new ApiError(403,"QUALITY_SOURCE_ACCESS_CHANGED","Choose a current authorized source assignment.");
   const scope=captured??{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,userId:actor.userId,assignmentId:actor.assignmentId,assignmentVersion:version,role:actor.role};
-  const key=`quality-product-presentation:${crypto.randomUUID()}`;try{await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);}catch(error){throw financialConstraintError(error)??error;}
+  const key=`quality-product-presentation:${crypto.randomUUID()}`;try{await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});}catch(error){throw financialConstraintError(error)??error;}
   return scope;
 }
 /** The canonical detail drawer repeats its original owner authorization. Its

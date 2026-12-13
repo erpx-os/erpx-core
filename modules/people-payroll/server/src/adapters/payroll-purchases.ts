@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import {commandReceiptPrior} from './pp-read-tail-r53-native';
 import {PP_LOCK_PAYROLL_BATCH_SHARE, ppLockFirst} from './pp-lock-tail-r68-native';
@@ -24,7 +25,7 @@ export async function requirePayrollCurrentAuthority(database: SqlDatabase, acto
   const now = Date.now();
   const assignment = await ppLockFirst<{ id: string }>('pp_lock_payroll_authority_assignment_share', [actor.assignmentId, actor.userId, actor.role, actor.companyId, now, now, actor.branchId, actor.branchId], database, actor.companyId);
   if (!assignment) throw new ApiError(403, "PAYROLL_ACCESS_CHANGED", "Choose a current payroll assignment.");
-  await database.batch([...workContextGuards(database, actor, key), ...iamMutationGuards(database, actor, key), clearWorkflowCommandAssertions(database, key)]);
+  await executeWithNativeEffects(database, [...workContextGuards(database, actor, key), ...iamMutationGuards(database, actor, key), clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function payrollPurchasedAccess(database: SqlDatabase, actor: PayrollActor) {
   const mode = await peoplePackageEnforcementMode();

@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import {commerceCompleteOwnerSourceReadLocks} from "@erpx/commerce-server/public/owner-source-locks";
 import {nativeProcurementGuard,nativeProcurementLock,nativeProcurementReadFirst} from "./native-procurement-read";
 import "server-only";
@@ -37,7 +38,7 @@ async function current(database:SqlDatabase,actor:WorkContext,permissions:readon
   const allowed=await nativeProcurementReadFirst<{allowed:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,scope.company_id,scope.branch_id,scope.department_id],database);
   if(!allowed?.allowed)throw new ApiError(403,"PROCUREMENT_ACCESS_CHANGED","Choose a current authorized purchasing work role.");
  }
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 function sourceFence(database:SqlDatabase,target:Target,record:Source,key:string){
  return [nativeProcurementGuard(database,key,"procurement-source",fenceKind(target),[record.id,record.image]),clearWorkflowCommandAssertions(database, key)];

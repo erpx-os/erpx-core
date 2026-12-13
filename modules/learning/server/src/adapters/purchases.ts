@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from "node:crypto";
@@ -27,7 +28,7 @@ async function current(database:SqlDatabase,actor:WorkContext,key:string,permiss
  const kind=permission==='records.read'?'learning_rd_current_assignment_records_read':permission==='records.write'?'learning_rd_current_assignment_records_write':permission==='records.review'?'learning_rd_current_assignment_records_review':null;
  const row=kind?await nativeLearningReadFirst<{allowed:boolean}>(kind,binds,database):await nativeLearningReadFirst<{allowed:boolean}>('learning_rd_current_assignment_records_any_permission',[binds[0],binds[1],binds[2],permission,...binds.slice(3)],database);
  if(!row?.allowed)throw new ApiError(403,"LEARNING_ACCESS_CHANGED","Choose a current Learning assignment.");
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function learningPurchaseControls(database:SqlDatabase,actor:WorkContext):Promise<LearningPurchaseControls|undefined>{
  const mode=await learningPackageEnforcementMode();if(mode==="disabled")return undefined;

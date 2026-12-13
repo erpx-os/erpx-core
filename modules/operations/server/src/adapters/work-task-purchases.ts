@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import 'server-only';
 import {nativeWorkforceActorScopeFeatureExists,nativeWorkforceActorScopeGuard,operationsActorScopeInputExists} from './workforce-actor-scope-source';
 import {randomUUID} from 'node:crypto';
@@ -20,7 +21,7 @@ import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 type TaskSource={id:string;company_id:string;branch_id:string|null;department_id:string|null;creator_user_id:string;assignee_user_id:string;project_id:string|null;template_id:string|null;schedule_id:string|null;state:string;version:number};
 const source=(database:SqlDatabase,actor:StaffActor,id:string)=>nativeOperationsReadFirst<TaskSource>('operations_rd_work_task_source',[id,actor.companyId],database);
 function authority(actor:StaffActor){const scope=currentAssignmentReadScope(actor,'workforce_actor_scope');return {sql:operationsActorScopeInputExists(`${scope.where} AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id','operations')}`),args:[actor.companyId,actor.branchId,actor.departmentId,...scope.args]};}
-async function current(database:SqlDatabase,actor:StaffActor,key:string,write=false){if(!await nativeWorkforceActorScopeFeatureExists(database,actor))throw new ApiError(403,'WORK_TASK_AUTHORITY_CHANGED','Choose the current original task account and Company role.');if(write)await database.batch([nativeWorkforceActorScopeGuard(database,key,'work-task-current',actor),...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),staffGuard(database,key,actor.companyId,actor.userId,'work-task-actor'),clearWorkflowCommandAssertions(database, key)]);}
+async function current(database:SqlDatabase,actor:StaffActor,key:string,write=false){if(!await nativeWorkforceActorScopeFeatureExists(database,actor))throw new ApiError(403,'WORK_TASK_AUTHORITY_CHANGED','Choose the current original task account and Company role.');if(write)await executeWithNativeEffects(database, [nativeWorkforceActorScopeGuard(database,key,'work-task-current',actor),...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),staffGuard(database,key,actor.companyId,actor.userId,'work-task-actor'),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});}
 async function capabilities(database:SqlDatabase,actor:StaffActor,task:TaskSource|null,ordinary:boolean,postId?:string){
  if(!ordinary)return [];const codes=['work.actions'];if(task?.template_id)codes.push('work.advanced-routines');if((await workTaskSocialPurchaseSource(database,actor.companyId,task?.id??'',postId)).workSocial)codes.push('work.social');return codes;
 }

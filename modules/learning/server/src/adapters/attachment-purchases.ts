@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from "node:crypto";
@@ -30,7 +31,7 @@ export async function learningAttachmentPurchaseScope(database:SqlDatabase,actor
 export async function authorizeLearningAttachmentPurchase(database:SqlDatabase,actor:WorkContext,type:string,id:string,operation:AttachmentOperation){
  const scope=await learningAttachmentPurchaseScope(database,actor,type,id);if(!scope)return;
  const key=`learning-file-read:${randomUUID()}`;
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
  await checkPurchasedCapability(database,await learningPackageEnforcementMode(),{companyId:scope.companyId,capability:scope.capability,purpose:operation==="read"?"history":scope.purpose});
 }
 export async function learningAttachmentSourceReadLocks(database:SqlDatabase,scopes:readonly LearningAttachmentPurchase[]){

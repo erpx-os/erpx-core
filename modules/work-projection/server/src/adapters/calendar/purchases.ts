@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import 'server-only';
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from 'node:crypto';
@@ -26,7 +27,7 @@ function calendarCommandPurpose(input:CalendarCommand):CapabilityPurpose{
 async function current(database:SqlDatabase,actor:WorkContext,key:string,guards=false){
  const scope=currentAssignmentReadScope(actor,'workforce_actor_scope');
  if(!await nativeWorkFirst(actor.authority?WP_RD_CALENDAR_ACTOR_SCOPE_CONTEXT:WP_RD_CALENDAR_ACTOR_SCOPE,[actor.companyId,actor.branchId,actor.departmentId,...scope.args],database,actor.companyId))throw new ApiError(403,'CALENDAR_AUTHORITY_CHANGED','Choose a current Calendar account, Company and role.');
- if(guards)await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);
+ if(guards)await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 async function ready(database:SqlDatabase,actor:WorkContext){
  if(!await nativeWorkFirst<boolean>(WP_RD_CALENDAR_MANUAL_RELEASE,[actor.companyId],database,actor.companyId,'allowed'))throw new ApiError(403,'FEATURE_COMING_SOON','Manual Work Calendar is not released for this Company.');

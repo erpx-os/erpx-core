@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import 'server-only';
 import { sha256 } from '@erpx/platform-runtime-server/public/crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
@@ -74,12 +75,12 @@ export async function nativeProcurementCommit<Result>(
   };
   const receipt: NativeProcurementReceiptEnvelope = { operation, recordId, requestHash, result, authority };
   try {
-    await database.batch([
+    await executeWithNativeEffects(database, [
       ...workContextGuards(database, actor, key),
       ...iamMutationGuards(database, actor, key),
       workflowAssignmentGuard(database, actor, key),
       ...callerEffects,
-    ]);
+    ], {db:database,companyId:actor.companyId,key,now:Date.now()});
   } catch (error) {
     throw financialConstraintError(error) ?? error;
   }

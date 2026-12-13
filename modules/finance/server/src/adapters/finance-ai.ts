@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import { clearWorkflowCommandAssertions } from "@erpx/workflow-server/public/command-assertion-effects";
 import { nativeFinanceOwnerWriteSystem } from './native-finance-owner-write';
 import {nativeFinanceGuard,nativeFinanceReadAll,nativeFinanceReadFirst} from './native-finance-read';
@@ -30,7 +31,7 @@ function policyGuard(db: SqlDatabase, key: string, policy: FinanceAiPolicy) { re
 async function currentAuthority(db: SqlDatabase, actor: WorkContext) {
   requireJobAuthority(actor); requireFinanceAiScope(actor);
   const key = crypto.randomUUID();
-  try { await db.batch([...iamMutationGuards(db, actor, key), clearWorkflowCommandAssertions(db, key)]); }
+  try { await executeWithNativeEffects(db, [...iamMutationGuards(db, actor, key), clearWorkflowCommandAssertions(db, key)], {db,companyId:actor.companyId,key,now:Date.now()}); }
   catch { throw new ApiError(409, "IAM_JOB_STALE", "The authorizing assignment or access policy changed. Review the Company AI policy."); }
 }
 const financePolicyTimezoneSql="(SELECT timezone FROM finance_ai_policies WHERE company_id=expense_ai_proposals.company_id)";
@@ -56,7 +57,7 @@ reserve:async(facts)=>{const {actor,key,operation,input,snapshot,old,policy,prov
     nativeFinanceGuard('finance_guard_ai_source_revision', key, "finance-ai-source", [actor.companyId, snapshot.companyRevision]),
     nativeFinanceGuard('finance_guard_ai_budget',key,"finance-ai-budget",[actor.companyId, month, actor.companyId, actor.companyId, businessDate, policy.daily_limit, actor.companyId, month, policy.monthly_limit, actor.companyId, now]),
   ]);},
-complete:async(facts)=>{const {actor,command,id,token,claimed,result,inputTokens,outputTokens,provider,latest,latestPolicy,current,resultHash}=facts;return db.batch(await Promise.all([
+complete:async(facts)=>{const {actor,command,id,token,claimed,result,inputTokens,outputTokens,provider,latest,latestPolicy,current,resultHash}=facts;return executeWithNativeEffects(db, await Promise.all([
       ...iamMutationGuards(db, actor, command), ...productionFeatureGuard(db, command, actor.companyId, "finance"), policyGuard(db, command, latestPolicy), aiSnapshotGuard(db, command, latest),
       nativeFinanceGuard('finance_guard_ai_source_revision', command, "finance-ai-source", [actor.companyId, current.companyRevision]),
       nativeFinanceGuard('finance_guard_ai_lease', command, "finance-ai-lease", [id, token]),
@@ -65,7 +66,7 @@ complete:async(facts)=>{const {actor,command,id,token,claimed,result,inputTokens
       aiUsageStatement(db, `${claimed.usage_id}:${claimed.attempts}`, provider, "finance_proposal", "succeeded", inputTokens, outputTokens),
       await event(db, actor, id, "ready", { sourceHash: claimed.source_hash, sourceVersion: claimed.source_version, provider: latest, resultHash: resultHash }, null),
       clearWorkflowCommandAssertions(db, command),
-    ]));},
+    ]), {db,companyId:actor.companyId,key:command,now:Date.now()});},
 failLease:async(id,token,stale,message)=>(await nativeFinanceOwnerWriteSystem(db, 'system', 'ai_stmt_10', [stale ? "stale" : "failed", message, Date.now(), id, token])).first(),
 recordFailure:async(facts)=>{const {actor,id,claimed,provider,stale,message,inputTokens,outputTokens}=facts;return db.batch(await Promise.all([
       await nativeFinanceOwnerWriteSystem(db, actor.companyId, 'ai_stmt_11', [inputTokens, outputTokens, claimed.usage_id]),

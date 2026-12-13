@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from "node:crypto";
@@ -108,7 +109,7 @@ export async function requireCRMCurrentAuthority(database:SqlDatabase,actor:Work
   const row=await nativeCrmReadFirst<{allowed:boolean}>(scopeReadKind(currentScopeReads,permission),[actor.assignmentId,actor.userId,actor.role,scope.company_id,scope.branch_id,scope.department_id],database);
   if(!row?.allowed)throw new ApiError(403,"CRM_ACCESS_CHANGED","The original sales assignment is no longer current.");
  }
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function crmSourceAccess(database:SqlDatabase,actor:WorkContext,target?:CRMPurchaseTarget):Promise<CRMPurchaseControls|undefined>{
  const mode=await commercePackageEnforcementMode();if(mode==="disabled")return undefined;

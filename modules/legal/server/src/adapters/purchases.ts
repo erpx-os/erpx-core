@@ -1,4 +1,5 @@
 import{units,deferLegalAttachmentReadCheck}from '@erpx/legal-server/adapters/attachment-read-state';
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import 'server-only';
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from 'node:crypto';
@@ -31,7 +32,7 @@ export async function requireCurrentLegalCommandAuthority(database:SqlDatabase,a
  if(kind){const found=await nativeLegalReadFirst<{allowed?:unknown}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId],database);row=found?.allowed??null;}
  else throw new ApiError(403,'LEGAL_ACCESS_CHANGED','Choose a current Legal assignment.');
  if(!row)throw new ApiError(403,'LEGAL_ACCESS_CHANGED','Choose a current Legal assignment.');
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function legalPurchaseControls(database:SqlDatabase,actor:WorkContext):Promise<LegalPurchaseControls|undefined>{const mode=await legalPackageEnforcementMode();if(mode==='disabled')return;await requireCurrentLegalCommandAuthority(database,actor,`legal-read:${randomUUID()}`,'legal.read');const access=await readPurchasedAccesses(database,mode,actor.companyId,capabilities);return Object.fromEntries(capabilities.map(code=>[code,{newWork:access[code].newWork,settleExisting:access[code].settleExisting,history:access[code].history,revision:access[code].revision}]));}
 /** Preserve the original Company-manager preparation path for rules/templates;

@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import { payrollContractorCount, payrollPendingTimeCount } from './pp-read-tail-r26-native';
 import { PP_GUARD_READINESS_ADVANCE_REPAYMENT, PP_GUARD_READINESS_ENGAGEMENT_VERSION, PP_GUARD_READINESS_PAY_GROUP_VERSION, PP_GUARD_READINESS_RUN_PREVIEW, PP_GUARD_READINESS_TIME_ENTRY_ROW, PP_LOCK_PAY_GROUP_IMAGE_RUN, PP_LOCK_PAY_GROUP_IMAGE_SCHEDULE, PP_LOCK_PAYROLL_PREVIEW_RUN, drainScheduledEngagements, drainScheduledIncomplete, ppLockFirst } from './pp-read-tail-r67-native';
 import { nativePpGuard, nativePpStatement, nativePpCommand, nativePpWriteOf } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
@@ -59,12 +60,12 @@ async function nativeCommit<Result>(database: SqlDatabase,actor: WorkContext,key
     const authority = { role: actor.role, assignmentId: actor.assignmentId, iam: actor.iam, ...actor.authority, companyId: actor.companyId, branchId: actor.branchId, departmentId: actor.departmentId };
     const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
     try {
-        await database.batch([
+        await executeWithNativeEffects(database, [
             ...workContextGuards(database,actor,key),
             ...iamMutationGuards(database,actor,key),
             workflowAssignmentGuard(database,actor,key),
             ...before,
-        ]);
+        ], {db:database,companyId:actor.companyId,key,now:Date.now()});
     } catch (error) { throw financialConstraintError(error) ?? error; }
     try {
         await nativePpCommand(actor,write.kind,write.values,key,Date.now(),{ operation,recordId: id,requestHash,result,authority });

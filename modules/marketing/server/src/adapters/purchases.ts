@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from "node:crypto";
@@ -33,7 +34,7 @@ export async function requireMarketingCurrentAuthority(database:SqlDatabase,acto
   if(!await assignmentAllowed(database,actor,scopeKinds[permission]))throw new ApiError(403,'MARKETING_ACCESS_CHANGED','The original Marketing assignment is no longer current.');
  }
  const selected=await nativeMarketingReadFirst<{allowed:boolean}>('marketing-module-member-allowed',{assignmentId:actor.assignmentId},database);if(!selected?.allowed)throw new ApiError(403,'MARKETING_ACCESS_CHANGED','The original Marketing module is no longer selected.');
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function marketingSourceAccess(database:SqlDatabase,actor:WorkContext,target?:MarketingPurchaseTarget):Promise<MarketingPurchaseControls|undefined>{const mode=await commercePackageEnforcementMode();if(mode==='disabled')return undefined;await requireMarketingCurrentAuthority(database,actor,['records.read'],`marketing-read:${randomUUID()}`);if(target)await source(database,actor,target);const access=(await readPurchasedAccesses(database,mode,actor.companyId,['sales.marketing']))['sales.marketing'];return {newWork:access.newWork,settleExisting:access.settleExisting,history:access.history,revision:access.revision};}
 export async function requireMarketingPurchasedRead(database:SqlDatabase,actor:WorkContext,target?:MarketingPurchaseTarget){const access=await marketingSourceAccess(database,actor,target);if(access&&!access.history)throw new ApiError(403,'PACKAGE_REQUIRED','The Marketing addon or retained history is required.');return access;}

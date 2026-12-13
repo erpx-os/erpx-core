@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import {childJsonAggSql,childJoinJsonAggSql} from './read-tail-sql';
 import {nativeInventoryReadFirst} from './native-inventory-read';
@@ -23,7 +24,7 @@ async function current(database:SqlDatabase,actor:WorkContext,key:string,permiss
  if(actor.departmentId||!hasPermission(actor,permission)||!hasPermission(actor,"finance.read"))throw new ApiError(403,"LANDED_COST_ACCESS_CHANGED","Choose a current original Finance assignment for landed cost.");
  for(const required of new Set(["finance.read",permission])){
  const row=await nativeInventoryReadFirst<{allowed:boolean}>('inventory_rd_landed_cost_scope_allowed',[actor.assignmentId,actor.userId,actor.role,required,actor.companyId,actor.branchId],database);if(!row?.allowed)throw new ApiError(403,"LANDED_COST_ACCESS_CHANGED","The original landed-cost assignment is no longer current.");}
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 async function source(database:SqlDatabase,actor:WorkContext,id:string){const row=await nativeInventoryReadFirst<{id:string;fulfillment_id:string;witness:string}>('inventory_rd_landed_source',[id,actor.companyId,actor.branchId,actor.branchId],database);if(!row)throw new ApiError(404,"LANDED_COST_NOT_FOUND","The original landed-cost receipt is unavailable in this workspace.");return row;}
 async function landedCostSourceAccess(database:SqlDatabase,actor:WorkContext,id?:string):Promise<LandedCostPurchaseControls|undefined>{

@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import { nativePpLock, nativePpStatement, nativePpCommand, nativePpWriteOf } from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import { PP_LOCK_PAYROLL_RUN_COMPANY_ROW } from './pp-lock-tail-r68-native';
 import 'server-only';
@@ -41,7 +42,7 @@ async function nativeCommit<Result>(database:SqlDatabase,actor:WorkContext,key:s
  const authority={role:actor.role,assignmentId:actor.assignmentId,iam:actor.iam,...actor.authority,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId};
  const {workflowAssignmentGuard}=createWorkflowCommandGuards(workflowAssertion);
  try{
-  await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),workflowAssignmentGuard(database,actor,key),...before]);
+  await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),workflowAssignmentGuard(database,actor,key),...before], {db:database,companyId:actor.companyId,key,now:Date.now()});
  }catch(error){throw financialConstraintError(error)??error;}
  try{
   await nativePpCommand(actor,write.kind,write.values,key,Date.now(),{operation,recordId:id,requestHash,result,authority});

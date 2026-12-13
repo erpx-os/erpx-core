@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
@@ -58,7 +59,7 @@ async function requireCurrent(database:SqlDatabase,actor:CommercePurchaseActor,p
   const row=await nativeCommerceReadFirst<{allowed:boolean}>('commerce_rd_purchase_scope_allowed',[actor.assignmentId,actor.userId,actor.role,permission,scope.company_id,scope.branch_id,scope.department_id],database);
   if(!row?.allowed)throw new ApiError(403,"COMMERCE_ACCESS_CHANGED","Choose a current authorized Commerce work role.");
  }
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 async function currentSource(database:SqlDatabase,actor:WorkContext,target:Target,expected:Source){
  const current=await source(database,actor,target);
@@ -164,7 +165,7 @@ export async function withCommercePurchasedCommand<Result>(actor:WorkContext,com
   const check=async()=>{
    const current=await currentSource(database,actor,finalTarget,after);
    await requireCurrent(database,actor,permissions,current,key);
-   if(command.convert&&!receipt)await database.batch([nativeCommerceGuard(database,key,"commerce-conversion-source",'commerce_rd_guard_sales_source_order',[`order-${command.key}`,actor.companyId,current.id]),clearWorkflowCommandAssertions(database, key)]);
+   if(command.convert&&!receipt)await executeWithNativeEffects(database, [nativeCommerceGuard(database,key,"commerce-conversion-source",'commerce_rd_guard_sales_source_order',[`order-${command.key}`,actor.companyId,current.id]),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
    const observed=await runPurchaseBoundary(database,boundaries.flatMap(item=>[...item.boundary.after,clearWorkflowCommandAssertions(database, item.key)]));boundaries[0]?.boundary.observe?.(observed);
   };
   // Check now, and repeat after the outer owner's complete deferred effects.

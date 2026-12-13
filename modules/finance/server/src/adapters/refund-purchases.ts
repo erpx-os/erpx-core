@@ -82,7 +82,7 @@ export async function withServiceRefundCashPreparation<Result>(actor:WorkContext
    const result=await run(transaction,cashScope);
    await flushFinanceDeferredEffects(database);
    // No fallback/reselection after effects; the first actual receipt image wins.
-   for(const selected of captured.values())await database.batch([serviceRefundCashSourceGuard(database,actor,guard,selected),clearWorkflowCommandAssertions(database,guard)]);
+   for(const selected of captured.values())await executeWithNativeEffects(database, [serviceRefundCashSourceGuard(database,actor,guard,selected),clearWorkflowCommandAssertions(database,guard)], {db:database,companyId:actor.companyId,key:guard,now:Date.now()});
    await requireFinanceCurrentAuthority(database,actor,guard);
    return result;
   },database);

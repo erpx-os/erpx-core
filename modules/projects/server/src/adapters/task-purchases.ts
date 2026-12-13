@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import {randomUUID} from "node:crypto";
 import type {StaffActor} from "@erpx/operations-server/public/staff-policy";
@@ -61,7 +62,7 @@ export async function withProjectTaskPurchasedCommand<Result>(owner:SqlDatabase,
     throw new ApiError(409,'PROJECT_TASK_SOURCE_CHANGED','The original Project task workspace or owner changed.');
    if(!replay&&acknowledgement?.id===command.id&&(after.version!==acknowledgement.version||typeof acknowledgement.state==='string'&&after.state!==acknowledgement.state))throw new ApiError(409,'PROJECT_TASK_SOURCE_CHANGED','The completed Project task changed after its owner receipt.');
    if(!completedImage||await taskImage()!==completedImage)throw new ApiError(409,'PROJECT_TASK_SOURCE_CHANGED','The completed Project task changed during deferred effects.');
-   await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
+   await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
   });
   const invoke=async(index:number):Promise<Result>=>index===projects.length?run(database):withProjectPurchasedCommand(database,actor,{key:command.key,operations:command.operations,projectId:projects[index],capability:'projects.tasks',purpose:command.purpose,existing:true,member:false},()=>invoke(index+1));
   const result=await invoke(0);if(result&&typeof result==='object')acknowledgement=result as Record<string,unknown>;completedImage=await taskImage();return result;

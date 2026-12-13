@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {peoplePackageEnforcementMode,checkPurchasedCapability,readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
@@ -30,7 +31,7 @@ function nativeExpenseAiAllowed(db: SqlDatabase) {
   return createExpenseAiAllowed({
     async currentActor(actor) {
       const authorizationKey = crypto.randomUUID();
-      try { await db.batch([...iamMutationGuards(db, actor, authorizationKey), workflowExpenseEffects(db).clearAssertions({commandId:authorizationKey})]); } catch { return false; }
+      try { await executeWithNativeEffects(db, [...iamMutationGuards(db, actor, authorizationKey), workflowExpenseEffects(db).clearAssertions({commandId:authorizationKey})], {db,companyId:actor.companyId,key:authorizationKey,now:Date.now()}); } catch { return false; }
       return Boolean((await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_expense_ai_actor',[actor.companyId,actor.assignmentId,actor.userId,actor.role,actor.authority?.assignmentVersion ?? null,actor.authority?.assignmentVersion ?? null,Date.now(),Date.now()],db)).results[0]);
     },
     async canDecide(actor, claim) { return (await approvalView(db, "expense", claim.id, actor)).canDecide; },

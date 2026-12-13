@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import {nativeInventoryReadFirst} from './native-inventory-read';
 import {purchaseReplayExists} from './native-replay-probe';
@@ -34,7 +35,7 @@ async function current(database:SqlDatabase,actor:Actor,key:string,permissions:r
   const assignment=await nativeInventoryReadFirst<{allowed:boolean}>('inventory_rd_transfer_scope_allowed',[actor.assignmentId,actor.userId,actor.role,permission,actor.companyId,actor.branchId],database);
   if(!assignment?.allowed)throw new ApiError(403,"TRANSFER_ACCESS_CHANGED","The original warehouse assignment is no longer current.");
  }
- await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
+ await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 /** Supply management only. Shared stock facts used by POS, Hotel, Sales and
  * Manufacturing retain their named owner contracts. */

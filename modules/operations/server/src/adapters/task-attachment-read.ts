@@ -1,3 +1,4 @@
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import 'server-only';
 import {nativeWorkforceActorScopeExists} from './workforce-actor-scope-source';
 import {randomUUID} from 'node:crypto';
@@ -28,7 +29,7 @@ async function taskImage(database:SqlDatabase,actor:WorkContext,id:string){
 function changed(){return new ApiError(409,'WORK_TASK_FILE_READ_CHANGED','The private task evidence, source or current authority changed while the file was being read.');}
 async function current(database:SqlDatabase,actor:WorkContext){
  const key=`work-task-byte-read:${randomUUID()}`;
- try{await database.batch([...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);}
+ try{await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});}
  catch(error){let cause=error;for(let depth=0;depth<5&&cause&&typeof cause==='object';depth++){const item=cause as {code?:string;cause?:unknown};if(item.code==='23514')throw changed();cause=item.cause;}throw error;}
 }
 const legalParents=new WeakMap<SqlDatabase,{actor:WorkContext;identity:string}>();
