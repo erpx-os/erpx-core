@@ -458,6 +458,7 @@ impl ExpenseEvidencePort for FakeEvidence {
         _: Option<&'a mut PgConnection>,
         _: &'a str,
         _: &'a str,
+        _: Option<&'a str>,
     ) -> ExpenseCommandFuture<'a, ExpenseEvidenceFacts, BusinessError> {
         Box::pin(async move { Ok(self.facts.clone()) })
     }

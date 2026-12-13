@@ -651,6 +651,7 @@ impl ExpenseApprovalPort for FakeApproval {
 
 struct FakeEvidence {
     facts: ExpenseEvidenceFacts,
+    slips_by_draft: BTreeMap<String, i64>,
     bindings: BTreeMap<(String, String), ExpenseFileBinding>,
     removals: usize,
     promotions: usize,
@@ -665,6 +666,7 @@ impl Default for FakeEvidence {
                 payment_slips: 1,
                 payment_pending: 0,
             },
+            slips_by_draft: BTreeMap::new(),
             bindings: BTreeMap::new(),
             removals: 0,
             promotions: 0,
@@ -678,8 +680,17 @@ impl ExpenseEvidencePort for FakeEvidence {
         _: Option<&'a mut PgConnection>,
         _: &'a str,
         _: &'a str,
+        payment_draft_id: Option<&'a str>,
     ) -> ExpenseCommandFuture<'a, ExpenseEvidenceFacts, BusinessError> {
-        Box::pin(async move { Ok(self.facts.clone()) })
+        Box::pin(async move {
+            let mut facts = self.facts.clone();
+            if let Some(draft_id) = payment_draft_id {
+                if let Some(slips) = self.slips_by_draft.get(draft_id) {
+                    facts.payment_slips = *slips;
+                }
+            }
+            Ok(facts)
+        })
     }
     fn binding<'a>(
         &'a mut self,
@@ -1505,6 +1516,49 @@ async fn payment_prepare_save_confirm_and_cancel_follow_treasury_policy() {
     .await
     .unwrap_err();
     assert_eq!(error.code, "EXPENSE_PAYMENT_NOT_CANCELLABLE");
+}
+
+#[tokio::test]
+async fn confirm_requires_slip_on_this_draft_not_another() {
+    let draft_id = "expense-payment-expense-payment-1";
+    let mut repo = FakeRepo::with_row(posted_row()).with_draft(payment_draft(draft_id, 1));
+    let mut evidence = FakeEvidence::default();
+    evidence.slips_by_draft.insert("other-draft".into(), 1);
+    evidence.slips_by_draft.insert(draft_id.into(), 0);
+    let error = confirm_expense_payment(
+        &payer(),
+        draft_id,
+        &json!({"expectedVersion": 1, "date": "2026-02-04", "amount": "1200.00", "reference": "TRX-1"}),
+        &key("expense-payment-slip-other-draft"),
+        &mut repo,
+        &mut FakeApproval::default(),
+        &mut evidence,
+        &mut FakeSettlement::default(),
+        &mut FakeNotify::default(),
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PAYMENT_SLIP_REQUIRED");
+
+    let mut repo = FakeRepo::with_row(posted_row()).with_draft(payment_draft(draft_id, 1));
+    let mut evidence = FakeEvidence::default();
+    evidence.slips_by_draft.insert(draft_id.into(), 1);
+    let confirmed = confirm_expense_payment(
+        &payer(),
+        draft_id,
+        &json!({"expectedVersion": 1, "date": "2026-02-04", "amount": "1200.00", "reference": "TRX-1"}),
+        &key("expense-payment-slip-this-draft"),
+        &mut repo,
+        &mut FakeApproval::default(),
+        &mut evidence,
+        &mut FakeSettlement::default(),
+        &mut FakeNotify::default(),
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(confirmed.payment_id.as_deref(), Some("payment-1"));
 }
 
 #[tokio::test]

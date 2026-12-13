@@ -350,6 +350,9 @@ impl ExpenseApprovalPort for NoExpenseApprovalPort {
     }
 }
 
+/// `claim_*` counts the expense's claim sets; `payment_*` counts
+/// only the one payment draft named at the `facts` call (0 when no
+/// draft is named), matching the retained TS `hasPaymentSlip(draftId)`.
 #[derive(Clone, Debug, Default)]
 pub struct ExpenseEvidenceFacts {
     pub claim_files: i64,
@@ -408,6 +411,7 @@ pub trait ExpenseEvidencePort: Send {
         unit: Option<&'a mut PgConnection>,
         company_id: &'a str,
         expense_id: &'a str,
+        payment_draft_id: Option<&'a str>,
     ) -> ExpenseCommandFuture<'a, ExpenseEvidenceFacts, BusinessError>;
 
     fn binding<'a>(
@@ -441,6 +445,7 @@ impl ExpenseEvidencePort for NoExpenseEvidencePort {
         _unit: Option<&'a mut PgConnection>,
         _company_id: &'a str,
         _expense_id: &'a str,
+        _: Option<&'a str>,
     ) -> ExpenseCommandFuture<'a, ExpenseEvidenceFacts, BusinessError> {
         Box::pin(async { Err(expense_evidence_port_unavailable()) })
     }
@@ -1407,7 +1412,7 @@ where
         .await?
         .ok_or_else(staff_link_required)?;
     let evidence_facts = evidence
-        .facts(repository.connection(), actor.company_id.as_str(), id)
+        .facts(repository.connection(), actor.company_id.as_str(), id, None)
         .await?;
     let problems = setup_problems(
         &row,
@@ -1857,7 +1862,7 @@ where
         .ok_or_else(expense_not_found)?;
     plan_posting(actor, &input, &row, true)?;
     let facts = evidence
-        .facts(repository.connection(), actor.company_id.as_str(), id)
+        .facts(repository.connection(), actor.company_id.as_str(), id, None)
         .await?;
     if facts.claim_files < 1 {
         return Err(evidence_required().into());
@@ -2299,6 +2304,7 @@ where
             repository.connection(),
             actor.company_id.as_str(),
             &expense.id,
+            Some(draft_id),
         )
         .await?;
     let payers = approval

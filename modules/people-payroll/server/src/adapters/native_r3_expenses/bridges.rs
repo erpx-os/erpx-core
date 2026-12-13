@@ -1245,10 +1245,10 @@ const PAYMENT_TARGET: &str = "expense_payment";
 
 /// Link counts split by state (packet §2): `bound` links are filed,
 /// `draft` links are pending. Claim sets target the expense under
-/// `expense_claim`; payment sets target each payment draft of the
-/// expense under `expense_payment`.
+/// `expense_claim`; payment sets target the one payment draft under
+/// `expense_payment` (TS slip presence is per-draft, never expense-wide).
 const SQL_CLAIM_COUNTS: &str = "SELECT count(*) FILTER (WHERE l.state='bound') filed,count(*) FILTER (WHERE l.state='draft') pending FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE s.company_id=$1 AND s.target_type='expense_claim' AND s.target_id=$2";
-const SQL_PAYMENT_COUNTS: &str = "SELECT count(*) FILTER (WHERE l.state='bound') filed,count(*) FILTER (WHERE l.state='draft') pending FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE s.company_id=$1 AND s.target_type='expense_payment' AND s.target_id IN (SELECT d.id FROM expense_payment_drafts d WHERE d.company_id=$1 AND d.expense_id=$2)";
+const SQL_PAYMENT_COUNTS: &str = "SELECT count(*) FILTER (WHERE l.state='bound') filed,count(*) FILTER (WHERE l.state='draft') pending FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE s.company_id=$1 AND s.target_type='expense_payment' AND s.target_id=$2";
 const SQL_BINDING: &str = "SELECT l.id link_id,l.set_id,l.state FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE s.company_id=$1 AND s.target_type=$2 AND s.target_id=$3 AND l.attachment_id=$4 ORDER BY l.created_at,l.id LIMIT 1";
 
 fn owner_target(owner: app::ExpenseEvidenceOwner<'_>) -> (&'static str, &'_ str) {
@@ -1327,6 +1327,7 @@ impl<B: ExpenseEvidenceRemovePort, P: ExpenseEvidencePromotePort> app::ExpenseEv
         unit: Option<&'a mut PgConnection>,
         company_id: &'a str,
         expense_id: &'a str,
+        payment_draft_id: Option<&'a str>,
     ) -> app::ExpenseCommandFuture<'a, app::ExpenseEvidenceFacts, BusinessError> {
         Box::pin(async move {
             let Some(connection) = unit else {
@@ -1334,8 +1335,12 @@ impl<B: ExpenseEvidenceRemovePort, P: ExpenseEvidencePromotePort> app::ExpenseEv
             };
             let (claim_files, claim_pending) =
                 link_counts(connection, SQL_CLAIM_COUNTS, company_id, expense_id).await?;
-            let (payment_slips, payment_pending) =
-                link_counts(connection, SQL_PAYMENT_COUNTS, company_id, expense_id).await?;
+            let (payment_slips, payment_pending) = match payment_draft_id {
+                Some(draft_id) => {
+                    link_counts(connection, SQL_PAYMENT_COUNTS, company_id, draft_id).await?
+                }
+                None => (0, 0),
+            };
             Ok(app::ExpenseEvidenceFacts {
                 claim_files,
                 claim_pending,
@@ -1484,6 +1489,13 @@ mod tests {
             "action",
             Some("legacy-upload-adapter")
         ));
+    }
+
+    #[test]
+    fn payment_counts_are_scoped_to_one_draft() {
+        assert!(SQL_PAYMENT_COUNTS.contains("s.target_id=$2"));
+        assert!(!SQL_PAYMENT_COUNTS.contains("expense_id"));
+        assert!(!SQL_PAYMENT_COUNTS.contains("IN (SELECT"));
     }
 
     #[test]
