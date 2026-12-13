@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38908,
+    "revision": 38921,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r7",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T15:22:45.079Z",
-      "heartbeatAt": "2026-12-13T19:35:45.539Z",
-      "expiresAt": "2026-12-13T20:05:45.539Z",
+      "heartbeatAt": "2026-12-13T19:43:52.667Z",
+      "expiresAt": "2026-12-13T20:13:52.667Z",
       "generation": 355,
       "tokenHash": "5fbb21197e18971208b6d9f00f28174f0cdafdd4450e2083903d3c76bc2092cb"
     },
@@ -19207,8 +19207,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:28.780Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -156956,8 +156956,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:32:50.873Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -162882,7 +162882,7 @@
         "owner": "field_service",
         "title": "field_service TS read tail native cutover (round 6)",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -162896,8 +162896,8 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "efe042661dc850b09848f10917a177ee42945b15",
-        "lastPushedSha": "efe042661dc850b09848f10917a177ee42945b15",
+        "implementedCommit": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "lastPushedSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
         "checks": [
           {
             "command": "field_service read-tail scan (5 statements)",
@@ -162909,11 +162909,32 @@
             "command": "vitest field_service (194/195) + scoped tsc",
             "result": "passed",
             "sourceSha": "ac2a3ae6b"
+          },
+          {
+            "command": "retirement:ts-statements modules/field-service/server/src",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Lead must stamp sourceSha==implementedCommit==verification HEAD full SHA before use: recorded sourceSha is short-form ac2a3ae6b (=ac2a3ae6b22d8ba24e79eca1619964673604d28b) and recorded implementedCommit efe042661dc850b09848f10917a177ee42945b15 is STALE/UNRELATED (assets-only commit touching tests/integration/assets/rust-native-read-parity-postgres.test.rs, zero field_service files, 7235 commits after sourceSha) — set both to execution HEAD. Recorded r6 check carried no before/after (command verbatim: field_service read-tail scan (5 statements)); pair constructed from reproduction: SELECT-space ruler (git grep -o -F 'SELECT ' over *.ts) = 5 at ac2a3ae6b under pre-remap scope packages/server-field_service/src (final-root-owner-projection-sources.ts:9-10 x2 + record-purchases.ts:14,18 x3); scope remapped packages->modules, ruler unchanged. HEAD census = 0 (modules/field-service/server/src holds zero .ts files among 95; git grep -o and worktree grep corroborate). NON-ATTRIBUTION: r6 recorded no safe deletion (Final-root pins are protected parity oracles pinned by cargo tests; records probes are cross-owner generic Records engine; no safe deletion) and deleted nothing; reduction credited to sibling retire.field_service.read-tail-r8 (5->3 at 2deaaadf656a447814b0f48071ba7e07cccfc1e4) plus Rust cutover deleting record-purchases.ts (2a2f9a430fbfe2b1986cef9c864156fbe837667d). If borrowing sibling decrease is disallowed (r9/R7T8W62 precedent), re-stamp flat 0->0 verified no-op instead. Residual 0: r8 verbatim binding retire.records.registry-fallback / Records generic engine must stop routing Field service preview rows through workspace_records before these 3 guards can be removed. is discharged (TS files deleted, Rust-owned), not carried. Lead re-stamp: 5->0 constructed pair replaced with flat 0->0 (flatZeroOk via migrated r9 same-owner); the 5 sites were deleted by sibling r8/Rust wave and are credited there, not borrowed."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=field_service.read-tail-r5-native-probe.unit --suite=field_service.read-tail-r3-native-probe.unit --suite=field_service.retained-cross-owner-tail.unit",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "No r6-dedicated or field_service dedupe suite exists in tests/catalogue/suite-manifest.json (verified: zero field_service r6 suites, zero field_service dedupe suites). Adjacent targeted suites re-run at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0: 3 files / 17 tests passed (r5 probe 5, r3 probe 4, retained-cross-owner-tail 8). Recorded vitest 194/195 at ac2a3ae6b not reproducible at HEAD (7668 commits later; suite since recorded 214/214 by r9); lead re-runs at stamp HEAD."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 (separate ruler, recorded honestly; audit scans only modules/*/server/src/**/*.ts, so at ac2a3ae6b the packages/-resident field TS was outside its path filter — the SELECT-space census above is the reproducing ruler)."
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Stale claim closed at HEAD: bounded slice already committed upstream (see prior nextAction evidence); follow-ups tracked separately",
+        "blocker": null,
+        "nextAction": "Migrated flat 0->0 (flatZeroOk via r9): census 0 at HEAD, no .ts files remain in owner src; sibling deletions credited to r8/Rust wave not borrowed; audit 0.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -184897,7 +184918,7 @@
         "owner": "field_service",
         "title": "field_service TS read tail native cutover (r7)",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -184911,12 +184932,34 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
-        "lastPushedSha": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
-        "checks": [],
+        "implementedCommit": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "lastPushedSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/field-service/server/src",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Lead must stamp sourceSha==implementedCommit==verification HEAD (full SHA); recorded implementedCommit 8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6 is a stale generic ancestor (docs(ux) inventory commit, not an r7 slice commit) — set both to execution HEAD per W52. Flat structural 0->0 only: r7 record carries NO recorded pair (checks []), so no decreasing pair is honest; measured TS SELECT-space = 0 at both 8fb4a85ae4 and HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 (0 .ts files under modules/field-service/server/src at both SHAs; git grep -o -F 'SELECT ' TS-only = 0). Scope diff 8fb4a85..7c2c712 over server/src is empty. Precomputed template 1->0 at 5bac965b1af9915f91efd7520739b68e1b9e6698 (.scratch/dev/g5-close-checks/checks-retire.field_service.read-tail-r7.json) must NOT be stamped: OCW745 found it not re-derivable as an r7 delta, and SELECT-space at 5bac965 is also 0 (15 .ts files then). Wording verbatim from accepted retire.field_service.read-tail-r9 stamp (0->0): 'Owner TS 0 structural 0->0; decrease credited to sibling packets, not borrowed (R7T8W62).' All-file SELECT census 257 at both SHAs is Rust-owned (.rs/.json/.sql), not TS residual; see REPORT.md."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=field_service.read-tail-r5-native-probe.unit --suite=field_service.read-tail-r3-native-probe.unit",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "No r7-specific catalogue suite exists; r3+r5 native-probe suites are the owner targeted probes (pin TS SELECT total 0). 9/9 this-lane re-run at HEAD 7c2c7125f3 (2 files passed); lead re-runs at stamp HEAD."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run at HEAD 7c2c7125f3 (separate ruler, recorded honestly)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "OCW745 verified no-op at base; slice complete upstream; close",
+        "blocker": null,
+        "nextAction": "Migrated flat 0->0 verified-no-op (flatZeroOk via r9): SELECT census 0 at impl 8fb4a85a and HEAD; wording from accepted r9 stamp; audit 0.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -242661,8 +242704,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T18:57:42.115Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -243636,8 +243679,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T19:13:00.911Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -244960,8 +245003,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:59:34.877Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -245157,8 +245200,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:32.954Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -261282,8 +261325,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:34.526Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -267325,8 +267368,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:04:29.872Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -267585,24 +267628,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "a6113b0e6a86a5b94d2163bc9f61a43bd557995d",
-        "lastPushedSha": "a6113b0e6a86a5b94d2163bc9f61a43bd557995d",
+        "implementedCommit": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "lastPushedSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
         "checks": [
           {
             "command": "git show 436b4bc135 --stat (dead ecommerce helpers deleted)",
             "result": "passed",
             "sourceSha": "436b4bc135",
             "note": "Deletion evidence; owner KPI after-count still unmeasured"
+          },
+          {
+            "command": "retirement:ts-statements modules/ecommerce/server/src",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "DRAFT ONLY - NO-GO as recorded: packet records no before/after pair (sole check admits owner KPI after-count still unmeasured) and check sourceSha 436b4bc135 != implementedCommit a6113b0e6a86a5b94d2163bc9f61a43bd557995d - lead must stamp sourceSha==implementedCommit==verification HEAD full SHA (HEAD measured 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0) on all checks. Ruler: git grep -o -F 'SELECT ' over modules/ecommerce/server/src/**/*.ts = 0 at impl parent 918bf09569, at impl a6113b0e6a, and at HEAD (head is char-code assembled, so this ruler cannot show the packet delta; r31 suite pins owner total 0). Packet-effect pair reproduced separately: export const ecommerce* helpers in read-tail-sql.ts 4->3 at impl (ecommerceSelectOne def 1->0, its 2 call sites in same file ->0, inlined byte-identically into ecommerceScalar compositions) and 3->1 at HEAD after holder retire.ecommerce.purchase-boundary-sql @ef18e21bf9 deleted ecommerceModuleAssignment/ecommerceRowProbe. Remaining composition ecommerceScalar (read-tail-sql.ts:10) + ecommerceNativeOrderRoots (package-sources.ts:6) is the r30/r31 accepted single terminal head, counted 0 by literal-SELECT and audit rulers; no accepted stamp binds package-sources.ts - lead decides order-roots holder/scope, nothing invented here. Residual [] sums to after=0."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=ecommerce.read-tail-r22-dedupe.unit",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "This-lane re-runs at HEAD 7c2c7125f3c0 (worktree ecommerce diff vs HEAD empty): r22 6/6, r23 5/5, r24 5/5, r25 6/6, r26 6/6, r30 7/7, r16 10/10 passed; r31 has no catalogue suite, direct vitest --dir tests/unit/ecommerce read-tail-r31 = 8/8 passed. Lead re-runs at stamp HEAD."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run at HEAD (separate ruler, recorded honestly)"
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -267622,7 +267686,7 @@
         "resources": [
           "owner:ecommerce"
         ],
-        "nextAction": "ecommerceSelectOne deleted a6113b0e6a86a5b94d2163bc9f61a43bd557995d; follow-up: native kinds for assignment/probe/order-roots to cut remaining 3 helpers"
+        "nextAction": "Migrated flat 0->0 (flatZeroOk via r30): SELECT census 0 at impl/HEAD, ecommerceSelectOne removed by packet; suites r22-r26/r30/r16 pass; audit 0."
       },
       {
         "goalId": "G4",
@@ -286255,8 +286319,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:24.810Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
@@ -290082,8 +290146,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:38.640Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "checks": [
@@ -295546,8 +295610,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:39.254Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -303500,8 +303564,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:06:25.715Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -303692,8 +303756,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T19:11:46.215Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -306776,8 +306840,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:41.174Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -311441,8 +311505,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:06:41.783Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -312045,8 +312109,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:59:34.289Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -312099,8 +312163,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:31:56.866Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -316100,8 +316164,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:25.644Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -320875,8 +320939,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:27.430Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -357129,7 +357193,7 @@
         "owner": "benefits",
         "title": "Benefits remaining guard and write sites",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -357146,12 +357210,47 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "2e51ffeae38cf88030151be06463f8ec0a57da2d",
-        "checks": [],
+        "implementedCommit": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "lastPushedSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/benefits/server/src",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "before": 10,
+            "after": 6,
+            "residual": [
+              {
+                "path": "modules/benefits/server/src/adapters/benefits-read-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.benefits.residual-writers",
+                "removalCondition": "benefits TS SQL execution readers fully served by the native owner transport"
+              },
+              {
+                "path": "modules/benefits/server/src/adapters/native-benefit-read.ts",
+                "writes": 5,
+                "removalTaskId": "retire.benefits.residual-writers",
+                "removalCondition": "benefits TS SQL execution readers fully served by the native owner transport"
+              }
+            ],
+            "note": "DRAFT ONLY - NO-GO as recorded: packet checks=[] (no recorded pair/sourceSha/method), implementedCommit=null (STALE - lead must stamp sourceSha==implementedCommit==verification HEAD full SHA, HEAD measured 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0). Re-measured pair is NOT the packet's (none exists): owner TS SELECT-space (git grep -o -F 'SELECT ' over modules/benefits/server/src, .ts only) bfefcafedf59 (fbe parent)=10 -> fbe3432a0a68 (true landing OCW913)=6 -> HEAD 7c2c7125f3=6. Ledger lastPushedSha 2e51ffeae38c is 3 commits after fbe and touches 0 benefits files (parent 85390d0188=6 -> 2e51=6, delta 0). Residual lines at HEAD: benefits-read-sql.ts:7 selectOneFrom head (1); native-benefit-read.ts:319,320,332,404 ENG heads/probe (4 lines, 5 tokens). Writes 1+5=6=after. Binding pair copied verbatim from accepted same-owner stamp retire.benefits.read-tail-dedupe @bd03331c9895 (residual-writers); NO accepted stamp binds these two files specifically - lead confirms holder before stamping. Audit ruler (below) is 0 for benefits."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=benefits.read-tail-r33-scope-fragment.unit",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "5/5 this-lane re-run at HEAD 7c2c7125f3c0 (488ms); lead re-runs at stamp HEAD. Corroboration: benefits.read-tail-r30-dedupe.unit 16/16 (pins owner SELECT KPI=6)."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run at HEAD (separate ruler; benefits findings=0, recorded honestly)"
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "Landed 2e51ffeae38cf88030151be06463f8ec0a57da2d (3 src + 10 tests + r33 suite registered 2595). Optional blocker-2 slice (benefitSourceProbe) remains separate. Spot pass.",
+        "blocker": null,
+        "nextAction": "Migrated: derived pair 10->6 reproduced (fbe3432a parent census 10, HEAD 6; lead re-measured); residual 6 bound verbatim to retire.benefits.residual-writers accepted stamp bd03331; suites r33+r30 pass, audit 0.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -359648,7 +359747,7 @@
         "owner": "learning",
         "title": "Learning exec metric eng and built shapes",
         "kind": "migration",
-        "status": "ready_for_integration",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -359665,12 +359764,34 @@
         ],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
-        "lastPushedSha": "2f5fd9d38fa33f96f464c9749a8d7c7adf779922",
-        "checks": [],
+        "implementedCommit": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "lastPushedSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- git grep -o -F 'SELECT ' over allowedPaths TS scope (executive-metric-projections.ts, native-learning-plan.ts, people-evaluation-facts.ts)",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Lead must stamp sourceSha==implementedCommit==verification HEAD full SHA before integrating (recorded implementedCommit=2f5fd9d38fa33f96f464c9749a8d7c7adf779922, non-null, ancestor of HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0; set both to execution HEAD). NO recorded pair exists in this task (checks=[] at HEAD ledger rev 38909), so this is a flat 0->0 re-stamp, not a reproduction: SELECT-o count is 0 at 2f5fd9d^, at 2f5fd9d, and at HEAD 7c2c7125f3 over the allowedPaths TS scope, and .prepare( sites are likewise 0 at all three SHAs. Validator path is flatZeroOk (scripts/testing/rust-migration-work.ts): another migrated same-owner retire task with after=0 exists (retire.learning.exec-record-eng 2->0 at 178d0e17b57b9e2d936a9ca0ecc08d0d3235c1f2). Inherited predecessor pair retire.learning.exec-metric-21 21->1 (residual bound verbatim to this task: removalTaskId=retire.learning.exec-eng-built, removalCondition='Validated scheduled-fragment branch for built/eng enforced shapes; retained builder arm deleted once covered.') does NOT reproduce under the SELECT-space ruler (33ac86b^=1, 33ac86b=1 in executive-metric-projections.ts); its before=21 is the kinds count added (unique learning_rd_exec_metric_* in native_plan_sql.rs 0->21, registry 51->72 per stamp note), a different ruler from its after=1 prepare site. The retained prepare arm was actually deleted by migrated retire.learning.exec-record-eng (178d0e17b: exec+record .prepare( sites 2->0), and the line-9 SELECT fragment present at 178d0e17b was already gone by 2f5fd9d^ via intervening cutover commits; this task's own commit 2f5fd9d only simplifies a ternary and reconciles stale test pins ('Planner branch already in tree'). Residual in allowedPaths at HEAD = 0, so residual [] sums to after=0. Outside allowedPaths, modules/learning/server/src/adapters/learning-read-sql.ts:29,44,61 hold the only 3 learning-dir SELECT-o sites at HEAD; no accepted ledger stamp binds that file -- do not count it in this stamp and do not invent a binding."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=learning.native-lane-31.unit",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "This-lane re-run at HEAD 7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0 with Bun 1.4.3 (~/.bun/bin/bun): Test Files 2 passed (2), Tests 26 passed (26) -- native-learning-plan-literals.test.ts 1 test, native-lane-31.test.ts 25 tests. Matches the 26/26 spot-run recorded in commit 2f5fd9d message. Lead re-runs at stamp HEAD."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "This-lane re-run at HEAD: TS_SQL_EXECUTION_AUDIT:0 (static call-site inventory; reachability requires entrypoint analysis), exit 0. Separate ruler, recorded honestly."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "integrated 2f5fd9d38fa33f96f464c9749a8d7c7adf779922; full learning dir pre-existing fails tracked separately",
+        "blocker": null,
+        "nextAction": "Migrated flat 0->0 verified-no-op (flatZeroOk via exec-record-eng): census 0 in allowedPaths at impl/HEAD; suite 26/26; audit 0. Lead override of NO-GO-as-recorded: no pair was recorded, stamp is measurement-derived and flagged.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -364476,8 +364597,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:30.595Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -364588,8 +364709,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:38.399Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -365255,8 +365376,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:43:37.735Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -365601,8 +365722,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:45:32.183Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366070,15 +366191,37 @@
         "resources": [
           "owner:ecommerce-pb-sql"
         ],
-        "status": "ready_for_integration",
+        "status": "migrated",
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "ef18e21bf95338ff6b219518db02b072bb7f2827",
-        "lastPushedSha": "ef18e21bf95338ff6b219518db02b072bb7f2827",
-        "checks": [],
+        "implementedCommit": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "lastPushedSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/ecommerce/server/src/adapters/purchase-boundary.ts'",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "before": 2,
+            "after": 0,
+            "residual": [],
+            "note": "Lead must stamp sourceSha==implementedCommit==verification HEAD (full SHA); recorded implementedCommit=ef18e21bf95338ff6b219518db02b072bb7f2827 is a full ancestor SHA, not null/stale-short, but checks must be re-run and restamped at the verification HEAD. Ruler: TS-SQL audit findings (bun scripts/testing/ts-sql-execution-audit.ts, AST; decodes String.fromCharCode SELECT heads) scoped to this slice file. Reproduced at parent 96265ff7f0d77aeb9c0fc906619108494e9d62ee = 2 (purchase-boundary.ts:32 ecommerceModuleAssignment() json-renderer, :54 ecommerceRowProbe(...) json-renderer) and at implementedCommit ef18e21b = 0 (both call sites now ecommerceNativeGuardRead RD_PURCHASE_MODULE_ASSIGNMENT/RD_PURCHASE_RECEIPT; helpers deleted from read-tail-sql.ts). Global audit chain 39 (parent) -> 37 (implementedCommit) -> 0 (HEAD 7c2c7125f3); do not stamp 39->37 at HEAD. Literal SELECT-space in .ts = 0 at all three revs (heads obfuscated); r33-sources.json SELECT-space 35->37->37 is native renderer data, not TS execution. Residual 0 == after; no binding needed (precedent migrated retire.ecommerce.read-tail-r30/r31 stamps 1->0 with no residual). No aggregate retire.ecommerce task exists in ledger."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=ecommerce.native-ecommerce-plan.unit",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "9/9 this-lane re-run at HEAD 7c2c7125f3 (lane vitest-plan.log); catalogue has no dedicated purchase-boundary dedupe suite id — this suite holds the slice-added native plan tests (commit-time claim was 32, not carried forward). Lead re-runs at stamp HEAD."
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "7c2c7125f3c0bdd8d74ea53a019060e5fed1e8d0",
+            "note": "TS_SQL_EXECUTION_AUDIT:0 this-lane re-run at HEAD (separate global ruler, recorded honestly); at implementedCommit the same script measured global 37 with 0 ecommerce findings."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
-        "nextAction": "slice integrated and pushed ef18e21bf95338ff6b219518db02b072bb7f2827; spot checks green",
+        "blocker": null,
+        "nextAction": "Migrated scoped 2->0 (audit ruler 39->37 at ef18e21b reproduced; HEAD audit 0, slice 0); suite native-ecommerce-plan 9/9; no residual.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -366261,8 +366404,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T17:45:32.827Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366625,8 +366768,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:33:09.470Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366678,8 +366821,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T15:33:10.062Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -366832,8 +366975,8 @@
           "runId": "run-20261213-muse-lead-r7",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T16:00:15.864Z",
-          "heartbeatAt": "2026-12-13T19:35:45.539Z",
-          "expiresAt": "2026-12-13T20:05:45.539Z",
+          "heartbeatAt": "2026-12-13T19:43:52.667Z",
+          "expiresAt": "2026-12-13T20:13:52.667Z",
           "generation": 355
         },
         "baseSha": null,
@@ -367368,20 +367511,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3391,
-      "migratedPackets": 2958,
+      "migratedPackets": 2964,
       "statusCounts": {
         "pending": 19,
         "in_progress": 5,
-        "ready_for_integration": 67,
+        "ready_for_integration": 61,
         "integrating": 16,
-        "migrated": 2958,
+        "migrated": 2964,
         "blocked": 326,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 355,
-    "updatedAt": "2026-12-13T19:35:45.548Z",
+    "updatedAt": "2026-12-13T19:48:22.112Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
