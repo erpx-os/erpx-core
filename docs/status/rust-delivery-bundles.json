@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38142,
+    "revision": 38144,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -222632,7 +222632,7 @@
         "owner": "pos",
         "title": "pos read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -222643,17 +222643,10 @@
         "resources": [
           "owner:pos"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T08:54:39.448Z",
-          "heartbeatAt": "2026-12-13T09:38:50.304Z",
-          "expiresAt": "2026-12-13T10:08:50.304Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
-        "lastPushedSha": null,
+        "lastPushedSha": "518cd79af4e5845812336387dfeb344ff3810394",
         "checks": [
           {
             "command": "retirement:ts-statements -- ':(glob)packages/server-pos/src/**/*.ts'",
@@ -222671,15 +222664,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Slice committed (record-source-ids native kinds). Retained POS fragments (addon-package-obligations 36, finance-snapshot 8, package-obligations 4 + others) retire per consumer-owner cutovers (finance/inventory/pms/commerce/platform); integration executor needs ERPX_NATIVE_POS_OWNER_CONFIG",
+        "blocker": "released with work preserved",
+        "nextAction": "Landed 518cd79af4e5845812336387dfeb344ff3810394: 4 TS deletions, Rust fragments contract, census 60->39 (16 suites). Lead cargo spot erpx-pos-server --lib 164/164 pass. Zero-residual eligible at drained gate.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-subagent",
-          "at": "2026-12-13T04:33:52.590Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Slice committed (record-source-ids native kinds). Retained POS fragments (addon-package-obligations 36, finance-snapshot 8, package-obligations 4 + others) retire per consumer-owner cutovers (finance/inventory/pms/commerce/platform); integration executor needs ERPX_NATIVE_POS_OWNER_CONFIG"
+          "agentId": "muse-lead",
+          "at": "2026-12-13T09:41:14.387Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "Landed 518cd79af4e5845812336387dfeb344ff3810394: 4 TS deletions, Rust fragments contract, census 60->39 (16 suites). Lead cargo spot erpx-pos-server --lib 164/164 pass. Zero-residual eligible at drained gate."
         },
         "scopeRefinementRequired": false
       },
@@ -364737,8 +364730,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 34,
-        "ready_for_integration": 148,
+        "in_progress": 33,
+        "ready_for_integration": 149,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 317,
@@ -364747,7 +364740,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T09:39:56.743Z",
+    "updatedAt": "2026-12-13T09:41:14.414Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
