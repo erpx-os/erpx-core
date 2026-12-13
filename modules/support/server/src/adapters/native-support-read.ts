@@ -34,14 +34,6 @@ const SUPPORT_RD_TICKET_PORTAL_IMAGE_CORE = 'support_rd_ticket_portal_image_core
 /** Registered caller-unit guard conditions. The owner plans the fixed boolean
  * expression; callers hand it to the unchanged Workflow assertion writer on
  * their own open unit. No guard SQL is composed in TypeScript. */
-/** Fragment kinds are planned but never executed by this bridge: the caller
- * appends one closed tail shape and executes the composed statement on its own
- * open unit. The server's `tailBindCounts` is authoritative. */
-const FRAGMENT_KINDS: ReadonlySet<string> = new Set([
-  'support_rd_ticket_portal_valid_bindings',
-  'support_rd_ticket_portal_customer_purchase',
-]);
-
 /** Fixed arity of every registered kind, mirrored from the Rust read registry.
  * The command-plan route re-validates it; rejecting a mismatch here avoids an
  * unneeded round trip and keeps no SQL fallback on the caller. */
@@ -180,18 +172,13 @@ type PlannedSupportRead = { sql: string; values: readonly unknown[] };
 async function plan(
   kind: string,
   values: readonly unknown[],
-  fragment: boolean,
   guard = false,
   route: 'command-plan' | 'lock-plan' = 'command-plan',
-): Promise<{ plan: PlannedSupportRead; tailBindCounts?: readonly number[] }> {
+): Promise<{ plan: PlannedSupportRead }> {
   if (route === 'lock-plan') {
     const binds = LOCK_BIND_COUNTS[kind];
     if (!kind.startsWith('support_lock_') || binds === undefined || values.length !== binds) {
       throw new ApiError(422, 'SUPPORT_NATIVE_LOCK_BINDS_INVALID', 'The native Support lock bind set does not match its registered kind.');
-    }
-  } else if (fragment) {
-    if (!FRAGMENT_KINDS.has(kind) || values.length !== 0) {
-      throw new ApiError(422, 'SUPPORT_NATIVE_READ_BINDS_INVALID', 'The native Support fragment bind set does not match its registered kind.');
     }
   } else if (guard) {
     const binds = GUARD_BIND_COUNTS[kind];
@@ -245,15 +232,6 @@ async function plan(
     if (statement.guard !== true) return unavailable();
     return { plan: { sql: statement.sql, values: statement.values } };
   }
-  if (fragment) {
-    const tails = statement.tailBindCounts;
-    if (
-      statement.fragment !== true || statement.values.length !== 0 || !Array.isArray(tails) ||
-      tails.length < 1 || tails.length > 3 ||
-      tails.some(value => !Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 64)
-    ) return unavailable();
-    return { plan: { sql: statement.sql, values: [] }, tailBindCounts: tails as number[] };
-  }
   return { plan: { sql: statement.sql, values: statement.values } };
 }
 
@@ -262,26 +240,12 @@ async function planAndRun<T>(
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<{ plan: PlannedSupportRead; result: SqlResult<T> }> {
-  const { plan: planned } = await plan(kind, values, false);
+  const { plan: planned } = await plan(kind, values);
   const results = await executeNativeBatch<T>(db, [planned]);
   return {
     plan: planned,
     result: results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } },
   };
-}
-
-/** Plan an owner read fragment without executing it. The caller must append
- * exactly one of the server-pinned tail shapes and run the composed statement
- * on its own open unit; no SQL crosses from the caller. */
-export async function nativeSupportReadFragment(kind: string, tailBinds: number): Promise<string> {
-  if (!FRAGMENT_KINDS.has(kind) || !Number.isSafeInteger(tailBinds) || tailBinds < 0 || tailBinds > 64) {
-    throw new ApiError(422, 'SUPPORT_NATIVE_READ_TAIL_INVALID', 'The native Support read tail shape is invalid.');
-  }
-  const { plan: planned, tailBindCounts } = await plan(kind, [], true);
-  if (!tailBindCounts?.includes(tailBinds)) {
-    throw new ApiError(422, 'SUPPORT_NATIVE_READ_TAIL_INVALID', 'The native Support read tail shape is not registered.');
-  }
-  return planned.sql;
 }
 
 /** Plan an owner read in Rust and run it on the caller's open unit. Pure read:
@@ -311,7 +275,7 @@ export async function nativeSupportLock(
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<SqlStatement[]> {
-  const { plan: planned } = await plan(kind, values, false, false, 'lock-plan');
+  const { plan: planned } = await plan(kind, values, false, 'lock-plan');
   return [nativeStatement(db, planned)];
 }
 
@@ -326,7 +290,7 @@ export async function nativeSupportGuard(
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<SqlStatement> {
-  const { plan: planned } = await plan(kind, values, false, true);
+  const { plan: planned } = await plan(kind, values, true);
   return assertionPlan(db, key, step, planned);
 }
 
@@ -347,7 +311,7 @@ export function nativeSupportGuardEffect(
   let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const bound = [...values];
   const execute = async (): Promise<SqlResult> => {
-    const { plan: planned } = await plan(kind, bound, false, true);
+    const { plan: planned } = await plan(kind, bound, true);
     const guard = assertionPlan(context?.db ?? db, context?.key ?? key, step, planned);
     if (!context) return guard.run();
     return guard.withContext({
@@ -378,7 +342,7 @@ export async function nativeSupportGuardPlan(
   kind: string,
   values: readonly unknown[],
 ): Promise<{ sql: string; values: readonly unknown[] }> {
-  const { plan: planned } = await plan(kind, values, false, true);
+  const { plan: planned } = await plan(kind, values, true);
   return planned;
 }
 

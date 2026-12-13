@@ -29,7 +29,8 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
     expect(registry).toContain('pub const RD_TICKET_PORTAL_IMAGE_FULL: &str = "support_rd_ticket_portal_image_full";');
     expect(registry).toContain('pub const RD_TICKET_PORTAL_IMAGE_CORE: &str = "support_rd_ticket_portal_image_core";');
     expect(registry).toContain('WITH selected AS(SELECT * FROM support_ticket_portal_bindings WHERE id IN (SELECT jsonb_array_elements_text(?::jsonb)))');
-    expect(registry).toContain('const FRAGMENTS: &[NativeSupportReadFragment] = &[');
+    expect(registry).not.toContain('const FRAGMENTS: &[NativeSupportReadFragment] = &[');
+    expect(registry).not.toContain('NativeSupportReadFragment');
     expect(existsSync(resolve(srcRoot, 'adapters/ticket-portal-image-sql.ts'))).toBe(false);
     const sources = src('ticket-portal-sources.ts');
     expect(sources).toContain('support_rd_ticket_portal_image_full');
@@ -58,10 +59,10 @@ describe('Support read-tail r44 bound-row image aggregate retirement', () => {
     expect(existsSync(resolve(srcRoot, 'adapters', 'read-tail-r43-sql.ts'))).toBe(false);
   });
 
-  test('retirement:ts-statements drops from the r11 AFTER=24 to 18 with the retained r43/r45 renderers', () => {
-    // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-    // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-    expect(totalSelects()).toBe(2);
+  test('retirement:ts-statements drops from the r11 AFTER=24 to 18 with only the bridge doc token left', () => {
+    // Sole remaining token: the bridge doc comment in
+    // native-support-read.ts (family-5 cutover retired the rest).
+    expect(totalSelects()).toBe(1);
     expect(totalSelects()).toBeLessThan(24);
   });
 });

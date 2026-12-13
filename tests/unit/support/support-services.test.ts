@@ -380,37 +380,15 @@ it('plans the three active-organization-node scope probes in Rust with kind-scop
     }
 });
 
-it('plans a native fragment head and rejects tail shapes outside the server-pinned list', async () => {
-    process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG = JSON.stringify({
-        privateBaseUrl: 'http://127.0.0.1:3997',
-        timeoutMs: 1000,
-        holdings: [{ origin: 'https://acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company' }],
-    });
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-        new Response(JSON.stringify({
-            data: {
-                statements: [{
-                    sql: 'SELECT binding.* FROM support_ticket_portal_bindings binding',
-                    values: [],
-                    fragment: true,
-                    tailBindCounts: [1, 4, 9],
-                }],
-            },
-        }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    );
-    try {
-        const { nativeSupportReadFragment } =
-            await import('@erpx/support-server/adapters/native-support-read');
-        await expect(nativeSupportReadFragment('support_rd_ticket_portal_valid_bindings', 4))
-            .resolves.toBe('SELECT binding.* FROM support_ticket_portal_bindings binding');
-        await expect(nativeSupportReadFragment('support_rd_ticket_portal_valid_bindings', 2))
-            .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_TAIL_INVALID' });
-        await expect(nativeSupportReadFragment('support_rd_ticket_work', 1))
-            .rejects.toMatchObject({ status: 422, code: 'SUPPORT_NATIVE_READ_TAIL_INVALID' });
-    } finally {
-        fetchMock.mockRestore();
-        delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
-    }
+it('retires the dynamic fragment tail-shape contract; only fixed-arity kinds remain', async () => {
+    const bridge = await import('@erpx/support-server/adapters/native-support-read');
+    expect(Object.keys(bridge)).not.toContain('nativeSupportReadFragment');
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(new URL('../../../modules/support/server/src/adapters/native-support-read.ts', import.meta.url), 'utf8');
+    expect(source).not.toContain('FRAGMENT_KINDS');
+    expect(source).not.toContain('tailBindCounts');
+    expect(source).not.toContain('support_rd_ticket_portal_valid_bindings');
+    expect(source).not.toContain('support_rd_ticket_portal_customer_purchase');
 });
 
 it('carries bind order only for the Support ticket and incident read predicates; the native registry owns the SQL', async () => {

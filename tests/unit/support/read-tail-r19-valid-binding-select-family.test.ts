@@ -9,9 +9,10 @@ const customer = src('adapters/ticket-portal-customer.ts');
 const registry = src('adapters/native_support_read_sql.rs');
 
 describe('Support read-tail r19 valid-binding outer read family', () => {
-    test('plans the byte-identical native valid-binding fragment', () => {
+    test('plans the byte-identical native valid-binding head inside fixed-arity kinds', () => {
         expect(registry).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
-        expect(registry).toContain('tail_bind_counts: &[1, 4, 9]');
+        expect(registry).not.toContain('tail_bind_counts: &[1, 4, 9]');
+        expect(registry).not.toContain('NativeSupportReadFragment');
         expect(registry).toContain('FROM support_ticket_portal_bindings binding JOIN support_tickets ticket ON');
         expect(sources).not.toContain('supportTicketPortalValidBindings');
         expect(sources).not.toContain('portalValidBindingSelect');
@@ -40,9 +41,9 @@ describe('Support read-tail r19 valid-binding outer read family', () => {
             }
         };
         walk(srcRoot);
-        // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-        // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(total).toBe(2);
+        // Sole remaining token: the bridge doc comment in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(1);
         expect(total).toBeLessThan(24);
     });
 });

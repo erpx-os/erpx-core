@@ -9,8 +9,6 @@ vi.mock('@erpx/support-server/adapters/native-support-read', async (importOrigin
     const original = await importOriginal<typeof import('../../../modules/support/server/src/adapters/native-support-read')>();
     return {
         ...original,
-        nativeSupportReadFragment: async (kind: string) =>
-            kind.endsWith('_valid_bindings') ? fragments.valid : (() => { throw new Error(`unexpected fragment ${kind}`); })(),
         nativeSupportReadAll: async (kind: string, values: readonly unknown[]) => {
             reads.push({ kind, values });
             return { results: [{ image: 'native-image' }], success: true, meta: { changes: 0, duration: 0 } };
@@ -68,11 +66,12 @@ function capture() {
 }
 
 describe('Support read-tail r29 valid-binding + image family', () => {
-    test('plans the native valid-binding fragment and pins the 1/4/9 tail shapes', () => {
+    test('plans the native valid-binding head inside the fixed-arity 1/4/9 kinds', () => {
         expect(fragments.valid).toBe(validBefore);
         expect(registry).toContain('pub const RD_TICKET_PORTAL_VALID_BINDINGS: &str = "support_rd_ticket_portal_valid_bindings";');
-        expect(registry).toContain('tail_bind_counts: &[1, 4, 9]');
-        expect(registry).toContain('const FRAGMENTS: &[NativeSupportReadFragment] = &[');
+        expect(registry).not.toContain('tail_bind_counts: &[1, 4, 9]');
+        expect(registry).not.toContain('const FRAGMENTS: &[NativeSupportReadFragment] = &[');
+        expect(registry).not.toContain('NativeSupportReadFragment');
     });
 
     test('the static customer purchase scope is byte-identical in the native fragment', () => {
@@ -158,9 +157,9 @@ describe('Support read-tail r29 valid-binding + image family', () => {
             }
         };
         walk(srcRoot);
-        // readTailR43ColumnsFromSql and readTailR45AssignmentExistsSql stay
-        // retained under retire.support.read-tail-r43-r45-renderers (2 tokens).
-        expect(total).toBe(2);
+        // Sole remaining token: the bridge doc comment in
+        // native-support-read.ts (family-5 cutover retired the rest).
+        expect(total).toBe(1);
         expect(total).toBeLessThan(24);
     });
 });

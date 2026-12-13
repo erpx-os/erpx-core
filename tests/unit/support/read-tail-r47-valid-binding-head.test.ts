@@ -52,9 +52,11 @@ describe('support read-tail r47 valid-binding head retirement', () => {
     expect(customer).not.toContain('portalValidBindingRead');
   });
 
-  test('locks and the fragment transport stay native', () => {
+  test('locks stay native and the fragment transport is deregistered', () => {
     const bridge = src('native-support-read.ts');
-    expect(bridge).toContain('support_rd_ticket_portal_valid_bindings');
+    expect(bridge).not.toContain('support_rd_ticket_portal_valid_bindings');
+    expect(bridge).not.toContain('support_rd_ticket_portal_customer_purchase');
+    expect(bridge).not.toContain('nativeSupportReadFragment');
     expect(bridge).toContain('support_lock_ticket_portal_unit');
     expect(bridge).toContain('support_lock_ticket_portal_company');
     expect(bridge).not.toContain('SUPPORT_RD_TICKET_WORK');
