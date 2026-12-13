@@ -9,7 +9,7 @@ describe('Procurement read-tail r30 retired (lane 138)', () => {
   test('read-tail-r30.ts is retired: every caller plans in Rust and no TS fragment remains', () => {
     expect(existsSync(adapters('read-tail-r30.ts'))).toBe(false);
     expect(src('purchases.ts')).toContain('procurement_rd_purchase_scope_commerce_read');
-    expect(src('bill-purchases.ts')).toContain('PROCUREMENT_RD_BILL_SCOPE_FINANCE_READ');
+    expect(src('bill-purchases.ts')).toContain('procurement_rd_bill_scope_finance_read'); // lowercase kind (was PROCUREMENT_RD_BILL_SCOPE_FINANCE_READ constant)
     expect(src('rfqs.ts')).toContain('procurement_rd_rfq_version_guard');
     expect(src('rfqs.ts')).toContain('procurement_rd_rfq_active_products');
     expect(src('purchase-request-progress.ts')).toContain('procurement_rd_progress_orders');

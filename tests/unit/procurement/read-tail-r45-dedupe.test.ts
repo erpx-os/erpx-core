@@ -61,10 +61,7 @@ describe('Procurement read-tail r45 native attachment source-image cut', () => {
     expect(src('purchases.ts')).toContain('procurement_lock_source_');
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');
     expect(existsSync(adapters('read-tail-r44.ts'))).toBe(false); // lane 147 retired
-    for (const [n, e] of [
-      ['r33', 'quotedProjection'],
-      // lane 254 retired r35 quotedFromSource
-    ] as const) expect(src(`read-tail-${n}.ts`)).toContain(`export const ${e} =`); // lane 147 retired r24/r26/r27/r28/r29/r32/r34/r38/r40/r41/r44
+    expect(existsSync(adapters('read-tail-r33.ts'))).toBe(false); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract; lane 254 retired r35 quotedFromSource; lane 147 retired r24/r26/r27/r28/r29/r32/r34/r38/r40/r41/r44
   });
 
   test('worktree SELECT count is strictly lower than the recorded BEFORE=73', () => {
@@ -80,6 +77,6 @@ describe('Procurement read-tail r45 native attachment source-image cut', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(73);
-    expect(total).toBe(4); // retire.procurement.native-read-r46 retired bill-source-sql/r23/r25/r39/r50/r52 TS fragments to Rust fragment kinds (8 -> 4); lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8).
+    expect(total).toBe(3); // retire.procurement.native-read-r46 retired bill-source-sql/r23/r25/r39/r50/r52 TS fragments to Rust fragment kinds (8 -> 4); lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8); OCW956 retired r33 quotedProjection to Rust-owned JSON contract (4 -> 3).
   });
 });

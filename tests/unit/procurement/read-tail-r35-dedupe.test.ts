@@ -30,9 +30,7 @@ describe('Procurement read-tail r35 retired (lane 254)', () => {
   test('no write, lock, command_receipts or r17-r34 helper was touched', () => {
     expect(existsSync(adapters('read-tail-sql.ts'))).toBe(false); // lane 168 retired
     expect(existsSync(adapters('read-tail-r19.ts'))).toBe(false); // lane 186 retired tableRead
-    for (const [n, e] of [
-      ['r33', 'quotedProjection'],
-    ] as const) expect(src(`read-tail-${n}.ts`)).toContain(`export const ${e} =`); // lane 147 retired r24/r26/r27/r28/r29/r32/r34
+    expect(existsSync(adapters('read-tail-r33.ts'))).toBe(false); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract; lane 147 retired r24/r26/r27/r28/r29/r32/r34
     expect(src('purchases.ts')).toContain('procurement_lock_source_');
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');
   });

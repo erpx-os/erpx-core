@@ -49,7 +49,7 @@ describe('Procurement read-tail r25 retired to Rust fragment kinds (native-read-
     expect(existsSync(adapters('read-tail-r19.ts'))).toBe(false);
     expect(existsSync(adapters('read-tail-r20.ts'))).toBe(false);
     expect(existsSync(adapters('read-tail-r23.ts'))).toBe(false);
-    expect(src('read-tail-r33.ts')).toContain('export const quotedProjection =');
+    expect(existsSync(adapters('read-tail-r33.ts'))).toBe(false); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract
     expect(src('purchases.ts')).toContain('procurement_lock_source_');
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');
   });
@@ -67,6 +67,6 @@ describe('Procurement read-tail r25 retired to Rust fragment kinds (native-read-
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(140);
-    expect(total).toBe(4);
+    expect(total).toBe(3);
   });
 });

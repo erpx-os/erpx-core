@@ -54,7 +54,7 @@ describe('Procurement read-tail r31 parameterized family dedupe', () => {
   test('callers use the helper and keep no inline family statements', () => {
     expect(src('attachment-purchases.ts')).toContain('procurement_rd_attachment_purchase_rfq_witness');
     expect(src('attachment-purchases.ts')).toContain('procurement_rd_attachment_purchase_bill_witness');
-    expect(src('bill-purchases.ts')).toContain('PROCUREMENT_RD_SUPPLIER_BILL_PURCHASE_IMAGE');
+    expect(src('bill-purchases.ts')).toContain('procurement_rd_supplier_bill_purchase_image'); // lowercase kind (was PROCUREMENT_RD_SUPPLIER_BILL_PURCHASE_IMAGE constant)
     for (const file of ['attachment-purchases.ts', 'bill-purchases.ts'])
       expect(src(file)).not.toContain('sourceImage');
     expect(src('attachment-purchases.ts')).not.toContain('SELECT (to_jsonb(r)-\'version\'-\'updated_at\')::text image');

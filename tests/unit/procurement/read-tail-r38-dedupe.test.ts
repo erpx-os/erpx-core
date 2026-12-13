@@ -21,7 +21,7 @@ describe('Procurement read-tail r38 retired (lane 147)', () => {
     expect(existsSync(adapters('read-tail-r19.ts'))).toBe(false); // lane 186 retired tableRead
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r23.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
-    expect(src('read-tail-r33.ts')).toContain('export const quotedProjection =');
+    expect(existsSync(adapters('read-tail-r33.ts'))).toBe(false); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract
     expect(existsSync(adapters('read-tail-r35.ts'))).toBe(false); // lane 254 retired quotedFromSource
     expect(src('package-obligations.ts')).toContain('procurement_lock_package_obligation_sources');
     expect(src('purchases.ts')).toContain('procurement_lock_source_');

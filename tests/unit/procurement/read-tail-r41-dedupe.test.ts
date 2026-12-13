@@ -20,12 +20,13 @@ describe('Procurement read-tail r41 retired (lane 147)', () => {
     expect(existsSync(adapters('read-tail-r19.ts'))).toBe(false); // lane 186 retired tableRead
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r23.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
-    expect(src('read-tail-r33.ts')).toContain('export const quotedProjection =');
+    expect(existsSync(adapters('read-tail-r33.ts'))).toBe(false); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract
     expect(existsSync(adapters('read-tail-r35.ts'))).toBe(false); // lane 254 retired quotedFromSource
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r39.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     expect(src('purchases.ts')).toContain('procurement_lock_source_');
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');
-    expect(src('supplier-promises.ts')).toContain('replayCommand(await database(),a,key,operation,id,input)');
+    expect(src('supplier-promises.ts')).not.toContain('replayCommand('); // W216 deleted TS promise-write path; native supplier_promise_command_http is sole handler
+    expect(src('supplier-promises.ts')).toContain('supplier_promise_command_http');
   });
 
   test('worktree SELECT count is strictly lower than the recorded BEFORE=107', () => {
