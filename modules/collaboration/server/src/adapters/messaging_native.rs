@@ -76,7 +76,7 @@ pub async fn read_room(
     id: &str,
 ) -> Result<Option<RoomSnapshot>, Error> {
     let row = sqlx::query(
-        "SELECT id,company_id,kind,name,owner_id,version,last_seq,created_at,private,team_id FROM messaging_rooms WHERE id=$1 AND company_id=$2",
+        "SELECT id,company_id,kind,name,owner_id,version,last_seq,created_at,private,team_id,organization_node_id FROM messaging_rooms WHERE id=$1 AND company_id=$2",
     )
     .bind(id)
     .bind(company.as_str())
@@ -88,10 +88,16 @@ pub async fn read_room(
     let kind = RoomKind::parse(&row.try_get::<String, _>(2)?)?;
     let private: bool = row.try_get(8)?;
     let team_id: Option<String> = row.try_get(9)?;
-    // Public team channels take membership from the owning team; private
-    // channels and direct/group rooms use explicit room membership.
-    let members = match (kind, private, team_id.as_deref()) {
-        (RoomKind::Channel, false, Some(team)) => team_members(c, team).await?,
+    let node_id: Option<String> = row.try_get(10)?;
+    // Organization rooms carry the current node audience, mirroring
+    // `read_overview` and `read_visible_room_members`; public team channels
+    // take membership from the owning team; private channels and
+    // direct/group rooms use explicit room membership.
+    let members = match (node_id.as_deref(), kind, private, team_id.as_deref()) {
+        (Some(node), _, _, _) => {
+            organization_messaging_member_ids(c, company, Some(node)).await?
+        }
+        (None, RoomKind::Channel, false, Some(team)) => team_members(c, team).await?,
         _ => room_members(c, id).await?,
     };
     Ok(Some(RoomSnapshot {

@@ -885,6 +885,23 @@ async fn overview_includes_organization_channel_for_node_members_only() {
         assert_eq!(overview[0].private, false);
         assert_eq!(overview[0].preview, None);
         assert_eq!(overview[0].updated_at, Some(1700000000000));
+        // The command snapshot derives the same current node audience, not
+        // the stale explicit rows: the node member passes the member gate
+        // (send/read) while the revoked-assignment user does not.
+        let company = CompanyId::new("company").unwrap();
+        let snapshot = read_room(&mut tx, &company, "room-org")
+            .await
+            .unwrap()
+            .expect("org room snapshot");
+        assert_eq!(snapshot.members, ["org-user"]);
+        require_member(&actor("org-user", "company"), &snapshot).unwrap();
+        assert!(require_member(&actor("revoked-user", "company"), &snapshot).is_err());
+        let suspended = read_room(&mut tx, &company, "room-suspended")
+            .await
+            .unwrap()
+            .expect("suspended room snapshot");
+        assert!(suspended.members.is_empty(), "suspended node has no current audience");
+        assert!(require_member(&actor("org-user", "company"), &suspended).is_err());
         tx.rollback().await.unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
         let hidden = read_overview(&mut tx, &actor("person-2", "company"))
