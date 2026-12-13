@@ -11,3 +11,7 @@ export const COMMERCE_FULFILLMENT_LINES_SQL = 'SELECT "id","fulfillment_id","ord
 /** Closed sales-fulfillment FROM/WHERE tail shared by the Finance invoice
  * scope and the sales-goods posting fulfillment source. Text only. */
 export const COMMERCE_SALES_FULFILLMENT_FROM_SQL = "FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales'";
+/** Fulfillment projection carrying the completion evidence columns, shared by
+ * the Finance owned-snapshot facts. Distinct from COMMERCE_FULFILLMENTS_SQL,
+ * which keeps the closed base column list. Text only. */
+export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = 'SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note","completion_kind","completion_note" FROM commerce_fulfillments';

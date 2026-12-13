@@ -1,0 +1,109 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, test } from 'vitest';
+import {
+  COMMERCE_FULFILLMENT_LINES_SQL,
+  COMMERCE_FULFILLMENTS_SQL,
+  COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL,
+  COMMERCE_ORDERS_SQL,
+  COMMERCE_RETURNS_SQL,
+  COMMERCE_SETTINGS_SQL,
+  COMMERCE_WAREHOUSES_SQL,
+} from '../../../modules/commerce/server/src/adapters/projection-source-dedupe-sql';
+
+const root = resolve(import.meta.dirname ?? process.cwd(), '../../..');
+const adapters = resolve(root, 'modules/commerce/server/src/adapters');
+const src = resolve(root, 'modules/commerce/server/src');
+const read = (file: string) => readFileSync(resolve(adapters, file), 'utf8');
+const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+const count = (dir: string, pattern: RegExp): number => {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = resolve(dir, entry.name);
+    if (entry.isDirectory()) total += count(path, pattern);
+    else if (entry.name.endsWith('.ts')) total += (readFileSync(path, 'utf8').match(pattern) ?? []).length;
+  }
+  return total;
+};
+const textCopies = (needle: string): number => {
+  let total = 0;
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = resolve(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.ts')) total += readFileSync(path, 'utf8').split(needle).length - 1;
+    }
+  };
+  walk(src);
+  return total;
+};
+
+/** r31 family (retire.commerce.next-read-family-19): the Finance owned-snapshot
+ * facts and the workflow-final fulfillment projection re-declared inner
+ * projections byte-identical to the canonical projection-source-dedupe-sql
+ * texts. They now compose those helpers verbatim; every render stays
+ * byte-identical to its retired literal (oracles captured pre-fold). */
+const INNER_SHA = {
+  orders: 'c5252f07fdcef67b1422d4353b3e028b7056f5994e268446ce595fc249ba64fa',
+  returns: '872274038cdf09046c16f73660b6c5e6f6ef1d9b20e2bf2e766fe874460ef7e4',
+  lines: '879557cb95bce08bc41147c0c97abe4c8c238ecf9311ef3468aff3e6d7538695',
+  settings: 'e57c0e7e49dbe7f8eeb491e2fed08427394e3305053a9abeb022628072925e69',
+  warehouses: '9135b6953a5925a4f5a9a188c4cd40f5b94a5a4a95b87545abddf70b896f15f9',
+  fulfillments: '213bec0706570309aa8c974f265f437e6dde94921d271e15ba49207a3764a049',
+  fulfillmentsCompletion: 'e06e79d6c108f51bc50a6060657c5966a93f12b179f5217167bac54219652794',
+} as const;
+
+describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
+  test('canonical inner projections are the closed pre-fold texts', () => {
+    expect(sha(COMMERCE_ORDERS_SQL)).toBe(INNER_SHA.orders);
+    expect(sha(COMMERCE_RETURNS_SQL)).toBe(INNER_SHA.returns);
+    expect(sha(COMMERCE_FULFILLMENT_LINES_SQL)).toBe(INNER_SHA.lines);
+    expect(sha(COMMERCE_SETTINGS_SQL)).toBe(INNER_SHA.settings);
+    expect(sha(COMMERCE_WAREHOUSES_SQL)).toBe(INNER_SHA.warehouses);
+    expect(sha(COMMERCE_FULFILLMENTS_SQL)).toBe(INNER_SHA.fulfillments);
+    expect(sha(COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL)).toBe(INNER_SHA.fulfillmentsCompletion);
+  });
+
+  test('every snapshot and workflow render recomposes to its pre-fold oracle', () => {
+    expect(sha(`FROM (${COMMERCE_ORDERS_SQL}) o`)).toBe('322ff308b3c17295c95623b7b4c87c9f113af4459fdc5b113e88edd14e1f7e4c');
+    expect(sha(`JOIN (${COMMERCE_ORDERS_SQL}) o`)).toBe('4ab719a81717489fac1cd1205f3dc611975f5e63bb2268d31d4187ee7721bdcc');
+    expect(sha(`FROM (${COMMERCE_RETURNS_SQL}) r`)).toBe('2f17d4a25e00ff519641793bac7e87fd6d63e4c017ee0915ce139b80a34d5368');
+    expect(sha(`JOIN (${COMMERCE_RETURNS_SQL}) r`)).toBe('8cabb08eadd80e0dcc69aae0e79db53cf57d07f0414f2634d73ab809ed7c7953');
+    expect(sha(`FROM (${COMMERCE_RETURNS_SQL}) commerce_returns`)).toBe('29ec5a2b1adb7647b6f9eb1b71890fdf268bf5dd7c46efae61a4e99211ffdeb7');
+    expect(sha(`JOIN (${COMMERCE_FULFILLMENT_LINES_SQL}) fl`)).toBe('82ed253af56509e5936c6472a6647f73824fd708afbf1b0fc70b06043196ed9e');
+    expect(sha(`FROM (${COMMERCE_SETTINGS_SQL}) s`)).toBe('37a33fbde68e5cfa9861fa9a1d2f898c9a16d2a6019ebbc631b58b797109a824');
+    expect(sha(`JOIN (${COMMERCE_WAREHOUSES_SQL}) w`)).toBe('dec570d6a616a5690f31567b5916985ecca102a07d3b8df5aa5f15919de8ff80');
+    expect(sha(`FROM (${COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL}) f`)).toBe('c0ac17e84abf3330c30dbb6b50cddb2edf58013ae7cd83dcb8bf27006f8e645e');
+    expect(sha(`JOIN (${COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL}) f`)).toBe('8225eb5b1e67946b8d4df6f6696448a8cb58b8e097471c303aa7a56e9bc21ee8');
+    expect(sha(`FROM (${COMMERCE_FULFILLMENTS_SQL}) f`)).toBe('2f3448906eef7cd5bfa7378baf6a1bd9312c7d931fc5e9d66c56aae1ed09c9b8');
+  });
+
+  test('consumers compose from the helper; each inner text lives in one file only', () => {
+    const snap = read('finance-owned-snapshot-sources.ts');
+    const workflow = read('workflow-final-owner-projections.ts');
+    expect(snap).toContain('COMMERCE_ORDERS_SQL');
+    expect(snap).toContain('COMMERCE_RETURNS_SQL');
+    expect(snap).toContain('COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
+    expect(workflow).toContain('COMMERCE_FULFILLMENTS_SQL');
+    expect(snap).not.toContain('SELECT ');
+    expect(workflow).not.toContain('SELECT ');
+    for (const inner of [
+      COMMERCE_ORDERS_SQL,
+      COMMERCE_RETURNS_SQL,
+      COMMERCE_FULFILLMENT_LINES_SQL,
+      COMMERCE_SETTINGS_SQL,
+      COMMERCE_WAREHOUSES_SQL,
+      COMMERCE_FULFILLMENTS_SQL,
+      COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL,
+    ]) expect(textCopies(inner)).toBe(1);
+  });
+
+  test('exports and SELECT census are preserved at the deduped total', () => {
+    expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
+    expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
+    expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
+    expect(count(src, /SELECT /g)).toBe(77);
+  });
+});
