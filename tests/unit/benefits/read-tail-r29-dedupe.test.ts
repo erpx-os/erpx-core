@@ -117,8 +117,8 @@ describe('benefits read-tail r29 exists-head extension dedupe', () => {
     }
   });
 
-  test('retirement:ts-statements is 10, strictly below the r29 BEFORE=31 baseline', () => {
-    expect(kpi()).toBe(10);
+  test('retirement:ts-statements is 6, strictly below the r29 BEFORE=31 baseline', () => {
+    expect(kpi()).toBe(6);
     expect(kpi()).toBeLessThan(31);
   });
 });

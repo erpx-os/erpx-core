@@ -188186,6 +188186,33 @@
         "tests/unit/quality/final-head-audit.test.ts"
       ],
       "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "benefits",
+      "modules": [
+        "benefits"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Benefits r33 scope fragment must exist once in the Rust owner read and stay byte-identical across TS pins."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/benefits-server"
+      ],
+      "id": "benefits.read-tail-r33-scope-fragment.unit",
+      "files": [
+        "tests/unit/benefits/read-tail-r33-scope-fragment.test.ts"
+      ],
+      "framework": "vitest"
     }
   ]
 }

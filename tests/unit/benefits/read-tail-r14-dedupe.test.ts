@@ -31,28 +31,35 @@ const callerLine = {
   election: "nativeSourceArm('election','benefit_elections',false,true,' JOIN benefit_plans plan ON plan.id=r.plan_id AND plan.company_id=r.company_id')",
 } as const;
 
+const rust = readFileSync(resolve(srcRoot, 'adapters/native_owner_read_sql.rs'), 'utf8');
+
+// r33: the TS generator family retired from record-purchases.ts to the native
+// Rust kinds (probe + scope fragments). The pre-dedupe UNION oracle above now
+// pins the Rust registry text; fragment-level byte parity is proven in the
+// r33 oracle suite.
 describe('Benefits read-tail r14 nativeSources probe family', () => {
   test.each([
     ['plan', 'benefit_plans', true, false, ''],
     ['window', 'benefit_enrollment_windows', false, false, ''],
     ['dependent', 'benefit_dependents', false, true, ''],
     ['election', 'benefit_elections', false, true, ' JOIN benefit_plans plan ON plan.id=r.plan_id AND plan.company_id=r.company_id'],
-  ] as const)('%s arm stays byte-identical to the pre-dedupe literal', (kind, _table, _first, _person, _join) => {
-    expect(src).toContain(callerLine[kind as keyof typeof callerLine]);
+  ] as const)('%s arm stays byte-identical in the native registry', (kind, _table, _first, _person, _join) => {
+    expect(rust).toContain(arm(kind));
+    expect(src).not.toContain(callerLine[kind as keyof typeof callerLine]);
     expect(arm(kind)).toContain('SELECT ');
     expect(arm(kind)).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('the generator template lines stay byte-identical', () => {
-    expect(src).toContain("const activeEngagementScope=`EXISTS(${benefitSourceProbe(people.engagements,'e')} WHERE e.person_id=p.id AND e.company_id=p.company_id AND e.status='active')`;");
-    expect(src).toContain("const user=person?'p.user_id':'NULL::text';");
-    expect(src).toContain("const current=person?`p.status='active' AND p.merged_into_id IS NULL AND ${activeEngagementScope}`:'TRUE';");
-    expect(src).toContain("return `SELECT r.id,r.company_id,'${kind}'${first?' kind':''},${user}${first?' person_user_id':''},${current}${first?' current_person':''} FROM ${table} r${join}${person?` JOIN (${people.people}) p ON p.id=r.person_id AND p.company_id=r.company_id`:''}`;");
+  test('the TS generator family is retired from record-purchases', () => {
+    expect(src).not.toContain('const activeEngagementScope=');
+    expect(src).not.toContain('const nativeSourceArm=');
+    expect(src).not.toContain('const nativeSourcesProbe=');
+    expect(src).not.toContain('benefitSourceProbe(');
+    expect(src).not.toMatch(/SELECT r\.id,r\.company_id,'(plan|window|dependent|election)'/);
   });
 
-  test('the full nativeSources UNION and its probes stay byte-identical', () => {
-    expect(src).toContain("const nativeSources=`${nativeSourceArm('plan','benefit_plans',true)}\n UNION ALL ${nativeSourceArm('window','benefit_enrollment_windows')}\n UNION ALL ${nativeSourceArm('dependent','benefit_dependents',false,true)}\n UNION ALL ${nativeSourceArm('election','benefit_elections',false,true,' JOIN benefit_plans plan ON plan.id=r.plan_id AND plan.company_id=r.company_id')}`;");
-    expect(src).toContain('const nativeSourcesProbe=(alias:string)=>benefitSourceProbe(nativeSources,alias);');
+  test('the full nativeSources UNION lives byte-identical in the native probe kind', () => {
+    expect(rust).toContain(`SELECT 1 FROM (${preDedupeSql}) benefit_actual WHERE id=?`);
     for (const alias of ['benefit_actual', 'benefit_source']) {
       expect(benefitSourceProbe(preDedupeSql, alias)).toBe(`SELECT 1 FROM (${preDedupeSql}) ${alias}`);
       expect(benefitSourceProbe(preDedupeSql, alias)).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
@@ -60,21 +67,8 @@ describe('Benefits read-tail r14 nativeSources probe family', () => {
     expect(benefitSourceProbe(preDedupeSql, 'benefit_actual')).toContain('SELECT ');
   });
 
-  test('the family is one arm literal with four callers and one probe with two callers, with no inlining', () => {
-    expect(src.match(/export const nativeSourceArm=/g) ?? []).toHaveLength(0);
-    expect(src.match(/const nativeSourceArm=/g) ?? []).toHaveLength(1);
-    expect(src.match(/nativeSourceArm\('/g) ?? []).toHaveLength(4);
-    expect(src.match(/export const nativeSourcesProbe=/g) ?? []).toHaveLength(0);
-    expect(src.match(/const nativeSourcesProbe=/g) ?? []).toHaveLength(1);
-    expect(src.match(/nativeSourcesProbe\('/g) ?? []).toHaveLength(2);
-    expect(src).not.toMatch(/SELECT r\.id,r\.company_id,'(plan|window|dependent|election)'/);
-    expect(src).toContain(`${'${nativeSourcesProbe(\'benefit_actual\')}'} WHERE`);
-    expect(src).toContain(`${'${nativeSourcesProbe(\'benefit_source\')}'} CROSS JOIN`);
-  });
-
-  test('the generator family adds no write or lock statement', () => {
-    const family = src.slice(src.indexOf('const nativeSourceArm='), src.indexOf('function visible('));
-    expect(family).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+  test('the adapter adds no write or lock statement', () => {
+    expect(src).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 });
 

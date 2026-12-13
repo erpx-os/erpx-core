@@ -71,10 +71,13 @@ describe('benefits read-tail r25 source-probe head dedupe', () => {
     expect(head).toContain('selectOneFrom(`(${source})`, ` ${alias}`)');
     expect(head.match(/`SELECT 1 FROM \$\{source\}\$\{tail\}`/g) ?? []).toHaveLength(1);
     const record = src('record-purchases.ts');
-    expect(record).toContain('benefitSourceProbe(people.engagements,\'e\')');
-    expect(record).toContain('EXISTS(${benefitSourceProbe(people.engagements,\'e\')} WHERE e.person_id=p.id');
+    // r33: the scope-fragment family retired from this adapter to the native
+    // Rust scope kinds, so the adapter no longer routes through the probe;
+    // the probe bytes themselves are pinned by the r33 oracle and the
+    // workspace-record kinds.
+    expect(record).not.toContain('benefitSourceProbe(');
     expect(record).not.toContain('EXISTS(SELECT 1 FROM (${people.engagements}) e');
-    expect(record.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(2);
+    expect(record.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(0);
   });
 
   test('the fold adds no write, lock, FOR UPDATE or FOR SHARE statement', () => {
@@ -89,8 +92,8 @@ describe('benefits read-tail r25 source-probe head dedupe', () => {
     }
   });
 
-  test('retirement:ts-statements is 10, strictly below the r25 BEFORE=35 baseline', () => {
-    expect(kpi()).toBe(10);
+  test('retirement:ts-statements is 6, strictly below the r25 BEFORE=35 baseline', () => {
+    expect(kpi()).toBe(6);
     expect(kpi()).toBeLessThan(35);
   });
 });

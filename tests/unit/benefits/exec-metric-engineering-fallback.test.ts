@@ -122,7 +122,7 @@ describe('retire.benefits.exec-metric-engineering-fallback closure', () => {
     ]) {
       expect(rust, kind).toContain(kind);
     }
-    expect(rust).toContain('ENG_STATEMENTS.len(), 48');
+    expect(rust).toContain('ENG_STATEMENTS.len(), 96');
   });
 
   test('all 66 TS exec kinds are Rust-registered and command-plan is composition-mounted', () => {
@@ -133,7 +133,7 @@ describe('retire.benefits.exec-metric-engineering-fallback closure', () => {
     for (const kind of kinds) {
       expect(rust, kind).toContain(kind);
     }
-    expect(rust.match(/NativeBenefitEngStatement \{ statement:/g)?.length).toBe(48);
+    expect(rust.match(/NativeBenefitEngStatement \{ statement:/g)?.length).toBe(96);
     // Owner execution proof (read-only citations): the command-plan route
     // resolves ENG kinds through plan_eng_statement under the 72-bind cap,
     // and composition merges the benefits command router for each Holding.

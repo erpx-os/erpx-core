@@ -421,4 +421,19 @@ export async function nativeBenefitEngReadFirst<T>(
   return executeNativeFirst<T>(db, statement);
 }
 
+/** Plan one engineering-template owner fragment without executing it, so the
+ * caller can splice the assembled statement text (scheduled segment already
+ * spliced by the Rust planner) and its binds into its own query. Same wire
+ * contract and strict validation as `nativeBenefitEngReadFirst`. */
+export async function nativeBenefitEngReadPlan(
+  kind: string,
+  values: readonly unknown[],
+  scheduled: string,
+  companyExpr = 'benefit_source.company_id',
+): Promise<Planned> {
+  if (!validateEngScheduled(scheduled, companyExpr)) return unavailable('BENEFIT_OWNER_READ_INVALID', 'Use one bounded Benefits owner read.');
+  const cfg = benefitOwnerReadConfiguration(process.env[NATIVE_BENEFITS_OWNER_READ_CONFIG]);
+  return createBenefitOwnerReadClient(cfg, httpPost)(kind, [...values, scheduled]);
+}
+
 

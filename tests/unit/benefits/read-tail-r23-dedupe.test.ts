@@ -43,18 +43,13 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
       expect(benefitSourceProbe(nativeSources, alias)).toBe(preDedupe(nativeSources, alias));
     }
     const record = src('record-purchases.ts');
-    expect(record.match(/export const nativeSourceArm=/g) ?? []).toHaveLength(0);
-    expect(record.match(/const nativeSourceArm=/g) ?? []).toHaveLength(1);
-    expect(record.match(/export const nativeSourcesProbe=/g) ?? []).toHaveLength(0);
-    expect(record.match(/const nativeSourcesProbe=/g) ?? []).toHaveLength(1);
-    expect(record).toContain("return `SELECT r.id,r.company_id,'${kind}'${first?' kind':''},${user}${first?' person_user_id':''},${current}${first?' current_person':''} FROM ${table} r${join}${person?` JOIN (${people.people}) p ON p.id=r.person_id AND p.company_id=r.company_id`:''}`;");
-    expect(record).toContain('const nativeSourcesProbe=(alias:string)=>benefitSourceProbe(nativeSources,alias);');
-    for (const caller of [
-      "nativeSourceArm('plan','benefit_plans',true)",
-      "nativeSourceArm('window','benefit_enrollment_windows')",
-      "nativeSourceArm('dependent','benefit_dependents',false,true)",
-      "nativeSourceArm('election','benefit_elections',false,true,' JOIN benefit_plans plan ON plan.id=r.plan_id AND plan.company_id=r.company_id')",
-    ]) expect(record).toContain(caller);
+    // r33: the TS generator family retired to the native Rust kinds; the
+    // UNION oracle above now pins the registry probe text (see r14/r33).
+    expect(record.match(/nativeSourceArm/g) ?? []).toHaveLength(0);
+    expect(record.match(/nativeSourcesProbe/g) ?? []).toHaveLength(0);
+    expect(record).not.toContain('const nativeSources=');
+    const registry = src('native_owner_read_sql.rs');
+    expect(registry).toContain(`SELECT 1 FROM (${nativeSources}) benefit_actual WHERE id=?`);
   });
 
   test('one builder definition; record consumer keeps two callers, attachment dispatch renders none', () => {
@@ -66,7 +61,7 @@ describe('Benefits read-tail r23 parameterized source-probe family', () => {
     expect(attach.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(0);
     const record = src('record-purchases.ts');
     expect(record).not.toContain('`SELECT 1 FROM (${nativeSources}) ${alias}`');
-    expect(record.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(2);
+    expect(record.match(/benefitSourceProbe\(/g) ?? []).toHaveLength(0); // r33: retired to native scope kinds
   });
 
   test('the new family adds no write or lock statement', () => {

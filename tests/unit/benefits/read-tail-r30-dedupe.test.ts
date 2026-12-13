@@ -85,11 +85,11 @@ describe('benefits read-tail r30 select-one head dedupe', () => {
     expect(src('purchases.ts').match(/LOCK\s+TABLE/g) ?? []).toHaveLength(0);
     expect(src('purchases.ts')).toContain('benefits_lk_source_read_share_row_exclusive');
     const record = src('record-purchases.ts');
-    expect(record.match(/benefitAssignmentSelectSql/g) ?? []).toHaveLength(2); // import + one EXISTS caller
+    expect(record.match(/benefitAssignmentSelectSql/g) ?? []).toHaveLength(0); // r33: fragment retired to native kinds
   });
 
-  test('retirement:ts-statements is 10, strictly below the r29/r30 BEFORE=26 baseline', () => {
-    expect(kpi()).toBe(10);
+  test('retirement:ts-statements is 6, strictly below the r29/r30 BEFORE=26 baseline', () => {
+    expect(kpi()).toBe(6);
     expect(kpi()).toBeLessThan(26);
   });
 });
@@ -225,29 +225,32 @@ const oracleKinds = [
 ] as const;
 
 describe('benefits read-tail r32 workspace-record dispatch dedupe', () => {
-  test('one helper serves both arms and the duplicate maps are gone', () => {
+  test('one facts census serves both arms and the duplicate maps are gone', () => {
+    // r33: dispatch classifies from actor facts (records.read / benefits.review
+    // permissions + current-scope census) instead of inspecting rendered SQL;
+    // kind equivalence is proven against the retired classifier in r33.
     const record = src('record-purchases.ts');
-    expect(record).toContain('const workspaceRecordKind=(where:string,argsLength:number,eng=false)=>{');
-    expect(record).toContain("if(!eng&&!where.endsWith('AND TRUE)'))return '';");
-    expect(record).toContain("return `benefits_rd_workspace_record_${eng?'eng':'read'}_${perm}_${review}_${current}`;");
-    expect(record).toContain('workspaceRecordKind(source.sql,source.args.length,true)');
-    expect(record.match(/workspaceRecordKind\(source\.sql,source\.args\.length\)/g) ?? []).toHaveLength(1);
+    expect(record).toContain('const scopeFacts=(actor:WorkContext)=>{');
+    expect(record).toContain("const scopeSuffix=(facts:ReturnType<typeof scopeFacts>)=>`${facts.perm?'perm':'noperm'}_${facts.rev?'rev':'norev'}_${facts.shape}`;");
+    expect(record).toContain("({16:'noauth_nohr',20:'noauth_hr',22:'auth_nohr',26:'auth_hr'} as Record<number,string>)[current.args.length]");
+    expect(record).toContain('`benefits_rd_workspace_record_read_${scopeSuffix(facts)}`');
+    expect(record).toContain('`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`');
+    expect(record).not.toContain('workspaceRecordKind');
     expect(record).not.toContain('workspaceRecordEngKind');
-    expect(record.match(/benefits_rd_workspace_record_/g) ?? []).toHaveLength(1);
-    expect(record.match(/\{24:'noauth_nohr',28:'noauth_hr',30:'auth_nohr',34:'auth_hr'\}/g) ?? []).toHaveLength(1);
-    expect(record.match(/\{22:'noauth_nohr',26:'noauth_hr',28:'auth_nohr',32:'auth_hr'\}/g) ?? []).toHaveLength(1);
-    expect(record.match(/AND TRUE AND EXISTS\(/g) ?? []).toHaveLength(1);
-    expect(record.match(/benefit_source\.kind='election' AND iam_role_allows/g) ?? []).toHaveLength(1);
+    expect(record.match(/benefits_rd_workspace_record_read_/g) ?? []).toHaveLength(1);
+    expect(record.match(/benefits_rd_workspace_record_eng_/g) ?? []).toHaveLength(1);
   });
 
   test('the generated 32 kinds are exactly the pre-fold oracle and Rust-registered', () => {
     expect(new Set(oracleKinds).size).toBe(32);
     const rust = src('native_owner_read_sql.rs');
     for (const kind of oracleKinds) expect(rust, kind).toContain(`"${kind}"`);
-    // The template in the source generates the oracle set: segment order is
-    // pinned by the literal template above plus these registry hits.
+    // The templates in the source generate the oracle set via scopeSuffix:
+    // segment order is pinned by the literal templates above plus these
+    // registry hits.
     const record = src('record-purchases.ts');
-    expect(record).toContain("benefits_rd_workspace_record_${eng?'eng':'read'}_${perm}_${review}_${current}");
+    expect(record).toContain('`benefits_rd_workspace_record_read_${scopeSuffix(facts)}`');
+    expect(record).toContain('`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`');
     for (const kind of oracleKinds) expect(record, kind).not.toContain(kind);
   });
 
@@ -259,11 +262,11 @@ describe('benefits read-tail r32 workspace-record dispatch dedupe', () => {
     expect(src('record-purchases.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     const record = src('record-purchases.ts');
     expect(record).toContain("nativeBenefitReadFirst('benefits_rd_native_source_probe',[id],database)");
-    expect(record).toContain('nativeBenefitEngReadFirst<{allowed:boolean}>(engKind,[...source.args,id,actor.companyId],scheduled,database)');
+    expect(record).toContain('nativeBenefitEngReadFirst<{allowed:boolean}>(`benefits_rd_workspace_record_eng_${scopeSuffix(facts)}`,[...facts.args,id,actor.companyId],scheduled,database)');
   });
 
-  test('retirement:ts-statements is 10, strictly below the r32 BEFORE=12 baseline', () => {
-    expect(kpi()).toBe(10);
+  test('retirement:ts-statements is 6, strictly below the r32 BEFORE=12 baseline', () => {
+    expect(kpi()).toBe(6);
     expect(kpi()).toBeLessThan(12);
   });
 });
