@@ -119,7 +119,7 @@ describe('crm read-tail r25 purchase row projection folded into canonical select
     expect(policy).toContain('/crm/attachment-policy/account');
     expect(policy).not.toMatch(/EXISTS\(\s*SELECT 1 FROM crm_leads lead/);
     expect(src('record-purchases.ts')).toContain('crmPurchaseLeadRows');
-    expect(src('metric-purchases.ts')).toContain('crmPurchaseOpportunityRows');
+    expect(src('metric-purchases.ts')).not.toContain('crmPurchaseOpportunityRows');
   });
 
   test('rust successor owns the r25 renderer and the account purchase-source handler', () => {

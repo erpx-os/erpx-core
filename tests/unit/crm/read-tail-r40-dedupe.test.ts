@@ -116,8 +116,8 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     const m = src('metric-purchases.ts');
     expect(m.match(/crmLeadRowSourceSql\(/g) ?? []).toHaveLength(0);
     expect(m).not.toContain('read-tail-r40-sql');
-    expect(m).toContain("import {crmSelectBodySql} from './read-tail-r46-sql';");
-    expect(m).toContain("const rows=crmSelectBodySql(`lead.* FROM crm_leads lead JOIN (${crmPurchaseOpportunityRows})");
+    expect(m).not.toContain('crmSelectBodySql');
+    expect(m).toContain('if(await commercePackageEnforcementMode()!=="enforced")return {sql:"",args:[] as unknown[]};');
     expect(m).not.toContain('`SELECT lead.* FROM crm_leads lead');
 
     const r = src('record-purchases.ts');

@@ -74,7 +74,7 @@ describe('crm purchase opportunity witness read family', () => {
     expect(record).toContain('crm_rd_analytics_work_filter');
   });
 
-  it('keeps one assignment-modules EXISTS prefix shared by metric and analytics purchases', async () => {
+  it('keeps one assignment-modules EXISTS prefix in purchases, retired from metric and analytics purchases', async () => {
     const purchases = await readFile(purchasesUrl, 'utf8');
     const metric = await readFile(adapter('metric-purchases.ts'), 'utf8');
     const analytics = await readFile(adapter('analytics-purchases.ts'), 'utf8');
@@ -82,16 +82,14 @@ describe('crm purchase opportunity witness read family', () => {
     expect(purchases.split("export const crmAssignmentModuleExists=`EXISTS(${crmSelectBodySql(`1 FROM assignments selected WHERE").length - 1).toBe(1);
     expect(metric).not.toContain(prefix);
     expect(analytics).not.toContain(prefix);
-    expect(metric.match(/\$\{crmAssignmentModuleExists\}/g)).toHaveLength(1);
-    // Both current-authority guards are native reads now; the module EXISTS
-    // tail remains only in the metric source projection.
+    // Both current-authority guards are native reads now; the metric source
+    // returns sql:"" (both consumers dispatch on args length only).
+    expect(metric).not.toContain('crmAssignmentModuleExists');
     expect(analytics).not.toContain('crmAssignmentModuleExists');
-    expect(metric).toContain("${crmAssignmentModuleExists}'crm'::text)))");
     expect(metric).toContain('crm_rd_metric_scope_allowed');
-    // The metric source heads fold into the owner select-body renderer (r46);
-    // rendered SQL stays byte-identical to the retired inline literals.
-    expect(metric).toContain("crmSelectBodySql('* FROM crm_leads')");
-    expect(metric).toContain('AS MATERIALIZED (${crmSelectBodySql(`${packageClockSql} now_ms`)}) ${crmSelectBodySql(`crm_metric_owned.* FROM (${rows})');
+    expect(metric).not.toContain('crmSelectBodySql');
+    expect(metric).toContain('if(await commercePackageEnforcementMode()!=="enforced")return {sql:"",args:[] as unknown[]};');
+    expect(metric).toContain('return {sql:"",args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
     expect(metric.match(/SELECT /g) ?? []).toHaveLength(0);
     expect(crmSelectBodySql('* FROM crm_leads')).toBe('SELECT * FROM crm_leads');
     expect(analytics).toContain('crm_rd_analytics_current_records_marketing');

@@ -18,7 +18,7 @@ describe('crm read-tail r41 retired to Rust', () => {
   test('dead r40 symbol is absent from TS; Rust successor owns the reads', () => {
     expect(existsSync(resolve(owner, 'adapters/read-tail-r40-sql.ts'))).toBe(false);
     expect(readFileSync(resolve(owner, 'adapters/record-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows})");
-    expect(readFileSync(resolve(owner, 'adapters/metric-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM crm_leads lead");
+    expect(readFileSync(resolve(owner, 'adapters/metric-purchases.ts'), 'utf8')).not.toContain("crmSelectBodySql(`lead.* FROM crm_leads lead");
     expect(readFileSync(resolve(owner, 'adapters/native_read_records_sql.rs'), 'utf8')).toContain('crm_leads');
     expect(totalSelects()).toBe(1);
   });

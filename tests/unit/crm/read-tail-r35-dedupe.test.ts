@@ -84,7 +84,8 @@ describe('crm read-tail r35 byte-identical read heads', () => {
     expect(identities).toContain('filtered?\'crm_rd_identity_guest_links_filtered\':\'crm_rd_identity_guest_links\',[a.companyId,a.branchId,a.branchId,a.branchId,a.userId,a.branchId,a.departmentId,a.departmentId]');
     expect(identities).not.toContain('.bind(contactId,a.companyId');
     expect(metric).toContain('[actor.assignmentId,actor.userId,actor.role,actor.assignmentId,actor.companyId,actor.branchId,actor.departmentId],database)');
-    expect(metric).toContain("${crmAssignmentModuleExists}'crm'::text)))");
+    expect(metric).not.toContain('crmAssignmentModuleExists');
+    expect(metric).toContain('return {sql:"",args:[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};');
     expect(src('analytics-purchases.ts')).toContain('crm_rd_analytics_current_records_marketing');
     expect(purchases).toContain(BUYER);
   });
