@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 38228,
+    "revision": 38230,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -163107,7 +163107,7 @@
         "owner": "commerce",
         "title": "commerce residual read native port",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -163119,7 +163119,14 @@
         "resources": [
           "owner:commerce"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:15:15.071Z",
+          "heartbeatAt": "2026-12-13T10:15:15.071Z",
+          "expiresAt": "2026-12-13T10:45:15.071Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -163138,7 +163145,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Orders-page slice committed e4bf7c2a5a. Lead decision owed: fragment authority for pos-facts/pos-core-facts/pms-hospitality-setup-facts one/all sites; settlement fragments sales-package-sources need ecommerce companion slice",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -287610,8 +287617,15 @@
         "resources": [
           "ui:main-sales-followup-entry"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T10:15:12.089Z",
+          "heartbeatAt": "2026-12-13T10:15:12.089Z",
+          "expiresAt": "2026-12-13T10:45:12.089Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "5555b6ff6732b3ff5b4f1a11e3072f81cbbf5527",
         "lastPushedSha": "a81936d6652de47dd0012090beef02d2e47e8a25",
@@ -287642,7 +287656,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "nextAction": "Lead fix landed a81936d6652de47dd0012090beef02d2e47e8a25: customer-followups.tsx:46 expectedVersion 1, 63/63 spot green incl BLOCKER pin. Remaining Blocker 2: native GET client (TS-removal path); signed Acme browser check pending.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
@@ -364723,17 +364737,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 4,
-        "in_progress": 29,
+        "in_progress": 30,
         "ready_for_integration": 166,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 305,
+        "blocked": 304,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T10:15:02.939Z",
+    "updatedAt": "2026-12-13T10:15:15.096Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
