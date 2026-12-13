@@ -146,7 +146,7 @@ describe('Procurement read-tail r53 EXISTS source/WHERE head dedupe', () => {
   });
 
   test('witnesses and r23/r28/r31/r44/r45/r47/r48/r50/r51/r52 helpers stay byte-identical', () => {
-    expect(sha(src('read-tail-r23.ts'))).toBe('b1f282c6de197c6681cb53bea93075a89fd9d16684d7d039af4ffe44d0c5548e');
+    expect(sha(src('read-tail-r23.ts'))).toBe('5019bf0177115941e9ba43849bc69eacebe80ccd247a6a765d49d779f7c3d966'); // retire.procurement.read-tail-r45
     expect(existsSync(adapters('read-tail-r31.ts'))).toBe(false); // lane 168 retired
     for (const f of ['read-tail-r28.ts', 'read-tail-r44.ts', 'read-tail-r47.ts', 'read-tail-r48.ts'])
       expect(existsSync(adapters(f))).toBe(false); // lane 147 retired
@@ -170,6 +170,6 @@ describe('Procurement read-tail r53 EXISTS source/WHERE head dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(80);
-    expect(total).toBe(9); // lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9).
+    expect(total).toBe(8); // lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8).
   });
 });

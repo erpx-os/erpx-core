@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
-import { billReceiptBinding, returnedWithoutReplacement } from '../../../modules/procurement/server/src/adapters/read-tail-r23';
+import { billReceiptBinding } from '../../../modules/procurement/server/src/adapters/read-tail-r23';
 
 const src = (name: string) => readFileSync(
   new URL(`../../../modules/procurement/server/src/adapters/${name}`, import.meta.url), 'utf8',
@@ -8,8 +8,9 @@ const src = (name: string) => readFileSync(
 const norm = (s: string) => s.replace(/\s+/g, ' ');
 
 describe('Procurement read-tail r23 parameterized family dedupe', () => {
-  test('returnedWithoutReplacement renders the exact original WHERE text', () => {
-    expect(returnedWithoutReplacement('latest')).toBe(
+  test('returnedWithoutReplacement TS duplicate is retired; Rust exec kinds own the exact predicate', () => {
+    expect(src('read-tail-r23.ts')).not.toContain('returnedWithoutReplacement');
+    expect(src('native_read_sql.rs')).toContain(
       "(latest.status='returned' AND NOT EXISTS( SELECT 1 FROM procurement_bill_match_receipts returned_receipt JOIN procurement_bill_match_receipts replacement_receipt ON replacement_receipt.fulfillment_id=returned_receipt.fulfillment_id AND replacement_receipt.active=TRUE WHERE returned_receipt.match_id=latest.id AND replacement_receipt.match_id<>latest.id))",
     );
   });

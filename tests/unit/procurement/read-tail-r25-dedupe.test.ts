@@ -53,7 +53,7 @@ describe('Procurement read-tail r25 parameterized family dedupe', () => {
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r20.ts', import.meta.url))).toBe(false); // lane 168 retired
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r21.ts', import.meta.url))).toBe(false); // lane 168 retired
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r22.ts', import.meta.url))).toBe(false); // lane 168 retired
-    expect(src('read-tail-r23.ts')).toContain('export const returnedWithoutReplacement =');
+    expect(src('read-tail-r23.ts')).not.toContain('export const returnedWithoutReplacement ='); // retire.procurement.read-tail-r45: Rust exec kinds own the predicate
     expect(src('read-tail-r23.ts')).toContain('export const billReceiptBinding ='); // lane 147 retired r24
     expect(src('purchases.ts')).toContain('procurement_lock_source_');
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');

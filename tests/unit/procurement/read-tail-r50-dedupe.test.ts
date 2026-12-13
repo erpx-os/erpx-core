@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { billMatchReceiptHead } from '../../../modules/procurement/server/src/adapters/read-tail-r50';
-import { billReceiptBinding, returnedWithoutReplacement } from '../../../modules/procurement/server/src/adapters/read-tail-r23';
+import { billReceiptBinding } from '../../../modules/procurement/server/src/adapters/read-tail-r23';
 import { foreignBillReceiptWitness } from '../../../modules/procurement/server/src/adapters/read-tail-r25';
 
 const adapters = (name: string) => new URL(`../../../modules/procurement/server/src/adapters/${name}`, import.meta.url);
@@ -64,6 +64,13 @@ const revert = (s: string) => s
   .replace(
     "/** Visible actual source guarded by the owner's company/scope predicate. */",
     '/** Existence scope for the actual RFQ / supplier-bill source keyed by id. */\nexport const sourceScopeExists = (bill: boolean, where: string) =>\n  `SELECT 1 FROM ${bill ? "procurement_bill_matches" : "procurement_rfqs"} r WHERE r.id=? AND ${where}`;\n/** Visible actual source guarded by the owner\'s company/scope predicate. */',
+  )
+  // retire.procurement.read-tail-r45 retired returnedWithoutReplacement from
+  // r23 (Rust exec kinds own the predicate); restore its exact bytes so the
+  // historical BEFORE still reconstructs.
+  .replace(
+    "/** Bill-match receipt binding witness; renders the exact EXISTS/NOT EXISTS text.",
+    "/** Returned supplier-bill match with no replacement receipt for its fulfillment.\n * Read-only WHERE predicate; the alias is the bill-match source alias. */\nexport const returnedWithoutReplacement = (alias: string) =>\n  `(${alias}.status='returned' AND NOT EXISTS( SELECT 1 FROM procurement_bill_match_receipts returned_receipt JOIN procurement_bill_match_receipts replacement_receipt ON replacement_receipt.fulfillment_id=returned_receipt.fulfillment_id AND replacement_receipt.active=TRUE WHERE returned_receipt.match_id=${alias}.id AND replacement_receipt.match_id<>${alias}.id))`;\n/** Bill-match receipt binding witness; renders the exact EXISTS/NOT EXISTS text.",
   );
 
 describe('Procurement read-tail r50 bill-receipt head dedupe', () => {
@@ -92,8 +99,9 @@ describe('Procurement read-tail r50 bill-receipt head dedupe', () => {
     expect(foreignBillReceiptWitness('m')).toBe(
       "NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=m.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>m.company_id OR o.party_id<>m.supplier_id OR o.currency<>m.currency))",
     );
-    // The untouched r23 sibling stays a floor anchor.
-    expect(returnedWithoutReplacement('latest')).toContain(
+    // The retired r23 sibling: TS duplicate deleted, Rust exec kinds own the bytes.
+    expect(src('read-tail-r23.ts')).not.toContain('returnedWithoutReplacement');
+    expect(src('native_read_sql.rs')).toContain(
       'NOT EXISTS( SELECT 1 FROM procurement_bill_match_receipts returned_receipt JOIN procurement_bill_match_receipts replacement_receipt',
     );
   });
@@ -147,6 +155,6 @@ describe('Procurement read-tail r50 bill-receipt head dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(85);
-    expect(total).toBe(9); // lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9).
+    expect(total).toBe(8); // lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8).
   });
 });
