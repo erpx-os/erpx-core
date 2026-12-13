@@ -94,13 +94,13 @@ describe('native inbox POSTs (W11)', () => {
 
   it('keeps the owner write SQL byte for byte against the planner', () => {
     const sql = [
-      'INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES($1,$2,$3,\'notice\',$4,1,$5,\'notice\',$6,$7) ON CONFLICT(company_id,event_key) DO NOTHING',
+      'INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,actor_user_id,category,preview,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(company_id,event_key) DO NOTHING',
       'INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_id,user_id) DO NOTHING',
       'UPDATE inbox_deliveries SET read_at=$1,archived_at=$2 WHERE id=$3 AND company_id=$4 AND user_id=$5',
       'UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4',
       'INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)',
       'INSERT INTO inbox_notice_targets(notice_id,company_id,user_id) VALUES($1,$2,$3)',
-      'SELECT count(*)::int8 FROM inbox_notices WHERE company_id=$1 AND sender_user_id=$2 AND created_at>$3',
+      'SELECT count(*)::int n FROM inbox_notices WHERE company_id=$1 AND sender_user_id=$2 AND created_at>$3',
       'SELECT id FROM inbox_events WHERE company_id=$1 AND event_key=$2',
       'SELECT id FROM inbox_notices WHERE id=$1 AND company_id=$2',
     ];
