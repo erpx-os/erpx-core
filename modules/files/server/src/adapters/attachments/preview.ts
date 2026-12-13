@@ -124,6 +124,7 @@ export async function sanitizedAttachmentPreview(
           timeout: PREVIEW_DEADLINE_MS,
           maxBuffer: 1024 * 1024,
           env: {
+            NODE_ENV: process.env.NODE_ENV ?? "production",
             TMPDIR: directory,
             LANG: "C",
             TZ: "UTC",

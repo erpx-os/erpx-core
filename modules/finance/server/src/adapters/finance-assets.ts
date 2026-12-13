@@ -1,6 +1,6 @@
 import { withFinancePurchasedCommand, withFinancePurchasedRead } from "@erpx/finance-server/adapters/purchase-boundary";
 import { nativeFinanceAssets } from '@erpx/collaboration-server/public/native/native-finance-assets';
-import {nativeFinanceGuard,nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadScalarFirst} from './native-finance-read';
+import {nativeFinanceGuard,nativeFinanceLockEffect,nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadScalarFirst} from './native-finance-read';
 import { financeOwnerDecisionEffects } from "@erpx/workflow-server/public/finance-owner-decision-effects";
 import { financeTransaction } from "@erpx/finance-server/public/finance-transactions";
 import { z } from "zod";
