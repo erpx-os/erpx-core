@@ -77,9 +77,10 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(followups).toContain("'sales_rd_followup_evidence_true'");
     expect(followups).not.toContain("nativeSalesPlan('sales_rd_followup_evidence_prefix',[])");
     expect(followups).not.toContain("${evidencePrefix}");
-    expect(executive).toContain("nativeSalesPlan('sales_rd_followup_evidence_prefix',[])");
+    expect(executive).not.toContain("nativeSalesPlan('sales_rd_followup_evidence_prefix',[])");
+    expect(executive).toContain('salesFollowupMetricSource(db,actor)');
     expect(executive).not.toContain('SALES_RD_FOLLOWUP_EVIDENCE_PREFIX');
-    expect(workflowNotification).toContain("nativeSalesReadFirst<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId],db)");
+    expect(workflowNotification).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflowNotification).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
   });
 });

@@ -98,7 +98,7 @@ describe('Sales read-tail r35 retirement check', () => {
     walk(srcRoot);
     // r35: deliveryPresence shares one head across order/return/notice guards (-1).
     // lane400: tableRead composer retired with sales commercial projection (-1).
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(45);
   });
 });

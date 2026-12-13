@@ -19,7 +19,7 @@ describe('Sales read-tail r20 pointRead single-key family retired', () => {
   });
 
   test('callers transport identities and keep the retired literals out of TS', () => {
-    expect(workflow).toContain("nativeSalesReadFirst<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId],db)");
+    expect(workflow).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
     expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
     expect(workflow).not.toContain('SELECT id FROM commerce_customer_notifications');
@@ -37,7 +37,7 @@ describe('Sales read-tail r20 pointRead single-key family retired', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(67);
   });
 });

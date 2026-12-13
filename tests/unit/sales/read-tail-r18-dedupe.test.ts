@@ -94,8 +94,8 @@ describe('Sales read-tail r18 native cutover', () => {
     expect(transport).not.toContain('SALES_RD_METRIC_AUTHORITY');
     expect(transport).not.toContain('SALES_LOCK_PACKAGE_OBLIGATIONS');
     expect(transport).toContain('export async function nativeSalesLock(');
-    expect(notifications).toContain("nativeSalesReadFirst<Row>('sales_rd_notification_settings',[actor.companyId],write)");
-    expect(workflow).toContain("nativeSalesReadFirst<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId],db)");
+    expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
+    expect(workflow).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
     expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
     expect(purchases).toContain("'sales_rd_followup_authority'");
@@ -143,11 +143,11 @@ describe('Sales read-tail r18 native cutover', () => {
   });
 
   test('strict Sales SQL execution findings drop to the retained dynamic families', () => {
-    // Retained json-renderer families: the two follow-up evidence-prefix
-    // prepare() sites (executive evidence sources and followups evidence).
+    // Executive/followups evidence reads now use nativeSalesReadAll; no
+    // retained json-renderer findings remain in Sales.
     const findings = audit().filter(finding => finding.path.startsWith('modules/sales/'));
-    expect(findings).toHaveLength(2);
-    expect(findings.map(finding => finding.path.slice('modules/sales/server/src/adapters/'.length))).toEqual(['executive-followup-evidence-sources.ts', 'followups.ts']);
+    expect(findings).toHaveLength(0);
+    expect(findings.map(finding => finding.path.slice('modules/sales/server/src/adapters/'.length))).toEqual([]);
     expect(findings.every(finding => finding.kind === 'json-renderer')).toBe(true);
   });
 
@@ -173,6 +173,6 @@ describe('Sales read-tail r18 native cutover', () => {
     };
     walk(srcRoot);
     // lane400: tableRead composer retired with sales commercial projection (-1).
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

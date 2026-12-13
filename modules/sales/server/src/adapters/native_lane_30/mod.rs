@@ -13,6 +13,7 @@ mod pricing_application;
 mod pricing_domain;
 mod pricing_http;
 mod pricing_postgres;
+mod read_execute;
 
 pub use application::{CustomerNoteRead, CustomerNoteReadFuture, read_notes};
 pub use domain::{

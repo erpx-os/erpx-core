@@ -9,12 +9,12 @@ import guardPlanSources from './sales-guard-plans.json' with { type: 'json' };
 import lockPlanSources from './sales-lock-plans.json' with { type: 'json' };
 
 /**
- * Strict owner transport for the mounted native Sales `command-plan` read
- * route. The axum owner plans the exact statement for a registered read kind;
- * this bridge emits no SQL, accepts no SQL from a caller, and executes the
- * returned statement on the caller's already-open unit so the read observes
- * uncommitted effects in the caller's serializable transaction. Read kinds
- * carry no receipt/audit/outbox ledger. Missing configuration or any configured
+ * Strict owner transport for the mounted native Sales read routes. The axum
+ * owner plans the exact statement for a registered read kind (`command-plan`,
+ * executed by the caller on its already-open unit) or executes an
+ * allow-listed kind itself and returns rows (`read-execute`). This bridge
+ * emits no SQL and accepts no SQL from a caller. Read kinds carry no
+ * receipt/audit/outbox ledger. Missing configuration or any configured
  * failure fails closed with no TypeScript fallback.
  */
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
@@ -100,13 +100,13 @@ function post(
   });
 }
 
-/** Ask the mounted axum owner to plan one registered read. The returned
- * statement is owned by Rust; the caller supplies only the kind and its binds. */
-async function plan(kind: string, values: readonly unknown[]): Promise<NativeSalesPlan> {
+/** Ask the mounted axum owner for one registered read on `route` and return
+ * its `data` payload. The caller supplies only the kind and its binds. */
+async function data(route: string, kind: string, values: readonly unknown[]): Promise<unknown> {
   const config = configuration();
   const holding = config.holdings[0]!;
   const key = 'sal-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
-  const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/sales/command-plan`, config.privateBaseUrl);
+  const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/sales/${route}`, config.privateBaseUrl);
   let response: { status: number; value: unknown };
   try {
     response = await post(url, {
@@ -130,7 +130,14 @@ async function plan(kind: string, values: readonly unknown[]): Promise<NativeSal
     }
     return unavailable();
   }
-  const statements = record(payload) && record(payload.data) ? payload.data.statements : undefined;
+  return record(payload) ? payload.data : undefined;
+}
+
+/** Ask the mounted axum owner to plan one registered read. The returned
+ * statement is owned by Rust; the caller supplies only the kind and its binds. */
+async function plan(kind: string, values: readonly unknown[]): Promise<NativeSalesPlan> {
+  const payload = await data('command-plan', kind, values);
+  const statements = record(payload) ? payload.statements : undefined;
   if (!Array.isArray(statements) || statements.length !== 1) return unavailable();
   const statement = statements[0];
   if (!record(statement) || typeof statement.sql !== 'string' || !Array.isArray(statement.values)) return unavailable();
@@ -165,6 +172,19 @@ export async function nativeSalesReadFirst<T>(
 ): Promise<T | null> {
   const result = await nativeSalesReadAll<T>(kind, values, db);
   return result.results[0] ?? null;
+}
+
+/** Execute one allow-listed owner read in Rust and return its rows. For
+ * callers that open their own autocommit handle and need no caller-unit
+ * visibility; the Rust owner executes the registered statement on its pool. */
+export async function nativeSalesReadRows<T>(
+  kind: string,
+  values: readonly unknown[],
+): Promise<T[]> {
+  const payload = await data('read-execute', kind, values);
+  const rows = record(payload) ? payload.rows : undefined;
+  if (!Array.isArray(rows) || rows.length > 500 || !rows.every(record)) return unavailable();
+  return rows as unknown as T[];
 }
 
 /** Plan a fixed caller-unit lock in Rust and prepare it on the caller's open

@@ -11,12 +11,12 @@ import {requirePermission} from "@erpx/identity-access-server/public/iam-permiss
 import {BusinessRuleError} from '@erpx/platform-shared-server/index';
 import {createCustomerNotificationApplication,type CustomerNotificationRepository} from '@erpx/sales-server/application/notifications';
 import {requireSalesNotificationRead} from '@erpx/sales-server/adapters/notification-purchases';
-import {nativeSalesReadFirst} from './native-sales-read';
+import {nativeSalesReadRows} from './native-sales-read';
 type Row=Record<string,string|number|null>;
 const exec=promisify(execFile);
 function application(actor:WorkContext,provided?:SqlDatabase){let resource:Promise<SqlDatabase>|null=provided?Promise.resolve(provided):null;const database=()=>resource??=holdingResources(actor.holdingId).then(x=>x.write);return createCustomerNotificationApplication({companyId:actor.companyId,authorize:permission=>{requirePermission(actor,permission);},repository:async()=>repository(await database(),actor)});}
 function repository(write:SqlDatabase,actor:WorkContext):CustomerNotificationRepository{return {
- settings:async()=>nativeSalesReadFirst<Row>('sales_rd_notification_settings',[actor.companyId],write),
+ settings:async()=> (await nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId]))[0]??null,
  };}
 async function translated<Result>(action:()=>Promise<Result>){try{return await action();}catch(error){if(error instanceof BusinessRuleError)throw new ApiError(error.status,error.code,error.message);throw error;}}
 export function customerNotificationSettings(actor:WorkContext){return translated(async()=>{const database=(await holdingResources(actor.holdingId)).write;await requireSalesNotificationRead(database,actor);return application(actor,database).settings();});}

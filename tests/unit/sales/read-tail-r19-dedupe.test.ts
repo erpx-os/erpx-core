@@ -14,7 +14,7 @@ describe('Sales read-tail r19 byKey single-key read family retired', () => {
   test('the settings point read is owned by the native plan registry', () => {
     expect(registry).toContain('pub const RD_NOTIFICATION_SETTINGS: &str = "sales_rd_notification_settings";');
     expect(registry).toContain('SELECT * FROM commerce_customer_notification_settings WHERE company_id=?');
-    expect(notifications).toContain("nativeSalesReadFirst<Row>('sales_rd_notification_settings',[actor.companyId],write)");
+    expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
     expect(notifications).not.toContain("byKey('commerce_customer_notification_settings','company_id')");
     expect(notifications).not.toContain('SELECT * FROM commerce_customer_notification_settings');
   });
@@ -39,7 +39,7 @@ describe('Sales read-tail r19 byKey single-key read family retired', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(68);
   });
 });

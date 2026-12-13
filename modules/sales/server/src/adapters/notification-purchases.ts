@@ -6,7 +6,7 @@ import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public
 import {commercePackageEnforcementMode,checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {nativeSalesReadFirst} from "./native-sales-read";
+import {nativeSalesReadRows} from "./native-sales-read";
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {CustomerMail} from '@erpx/sales-server/domain/notifications';
 /** Retained read-only notice projections. Settings/queue/retry are native-owned
@@ -17,11 +17,11 @@ const digest=(image:string)=>createHash('sha256').update(image).digest('hex');
 const salesNotificationSourceHash=(source:SalesNotificationSource)=>digest(source.image);
 /** Actual same-Company fulfillment and independently managed customer, never a
  * supplied Sales label or a private snapshot sent to the browser. */
-/** Owner-local notice source read. The axum command-plan registry owns both
- * environment variants of the statement; the caller sends only the notice id. */
-function salesNotificationSource(database:SqlDatabase,id:string){
+/** Owner-local notice source read. Rust executes the registered statement
+ * for the environment variant; the caller sends only the notice id. */
+async function salesNotificationSource(id:string){
  const kind=process.env.NODE_ENV==='production'?'sales_rd_notification_source_prod':'sales_rd_notification_source_dev';
- return nativeSalesReadFirst<SalesNotificationSource>(kind,[id],database);}
+ return (await nativeSalesReadRows<SalesNotificationSource>(kind,[id]))[0]??null;}
 export async function requireSalesNotificationRead(database:SqlDatabase,actor:WorkContext){const mode=await commercePackageEnforcementMode();if(mode==='disabled')return;await requireQueuedCommandAuthority(database,actor,'commerce.read');await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'sales.orders',purpose:'history'});}
 
 /** Minimal presentation flags after the original Sales record reader. No
@@ -29,10 +29,10 @@ export async function requireSalesNotificationRead(database:SqlDatabase,actor:Wo
  * server/client boundary. Reconciliation itself is native-owned; this retained
  * read only advertises whether the current reviewer may invoke it. */
 export async function customerNotificationReconciliationControls(actor:WorkContext,id:string){
- const mode=await commercePackageEnforcementMode();if(mode==='disabled')return undefined;const database=(await holdingResources(actor.holdingId)).write;await requireQueuedCommandAuthority(database,actor,'commerce.read');await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'sales.orders',purpose:'history'});const source=await salesNotificationSource(database,id);
+ const mode=await commercePackageEnforcementMode();if(mode==='disabled')return undefined;const database=(await holdingResources(actor.holdingId)).write;await requireQueuedCommandAuthority(database,actor,'commerce.read');await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'sales.orders',purpose:'history'});const source=await salesNotificationSource(id);
  if(!source||source.company_id!==actor.companyId||source.source_company!==actor.companyId||source.customer_company!==actor.companyId||actor.branchId&&actor.branchId!==source.branch_id||actor.departmentId&&actor.departmentId!==source.department_id)throw new ApiError(404,'CUSTOMER_NOTIFICATION_NOT_FOUND','The original customer notice is unavailable in this work scope.');
- const attempt=source.status==='unknown'?await nativeSalesReadFirst<{id:string;source_hash:string;provider_message_id:string|null;actor_id:string}>('sales_rd_notification_attempt',[id,actor.companyId,source.attempts],database):null;
+ const attempt=source.status==='unknown'?(await nativeSalesReadRows<{id:string;source_hash:string;provider_message_id:string|null;actor_id:string}>('sales_rd_notification_attempt',[id,actor.companyId,source.attempts]))[0]??null:null;
  if(!attempt)return undefined;const hasProviderIdentity=source.adapter==='resend'&&!!attempt.provider_message_id&&attempt.provider_message_id===source.provider_message_id&&attempt.source_hash===salesNotificationSourceHash(source);let canReview=false;
- if(hasProviderIdentity&&source.release_ready&&!samePerson(actor,source.created_by)&&!samePerson(actor,attempt.actor_id)&&(await nativeSalesReadFirst<{installed:boolean}>('sales_rd_notification_reconciliation_installed',[],database))?.installed)try{await requireQueuedCommandAuthority(database,actor,'commerce.approve');await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'sales.orders',purpose:'settle-existing'});canReview=true;}catch(error){if(!(error instanceof ApiError)||![403,409,402].includes(error.status))throw error;}
+ if(hasProviderIdentity&&source.release_ready&&!samePerson(actor,source.created_by)&&!samePerson(actor,attempt.actor_id)&&(await nativeSalesReadRows<{installed:boolean}>('sales_rd_notification_reconciliation_installed',[]))[0]?.installed)try{await requireQueuedCommandAuthority(database,actor,'commerce.approve');await checkPurchasedCapability(database,mode,{companyId:actor.companyId,capability:'sales.orders',purpose:'settle-existing'});canReview=true;}catch(error){if(!(error instanceof ApiError)||![403,409,402].includes(error.status))throw error;}
  return {attemptId:attempt.id,hasProviderIdentity,canReview};
 }

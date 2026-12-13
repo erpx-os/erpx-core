@@ -52,10 +52,10 @@ describe('Sales read-tail r34 pointRead folded onto native reads', () => {
   test('all retired callers use native point reads and bind the same identities', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/point-read.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/by-key.ts'))).toBe(false);
-    expect(workflowSource).toContain("nativeSalesReadFirst<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId],db)");
+    expect(workflowSource).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflowSource).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
     expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
-    expect(notifications).toContain("nativeSalesReadFirst<Row>('sales_rd_notification_settings',[actor.companyId],write)");
+    expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
   });
 });
 
@@ -82,7 +82,7 @@ describe('Sales read-tail r34 retirement check', () => {
     // r18: authority reads and the scope tuple moved to the native registry (-2).
     // r35: delivery-presence head shared by order/return/notice guards (-1).
     // lane 400: tableRead composer retired with the sales commercial projection (-1).
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(46);
   });
 });

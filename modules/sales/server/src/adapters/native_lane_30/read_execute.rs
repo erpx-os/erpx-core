@@ -1,0 +1,269 @@
+//! Bounded Rust execution for the Sales notification read family.
+//!
+//! The allow-listed kinds resolve to the exact owner statements in
+//! `native_sales_read_sql`; this module executes them on the Holding pool
+//! and returns typed JSON rows. No SQL, kind or projection is accepted from
+//! the wire beyond the allow-list: an unlisted kind, a bind-count mismatch
+//! or a non-scalar bind fails closed. Callers of this family open their own
+//! autocommit handle today, so pool execution observes the same committed
+//! state; caller-unit reads stay on `command-plan` elsewhere.
+
+use crate::adapters::native_sales_read_sql::{NativeSalesReadStatement, read_statement};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::{Arguments, Column, Row, TypeInfo};
+use std::future::Future;
+use std::pin::Pin;
+
+pub type SalesReadExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<serde_json::Value>, BusinessError>> + Send + 'a>>;
+
+/// Executes one allow-listed owner read and returns its rows as JSON values.
+pub trait SalesReadExecute: Send + Sync {
+    fn execute<'a>(
+        &'a self,
+        kind: &'a str,
+        values: Vec<serde_json::Value>,
+    ) -> SalesReadExecuteFuture<'a>;
+}
+
+/// The bounded notification family migrated from caller-unit plan transport
+/// to Rust row transport. Every other registered kind stays plan-only here.
+pub const READ_EXECUTE_KINDS: [&str; 6] = [
+    "sales_rd_notification_settings",
+    "sales_rd_notification_by_fulfillment",
+    "sales_rd_notification_source_dev",
+    "sales_rd_notification_source_prod",
+    "sales_rd_notification_attempt",
+    "sales_rd_notification_reconciliation_installed",
+];
+
+pub fn is_read_execute_kind(kind: &str) -> bool {
+    READ_EXECUTE_KINDS.contains(&kind)
+}
+
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SALES_NATIVE_READ_UNAVAILABLE",
+        "The native Sales read is unavailable.",
+    )
+}
+
+fn request_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "SALES_READ_REQUEST_INVALID",
+        "Use one allow-listed native Sales read.",
+    )
+}
+
+fn statement_for(
+    kind: &str,
+    bind_count: usize,
+) -> Result<&'static NativeSalesReadStatement, BusinessError> {
+    if !is_read_execute_kind(kind) {
+        return Err(request_invalid());
+    }
+    let statement = read_statement(kind).ok_or_else(request_invalid)?;
+    if statement.bind_count != bind_count {
+        return Err(request_invalid());
+    }
+    Ok(statement)
+}
+
+/// Rewrite the registry `?` placeholders to Postgres `$n` in order. The
+/// allow-listed statements carry no literal `?`; the count check fails
+/// closed on any registry drift.
+fn positional(sql: &str, bind_count: usize) -> Result<String, BusinessError> {
+    if sql.matches('?').count() != bind_count {
+        return Err(request_invalid());
+    }
+    let mut out = String::with_capacity(sql.len() + bind_count * 2);
+    let mut ordinal = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            ordinal += 1;
+            out.push('$');
+            out.push_str(&ordinal.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+fn cell(
+    row: &sqlx::postgres::PgRow,
+    column: &sqlx::postgres::PgColumn,
+) -> Result<serde_json::Value, BusinessError> {
+    let name = column.name();
+    let value = match column.type_info().name() {
+        "BOOL" => row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Null),
+        "INT2" => row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|v| serde_json::Value::from(i64::from(v)))
+            .unwrap_or(serde_json::Value::Null),
+        "INT4" => row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|v| serde_json::Value::from(i64::from(v)))
+            .unwrap_or(serde_json::Value::Null),
+        "INT8" => row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Null),
+        "FLOAT4" | "FLOAT8" => {
+            let raw = row
+                .try_get::<Option<f64>, _>(name)
+                .map_err(|_| unavailable())?;
+            raw.and_then(serde_json::Number::from_f64)
+                .map(serde_json::Value::Number)
+                .unwrap_or(serde_json::Value::Null)
+        }
+        "JSON" | "JSONB" => row
+            .try_get::<Option<serde_json::Value>, _>(name)
+            .map_err(|_| unavailable())?
+            .unwrap_or(serde_json::Value::Null),
+        _ => row
+            .try_get::<Option<String>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null),
+    };
+    Ok(value)
+}
+
+const MAX_ROWS: usize = 500;
+
+/// Pg-backed executor over one registered Holding pool. A single read-only
+/// unit runs the one allow-listed statement; persistence failures fail
+/// closed as unavailable and never fall back to caller-unit execution.
+pub struct PgSalesReadExecute {
+    pool: DatabasePool,
+}
+
+impl PgSalesReadExecute {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl SalesReadExecute for PgSalesReadExecute {
+    fn execute<'a>(
+        &'a self,
+        kind: &'a str,
+        values: Vec<serde_json::Value>,
+    ) -> SalesReadExecuteFuture<'a> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        Box::pin(async move {
+            let statement = statement_for(kind, values.len())?;
+            let sql = positional(statement.sql, values.len())?;
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let sql = sql.clone();
+                let values = values.clone();
+                Box::pin(async move {
+                    let mut arguments = sqlx::postgres::PgArguments::default();
+                    for value in &values {
+                        match value {
+                            serde_json::Value::Null => arguments
+                                .add(Option::<String>::None)
+                                .map_err(|_| unavailable())?,
+                            serde_json::Value::Bool(flag) => {
+                                arguments.add(*flag).map_err(|_| unavailable())?
+                            }
+                            serde_json::Value::Number(number) => {
+                                if let Some(int) = number.as_i64() {
+                                    arguments.add(int).map_err(|_| unavailable())?;
+                                } else {
+                                    arguments
+                                        .add(number.as_f64().ok_or_else(unavailable)?)
+                                        .map_err(|_| unavailable())?;
+                                }
+                            }
+                            serde_json::Value::String(text) => {
+                                arguments.add(text.clone()).map_err(|_| unavailable())?
+                            }
+                            _ => return Err(request_invalid().into()),
+                        }
+                    }
+                    let rows = sqlx::query_with(sqlx::AssertSqlSafe(sql), arguments)
+                        .fetch_all(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    if rows.len() > MAX_ROWS {
+                        return Err(unavailable().into());
+                    }
+                    let mut decoded = Vec::with_capacity(rows.len());
+                    for row in &rows {
+                        let mut object = serde_json::Map::with_capacity(row.columns().len());
+                        for column in row.columns() {
+                            object.insert(
+                                column.name().to_owned(),
+                                cell(row, column)?,
+                            );
+                        }
+                        decoded.push(serde_json::Value::Object(object));
+                    }
+                    Ok(decoded)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allow_listed_kinds_resolve_to_single_read_statements() {
+        for kind in READ_EXECUTE_KINDS {
+            let statement = read_statement(kind).expect("allow-listed kind is registered");
+            let upper = statement.sql.to_ascii_uppercase();
+            assert!(upper.starts_with("SELECT"), "{kind}");
+            for word in ["INSERT", "UPDATE", "DELETE", "LOCK TABLE"] {
+                assert!(!upper.contains(word), "{kind} contains {word}");
+            }
+            assert_eq!(
+                statement.sql.matches('?').count(),
+                statement.bind_count,
+                "{kind} placeholder count"
+            );
+            assert!(statement_for(kind, statement.bind_count).is_ok(), "{kind}");
+            assert!(statement_for(kind, statement.bind_count + 1).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn unlisted_registered_kind_is_rejected() {
+        // Registered for caller-unit plan transport, but outside this
+        // family: row execution must refuse it.
+        assert!(read_statement("sales_rd_price_list_active").is_some());
+        assert!(statement_for("sales_rd_price_list_active", 1).is_err());
+        assert!(statement_for("sales_rd_notification_settings_extra", 1).is_err());
+    }
+
+    #[test]
+    fn positional_rewrites_placeholders_in_order() {
+        assert_eq!(
+            positional("a=? AND b=? AND c=?", 3).unwrap(),
+            "a=$1 AND b=$2 AND c=$3"
+        );
+        assert_eq!(positional("SELECT 1", 0).unwrap(), "SELECT 1");
+        assert!(positional("a=?", 2).is_err());
+        assert!(positional("a=? AND b=?", 1).is_err());
+    }
+}

@@ -74,7 +74,7 @@ describe('Sales read-tail r28 assignment-authority family retired', () => {
     };
     walk(srcRoot);
     // lane400: tableRead composer retired with sales commercial projection (-1).
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(58);
   });
 });

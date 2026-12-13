@@ -157,7 +157,7 @@ describe('Sales read-tail r30 retirement check', () => {
     expect(pricingPurchases).not.toContain('LOCK TABLE sales_price_lists,sales_price_list_items IN SHARE ROW EXCLUSIVE MODE');
     expect(obligations).toContain("'sales_lock_package_obligations'");
     expect(native).not.toContain('SALES_RD_PRICE_LIST_ACTIVE');
-    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(54);
+    expect((rustRegistry.match(/pub const RD_\w+: &str =/g) ?? []).length).toBe(71);
     expect(shared).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE/i);
     expect(commercial).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE/i);
     expect(finalRoot).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE/i);
@@ -177,7 +177,7 @@ describe('Sales read-tail r30 retirement check', () => {
     // r33 folds the tail generator into the primary read generator (-1).
     // r35: delivery-presence head shared by order/return/notice guards (-1).
     // lane400: tableRead composer retired with sales commercial projection (-1).
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(54);
   });
 });

@@ -8,9 +8,12 @@
 use super::application::{CustomerNoteRead, read_notes};
 use super::domain::{NoteQuery, NotesResponse};
 use super::postgres::PgCustomerNoteRead;
+use super::read_execute::{PgSalesReadExecute, SalesReadExecute};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, header, routing::get, serde_json,
+    StatusCode, body::to_bytes, header,
+    routing::{get, post},
+    serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -32,6 +35,14 @@ pub struct LaneTarget {
 
 struct LaneState {
     targets: BTreeMap<(String, String), Arc<dyn CustomerNoteRead>>,
+    executors: BTreeMap<(String, String), Arc<dyn SalesReadExecute>>,
+}
+
+fn read_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "SALES_READ_REQUEST_INVALID",
+        "Use one allow-listed native Sales read.",
+    )
 }
 
 fn missing() -> BusinessError {
@@ -106,8 +117,11 @@ fn bounded(body: serde_json::Value) -> Response {
 
 /// Build the state map from per-target readers. Each `(host, holding_slug)` key
 /// owns its own reader, so a Holding can never reach another Holding's pool.
+/// Executors are optional per target: the injected-reader path mounts the
+/// execute route with no executor, so it answers the generic 404.
 fn build_with(
     targets: Vec<(LaneTarget, Arc<dyn CustomerNoteRead>)>,
+    executors: Vec<(LaneTarget, Arc<dyn SalesReadExecute>)>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
@@ -123,13 +137,30 @@ fn build_with(
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
+    let mut configured_executors = BTreeMap::new();
+    for (target, executor) in executors {
+        if target.host.is_empty()
+            || !valid_slug(&target.holding_slug)
+            || !configured.contains_key(&(target.host.clone(), target.holding_slug.clone()))
+            || configured_executors
+                .insert((target.host.clone(), target.holding_slug.clone()), executor)
+                .is_some()
+        {
+            return Err(configuration_invalid());
+        }
+    }
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/sales/customer-notes",
             get(current),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/sales/read-execute",
+            post(execute_read),
+        )
         .with_state(Arc::new(LaneState {
             targets: configured,
+            executors: configured_executors,
         })))
 }
 
@@ -137,7 +168,7 @@ fn build_with(
 fn router_with_readers(
     targets: Vec<(LaneTarget, Arc<dyn CustomerNoteRead>)>,
 ) -> Result<Router, BusinessError> {
-    build_with(targets)
+    build_with(targets, Vec::new())
 }
 
 /// Router contract used by composition: the owner supplies its Pg pool and the
@@ -159,15 +190,22 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    router_with_readers(
-        targets
-            .into_iter()
-            .map(|(target, pool)| {
-                let reader: Arc<dyn CustomerNoteRead> = Arc::new(PgCustomerNoteRead::new(pool));
-                (target, reader)
-            })
-            .collect(),
-    )
+    let mut readers = Vec::with_capacity(targets.len());
+    let mut executors = Vec::with_capacity(targets.len());
+    for (target, pool) in targets {
+        readers.push((
+            LaneTarget {
+                host: target.host.clone(),
+                holding_slug: target.holding_slug.clone(),
+            },
+            Arc::new(PgCustomerNoteRead::new(pool.clone())) as Arc<dyn CustomerNoteRead>,
+        ));
+        executors.push((
+            target,
+            Arc::new(PgSalesReadExecute::new(pool)) as Arc<dyn SalesReadExecute>,
+        ));
+    }
+    build_with(readers, executors)
 }
 
 /// Same route with one injected reader shared across targets; retained for
@@ -219,6 +257,73 @@ async fn current(
         };
         let response: NotesResponse = read_notes(reader.as_ref(), &query).await?;
         Ok::<_, BusinessError>(response.into_value())
+    }
+    .await;
+    match result {
+        Ok(body) => bounded(body),
+        Err(error) => error_response(error),
+    }
+}
+
+fn bounded_scalar(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => true,
+        serde_json::Value::Number(number) => {
+            number.as_f64().is_some_and(|value| value.is_finite())
+        }
+        serde_json::Value::String(text) => text.len() <= 8192,
+        _ => false,
+    }
+}
+
+/// Execute one allow-listed owner read in Rust and return its rows. No SQL
+/// is accepted from the wire: the kind resolves inside the executor, binds
+/// are bounded scalars, and an unknown Holding answers the generic 404.
+async fn execute_read(
+    State(state): State<Arc<LaneState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    const BODY_LIMIT: usize = 16 * 1024;
+    let result = async move {
+        let headers = request.headers().clone();
+        if request.uri().query().is_some() {
+            return Err(read_invalid());
+        }
+        let host = unique_header(&headers, header::HOST)?
+            .filter(|host| !host.is_empty())
+            .ok_or_else(missing)?;
+        let executor = state
+            .executors
+            .get(&(host.to_owned(), slug.clone()))
+            .ok_or_else(missing)?;
+        if !unique_header(&headers, header::CONTENT_TYPE)?.is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+        }) {
+            return Err(read_invalid());
+        }
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| read_invalid())?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| read_invalid())?;
+        let object = value.as_object().ok_or_else(read_invalid)?;
+        let kind = object
+            .get("kind")
+            .and_then(|value| value.as_str())
+            .ok_or_else(read_invalid)?;
+        let values = object
+            .get("values")
+            .and_then(|value| value.as_array())
+            .ok_or_else(read_invalid)?;
+        if values.len() > 32 || !values.iter().all(bounded_scalar) {
+            return Err(read_invalid());
+        }
+        let rows = executor.execute(kind, values.clone()).await?;
+        Ok::<_, BusinessError>(serde_json::json!({"data": {"rows": rows}}))
     }
     .await;
     match result {
@@ -302,6 +407,69 @@ mod tests {
         format!(
             "GET /api/v1/holdings/acme/sales/customer-notes HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n"
         )
+    }
+
+    struct ExecuteProbe;
+
+    impl SalesReadExecute for ExecuteProbe {
+        fn execute<'a>(
+            &'a self,
+            kind: &'a str,
+            values: Vec<serde_json::Value>,
+        ) -> crate::adapters::native_lane_30::read_execute::SalesReadExecuteFuture<'a> {
+            Box::pin(async move {
+                Ok(vec![serde_json::json!({
+                    "kind": kind,
+                    "count": values.len(),
+                })])
+            })
+        }
+    }
+
+    fn execute_request(host: &str, body: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/acme/sales/read-execute HTTP/1.1\r\nHost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn read_execute_returns_rows_for_registered_target() {
+        let notes: Arc<dyn CustomerNoteRead> = Arc::new(Probe {
+            response: Ok(NotesResponse {
+                notes: Vec::new(),
+                history: Vec::new(),
+            }),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let executor: Arc<dyn SalesReadExecute> = Arc::new(ExecuteProbe);
+        let router = build_with(
+            vec![(target(), notes)],
+            vec![(
+                LaneTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                },
+                executor,
+            )],
+        )
+        .unwrap();
+        let (port, server) = serve_router(router).await;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let body = r#"{"kind":"sales_rd_notification_settings","values":["company"]}"#;
+        let (status, value) = http(
+            addr,
+            execute_request("acme.example.test", body),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            value,
+            serde_json::json!({"data":{"rows":[{"kind":"sales_rd_notification_settings","count":1}]}})
+        );
+        let (status, _) = http(addr, execute_request("other.example.test", body)).await;
+        assert_eq!(status, 404);
+        server.abort();
     }
 
     const SCOPE: &str = "x-erpx-context-company: company-1\r\nx-erpx-note-source: order\r\nx-erpx-note-id: order-1\r\n";

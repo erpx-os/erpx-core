@@ -53,7 +53,7 @@ describe('native Sales notification source reads', () => {
     expect(transport).not.toContain('SALES_RD_NOTIFICATION_SOURCE_DEV');
     expect(transport).not.toContain('SALES_RD_NOTIFICATION_SOURCE_PROD');
     expect(purchases).toContain("const kind=process.env.NODE_ENV==='production'?'sales_rd_notification_source_prod':'sales_rd_notification_source_dev';");
-    expect(purchases).toContain('nativeSalesReadFirst<SalesNotificationSource>(kind,[id],database)');
+    expect(purchases).toContain('nativeSalesReadRows<SalesNotificationSource>(kind,[id])');
     expect(purchases).not.toContain('jsonb_build_array(n.id');
     expect(purchases).not.toContain('scheduledFeaturePredicate');
     expect(purchases).not.toContain('salesNotificationDeliverySources');

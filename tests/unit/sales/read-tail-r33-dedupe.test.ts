@@ -120,7 +120,7 @@ describe('Sales read-tail r33 retirement check', () => {
     walk(srcRoot);
     // r35: delivery-presence head shared by order/return/notice guards (-1).
     // lane400: tableRead composer retired (-1); lane471 changes no SELECT count.
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(47);
   });
 });
