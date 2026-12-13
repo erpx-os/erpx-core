@@ -1,19 +1,37 @@
-//! Generic Files attachment remove command on the caller's serializable unit.
+//! Generic Files attachment commands on the caller's serializable unit:
+//! link withdrawal and generic owner record/publication-source binding.
 //!
-//! Files owns only the attachment link/set lifecycle, the withdrawal audit and
-//! the idempotent replay receipt. The owning-record authority is a composition
-//! port and is checked before the row lock; a Company/branch/record change
-//! between authorization and the lock fails closed.
+//! Files owns only the attachment link/set lifecycle, the withdrawal audit
+//! and the idempotent replay receipt. The owning-record authority is a
+//! composition port and is checked before the row lock; a
+//! Company/branch/record change between authorization and the lock fails
+//! closed. Generic binding delegates every write to the landed executor
+//! (`bind_generic_record_in_unit`): this module binds that executor to the
+//! caller's unit, proves the unit is serializable, and supplies the
+//! authorization-backed version freshness port. It never begins or commits
+//! a transaction and never mints a second command identity.
+use crate::adapters::generic_attachment_bind::bind_generic_record_in_unit;
 use crate::application::attachment_command::{
     AttachmentWithdrawAuthority, WithdrawAttachmentRequest, WithdrawAttachmentResult,
     WithdrawTarget, prepare_withdrawal,
+};
+use crate::application::attachment_dispatcher::AttachmentDispatchActor;
+use crate::application::finance_attachment_command::FinanceAttachmentVersionPort;
+use crate::application::generic_attachment_bind::{
+    GenericBindAuthorizePort, GenericBindResult, GenericBindVersionPort,
 };
 use crate::domain::attachment_command::{
     WithdrawalDecision, has_native_owner_command, normalize_withdrawal_reason, valid_command_key,
     withdrawal_event_id,
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use crate::domain::attachment_features::AttachmentEnvironment;
+use crate::domain::field_visit_bind::FieldBindSet;
+use crate::domain::quality_hold_policy::Operation;
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, IdentifierSource};
+use erpx_workflow_server::public::commands::PgCommandAuthority;
 use serde::Deserialize;
 use sqlx::{Connection, PgConnection};
 
@@ -338,4 +356,212 @@ pub async fn withdraw_attachment<A: AttachmentWithdrawAuthority>(
         state: "withdrawn",
         replay: false,
     })
+}
+
+fn target_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ATTACHMENT_TARGET_CHANGED",
+        "The record changed before evidence was bound.",
+    )
+}
+
+fn step_unavailable() -> BusinessError {
+    BusinessError::invalid(
+        "RECORD_ATTACHMENT_BIND_UNSUPPORTED",
+        "This record does not support standalone document binding.",
+    )
+}
+
+fn version_fresh(actual: i64, expected: i64) -> Result<(), BusinessError> {
+    if actual != expected {
+        return Err(target_changed());
+    }
+    Ok(())
+}
+
+/// Authorization-backed generic owner versions. `assert_version` and
+/// `retain_version` re-prove bind authority through the dispatcher port
+/// and compare the live owner version with the expected one (retained
+/// `ATTACHMENT_TARGET_CHANGED` on mismatch). The executor calls
+/// `bump_version` only for record documents; publication-source binds
+/// never step the owner version, so they execute natively through this
+/// port. Record-document steps stay fail-closed here: the per-owner CAS
+/// write is composition-owned SQL and must be supplied by the mounted
+/// composition port instead of being fabricated in Files.
+pub struct AuthorizeGenericBindVersions<'a, Z> {
+    authorize: &'a Z,
+    catalogue: &'a [&'a str],
+    role_modules: &'a [String],
+    now: i64,
+}
+
+impl<'a, Z> AuthorizeGenericBindVersions<'a, Z> {
+    pub fn new(
+        authorize: &'a Z,
+        catalogue: &'a [&'a str],
+        role_modules: &'a [String],
+        now: i64,
+    ) -> Self {
+        Self {
+            authorize,
+            catalogue,
+            role_modules,
+            now,
+        }
+    }
+}
+
+impl<Z: GenericBindAuthorizePort> GenericBindVersionPort for AuthorizeGenericBindVersions<'_, Z> {
+    fn assert_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        expected_version: i64,
+        _command_id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let scope = self
+                .authorize
+                .authorize(
+                    c,
+                    actor,
+                    &set.target_type,
+                    &set.purpose_key,
+                    &set.target_id,
+                    Operation::Bind,
+                    self.now,
+                    self.catalogue,
+                    self.role_modules,
+                )
+                .await?;
+            version_fresh(scope.version, expected_version).map_err(PgTransactionError::from)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bump_version<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _actor: &'a AttachmentDispatchActor,
+        _set: &'a FieldBindSet,
+        _expected_version: i64,
+        _next_version: i64,
+        _now: i64,
+        _command_id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(step_unavailable().into()) })
+    }
+
+    fn retain_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        version: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let scope = self
+                .authorize
+                .authorize(
+                    c,
+                    actor,
+                    &set.target_type,
+                    &set.purpose_key,
+                    &set.target_id,
+                    Operation::Bind,
+                    self.now,
+                    self.catalogue,
+                    self.role_modules,
+                )
+                .await?;
+            version_fresh(scope.version, version).map_err(PgTransactionError::from)
+        })
+    }
+}
+
+/// Bind one generic standalone record or publication source on the
+/// caller's serializable unit through the landed executor. The caller
+/// owns the transaction, pool and commit and must roll back on error;
+/// this port only proves serializable isolation, then delegates. It
+/// never opens a pool or mints a second command identity.
+#[allow(clippy::too_many_arguments)]
+pub async fn bind_generic_record<A, C, I, Z, V, F>(
+    connection: &mut PgConnection,
+    authority: &mut A,
+    clock: &C,
+    identifiers: &mut I,
+    authorize: &Z,
+    versions: &V,
+    finance: &F,
+    actor: &AttachmentDispatchActor,
+    company: &CompanyId,
+    set_id: &str,
+    key: &str,
+    expected: i64,
+    environment: AttachmentEnvironment<'_>,
+    catalogue: &[&str],
+    role_modules: &[String],
+    compatibility_adapter: bool,
+) -> Result<GenericBindResult, Error>
+where
+    A: PgCommandAuthority,
+    C: Clock + Sync,
+    I: IdentifierSource + Send,
+    Z: GenericBindAuthorizePort,
+    V: GenericBindVersionPort,
+    F: FinanceAttachmentVersionPort + Sync,
+{
+    require_serializable(connection).await?;
+    bind_generic_record_in_unit(
+        connection,
+        authority,
+        clock,
+        identifiers,
+        authorize,
+        versions,
+        finance,
+        actor,
+        company,
+        set_id,
+        key,
+        expected,
+        environment,
+        catalogue,
+        role_modules,
+        compatibility_adapter,
+    )
+    .await
+    .map_err(PgTransactionError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_fresh_keeps_the_retained_target_changed_conflict() {
+        assert!(version_fresh(3, 3).is_ok());
+        let error = version_fresh(4, 3).unwrap_err();
+        assert_eq!(error.code, "ATTACHMENT_TARGET_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(
+            error.message,
+            "The record changed before evidence was bound."
+        );
+    }
+
+    #[test]
+    fn record_step_stays_fail_closed_with_the_retained_terminal() {
+        // Publication-source binds never call the step; record
+        // documents refuse until composition supplies per-owner CAS.
+        let error = step_unavailable();
+        assert_eq!(error.code, "RECORD_ATTACHMENT_BIND_UNSUPPORTED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(
+            error.message,
+            "This record does not support standalone document binding."
+        );
+    }
 }
