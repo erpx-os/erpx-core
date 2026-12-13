@@ -22,8 +22,8 @@ use crate::domain::accounts::{
     contact_record_id_for_key, record_id_for_key,
 };
 use crate::domain::leads_native::{
-    LeadChangePlan, LeadCreatePlan, canonical_lead_qualify_input, lead_operation,
-    lead_record_id,
+    LeadChangePlan, LeadChangeReceipt, LeadCreatePlan, canonical_lead_qualify_input,
+    lead_operation, lead_record_id,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
@@ -105,6 +105,25 @@ impl IntakeDescriptor {
                 "id": self.record_id,
                 "version": self.receipt_version,
             }),
+        }
+    }
+
+    /// Exact ledger result text. The qualify triple goes through
+    /// `LeadChangeReceipt` so its field order (`id`, `version`,
+    /// `opportunityId`) matches the mounted qualify result bytes;
+    /// serializing the `receipt()` map would sort keys alphabetically.
+    pub fn receipt_text(&self) -> String {
+        match &self.opportunity_id {
+            Some(opportunity_id) => {
+                let mounted = LeadChangeReceipt {
+                    id: self.record_id.clone(),
+                    version: self.receipt_version,
+                    opportunity_id: Some(opportunity_id.clone()),
+                };
+                serde_json::to_string(&mounted)
+                    .unwrap_or_else(|_| serde_json::to_string(&self.receipt()).unwrap_or_default())
+            }
+            None => serde_json::to_string(&self.receipt()).unwrap_or_default(),
         }
     }
 
@@ -443,7 +462,9 @@ mod tests {
         validate_guest_link, validate_guest_sharing, AccountLinkFinanceActor,
         AccountLinkFinanceInput, ContactCreateInput, GuestLinkInput, GuestSharingInput,
     };
-    use crate::domain::leads_native::{LeadActor, validate_lead_change, validate_lead_create};
+    use crate::domain::leads_native::{
+        LeadActor, LeadChangeInput, LeadChangeReceipt, validate_lead_change, validate_lead_create,
+    };
 
     fn actor() -> LeadActor {
         LeadActor {
@@ -568,6 +589,59 @@ mod tests {
         let mut other = plan.clone();
         other.action = "disqualify".into();
         assert!(IntakeDescriptor::lead_qualify("key-q", "lead-1", &other).is_err());
+    }
+
+    // D1 pin: the mounted qualify ledger fingerprints the raw
+    // `LeadChangeInput` (null optionals kept, `reason` third), while the
+    // intake descriptor fingerprints the trimmed canonical qualify input.
+    // Same key/operation/record on both routes therefore conflicts until
+    // the lead picks one identity; the intake route has never executed.
+    #[test]
+    fn qualify_canonical_input_diverges_from_mounted_raw_input() {
+        let value = serde_json::json!({
+            "action":"qualify","expectedVersion":3,"customerId":"customer-1",
+            "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
+        });
+        let plan = validate_lead_change(&actor(), &parse(value.clone())).unwrap();
+        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan).unwrap();
+        let raw: LeadChangeInput = parse(value);
+        let mounted = serde_json::to_string(&raw).unwrap();
+        assert_eq!(
+            mounted,
+            r#"{"action":"qualify","expectedVersion":3,"ownerId":null,"dueDate":null,"reason":"Reviewed customer","customerId":"customer-1","expectedValue":"100.00","closeDate":"2026-12-01"}"#
+        );
+        assert_ne!(mounted, d.canonical_input);
+    }
+
+    // D2 pin: `receipt_text()` bytes equal the mounted
+    // `LeadChangeReceipt` bytes for qualify (the plain `receipt()` map
+    // sorts keys), so the reply envelope needs no new shape once D1
+    // picks the canonical input.
+    #[test]
+    fn qualify_receipt_matches_mounted_receipt_bytes() {
+        let plan = validate_lead_change(
+            &actor(),
+            &parse(serde_json::json!({
+                "action":"qualify","expectedVersion":3,"customerId":"customer-1",
+                "expectedValue":"100.00","closeDate":"2026-12-01","reason":"Reviewed customer"
+            })),
+        )
+        .unwrap();
+        let d = IntakeDescriptor::lead_qualify("key-q", "lead-1", &plan).unwrap();
+        let mounted = LeadChangeReceipt {
+            id: "lead-1".into(),
+            version: 4,
+            opportunity_id: Some("opportunity-key-q".into()),
+        };
+        assert_eq!(serde_json::to_string(&mounted).unwrap(), d.receipt_text());
+        assert_eq!(
+            d.receipt_text(),
+            r#"{"id":"lead-1","version":4,"opportunityId":"opportunity-key-q"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&d.receipt()).unwrap(),
+            r#"{"id":"lead-1","opportunityId":"opportunity-key-q","version":4}"#
+        );
     }
 
     #[test]
