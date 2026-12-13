@@ -188159,6 +188159,33 @@
         "tests/unit/runtime/readiness-entry.test.ts"
       ],
       "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "quality",
+      "modules": [
+        "quality"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Quality final-head audit: exactly one irreducible canonical evidenceHead, no TS file owns a SELECT literal outside it."
+      },
+      "apps": [
+        "supply"
+      ],
+      "packages": [
+        "@erpx/quality-server"
+      ],
+      "id": "quality.final-head-audit.unit",
+      "files": [
+        "tests/unit/quality/final-head-audit.test.ts"
+      ],
+      "framework": "vitest"
     }
   ]
 }
