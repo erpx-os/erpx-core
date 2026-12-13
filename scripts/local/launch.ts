@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { appendFile, stat, rename, unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { getRuntime,closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
@@ -60,7 +61,7 @@ if (readiness) {
   }
 }
 const executable=role==='tunnel'?join(base,'runtime/cloudflared/cloudflared'):process.execPath;
-const args=role==='tunnel'?['--no-autoupdate','tunnel','--loglevel','warn','--metrics','127.0.0.1:0','run','--token-file',join(base,'config/tunnel.token')]:[role==='web'?'server.js':'tools/jobs.mjs'];
+const args=role==='tunnel'?['--no-autoupdate','tunnel','--loglevel','warn','--metrics','127.0.0.1:0','run','--token-file',join(base,'config/tunnel.token')]:[role==='web'?(existsSync(join(current,'entry.mjs'))?'entry.mjs':'server.js'):'tools/jobs.mjs'];
 const child=spawn(executable,args,{cwd:current,env:process.env,stdio:['ignore','pipe','pipe']});
 child.stdout.on('data',output);child.stderr.on('data',output);
 for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{readiness?.kill(signal);child.kill(signal);});

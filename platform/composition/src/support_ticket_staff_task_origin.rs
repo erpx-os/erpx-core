@@ -1,0 +1,140 @@
+//! Exact Staff Task origin authority on the Support Ticket attachment
+//! transaction.
+//!
+//! TS parity chain: Ticket `sourceVisible` delegates a `staff_task`
+//! `source_record_json` to Records `visibleSourceRecord`
+//! (`modules/support/server/src/adapters/support-ticket-read.ts:21`), whose
+//! `staff_task` branch requires `records.read`, the assignment grant, and
+//! Operations `getTask` (`modules/records/server/src/application/source-record-policy.ts:30`),
+//! which runs Project purchase, Work purchase, the Project and Work row
+//! scopes, the participant row predicate, and linked-post readability
+//! (`modules/operations/server/src/adapters/staff-task-read.ts:78`,
+//! `modules/operations/server/src/application/staff-tasks.ts:203`).
+//!
+//! This module composes only committed Rust helpers on the caller's
+//! Holding transaction: Project point purchase, Work point purchase
+//! (including the scheduled Operations release and the `work.social`
+//! classifier), the Operations participant origin, the selected
+//! assignment Social post authority, and the Project/Work row scopes.
+//! Company derives from the selected work context, never from the
+//! caller. A visible result never mints a persisted Ticket origin:
+//! migration 1048 admits only typed POS, PMS and Asset Ticket sources
+//! (`support_ticket_attachment_sources` maps `staff_task` to `None`), so
+//! Ticket-kind admission stays with the Ticket policy. The caller owns
+//! the transaction and its leases; `lock_staff_task_social_post_sources`
+//! from `staff_task_social_post_authority` prepares the Social leases.
+
+use crate::staff_task_record_project_policy::{
+    project_task_purchase_access, project_task_read_scope,
+};
+use crate::staff_task_record_work_policy::{work_task_purchase_access, work_task_read_scope};
+use crate::staff_task_social_post_authority::staff_task_social_post_authorized;
+use erpx_commercial_server::public::purchases::{CommercialCatalogue, PackageEnforcementMode};
+use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+use erpx_operations_server::public::staff_tasks::read_staff_task_record_origin;
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_shared_server::public::{BusinessError, RecordId, TimestampMillis};
+use sqlx::PgConnection;
+
+type Error = PgTransactionError<BusinessError>;
+
+/// Point admission for a Staff Task source on the Ticket transaction, in
+/// the TS Project-then-Work order. `records.read` is required before any
+/// purchase decision, matching the Records `staff_task` branch; purchase
+/// and selected-actor failures propagate as errors, never as absence.
+pub async fn support_ticket_staff_task_purchase_access(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    catalogue: &CommercialCatalogue,
+    project_mode: PackageEnforcementMode,
+    work_mode: PackageEnforcementMode,
+    scheduled_release: bool,
+    task: &RecordId,
+    now: TimestampMillis,
+) -> Result<(), Error> {
+    current.require_permission("records.read")?;
+    project_task_purchase_access(
+        connection,
+        current,
+        catalogue,
+        project_mode,
+        task.as_str(),
+        now,
+    )
+    .await?;
+    work_task_purchase_access(
+        connection,
+        current,
+        catalogue,
+        work_mode,
+        scheduled_release,
+        task,
+        now,
+    )
+    .await
+}
+
+/// Row visibility for the same source: Operations participant origin,
+/// then selected-assignment Social post authority when the task has an
+/// origin post, then the Project and Work row scopes (the Work scope
+/// applies the `work.social` history classifier). No purchase decision
+/// is made here a second time; call
+/// [`support_ticket_staff_task_purchase_access`] first.
+pub async fn support_ticket_staff_task_origin_visible(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    catalogue: &CommercialCatalogue,
+    project_mode: PackageEnforcementMode,
+    work_mode: PackageEnforcementMode,
+    scheduled_release: bool,
+    task: &RecordId,
+    now: TimestampMillis,
+) -> Result<bool, Error> {
+    current.require_permission("records.read")?;
+    let company = &current.selection().workspace().company_id;
+    let Some(origin) =
+        read_staff_task_record_origin(connection, company, task, current.user_id()).await?
+    else {
+        return Ok(false);
+    };
+    if let Some(post) = &origin.post_id {
+        let post = RecordId::new(post.clone())?;
+        let selected = &current.selection().assignment().id;
+        if !staff_task_social_post_authorized(
+            connection,
+            company,
+            current.user_id(),
+            selected,
+            &post,
+            now,
+        )
+        .await?
+        {
+            return Ok(false);
+        }
+    }
+    let project =
+        project_task_read_scope(connection, current, catalogue, project_mode, now).await?;
+    let work = work_task_read_scope(
+        connection,
+        current,
+        catalogue,
+        work_mode,
+        scheduled_release,
+        now,
+    )
+    .await?;
+    if !project
+        .allows_task_project(connection, origin.project_id.as_deref())
+        .await?
+    {
+        return Ok(false);
+    }
+    work.allows_task(
+        connection,
+        task,
+        origin.project_id.as_deref(),
+        origin.template_id.as_deref(),
+    )
+    .await
+}

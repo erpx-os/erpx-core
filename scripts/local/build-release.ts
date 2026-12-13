@@ -1,4 +1,4 @@
-import { cp,mkdir,readFile,writeFile,symlink,rm,readdir,realpath } from 'node:fs/promises';
+import { cp,mkdir,readFile,writeFile,symlink,rm,readdir,realpath,chmod } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join,resolve,relative } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -56,6 +56,50 @@ const readiness = Bun.spawn(['cargo','build','--locked','--release','-p','erpx-p
 if(await readiness.exited!==0)throw new Error('OPERATOR_READINESS_BUILD_FAILED');
 await cp(join(resolve(process.env.CARGO_TARGET_DIR??'target'),'release','erpx-operator-readiness'),
   join(release,'tools','erpx-operator-readiness'));
+await chmod(join(release,'tools','erpx-operator-readiness'),0o755);
+// Candidate release entrypoint: direct `node entry.mjs` (and the web role in
+// launch.ts) must answer /api/ready from the native loopback authority, not
+// from a Next route that no longer exists. The wrapper reuses a preset
+// ERPX_OPERATOR_READINESS_ORIGIN (launch.ts / browser harness own the spawn
+// there), otherwise spawns tools/erpx-operator-readiness itself. Everything
+// else streams to the standalone server.js on an internal loopback port.
+// The native binary stays loopback-only on an ephemeral port; only the
+// public ready envelope crosses this ingress, with no cookie forwarding.
+const entrySource = [
+  "import {spawn} from 'node:child_process';",
+  "import {existsSync} from 'node:fs';",
+  "import {createServer as createHttpServer,request as httpRequest} from 'node:http';",
+  "import {connect as netConnect,createServer as createNetServer} from 'node:net';",
+  "import {join,dirname} from 'node:path';",
+  "import {createInterface} from 'node:readline';",
+  "import {fileURLToPath} from 'node:url';",
+  "const root=dirname(fileURLToPath(import.meta.url));",
+  "const host=process.env.HOSTNAME||'127.0.0.1';",
+  "const port=Number(process.env.PORT||3000);",
+  "if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('INVALID_ENTRY_PORT');",
+  "function validOrigin(value){try{const u=new URL(value);return u.protocol==='http:'&&u.hostname==='127.0.0.1'&&Number(u.port)>1023&&Number(u.port)<=65535&&u.pathname==='/';}catch{return false;}}",
+  "let origin=validOrigin(process.env.ERPX_OPERATOR_READINESS_ORIGIN)?process.env.ERPX_OPERATOR_READINESS_ORIGIN:undefined;",
+  "let readinessChild;",
+  "const readinessBin=join(root,'tools','erpx-operator-readiness');",
+  "function absolute(name){const value=process.env[name]??'';return value.startsWith('/');}",
+  "if(!origin&&existsSync(readinessBin)&&absolute('ERPX_DATA_DIR')&&absolute('ERPX_DATABASE_MANIFEST')){",
+  " readinessChild=spawn(readinessBin,[],{cwd:root,env:process.env,stdio:['ignore','pipe','inherit']});",
+  " origin=await new Promise((resolve,reject)=>{const lines=createInterface({input:readinessChild.stdout});const timer=setTimeout(()=>reject(new Error('OPERATOR_READINESS_START_TIMEOUT')),5000);lines.once('line',line=>{clearTimeout(timer);if(validOrigin(line))resolve(line);else reject(new Error('OPERATOR_READINESS_INVALID_ADDRESS'));});readinessChild.once('error',reject);readinessChild.once('exit',()=>reject(new Error('OPERATOR_READINESS_EXITED')));});",
+  "}",
+  "process.on('exit',()=>{try{readinessChild?.kill('SIGTERM');}catch{}});",
+  "async function freePort(){return await new Promise((resolve,reject)=>{const probe=createNetServer();probe.once('error',reject);probe.listen(0,'127.0.0.1',()=>{const value=probe.address().port;probe.close(()=>resolve(value));});});}",
+  "const internalPort=await freePort();",
+  "const next=spawn(process.execPath,[join(root,'server.js')],{cwd:root,env:{...process.env,HOSTNAME:'127.0.0.1',PORT:String(internalPort)},stdio:'inherit'});",
+  "for(const signal of ['SIGINT','SIGTERM'])process.on(signal,s=>{try{readinessChild?.kill(signal);}catch{}next.kill(signal);});",
+  "next.on('exit',code=>{try{readinessChild?.kill('SIGTERM');}catch{}process.exit(code??1);});",
+  "async function waitForNext(){for(let i=0;i<600;i++){if(next.exitCode!==null)return false;const ok=await new Promise(resolve=>{const socket=netConnect(internalPort,'127.0.0.1');socket.once('connect',()=>{socket.end();resolve(true);});socket.once('error',()=>resolve(false));});if(ok)return true;await new Promise(r=>setTimeout(r,100));}return false;}",
+  "if(!await waitForNext()){try{next.kill('SIGTERM');}catch{}throw new Error('ENTRY_NEXT_NOT_LISTENING');}",
+  "function proxy(target,req,res,ready){const headers={...req.headers};delete headers.host;delete headers.connection;if(ready){delete headers.cookie;delete headers['x-forwarded-host'];delete headers['x-forwarded-for'];}headers.host=target.host;const up=httpRequest({hostname:target.hostname,port:target.port,path:req.url,method:req.method,headers},upRes=>{res.writeHead(upRes.statusCode??502,upRes.headers);upRes.pipe(res);});up.once('error',()=>{if(ready&&!res.headersSent){res.writeHead(503,{'Cache-Control':'no-store','Content-Type':'application/json'});res.end(JSON.stringify({status:'unavailable'}));}else if(!res.headersSent){res.writeHead(502);res.end();}else res.destroy();});req.pipe(up);}",
+  "const nativeTarget=origin?new URL(origin):undefined;",
+  "const nextTarget=new URL('http://127.0.0.1:'+internalPort);",
+  "createHttpServer((req,res)=>{const path=(req.url||'/').split('?')[0];if(path==='/api/ready'){if(!nativeTarget){if(req.method==='OPTIONS'){res.writeHead(204,{Allow:'GET, HEAD, OPTIONS'});res.end();}else if(req.method!=='GET'&&req.method!=='HEAD'){res.writeHead(405,{Allow:'GET, HEAD, OPTIONS'});res.end();}else{res.writeHead(503,{'Cache-Control':'no-store','Content-Type':'application/json'});res.end(req.method==='HEAD'?undefined:JSON.stringify({status:'unavailable'}));}return;}proxy(nativeTarget,req,res,true);return;}proxy(nextTarget,req,res,false);}).listen(port,host);",
+].join('\n');
+await writeFile(join(release,'entry.mjs'),entrySource+'\n');
 await cp(join(work,'scripts/local/pms-provider-fixture.mjs'),join(release,'tools/pms-provider-fixture.mjs'));
 const productionDefines={'process.env.NODE_ENV':JSON.stringify('production')};
 const extraction=await Bun.build({entrypoints:[join(work,'scripts/legal/extract_docx.mjs')],outdir:join(release,'scripts/legal'),target:'node',format:'esm',naming:'extract_docx.mjs',env:'disable',define:productionDefines});
