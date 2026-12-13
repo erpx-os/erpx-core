@@ -662,6 +662,41 @@ describe("native lane 27 SSR origin binding", () => {
       .rejects.toMatchObject({ status: 503, code: "PROJECT_ACTUALS_LANE27_REQUEST_INVALID" });
   });
 
+  it("rejects decorated explicit Origins on the right host (scheme, port, userinfo, path)", async () => {
+    // Host-only matching let these through; the binding is the exact
+    // serialized origin, mirroring configuration() validation.
+    const decorated = [
+      "http://acme.jesadakorn.com",
+      "https://acme.jesadakorn.com:8443",
+      "https://user@acme.jesadakorn.com",
+      "https://acme.jesadakorn.com/projects",
+      "https://acme.jesadakorn.com@evil.example",
+    ];
+    for (const origin of decorated) {
+      await expect(withNativeEnv(configValue, new Headers({ host: "acme.jesadakorn.com", origin }), () => nativeProjectVisibleProjects(actor)))
+        .rejects.toMatchObject({ status: 503, code: "WORK_CONTEXT_CHANGED" });
+    }
+    // The signed selected reads share the same selection and must fail before
+    // any transport call on a decorated Origin.
+    const scoped = {
+      ...actor,
+      authority: { revision: 2, assignmentVersion: 3 },
+      assignmentId: "assignment-1",
+      branchId: "branch-1",
+      departmentId: "department-1",
+      role: "reviewer",
+      scope: { kind: "department", branchSlug: "north", departmentSlug: "accounts" },
+    } as Parameters<typeof readSelectedProjectWorkLogs>[0];
+    let calls = 0;
+    const transport: ActualsTransport = async () => { calls += 1; throw new Error("must not be called"); };
+    await expect(readSelectedProjectWorkLogs(
+      scoped, "project-1",
+      new Headers({ host: "acme.jesadakorn.com", origin: "http://acme.jesadakorn.com", cookie: "session=fixture" }),
+      env, transport,
+    )).rejects.toMatchObject({ status: 503, code: "WORK_CONTEXT_CHANGED" });
+    expect(calls).toBe(0);
+  });
+
   it("keeps the exact explicit Origin and Company binding guards in the SSR wrapper", async () => {
     const { seen, close } = await serveNative(
       () => ({ status: 200, body: JSON.stringify({ projects: [] }) }),

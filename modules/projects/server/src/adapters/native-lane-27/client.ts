@@ -185,8 +185,9 @@ function configuration(raw: string | undefined): Config {
  * no first-holding default: an unknown or ambiguous holding, a mismatched
  * Company or an explicit foreign Origin fails closed before any request reaches
  * the native owner. A missing Origin is only bound by the trusted SSR wrapper,
- * from the exact registered Host of that same Holding; the strict injectable
- * factory never falls back, keeping browser/mutation callers guarded.
+ * from the exact registered Host of that same Holding; internal callers that do
+ * not opt into that binding keep the non-binding path and fail closed instead
+ * of guessing an Origin.
  */
 function selectHolding(
   config: Config,
@@ -203,13 +204,25 @@ function selectHolding(
     return unavailable("WORK_CONTEXT_CHANGED");
   const origin = incoming.get("origin");
   if (origin !== null) {
-    let originHost: string;
+    let parsed: URL;
     try {
-      originHost = new URL(origin).host;
+      parsed = new URL(origin);
     } catch {
       return unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
     }
-    if (originHost !== new URL(holding.origin).host)
+    // Exact serialized-origin binding, mirroring configuration(): scheme, host
+    // and port must equal the configured Holding origin, with no userinfo and
+    // no path/query/fragment. A real Origin header is a serialized origin, so
+    // anything else (an http downgrade or a decorated URL on the right host)
+    // is a foreign caller, never the bound Holding.
+    if (
+      parsed.origin !== holding.origin ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== "/" ||
+      parsed.search ||
+      parsed.hash
+    )
       return unavailable("WORK_CONTEXT_CHANGED");
     return holding;
   }
@@ -520,9 +533,10 @@ function readerFor(
 /**
  * Trusted SSR wrapper factory. Server-rendered navigation carries the exact
  * registered Host but no Origin, so bind the missing Origin from that same
- * WorkContext Holding's configured origin. An explicit Origin is still checked,
- * so a foreign browser Origin is rejected and every mutation/identity guard
- * stays in force. `environment` and `transport` are injectable for tests.
+ * WorkContext Holding's configured origin. An explicit Origin is still checked
+ * for exact equality, so a foreign browser Origin is rejected and every
+ * mutation/identity guard stays in force. `environment` and `transport`
+ * default to the process environment and the shared native transport.
  */
 function createProjectSsrReader(
   actor: ProjectActualsActor,
