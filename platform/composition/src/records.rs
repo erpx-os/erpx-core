@@ -2562,6 +2562,192 @@ async fn count_point_gate(
     }
 }
 
+/// Legal point-read gate (NV014 A12 / NV028 slice-1c-15): mirrors TS
+/// `requireLegalWorkspaceRecordRead` — legal-disabled or a module
+/// outside `legal` admits; item-kind miss admits; the workspace
+/// guard kind (base/prod/eng/built by scheduled render, planner
+/// spliced) miss denies 404 `LEGAL_SOURCE_NOT_FOUND`; then the
+/// kind capability's `history` purchase. Unmatched scheduled shapes
+/// and planner rejections surface as 503 here (TS throws 500
+/// `NATIVE_LEGAL_READ_PLAN_INVALID`). Probe-less guards admit.
+async fn legal_point_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+    id: &str,
+) -> Result<PointGate, BusinessError> {
+    use erpx_legal_server::public::legal_read_plan::{
+        LEGAL_RD_ITEM_KIND, plan_legal_read,
+    };
+    use erpx_platform_administration_server::public::engineering_verification::{
+        engineering_verification_context, engineering_verification_predicate,
+    };
+    if module_id != "legal" {
+        return Ok(PointGate::Admit);
+    }
+    let mode = package_mode("ERPX_LEGAL_PACKAGE_ENFORCEMENT")?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(PointGate::Admit);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(PointGate::Admit);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let text = |value: &str| serde_json::Value::String(value.to_owned());
+    let opt_text = |value: &Option<String>| match value {
+        Some(value) => serde_json::Value::String(value.clone()),
+        None => serde_json::Value::Null,
+    };
+    let run_planned = |sql: &str, values: &[serde_json::Value]| {
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for value in values {
+            query = match value {
+                serde_json::Value::Null => query.bind(Option::<String>::None),
+                serde_json::Value::Bool(flag) => query.bind(flag),
+                serde_json::Value::Number(number) => match number.as_i64() {
+                    Some(int) => query.bind(int),
+                    None => return Err(record_probe_unavailable()),
+                },
+                serde_json::Value::String(text) => query.bind(text.clone()),
+                _ => return Err(record_probe_unavailable()),
+            };
+        }
+        Ok(query)
+    };
+    let planned_kind = plan_legal_read(LEGAL_RD_ITEM_KIND, &[text(id)])
+        .map_err(|_| record_probe_unavailable())?;
+    let kind_sql = renumber(&planned_kind.sql);
+    let kind_row = run_planned(&kind_sql, &planned_kind.values)?
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let Some(kind_row) = kind_row else {
+        return Ok(PointGate::Admit);
+    };
+    let item_kind: String = kind_row
+        .try_get("kind")
+        .map_err(|_| record_probe_unavailable())?;
+    let capability = match item_kind.as_str() {
+        "contract" | "template" => "legal.contracts",
+        "request" | "matter" | "counsel" | "ip" => "legal.matters",
+        _ => "legal.obligations",
+    };
+    let requester = actor.role == "legal_requester";
+    let vis = if requester { "r" } else { "n" };
+    let perm = if actor.modules.iter().any(|value| value == "legal")
+        && actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "legal.read")
+    {
+        "true"
+    } else {
+        "false"
+    };
+    let mgr = if actor.branch_id.is_none()
+        && actor.department_id.is_none()
+        && actor
+            .permissions
+            .iter()
+            .any(|permission| permission == "legal.manage")
+    {
+        "mgr"
+    } else {
+        "enf"
+    };
+    let scheduled = erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+        "legal_native.company_id",
+        "legal",
+    );
+    let production = std::env::var("NODE_ENV").ok().as_deref() == Some("production");
+    let eng_pred_false =
+        engineering_verification_predicate("engineering_subject.company_id") == "FALSE";
+    let rollout_tail = "FROM company_feature_rollouts f WHERE f.company_id=legal_native.company_id AND f.module_id='legal'";
+    let prod_guard = production
+        && eng_pred_false
+        && scheduled.starts_with("EXISTS(")
+        && scheduled.contains(rollout_tail)
+        && scheduled.contains("AND FALSE ELSE");
+    let eng_guard = engineering_verification_context().is_some()
+        && scheduled.contains("engineering_verification_contexts");
+    let built_stamp = scheduled.contains("company_release_acceptances")
+        && scheduled
+            .split("release.software_version='release-")
+            .nth(1)
+            .is_some_and(|tail| {
+                let hex: String = tail.chars().take_while(|ch| ch.is_ascii_hexdigit()).collect();
+                hex.len() == 64 && tail.len() > 64 && tail[64..].starts_with('\'')
+            });
+    let built_guard = production
+        && eng_pred_false
+        && scheduled.starts_with("EXISTS(")
+        && scheduled.contains(rollout_tail)
+        && built_stamp;
+    let mut scope_values: Vec<serde_json::Value> = vec![
+        text(id),
+        text(actor.company_id.as_str()),
+        opt_text(&actor.branch_id),
+        opt_text(&actor.branch_id),
+        opt_text(&actor.department_id),
+        opt_text(&actor.department_id),
+        text(actor.user_id.as_str()),
+    ];
+    if requester {
+        scope_values.push(text(actor.user_id.as_str()));
+    }
+    scope_values.push(text(actor.assignment_id.as_str()));
+    scope_values.push(text(actor.user_id.as_str()));
+    scope_values.push(text(actor.role.as_str()));
+    let guard_kind = if scheduled == "TRUE" {
+        format!("legal_rd_record_workspace_guard_{vis}_{perm}_{mgr}")
+    } else if prod_guard {
+        format!("legal_rd_record_workspace_guard_{vis}_{perm}_{mgr}_prod")
+    } else if eng_guard {
+        scope_values.push(text(mgr));
+        scope_values.push(text(&scheduled));
+        format!("legal_rd_record_workspace_guard_{vis}_{perm}_eng")
+    } else if built_guard {
+        scope_values.push(text(&scheduled));
+        format!("legal_rd_record_workspace_guard_{vis}_{perm}_{mgr}_built")
+    } else {
+        return Err(record_probe_unavailable());
+    };
+    let planned_guard =
+        plan_legal_read(&guard_kind, &scope_values).map_err(|_| record_probe_unavailable())?;
+    let guard_sql = renumber(&planned_guard.sql);
+    let visible = run_planned(&guard_sql, &planned_guard.values)?
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| record_probe_unavailable())?
+        .is_some();
+    if !visible {
+        return Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::NotFound,
+            "LEGAL_SOURCE_NOT_FOUND",
+            "The actual Legal source is unavailable in this workspace.",
+        )));
+    }
+    let outcome = capability_history(&mut connection, &company, capability, mode, clock.now())
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    if outcome.allowed {
+        Ok(PointGate::Admit)
+    } else {
+        Ok(PointGate::Deny(BusinessError::new(
+            FailureKind::Forbidden,
+            outcome.code.unwrap_or("PACKAGE_REQUIRED"),
+            "This package does not permit the requested work.",
+        )))
+    }
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
@@ -2658,6 +2844,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(error) => return Err(error),
             }
             match count_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(error) => return Err(error),
+            }
+            match legal_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(()),
                 PointGate::Deny(error) => Err(error),
             }
@@ -2730,6 +2920,10 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match count_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match legal_point_gate(&self.pool, &self.clock, actor, module_id, id).await? {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
             }
@@ -2863,6 +3057,11 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 PointGate::Deny(_) => return Ok(false),
             }
             match count_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
+            {
+                PointGate::Admit => {}
+                PointGate::Deny(_) => return Ok(false),
+            }
+            match legal_point_gate(&self.pool, &self.clock, actor, &row.module_id, &row.id).await?
             {
                 PointGate::Admit => Ok(true),
                 PointGate::Deny(_) => Ok(false),
