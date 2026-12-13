@@ -258,6 +258,24 @@ pub fn expense_source_read_scope_sql(
     }
 }
 
+/// Actor-checked scope assembly (retained `expenseSourceReadScope`
+/// unit match): the record unit restricts the Records surface only
+/// when it belongs to this actor and this Company; a
+/// missing/mismatched unit denies actual Expense sources (`FALSE`),
+/// exactly as retained. Composition should prefer this entry over
+/// [`expense_source_read_scope_sql`], which applies any unit it is
+/// handed unconditionally.
+pub fn expense_source_read_scope_sql_for_actor(
+    surface: ExpenseRecordSurface,
+    parts: &ExpenseSourceScopeParts<'_>,
+    unit: Option<&ExpenseRecordReadUnit>,
+    actor_key: &str,
+    company_id: &str,
+) -> ExpenseRecordSourceScope {
+    let unit = unit.filter(|unit| unit.matches(actor_key, company_id));
+    expense_source_read_scope_sql(surface, parts, unit)
+}
+
 /// Retained mode gate for the scope fragment: only enforced
 /// assembly restricts; disabled and shadow admit `TRUE` (shadow
 /// observation is the caller's purchased-access read, as retained).
@@ -624,7 +642,10 @@ pub(crate) async fn with_expense_workspace_record_read_with_mode<
         return run.run_records_search(connection, inherited).await;
     }
     if let Some(unit) = inherited {
-        if unit.actor_key != actor.unit_key {
+        // Retained inherited-unit match is the serialized actor AND
+        // the Company (`recordActor(actor)` + `companyId`); the
+        // bundle's purchase projection names that Company.
+        if !unit.matches(&actor.unit_key, &actor.purchase.company_id) {
             return Err(transaction_required(
                 "The record read belongs to its original Expense actor.",
             )
@@ -690,6 +711,10 @@ pub(crate) async fn with_expense_workspace_record_read_with_mode<
         company_id: company_id.to_owned(),
         ids: permitted_record_ids(&initial, &visible),
     };
+    // Retained source image: captured by a fresh candidate read
+    // after `permitted` is computed (not the `initial` read), and
+    // compared against the post-read re-read below.
+    let source_image = expense_record_candidates(connection, company_id).await?;
     let result = run.run_records_search(connection, Some(&unit)).await?;
     ports
         .flush_deferred_effects(connection)
@@ -708,7 +733,7 @@ pub(crate) async fn with_expense_workspace_record_read_with_mode<
             return Err(routing_authority_changed().into());
         }
     }
-    if expense_record_candidates(connection, company_id).await? != initial {
+    if expense_record_candidates(connection, company_id).await? != source_image {
         return Err(record_source_changed(
             "The native Expense record source changed before the read completed.",
         )
@@ -827,6 +852,39 @@ mod tests {
         let scope = expense_source_read_scope_sql(ExpenseRecordSurface::Records, &parts(), None);
         assert!(scope.where_sql.ends_with("AND FALSE))"));
         assert!(scope.args.is_empty());
+    }
+
+    #[test]
+    fn scope_for_actor_applies_unit_only_on_actor_and_company_match() {
+        let owned = unit("k", "company", &["r1"]);
+        let matched = expense_source_read_scope_sql_for_actor(
+            ExpenseRecordSurface::Records,
+            &parts(),
+            Some(&owned),
+            "k",
+            "company",
+        );
+        assert!(matched.where_sql.contains("erpx_json_each(?)"));
+        assert_eq!(matched.args, vec!["[\"r1\"]"]);
+        for (key, company) in [("other", "company"), ("k", "other-company")] {
+            let scope = expense_source_read_scope_sql_for_actor(
+                ExpenseRecordSurface::Records,
+                &parts(),
+                Some(&owned),
+                key,
+                company,
+            );
+            assert!(scope.where_sql.ends_with("AND FALSE))"), "{key}/{company}");
+            assert!(scope.args.is_empty(), "{key}/{company}");
+        }
+        let none = expense_source_read_scope_sql_for_actor(
+            ExpenseRecordSurface::Records,
+            &parts(),
+            None,
+            "k",
+            "company",
+        );
+        assert!(none.where_sql.ends_with("AND FALSE))"));
     }
 
     #[test]
