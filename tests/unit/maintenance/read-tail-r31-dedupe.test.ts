@@ -77,7 +77,8 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
     expect(texts[2]).not.toContain('existsGuardPrefix =');
     expect(texts[2]).toContain('export const subqueryHead');
     expect(texts[3]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
-    expect(texts[4]).toContain('const journalLineSum=');
+    expect(texts[4]).not.toContain('const journalLineSum=');
+    expect(texts[4]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
     expect(texts[4]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
     expect(texts[5]).toContain('maintenance_rd_exec_metric_asset_downtime_open_default');
     expect(texts[5]).toContain('nativeMaintenancePlan');
@@ -98,7 +99,7 @@ describe('maintenance read-tail r31 alias-row head reuse', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(18);
   });
 });

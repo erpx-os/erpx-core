@@ -80,7 +80,7 @@ describe('maintenance read-tail r30 alias-row head delegation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(18);
   });
 });

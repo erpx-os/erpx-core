@@ -60,7 +60,7 @@ describe('maintenance read-tail r28 native facts cutover', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(18);
   });
 });

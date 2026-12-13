@@ -29,10 +29,10 @@ import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
  * `purchase-sources.ts` are switched to the registered lock kinds
  * byte-identically (see native_read_sql.rs). A direct `database.batch`
  * consumer must route through an effects runner instead — the platform
- * batch path requires real Statement instances. The one remaining
- * direct-batch site is Finance `withFinanceSourceDocuments`
- * (retire.maintenance.lock-getters); route it via executeWithNativeEffects
- * at the same position, then drop that blocker pin. */
+ * batch path requires real Statement instances. Finance
+ * `withFinanceSourceDocuments` routes both its read-locks list and its
+ * fence() steps via executeWithNativeEffects at the same positions, so
+ * no direct-batch consumer receives these descriptors. */
 
 const BIND_COUNTS: Readonly<Record<string, number>> = {
   'maintenance_rd_attachment_image': 2,

@@ -342,25 +342,26 @@ describe('retired TS downtime-evidence transport',()=>{
  });
 });
 
-/** Fixed-SQL read-tail oracle for the Maintenance finance lineage source.
- * The debit and credit journal-line balance witnesses are one owner-local fixed
- * statement: both public consumers receive the identical composed SQL and no
- * duplicate TS query literal for the second sum remains. */
+/** Native oracle for the Maintenance finance lineage source. The debit and
+ * credit journal-line balance witnesses are one owner-fixed statement in the
+ * Rust registry (`maintenance_rd_finance_journal_sources`, zero binds); the
+ * TS module only plans that kind, so no TS composition remains to single-source. */
 describe('Maintenance finance record source fixed SQL',()=>{
  const file='../../../modules/maintenance/server/src/adapters/finance-record-sources.ts';
- it('single-sources both journal-line balance witnesses and keeps composed SQL intact',async()=>{
+ it('plans both journal-line balance witnesses through the native registry',async()=>{
   const {readFile}=await import('node:fs/promises');
   const source=await readFile(new URL(file,import.meta.url),'utf8');
-  expect(source.match(/const journalLineSum=/g)).toHaveLength(1);
-  expect(source).not.toContain('(SELECT sum(debit_minor) FROM finance_journal_lines');
-  expect(source).not.toContain('(SELECT sum(credit_minor) FROM finance_journal_lines');
-  expect(source.match(/SELECT/g)).toHaveLength(1);
-  const {maintenanceFinanceRecordSources}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
-  const journal=maintenanceFinanceRecordSources.journal;
-  expect(journal.startsWith("SELECT consumption.company_id,consumption.journal_id id")).toBe(true);
-  expect(journal).toContain("WHERE consumption.source_kind='maintenance' AND consumption.source_version<=work.version AND consumption.quantity_milli>0 AND consumption.value_minor>0");
-  expect(journal).toContain('(SELECT sum(debit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=consumption.value_minor');
-  expect(journal).toContain('(SELECT sum(credit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=consumption.value_minor');
+  expect(source).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+  expect(source).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_finance_sources",[])');
+  expect(source).not.toContain('const journalLineSum=');
+  expect(source).not.toContain('subqueryHead');
+  expect(source.match(/SELECT/g)).toBeNull();
+  const {maintenanceFinanceJournalSourceStatement}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
+  expect(typeof maintenanceFinanceJournalSourceStatement).toBe('function');
+  const sql=await readFile(new URL('../../../modules/maintenance/server/src/adapters/native_read_sql.rs',import.meta.url),'utf8');
+  expect(sql).toContain('(SELECT sum(debit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=consumption.value_minor');
+  expect(sql).toContain('(SELECT sum(credit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=consumption.value_minor');
+  expect(sql).toContain("WHERE consumption.source_kind='maintenance' AND consumption.source_version<=work.version AND consumption.quantity_milli>0 AND consumption.value_minor>0");
  });
 });
 
@@ -476,15 +477,16 @@ describe('Maintenance native read and guard plans',()=>{
    }
   };
   walk(srcRoot);
-  expect(total).toBe(1);
+  expect(total).toBe(0);
   expect(total).toBeLessThan(18);
  });
 });
 
 /** The Calendar in-list scope witness and the Finance journal-line balance sums
- * still share the one owner-local parenthesized subquery head. Both composed
- * statements stay byte-identical to their pre-dedupe literals; only the
- * package-obligations lock moved to the native registry. */
+ * were byte-identical through the one owner-local parenthesized subquery head.
+ * Both statements now live in the Rust registry (byte-identical, pinned there);
+ * TS keeps no composed copy and no subqueryHead import. The local renderer in
+ * projection-lookup.ts remains the head oracle for the retained heads. */
 describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
  const dir='../../../modules/maintenance/server/src/adapters/';
  const inListHead='(SELECT jsonb_array_elements_text(?::jsonb))';
@@ -515,15 +517,19 @@ describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
     expect(JSON.parse(String(init.body))).toEqual({kind:'maintenance_rd_calendar_facts_true',values:binds});
    } finally { fetchSpy.mockRestore(); vi.unstubAllEnvs(); }
   });
- it('keeps the Finance journal source byte-identical',async()=>{
-  const {createHash}=await import('node:crypto');
-  const {maintenanceFinanceRecordSources}=await import('../../../modules/maintenance/server/src/adapters/finance-record-sources');
-  const journal=maintenanceFinanceRecordSources.journal;
-  expect(journal).toContain(`${debitHead}=consumption.value_minor`);
-  expect(journal).toContain('(SELECT sum(credit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=consumption.value_minor');
-  expect(createHash('sha256').update(journal).digest('hex')).toBe('2cedd9f3f0a17c66a377638267556278a60c0c79c695f3dd7dde751097d539cc');
+ it('keeps the Finance journal source byte-identical in the native registry',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const finance=readFileSync(new URL(`${dir}finance-record-sources.ts`,import.meta.url),'utf8');
+  expect(finance).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+  expect(finance.match(/SELECT/g)).toBeNull();
+  // The byte-identical statement (sha256 2cedd9f3...) is pinned in the Rust
+  // registry test; TS only plans the closed kind with zero binds.
+  const sql=readFileSync(new URL(`${dir}native_read_sql.rs`,import.meta.url),'utf8');
+  expect(sql).toContain(`${debitHead}=consumption.value_minor`);
+  expect(sql).toContain('(SELECT sum(credit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=consumption.value_minor');
+  expect(sql).toContain('2cedd9f3f0a17c66a377638267556278a60c0c79c695f3dd7dde751097d539cc');
  });
- it('single-sources the head definition and leaves both callers inline-copy-free',async()=>{
+ it('leaves both native-planned callers inline-copy-free',async()=>{
   const {readFileSync}=await import('node:fs');
   const shared=readFileSync(new URL(`${dir}projection-lookup.ts`,import.meta.url),'utf8');
   const calendar=readFileSync(new URL(`${dir}calendar-maintenance-facts.ts`,import.meta.url),'utf8');
@@ -532,9 +538,11 @@ describe('Maintenance parenthesized subquery head reuse fixed SQL',()=>{
   expect(calendar).toContain('maintenance_rd_calendar_facts_true');
   expect(calendar).toContain('nativeMaintenanceReadAll');
   expect(calendar.match(/SELECT/g)).toBeNull();
-  expect(finance).toContain('import {subqueryHead} from "./projection-lookup"');
-  expect(finance).toContain('=>subqueryHead(`sum(${column}) FROM finance_journal_lines WHERE journal_id=journal.id`)');
-  expect(finance.match(/SELECT/g)).toHaveLength(1);
+  expect(calendar).not.toContain('subqueryHead');
+  expect(finance).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
+  expect(finance).not.toContain('subqueryHead');
+  expect(finance).not.toContain('journalLineSum');
+  expect(finance.match(/SELECT/g)).toBeNull();
   for(const text of [calendar,finance]){
    expect(text).not.toMatch(/INSERT\s+INTO|DELETE\s+FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory/i);
   }
@@ -712,16 +720,21 @@ describe('native Maintenance plan transport',()=>{
    expect(text).toContain('executeWithNativeEffects');
    expect(text).toContain('financeSourceDocumentReadLocks');
   }
-  // Former sole direct-batch site: withFinanceSourceDocuments now routes
-  // financeSourceDocumentReadLocks, which spreads the maintenance finance
-  // descriptor via financeSourceDocumentReadLeases. Platform batch throws
-  // CROSS_DATABASE_TRANSACTION on descriptors; the finance-owned cutover
-  // routes this via executeWithNativeEffects(transaction,
-  // financeSourceDocumentReadLocks(...), {db:transaction, companyId}) at the
-  // same position, so the descriptor runs on the caller unit.
+  // Both withFinanceSourceDocuments sites route their descriptor-bearing
+  // lists via executeWithNativeEffects at the same positions:
+  // financeSourceDocumentReadLocks (spreads the maintenance finance
+  // descriptor via financeSourceDocumentReadLeases) and fence() (includes
+  // financeDocumentSourceGuards, which spreads
+  // maintenanceFinanceSourceReadLocks(database) for assets.parts-costs).
+  // Platform batch throws CROSS_DATABASE_TRANSACTION on descriptors, so
+  // no transaction.batch may receive either list.
   const documents=await read('modules/finance/server/src/adapters/document-purchases.ts');
   expect(documents).toContain('maintenanceFinanceSourceReadLocks(database)');
   expect(documents).toContain('await executeWithNativeEffects(transaction,financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId})');
   expect(documents.split('await transaction.batch(financeSourceDocumentReadLocks(transaction,actor.companyId))').length-1).toBe(0);
+  expect(documents).toContain('capability==="assets.parts-costs"?maintenanceFinanceSourceReadLocks(database):[]');
+  expect(documents).toContain('await financeDocumentSourceGuards(transaction,actor,target.kind,target.id,target.capability');
+  expect(documents.split('await executeWithNativeEffects(transaction,await fence(),{db:transaction,companyId:actor.companyId})').length-1).toBe(2);
+  expect(documents.split('await transaction.batch(await fence())').length-1).toBe(0);
  });
 });

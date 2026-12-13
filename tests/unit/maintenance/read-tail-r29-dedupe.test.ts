@@ -41,7 +41,8 @@ describe('maintenance read-tail r29 descriptor-head delegation', () => {
     expect(texts[3]).not.toContain('export const factRow=');
     expect(texts[3]).not.toContain('export const scopedSourceCte=');
     expect(texts[3]).not.toContain('LOCK TABLE');
-    expect(texts[4]).toContain('const journalLineSum=');
+    expect(texts[4]).not.toContain('const journalLineSum=');
+    expect(texts[4]).toContain('nativeMaintenancePlan("maintenance_rd_finance_journal_sources", [], route)');
     expect(texts[5]).toContain('nativeMaintenanceLockEffect(database,"maintenance_lk_purchase_sources",[])');
     expect(texts[6]).toContain('maintenance_rd_calendar_facts_true');
     expect(texts[6]).toContain('nativeMaintenanceReadAll');
@@ -62,7 +63,7 @@ describe('maintenance read-tail r29 descriptor-head delegation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(18);
   });
 });
