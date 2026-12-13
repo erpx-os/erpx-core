@@ -8,7 +8,12 @@ const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 describe('Rust owner execution and payload parity pins', () => {
   it('executes owner SQL in the Rust registry adapter under a serializable read-only unit', () => {
     const sql = read('modules/records/server/src/adapters/record_registry.rs');
-    expect(sql).toContain('FROM workspace_records WHERE archived_at IS NULL');
+    // OCW981 row-projection fold: the shared head lives in record_context;
+    // the registry renders it through the exported macro.
+    const contextHead = read('modules/records/server/src/adapters/record_context.rs');
+    expect(contextHead).toContain('FROM workspace_records WHERE archived_at IS NULL');
+    expect(contextHead).toContain('macro_rules! records_workspace_record_head');
+    expect(sql).toContain('crate::records_workspace_record_head!()');
     expect(sql).toContain('SHOW transaction_isolation');
     expect(sql).toContain('SHOW transaction_read_only');
     expect(sql).toContain('"serializable"');

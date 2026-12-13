@@ -170,6 +170,12 @@ const sha = (sql: string) => createHash('sha256').update(sql).digest('hex');
 const literal = (source: string, name: string) => {
   const raw = new RegExp(`const ${name}: &str = r#"(.*?)"#;`, 's').exec(source)?.[1];
   if (raw !== undefined) return raw;
+  // OCW981 row-projection fold: the three workspace-record variants are
+  // rendered by one local macro; rebuild each from its folded head + tail
+  // so the SHA pins below still check the rendered bytes.
+  const foldedHead = /macro_rules! workspace_record_sql \{[\s\S]*?concat!\(\s*r#"(.*?)"#,/s.exec(source)?.[1];
+  const foldedTail = new RegExp(`const ${name}: &str = workspace_record_sql!\\("(.*?)"\\);`).exec(source)?.[1];
+  if (foldedHead !== undefined && foldedTail !== undefined) return foldedHead + foldedTail;
   return new RegExp(`const ${name}: &str =\\s*\\n?\\s*"(.*?)";`, 's').exec(source)?.[1];
 };
 

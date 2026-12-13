@@ -30,12 +30,27 @@ pub(crate) const AUTHORITY: &str = "SELECT EXISTS(SELECT 1 FROM assignments a \
    OR (a.scope_kind='branch' AND a.scope_node_id=$7::text) \
    OR (a.scope_kind='department' AND a.scope_node_id=$8::text)))";
 
-const SCOPED_SELECT: &str = "SELECT module_id,id,section_id,title,description,status,fields_json,\
- company_id,branch_id,department_id,version,created_by,updated_at \
- FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 AND id=$3 \
- AND (($5::text IS NOT NULL AND department_id=$5::text) \
-   OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) \
-   OR ($5::text IS NULL AND $4::text IS NULL))";
+/// Shared native workspace-record row head for the Records context and
+/// registry reads: the scope columns in wire order, the archived filter,
+/// and the Company/module binds `$1`/`$2`. Folded here once (OCW981,
+/// retire.records.row-projection-head) so the context point read and the
+/// registry list/page reads cannot drift; the planned `?`-dialect point
+/// reads keep their own narrower head in `native_records_read_sql`.
+#[macro_export]
+macro_rules! records_workspace_record_head {
+    () => {
+        "SELECT module_id,id,section_id,title,description,status,fields_json,\
+         company_id,branch_id,department_id,version,created_by,updated_at \
+         FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 AND "
+    };
+}
+
+const SCOPED_SELECT: &str = concat!(
+    records_workspace_record_head!(),
+    "id=$3 AND (($5::text IS NOT NULL AND department_id=$5::text) \
+    OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) \
+    OR ($5::text IS NULL AND $4::text IS NULL))"
+);
 
 pub(crate) fn map_record(row: &sqlx::postgres::PgRow) -> Result<RecordRow, sqlx::Error> {
     Ok(RecordRow {
@@ -364,5 +379,15 @@ mod tests {
         assert!(AUTHORITY.contains("iam_role_allows(a.role,a.company_id,'records.read')"));
         assert!(SCOPED_SELECT.contains("archived_at IS NULL"));
         assert!(SCOPED_SELECT.contains("department_id=$5::text"));
+    }
+
+    #[test]
+    fn scoped_select_keeps_the_retired_bytes_through_the_folded_head() {
+        assert_eq!(
+            SCOPED_SELECT,
+            "SELECT module_id,id,section_id,title,description,status,fields_json,company_id,branch_id,department_id,version,created_by,updated_at FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 AND id=$3 AND (($5::text IS NOT NULL AND department_id=$5::text) OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) OR ($5::text IS NULL AND $4::text IS NULL))"
+        );
+        assert_eq!(SCOPED_SELECT.len(), 395);
+        assert!(SCOPED_SELECT.starts_with(records_workspace_record_head!()));
     }
 }

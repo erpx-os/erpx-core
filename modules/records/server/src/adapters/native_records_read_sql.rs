@@ -95,12 +95,23 @@ const SQL_SOURCE_POLICY_ASSIGNMENT_GRANT: &str = r#"SELECT 1 FROM (SELECT "id","
 pub const RD_WORKSPACE_RECORD_COMPANY: &str = "records_rd_workspace_record_company";
 pub const RD_WORKSPACE_RECORD_BRANCH: &str = "records_rd_workspace_record_branch";
 pub const RD_WORKSPACE_RECORD_DEPARTMENT: &str = "records_rd_workspace_record_department";
-const SQL_WORKSPACE_RECORD_COMPANY: &str = r#"SELECT module_id,id,section_id,title,description,status,fields_json,version,created_by,updated_at
-    FROM workspace_records WHERE archived_at IS NULL AND module_id=? AND id=? AND company_id=?"#;
-const SQL_WORKSPACE_RECORD_BRANCH: &str = r#"SELECT module_id,id,section_id,title,description,status,fields_json,version,created_by,updated_at
-    FROM workspace_records WHERE archived_at IS NULL AND module_id=? AND id=? AND company_id=? AND branch_id=?"#;
-const SQL_WORKSPACE_RECORD_DEPARTMENT: &str = r#"SELECT module_id,id,section_id,title,description,status,fields_json,version,created_by,updated_at
-    FROM workspace_records WHERE archived_at IS NULL AND module_id=? AND id=? AND company_id=? AND department_id=?"#;
+/// The three scope variants share one planned row head; only the scope
+/// tail differs. Folded once here (OCW981,
+/// retire.records.row-projection-head) so the variants cannot drift and
+/// the TypeScript SHA pins in `native-records-read.test.ts` keep passing
+/// on the rendered bytes.
+macro_rules! workspace_record_sql {
+    ($tail:literal) => {
+        concat!(
+            r#"SELECT module_id,id,section_id,title,description,status,fields_json,version,created_by,updated_at
+    FROM workspace_records WHERE archived_at IS NULL AND module_id=? AND id=? AND company_id=?"#,
+            $tail
+        )
+    };
+}
+const SQL_WORKSPACE_RECORD_COMPANY: &str = workspace_record_sql!("");
+const SQL_WORKSPACE_RECORD_BRANCH: &str = workspace_record_sql!(" AND branch_id=?");
+const SQL_WORKSPACE_RECORD_DEPARTMENT: &str = workspace_record_sql!(" AND department_id=?");
 
 /// Native successor of the Commerce entrypoint linked-request read.
 pub const RD_COMMERCE_ENTRYPOINT_LINKED_REQUEST: &str =
@@ -619,6 +630,26 @@ mod tests {
             assert!(read.sql.contains("\n    FROM workspace_records"));
             assert!(read.sql.ends_with(scoped), "{}", kind);
         }
+    }
+
+    #[test]
+    fn workspace_record_variants_keep_the_retired_bytes_through_the_fold() {
+        let head = "SELECT module_id,id,section_id,title,description,status,fields_json,version,created_by,updated_at\n    FROM workspace_records WHERE archived_at IS NULL AND module_id=? AND id=? AND company_id=?";
+        assert_eq!(read_statement(RD_WORKSPACE_RECORD_COMPANY).expect("company kind").sql, head);
+        assert_eq!(
+            read_statement(RD_WORKSPACE_RECORD_BRANCH).expect("branch kind").sql,
+            format!("{head} AND branch_id=?")
+        );
+        assert_eq!(
+            read_statement(RD_WORKSPACE_RECORD_DEPARTMENT).expect("department kind").sql,
+            format!("{head} AND department_id=?")
+        );
+        // Byte lengths behind the TypeScript SHA-256 pins
+        // (968f8314… / 4b20d343… / ac31b9ee…) in
+        // tests/unit/records/native-records-read.test.ts.
+        assert_eq!(SQL_WORKSPACE_RECORD_COMPANY.len(), 192);
+        assert_eq!(SQL_WORKSPACE_RECORD_BRANCH.len(), 208);
+        assert_eq!(SQL_WORKSPACE_RECORD_DEPARTMENT.len(), 212);
     }
 
     #[test]

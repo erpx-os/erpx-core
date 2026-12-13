@@ -49,6 +49,33 @@ describe('Records row-projection head r12 cutover', () => {
     expect(existsSync(resolve(root, 'modules/records/server/src/adapters/read-tail-r32-sql.ts'))).toBe(false);
   });
 
+  test('the Rust row heads are folded to one source each with unchanged bytes (OCW981)', () => {
+    const readSql = read('modules/records/server/src/adapters/native_records_read_sql.rs');
+    const context = read('modules/records/server/src/adapters/record_context.rs');
+    const registry = read('modules/records/server/src/adapters/record_registry.rs');
+    // Planned ?-dialect head: one macro literal, three tails.
+    const readSqlHead = readSql.split('#[cfg(test)]')[0] ?? readSql;
+    expect(readSqlHead.match(/SELECT module_id,id,section_id,title,description,status,fields_json,version,created_by,updated_at/g) ?? []).toHaveLength(1);
+    expect(readSql).toContain('macro_rules! workspace_record_sql');
+    expect(readSql).toContain('workspace_record_sql!(" AND branch_id=?")');
+    expect(readSql).toContain('workspace_record_sql!(" AND department_id=?")');
+    // Native $-dialect head: one macro in record_context, invoked by both
+    // the context point read and the registry list macro.
+    // The macro literal is line-continued after `fields_json,`; count the
+    // contiguous prefix that precedes the break.
+    const nativeHeadPrefix = 'SELECT module_id,id,section_id,title,description,status,fields_json,';
+    const contextHeadSrc = context.split('#[cfg(test)]')[0] ?? context;
+    expect(contextHeadSrc.split(nativeHeadPrefix).length - 1).toBe(1);
+    const registryHeadSrc = registry.split('#[cfg(test)]')[0] ?? registry;
+    expect(registryHeadSrc).not.toContain(nativeHeadPrefix);
+    expect(context).toContain('macro_rules! records_workspace_record_head');
+    expect(registry).toContain('crate::records_workspace_record_head!()');
+    expect(registry).toContain('macro_rules! workspace_record_list_sql');
+    // Rendered-byte parity is pinned in Rust (record_context /
+    // record_registry / native_records_read_sql unit tests) and by the
+    // SHA oracle in native-records-read.test.ts for the planned variants.
+  });
+
   test('owner retirement:ts-statements drops 12 -> 11', () => {
     let total = 0;
     const walk = (dir: string) => {

@@ -15,29 +15,32 @@ use sqlx::{Connection, PgConnection};
 
 type Error = PgTransactionError<BusinessError>;
 
-const FORWARD: &str = "SELECT module_id,id,section_id,title,description,status,fields_json,\
- company_id,branch_id,department_id,version,created_by,updated_at \
- FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 \
- AND section_id=$3 \
- AND (($5::text IS NOT NULL AND department_id=$5::text) \
-   OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) \
-   OR ($5::text IS NULL AND $4::text IS NULL)) \
- AND ($6::text IS NULL OR strpos(lower(title || ' ' || COALESCE(description,'')), \
-   lower($6::text)) > 0) \
- AND ($7::bigint IS NULL OR (updated_at,id) < ($7::bigint,$8::text)) \
- ORDER BY updated_at DESC,id DESC LIMIT $9";
+/// The forward/reverse list statements differ only in the cursor
+/// comparison and ordering. The native row head is folded in
+/// `record_context` (`records_workspace_record_head!`); this macro owns
+/// the one shared list middle (section, scope, term search) so the two
+/// directions render byte-identically apart from their tails.
+macro_rules! workspace_record_list_sql {
+    ($comparison:literal, $order:literal) => {
+        concat!(
+            crate::records_workspace_record_head!(),
+            "section_id=$3 AND (($5::text IS NOT NULL AND department_id=$5::text) \
+             OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) \
+             OR ($5::text IS NULL AND $4::text IS NULL)) \
+             AND ($6::text IS NULL OR strpos(lower(title || ' ' || COALESCE(description,'')), \
+             lower($6::text)) > 0) \
+             AND ($7::bigint IS NULL OR (updated_at,id) ",
+            $comparison,
+            ")) ORDER BY ",
+            $order,
+            " LIMIT $9"
+        )
+    };
+}
 
-const REVERSE: &str = "SELECT module_id,id,section_id,title,description,status,fields_json,\
- company_id,branch_id,department_id,version,created_by,updated_at \
- FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 \
- AND section_id=$3 \
- AND (($5::text IS NOT NULL AND department_id=$5::text) \
-   OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) \
-   OR ($5::text IS NULL AND $4::text IS NULL)) \
- AND ($6::text IS NULL OR strpos(lower(title || ' ' || COALESCE(description,'')), \
-   lower($6::text)) > 0) \
- AND ($7::bigint IS NULL OR (updated_at,id) > ($7::bigint,$8::text)) \
- ORDER BY updated_at ASC,id ASC LIMIT $9";
+const FORWARD: &str =
+    workspace_record_list_sql!("< ($7::bigint,$8::text", "updated_at DESC,id DESC");
+const REVERSE: &str = workspace_record_list_sql!("> ($7::bigint,$8::text", "updated_at ASC,id ASC");
 
 pub struct PgRecordRegistry<'c> {
     connection: &'c mut PgConnection,
@@ -138,5 +141,28 @@ impl RecordRegistryRepository for PgRecordRegistry<'_> {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_and_reverse_keep_the_retired_list_bytes() {
+        assert_eq!(
+            FORWARD,
+            "SELECT module_id,id,section_id,title,description,status,fields_json,company_id,branch_id,department_id,version,created_by,updated_at FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 AND section_id=$3 AND (($5::text IS NOT NULL AND department_id=$5::text) OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) OR ($5::text IS NULL AND $4::text IS NULL)) AND ($6::text IS NULL OR strpos(lower(title || ' ' || COALESCE(description,'')), lower($6::text)) > 0) AND ($7::bigint IS NULL OR (updated_at,id) < ($7::bigint,$8::text)) ORDER BY updated_at DESC,id DESC LIMIT $9"
+        );
+        assert_eq!(
+            REVERSE,
+            "SELECT module_id,id,section_id,title,description,status,fields_json,company_id,branch_id,department_id,version,created_by,updated_at FROM workspace_records WHERE archived_at IS NULL AND company_id=$1 AND module_id=$2 AND section_id=$3 AND (($5::text IS NOT NULL AND department_id=$5::text) OR ($5::text IS NULL AND $4::text IS NOT NULL AND branch_id=$4::text) OR ($5::text IS NULL AND $4::text IS NULL)) AND ($6::text IS NULL OR strpos(lower(title || ' ' || COALESCE(description,'')), lower($6::text)) > 0) AND ($7::bigint IS NULL OR (updated_at,id) > ($7::bigint,$8::text)) ORDER BY updated_at ASC,id ASC LIMIT $9"
+        );
+        // The fold changed no rendered byte: the directions differ only
+        // in the cursor comparison and ordering tails.
+        assert_eq!(FORWARD.len(), 616);
+        assert_eq!(REVERSE.len(), 614);
+        assert!(FORWARD.starts_with(crate::records_workspace_record_head!()));
+        assert!(REVERSE.starts_with(crate::records_workspace_record_head!()));
     }
 }
