@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import {ppRd42FourColOwnerProjection} from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r42-sources';
-import {ppRd46NamedJoinSource} from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources';
+import {ppRdRound9ProjectionFragment} from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-round9-sources';
 import {platformOwnerProjectionSources} from '../../../modules/people-payroll/server/src/adapters/platform-owner-projection-sources';
 const orgRust = () => readFileSync(new URL('../../../modules/organization/server/src/adapters/organization_owner_write.rs', import.meta.url), 'utf8');
 
@@ -14,7 +14,7 @@ const uses = (name: string, symbol: string) => (src(name).match(new RegExp(symbo
 
 const render = {
   ppRd42FourColOwnerProjection: (a: string[]) => ppRd42FourColOwnerProjection(a[0], a[1]),
-  ppRd46NamedJoinSource: (a: string[]) => ppRd46NamedJoinSource(a[0], a[1], a[2]),
+  ppRdRound9ProjectionFragment: (a: string[]) => ppRdRound9ProjectionFragment('JOIN', a[0], a[1], a[2]),
 };
 type Sym = keyof typeof render | 'ppRd47GraphSnapshotProjection';
 type Row = { file: string; sym: Sym; args: string[]; literal: string; call: string };
@@ -133,8 +133,8 @@ describe('People Payroll read-tail r47 three-family dedupe', () => {
   test('the three shared builders own byte-identical, read-only literals', () => {
     expect(ppRd42FourColOwnerProjection('a,b,c,d', 't')).toBe('SELECT a,b,c,d FROM t');
     expect(ppRd42FourColOwnerProjection('a,b,c,d', 't').match(/\?/g)).toBeNull();
-    expect(ppRd46NamedJoinSource('"a"', 't', 'x')).toBe('JOIN (SELECT "a" FROM t) x');
-    expect(ppRd46NamedJoinSource('"a"', 't', 'x').match(/\?/g)).toBeNull();
+    expect(ppRdRound9ProjectionFragment('JOIN', '"a"', 't', 'x')).toBe('JOIN (SELECT "a" FROM t) x');
+    expect(ppRdRound9ProjectionFragment('JOIN', '"a"', 't', 'x').match(/\?/g)).toBeNull();
     for (const o of oracles) {
       if (o.sym === 'ppRd47GraphSnapshotProjection') {
         // Successor lives in the Organization owner-write Rust registry.
@@ -176,7 +176,7 @@ describe('People Payroll read-tail r47 three-family dedupe', () => {
     }
   });
 
-  test('locks, advisory, native kinds, cross-owner projections and r1-r46 builders stay untouched', () => {
+  test('locks, advisory, native kinds, cross-owner projections and r1-r45 builders stay untouched', () => {
     expect(src('payroll-adjustments.ts')).toContain('nativePpLock("pp_lock_adjustment_by_run"');
     expect(src('payroll-adjustments.ts')).toContain('nativePpLock("pp_lock_time_entry_share"');
     expect(src('payroll-statutory.ts')).toContain('nativePpLock(PP_LOCK_ADVISORY');
@@ -185,7 +185,8 @@ describe('People Payroll read-tail r47 three-family dedupe', () => {
     expect(src('platform-owner-projection-sources.ts')).toContain('PP_RD22_LEAVE_REQUESTS_PROJECTION_SQL');
     expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/collaboration-notification-snapshot-sources.ts', import.meta.url))).toBe(false);
     expect(src('pp-read-tail-r42-sources.ts')).toContain('export const ppRd42FourColOwnerProjection');
-    expect(src('pp-read-tail-r46-sources.ts')).toContain('export const ppRd46NamedJoinSource');
+    expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r46-sources.ts', import.meta.url))).toBe(false);
+    expect(src('pp-read-tail-round9-sources.ts')).toContain('export const ppRdRound9ProjectionFragment');
     expect(src('pp-read-tail-r45-sources.ts')).toContain('export const ppRd45CompRevisionProjection');
     for (const name of ['platform-owner-projection-sources.ts']) {
       expect(src(name), name + ' has no foreign r47 symbol').not.toMatch(/ppRd47(?!GraphSnapshotProjection)/);
@@ -205,6 +206,6 @@ describe('People Payroll read-tail r47 three-family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1261);
-    expect(total).toBe(137);
+    expect(total).toBe(66);
   });
 });
