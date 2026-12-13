@@ -6,7 +6,7 @@ use crate::domain::native_command;
 use serde_json::{Map, Value};
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
-use sqlx::{AssertSqlSafe, Column, Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Column, Connection, PgConnection, Row, TypeInfo};
 
 pub struct PgNativeCommandRepository<'a> {
     connection: &'a mut PgConnection,
@@ -55,28 +55,85 @@ fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
     }
     query
 }
-/// Decode one returned row into a JSON object keyed by column name. The
-/// admitted statements only RETURN scalar columns (the public-limit count),
-/// but decoding by column name keeps the transport generic for future rows.
+/// Decode one returned row into a JSON object keyed by column name. Dispatch
+/// on the column's Postgres type: sqlx `try_get` rejects a Rust type whose
+/// Postgres type differs (INT8 vs INT4, FLOAT8 vs FLOAT4), so probing i64/f64
+/// for every column silently nulls INT2/INT4/FLOAT4 values. The public-limit
+/// RETURNING count is INT8; the receipt probe `SELECT 1` is INT4.
 fn row_json(row: &PgRow) -> Value {
+    fn int<T>(row: &PgRow, name: &str) -> Option<Value>
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+        i64: From<T>,
+    {
+        row.try_get::<Option<T>, _>(name)
+            .ok()
+            .flatten()
+            .map(|value| Value::from(i64::from(value)))
+    }
     let mut object = Map::new();
     for column in row.columns() {
         let name = column.name();
-        let value = row
-            .try_get::<Option<i64>, _>(name)
-            .ok()
-            .flatten()
-            .map(Value::from)
-            .or_else(|| row.try_get::<Option<f64>, _>(name).ok().flatten().map(Value::from))
-            .or_else(|| row.try_get::<Option<bool>, _>(name).ok().flatten().map(Value::from))
-            .or_else(|| row.try_get::<Option<String>, _>(name).ok().flatten().map(Value::from))
-            .or_else(|| {
-                row.try_get::<Option<sqlx::types::Json<Value>>, _>(name)
-                    .ok()
-                    .flatten()
-                    .map(|json| json.0)
-            })
-            .unwrap_or(Value::Null);
+        let value = match column.type_info().name() {
+            "INT2" => int::<i16>(row, name),
+            "INT4" => int::<i32>(row, name),
+            "INT8" => int::<i64>(row, name),
+            "FLOAT4" => row
+                .try_get::<Option<f32>, _>(name)
+                .ok()
+                .flatten()
+                .map(|value| Value::from(f64::from(value))),
+            "FLOAT8" => row
+                .try_get::<Option<f64>, _>(name)
+                .ok()
+                .flatten()
+                .map(Value::from),
+            "BOOL" => row
+                .try_get::<Option<bool>, _>(name)
+                .ok()
+                .flatten()
+                .map(Value::from),
+            "JSON" | "JSONB" => row
+                .try_get::<Option<sqlx::types::Json<Value>>, _>(name)
+                .ok()
+                .flatten()
+                .map(|json| json.0),
+            "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" | "CHAR" => row
+                .try_get::<Option<String>, _>(name)
+                .ok()
+                .flatten()
+                .map(Value::from),
+            _ => row
+                .try_get::<Option<i64>, _>(name)
+                .ok()
+                .flatten()
+                .map(Value::from)
+                .or_else(|| {
+                    row.try_get::<Option<f64>, _>(name)
+                        .ok()
+                        .flatten()
+                        .map(Value::from)
+                })
+                .or_else(|| {
+                    row.try_get::<Option<bool>, _>(name)
+                        .ok()
+                        .flatten()
+                        .map(Value::from)
+                })
+                .or_else(|| {
+                    row.try_get::<Option<String>, _>(name)
+                        .ok()
+                        .flatten()
+                        .map(Value::from)
+                })
+                .or_else(|| {
+                    row.try_get::<Option<sqlx::types::Json<Value>>, _>(name)
+                        .ok()
+                        .flatten()
+                        .map(|json| json.0)
+                }),
+        }
+        .unwrap_or(Value::Null);
         object.insert(name.to_owned(), value);
     }
     Value::Object(object)
