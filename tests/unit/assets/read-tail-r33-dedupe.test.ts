@@ -63,13 +63,15 @@ describe('Assets read-tail r33 projection-from head family',()=>{
   // The pre-r33 literal, rebuilt verbatim from the same owner-owned fragments.
   const before=`SELECT ${projection} FROM operational_assets asset`;
   expect(assetProjectionFromSql(projection," operational_assets asset")).toBe(before);
-  // The cross-owner Maintenance consumer embeds this text in its fact-row CTE and
-  // must observe identical bytes after the delegation.
-  const maintLookup=readFileSync(resolve(__dirname,'../../../modules/maintenance/server/src/adapters/projection-lookup.ts'),'utf8');
-  expect(maintLookup).not.toContain('projectionLookup');
-  expect(maintLookup).toContain('export const subqueryHead');
+  // r23: the Maintenance TS subquery renderer (projection-lookup.ts) and its
+  // contract loader (read-head-sources.ts) are retired with zero production
+  // callers; the Rust read_head port owns the JSON contract templates and the
+  // cross-owner consumer observes identical bytes from the Rust registry.
+  expect(()=>readFileSync(resolve(__dirname,'../../../modules/maintenance/server/src/adapters/projection-lookup.ts'),'utf8')).toThrow(/ENOENT/);
+  expect(()=>readFileSync(resolve(__dirname,'../../../modules/maintenance/server/src/adapters/read-head-sources.ts'),'utf8')).toThrow(/ENOENT/);
   const maintRust=readFileSync(resolve(__dirname,'../../../modules/maintenance/server/src/adapters/read_head.rs'),'utf8');
   expect(maintRust).toContain('projection_head');
+  expect(maintRust).toContain('pub fn render_subquery(body: &str)');
   const text=src('adapters/package-obligations.ts');
   expect(text).not.toContain('assetPackageSettlementSources');
   expect(text).not.toContain('import {assetProjectionFromSql} from "./asset-scope-tuple"');
