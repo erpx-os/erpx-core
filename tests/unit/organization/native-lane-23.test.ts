@@ -58,7 +58,7 @@ afterEach(() => {
   else process.env.ERPX_NATIVE_ORGANIZATION_DIRECTORY_CONFIG = previousDirectoryConfig;
 });
 
-const useSharedConfig = (raw: string = NATIVE_CONFIG): void => {
+const applySharedConfig = (raw: string = NATIVE_CONFIG): void => {
   process.env.ERPX_NATIVE_ORGANIZATION_CONFIG = raw;
   delete process.env.ERPX_NATIVE_ORGANIZATION_DIRECTORY_CONFIG;
 };
@@ -119,11 +119,11 @@ describe('native lane 23 — organization directory hierarchy', () => {
         ),
       });
     const emptyPayload = { data: { node: null, units: [], attachment: null } };
-    useSharedConfig(make(1));
+    applySharedConfig(make(1));
     nativeRequest.mockResolvedValueOnce(jsonResponse(emptyPayload));
     await expect(nativeNodeReferences({ holdingId: 'id-0', holdingSlug: 'h-0' }, { companyId: 'company-1' }))
       .resolves.toEqual({ node: null, units: [], attachment: null });
-    useSharedConfig(make(64));
+    applySharedConfig(make(64));
     nativeRequest.mockResolvedValueOnce(jsonResponse(emptyPayload));
     await expect(nativeNodeReferences({ holdingId: 'id-63', holdingSlug: 'h-63' }, { companyId: 'company-1' }))
       .resolves.toEqual({ node: null, units: [], attachment: null });
@@ -135,7 +135,7 @@ describe('native lane 23 — organization directory hierarchy', () => {
       make(1, item => ({ ...item, host: 'other.example.test' })),
       make(1, item => ({ ...item, companyId: '' })),
     ]) {
-      useSharedConfig(raw);
+      applySharedConfig(raw);
       await expect(nativeNodeReferences({ holdingId: 'id-0', holdingSlug: 'h-0' }, { companyId: 'company-1' }))
         .rejects.toMatchObject({ status: 503, code: 'ORGANIZATION_DIRECTORY_HIERARCHY_CONFIG_INVALID' });
     }
@@ -143,7 +143,7 @@ describe('native lane 23 — organization directory hierarchy', () => {
   });
 
   it('selects the exact Holding from actor identity, origin or host', async () => {
-    useSharedConfig();
+    applySharedConfig();
     const emptyPayload = { data: { node: null, units: [], attachment: null } };
     const cases: Array<[Parameters<typeof nativeNodeReferences>[0], string, string]> = [
       [{ holdingId: 'h003', holdingSlug: 'erpx' }, '/api/v1/holdings/erpx/organization/node-references?companyId=company-1', 'erpx-internal.jesadakorn.com'],
@@ -168,7 +168,7 @@ describe('native lane 23 — organization directory hierarchy', () => {
     ['actor/origin disagreement', { holdingId: 'h001', holdingSlug: 'acme', origin: 'https://northstar.jesadakorn.com' }],
     ['empty selector', {}],
   ])('fails closed on %s without falling back to the first Holding', async (_label, target) => {
-    useSharedConfig();
+    applySharedConfig();
     await expect(nativeNodeReferences(target, { companyId: 'company-1' }))
       .rejects.toMatchObject({ status: 503, code: 'ORGANIZATION_DIRECTORY_HIERARCHY_TARGET_INVALID' });
     expect(nativeRequest).not.toHaveBeenCalled();
@@ -204,7 +204,7 @@ describe('native lane 23 — organization node references', () => {
   });
 
   it('strictly projects the native node-reference payload through the wrapper', async () => {
-    useSharedConfig();
+    applySharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(REF_PAYLOAD));
     const facts = await nativeNodeReferences(
       { holdingId: 'h001', holdingSlug: 'acme' },
@@ -222,7 +222,7 @@ describe('native lane 23 — organization node references', () => {
     ['missing attachment field', { data: { ...REF_PAYLOAD.data, attachment: { company_id: 'c1' } } }],
     ['unknown field', { data: { ...REF_PAYLOAD.data, extra: true } }],
   ])('fails closed on %s', async (_label, payload) => {
-    useSharedConfig();
+    applySharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(payload));
     await expect(
       nativeNodeReferences(
@@ -233,7 +233,7 @@ describe('native lane 23 — organization node references', () => {
   });
 
   it('fails closed on an invalid reference scope with no TS fallback', async () => {
-    useSharedConfig();
+    applySharedConfig();
     await expect(
       nativeNodeReferences(
         { holdingId: 'h001', holdingSlug: 'acme' },
@@ -244,7 +244,7 @@ describe('native lane 23 — organization node references', () => {
   });
 
   it('routes the reference read to the selected Holding with bounded query', async () => {
-    useSharedConfig();
+    applySharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(REF_PAYLOAD));
     const facts = await nativeNodeReferences(
       { holdingId: 'h002', holdingSlug: 'northstar' },
@@ -277,7 +277,7 @@ describe('native lane 23 — organization executive evidence', () => {
   });
 
   it('strictly projects the native evidence payload through the wrapper', async () => {
-    useSharedConfig();
+    applySharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(EVIDENCE_PAYLOAD));
     const ok = await nativeExecutiveEvidence(
       { holdingId: 'h001', holdingSlug: 'acme' },
@@ -295,7 +295,7 @@ describe('native lane 23 — organization executive evidence', () => {
   });
 
   it('fails closed on an invalid evidence request with no TS fallback', async () => {
-    useSharedConfig();
+    applySharedConfig();
     await expect(
       nativeExecutiveEvidence({ holdingId: 'h001', holdingSlug: 'acme' }, {
         kind: 'node-evidence', companyId: 'company-1', limit: 501,
@@ -310,7 +310,7 @@ describe('native lane 23 — organization executive evidence', () => {
   });
 
   it('fails closed locally when a single-record evidence read also carries search bounds', async () => {
-    useSharedConfig();
+    applySharedConfig();
     for (const scope of [
       { kind: 'node-evidence', companyId: 'company-1', nodeId: 'node-1', limit: 10 },
       { kind: 'node-evidence', companyId: 'company-1', nodeId: 'node-1', query: 'branch' },
@@ -323,7 +323,7 @@ describe('native lane 23 — organization executive evidence', () => {
   });
 
   it('allows a single-record evidence read with only a named cursor', async () => {
-    useSharedConfig();
+    applySharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(EVIDENCE_PAYLOAD));
     const facts = await nativeExecutiveEvidence(
       { holdingId: 'h001', holdingSlug: 'acme' },
@@ -337,7 +337,7 @@ describe('native lane 23 — organization executive evidence', () => {
   });
 
   it('posts a bounded evidence body to the selected Holding', async () => {
-    useSharedConfig();
+    applySharedConfig();
     nativeRequest.mockResolvedValueOnce(jsonResponse(EVIDENCE_PAYLOAD));
     const facts = await nativeExecutiveEvidence(
       { holdingId: 'h002', holdingSlug: 'northstar' },
