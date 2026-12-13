@@ -533,11 +533,17 @@ function createProjectSsrReader(
   return readerFor(actor, incoming, environment, transport, true);
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 /** Reader bound to the current Next request headers. */
 async function nativeProjectActualsReader(
   actor: ProjectActualsActor,
 ): Promise<ProjectActualsReader> {
-  return createProjectSsrReader(actor, await headers());
+  return createProjectSsrReader(actor, (await incomingHeaders()) ?? new Headers());
 }
 
 async function readSelectedProjectRows(
@@ -638,7 +644,7 @@ export async function nativeProjectCostSources(
   actor: WorkContext,
   projectId: string,
 ): Promise<ProjectCostSourceRow[]> {
-  return readProjectCostSources(actor, projectId, await headers());
+  return readProjectCostSources(actor, projectId, (await incomingHeaders()) ?? new Headers());
 }
 
 export async function nativeProjectHandoffWork(

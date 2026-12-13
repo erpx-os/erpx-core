@@ -156,8 +156,14 @@ function configuration(): Settings {
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs as number, holdings };
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 async function target(config: Settings, route?: MaintenancePlanRoute): Promise<Holding> {
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const host = incoming?.get('host') ?? null;
   let holding: Holding | undefined;
   if (route?.holdingSlug !== undefined) {

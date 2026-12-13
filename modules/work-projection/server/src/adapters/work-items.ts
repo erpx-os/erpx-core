@@ -60,10 +60,15 @@ function crmWorkItems(value: unknown): WorkItem[] {
         throw new ApiError(503, "NATIVE_CRM_WORK_RESPONSE_INVALID", "The native CRM work reply is invalid.");
     return value;
 }
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
 async function nativeCrmWork(actor: WorkContext): Promise<WorkItem[]> {
     const config = nativeCrmWorkConfiguration();
     if (!actor.holdingSlug) throw new ApiError(503, "NATIVE_CRM_WORK_UNAVAILABLE", "The native CRM work service is unavailable.");
-    const incoming = await headers().catch(() => new Headers());
+    const incoming = (await incomingHeaders()) ?? new Headers();
     const host = incoming.get("host");
     if (!host) throw new ApiError(503, "NATIVE_CRM_WORK_UNAVAILABLE", "The native CRM work service is unavailable.");
     const sent = new Headers({ host, accept: "application/json", "cache-control": "no-cache" });

@@ -97,8 +97,14 @@ function settings(raw: string): Settings {
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs as number, holdings };
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 async function targetFor(config: Settings, actor: WorkContext): Promise<Holding> {
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const host = incoming?.get('host') ?? null;
   const target = config.holdings.find(
     holding =>
@@ -146,7 +152,7 @@ export async function nativePlanningCommand<Result>(
   const target = await targetFor(config, actor);
   if (target.companyId !== undefined && target.companyId !== actor.companyId)
     throw unavailable('The current Company workspace changed. Reload and try again.');
-  const headersIn = await headers().catch(() => null);
+  const headersIn = await incomingHeaders();
   const h = new Headers({
     host: target.host,
     origin: target.origin,

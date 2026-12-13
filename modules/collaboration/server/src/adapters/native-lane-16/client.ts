@@ -125,11 +125,17 @@ function configuration(raw: string | undefined): Settings {
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 /** Resolve exactly one registered Holding. A WorkContext caller must name a
  * registered (holdingId, holdingSlug); a legacy fact caller is pinned by the
  * exact incoming Host. A configured companyId additionally pins the Company. */
 async function targetFor(config: Settings, actor?: Lane16Actor): Promise<Target> {
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const host = incoming?.get('host') ?? null;
   const contextCompany = incoming?.get('x-erpx-context-company') ?? undefined;
   if (actor) {

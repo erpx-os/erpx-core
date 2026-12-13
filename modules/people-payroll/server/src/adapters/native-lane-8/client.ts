@@ -247,11 +247,17 @@ export function lane8Configuration(raw: string | undefined = process.env[ENV]): 
   return { base: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
 
+/** Next throws synchronously outside a request scope, so `.catch` alone
+ * never runs; read inside try/catch and treat absence as no headers. */
+async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try { return await headers(); } catch { return null; }
+}
+
 /** Resolve exactly one registered Holding. No first-Holding default: an actor
  * must name a registered (holdingId, holdingSlug) pair, and a legacy fact caller
  * must present an exact registered Host. A configured companyId pins the actor. */
 async function targetFor(config: Config, actor?: Lane8Actor): Promise<Holding> {
-  const incoming = await headers().catch(() => null);
+  const incoming = await incomingHeaders();
   const host = incoming?.get("host") ?? null;
   if (actor) {
     if (!id(actor.holdingId) || !id(actor.holdingSlug) || !id(actor.companyId)) return targetChanged();
