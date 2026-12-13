@@ -140,4 +140,42 @@ describe('native Inventory lane-18 stock-availability contract', () => {
     delete process.env[envKey];
     await expect(readStockAvailability(acme, 'acme-co', null)).rejects.toMatchObject({ status: 503 });
   });
+
+  it('rejects an unbounded Company or branch scope before any transport call', async () => {
+    const calls = stubTransport(200, samplePayload);
+    await expect(readStockAvailability(acme, 'bad/../company', null)).rejects.toMatchObject({ status: 422, code: 'INVENTORY_LANE18_REQUEST_INVALID' });
+    await expect(readStockAvailability(acme, 'acme-co', '')).rejects.toMatchObject({ status: 422, code: 'INVENTORY_LANE18_REQUEST_INVALID' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('pins origin, cache and idempotency headers for a branched read', async () => {
+    const calls = stubTransport(200, { rows: [], count: 0 });
+    await readStockAvailability(acme, 'acme-co', 'branch-2');
+    const key = 'inv-lane18-' + createHash('sha256').update('h001').update('\u0000').update('acme-co').update('\u0000').update('branch-2').digest('hex').slice(0, 32);
+    expect(calls[0]!.headers['origin']).toBe('https://acme.jesadakorn.com');
+    expect(calls[0]!.headers['accept']).toBe('application/json');
+    expect(calls[0]!.headers['cache-control']).toBe('no-cache');
+    expect(calls[0]!.headers['idempotency-key']).toBe(key);
+  });
+
+  it('passes a native 4xx rejection through with its status and code', async () => {
+    stubTransport(422, { error: { code: 'INVENTORY_LANE18_REQUEST_INVALID', message: 'bad scope' } });
+    await expect(readStockAvailability(acme, 'acme-co', null)).rejects.toMatchObject({ status: 422, code: 'INVENTORY_LANE18_REQUEST_INVALID' });
+  });
+
+  it('fails closed on a reserved private port or a duplicated Holding host', async () => {
+    const calls = stubTransport(200, samplePayload);
+    process.env[envKey] = JSON.stringify({ ...DEV_ENV_JSON, privateBaseUrl: 'http://127.0.0.1:3100' });
+    await expect(readStockAvailability(acme, 'acme-co', null)).rejects.toMatchObject({ status: 503, code: 'INVENTORY_LANE18_CONFIG_INVALID' });
+    process.env[envKey] = JSON.stringify({ ...DEV_ENV_JSON, holdings: [DEV_ENV_JSON.holdings[0], DEV_ENV_JSON.holdings[0]] });
+    await expect(readStockAvailability(acme, 'acme-co', null)).rejects.toMatchObject({ status: 503, code: 'INVENTORY_LANE18_CONFIG_INVALID' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects a WorkContext actor whose Holding does not own the incoming Host', async () => {
+    const calls = stubTransport(200, samplePayload);
+    incomingHost.value = 'northstar.jesadakorn.com';
+    await expect(readStockAvailability(acme, 'acme-co', null)).rejects.toMatchObject({ status: 409, code: 'INVENTORY_LANE18_WORK_CONTEXT_CHANGED' });
+    expect(calls).toHaveLength(0);
+  });
 });
