@@ -354,6 +354,25 @@ const PORTAL_ENFORCED_SCHED_KINDS = new Set([
   'legal_rd_portal_shares_enforced',
   'legal_rd_portal_snapshot_image_enforced',
 ]);
+/** Read-scope enforced kinds (retire.legal.next-read-family-14) embed
+ * `legalReadScope`'s where clause, whose final segment is
+ * `legalReleasePredicate`: the scheduled segment scoped to
+ * `i.company_id`, or `(scheduled OR i.kind IN ('rule','template'))` for a
+ * branch/department-free manager. The fixed templates hardcoded that
+ * segment as TRUE. They splice the same `__SCHED__` slot with trailing
+ * `[dim, scheduled]` binds ('enf' | 'mgr'), rebuilt exactly like the
+ * metric/ops fragment planners. Open kinds keep their fixed `TRUE`
+ * where tails. */
+const READ_SCOPE_ENFORCED_SCHED_KINDS = new Set([
+  'legal_rd_service_items_n_enf',
+  'legal_rd_service_total_n_enf',
+  'legal_rd_service_counts_n_enf',
+  'legal_rd_service_items_r_enf',
+  'legal_rd_service_total_r_enf',
+  'legal_rd_service_counts_r_enf',
+  'legal_rd_ops_hold_preview_n_enf',
+  'legal_rd_ops_hold_preview_r_enf',
+]);
 const RUNTIME_PROD_SCHEDULED_RUNTIME = METRIC_PROD_SCHEDULED_I.split('i.company_id').join('runtime_legal_settings.company_id');
 const METRIC_LABELS_OBLIGATIONS: readonly string[] = ['s.state', "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')", 's.category'];
 const METRIC_LABELS_HOLDS: readonly string[] = ['h.state', 'i.kind'];
@@ -507,6 +526,26 @@ function plannedStatement(
       } else if (!Number.isSafeInteger(value) || value < 0) invalid();
     }
     const sql = template.split('__SCHED__').join(scheduled);
+    if (sql.length > MAX_SQL) invalid();
+    return { sql, values: binds };
+  }
+  if (READ_SCOPE_ENFORCED_SCHED_KINDS.has(kind)) {
+    const template = statement(KINDS, kind);
+    if ((template.match(/__SCHED__/g) ?? []).length !== 1) invalid();
+    const placeholders = (template.match(/\?/g) ?? []).length;
+    if (values.length !== placeholders + 2) invalid();
+    const dim = values[placeholders];
+    const scheduled = values[placeholders + 1];
+    if ((dim !== 'enf' && dim !== 'mgr') || typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
+    const binds = values.slice(0, placeholders);
+    for (const value of binds) {
+      if (value === null) continue;
+      if (typeof value === 'string') {
+        if (!value.length || value.length > MAX_VALUE) invalid();
+      } else if (!Number.isSafeInteger(value) || value < 0) invalid();
+    }
+    const segment = dim === 'mgr' ? `(${scheduled} OR i.kind IN ('rule','template'))` : scheduled;
+    const sql = template.split('__SCHED__').join(segment);
     if (sql.length > MAX_SQL) invalid();
     return { sql, values: binds };
   }

@@ -2161,6 +2161,31 @@ const PORTAL_ENFORCED_SCHED_KINDS: [&str; 3] = [
     LEGAL_RD_PORTAL_SNAPSHOT_IMAGE_ENFORCED,
 ];
 
+/// Read-scope enforced scheduled kinds (retire.legal.next-read-family-14):
+/// the service register reads (`legal_rd_service_items|total|counts_*_enf`)
+/// and the operations hold preview (`legal_rd_ops_hold_preview_*_enf`) embed
+/// `legalReadScope`'s where clause —
+/// `${legalItemPurchasePredicate} AND ${legalReleasePredicate}` — whose
+/// final segment is the release predicate: `scheduledFeaturePredicate(
+/// 'i.company_id','legal')` for ordinary actors, or
+/// `(scheduled OR i.kind IN ('rule','template'))` for a branch/department-
+/// free `legal.manage` holder. The fixed templates hardcoded that segment
+/// as `TRUE`, dropping the rollout segment (and the manager release) in
+/// production. The slot now splices one validated scheduled segment scoped
+/// to `i.company_id`, reconstructed by dim (`enf`/`mgr`) exactly like the
+/// metric/ops fragment planners. The open kinds keep their fixed `TRUE`
+/// where tails.
+const READ_SCOPE_ENFORCED_SCHED_KINDS: [&str; 8] = [
+    LEGAL_RD_SERVICE_ITEMS_N_ENF,
+    LEGAL_RD_SERVICE_TOTAL_N_ENF,
+    LEGAL_RD_SERVICE_COUNTS_N_ENF,
+    LEGAL_RD_SERVICE_ITEMS_R_ENF,
+    LEGAL_RD_SERVICE_TOTAL_R_ENF,
+    LEGAL_RD_SERVICE_COUNTS_R_ENF,
+    LEGAL_RD_OPS_HOLD_PREVIEW_N_ENF,
+    LEGAL_RD_OPS_HOLD_PREVIEW_R_ENF,
+];
+
 /// Unbuilt prod scheduled segment for the runtime-settings subject (the
 /// `METRIC_PROD_SCHEDULED_I` const with its subject substituted).
 const RUNTIME_PROD_SCHEDULED: &str = r#"EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=runtime_legal_settings.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))"#;
@@ -2195,6 +2220,44 @@ fn plan_portal_enforced_scheduled(
     artifact: &str,
 ) -> Result<LegalReadStatement, BusinessError> {
     plan_scheduled_slot(kind, values, artifact, valid_fragment_scheduled)
+}
+
+/// Plan one read-scope enforced kind (retire.legal.next-read-family-14):
+/// trailing values are `[dim, scheduled]`; the release segment is
+/// reconstructed from the validated scheduled form scoped to
+/// `i.company_id` (`scheduled` for `enf`, `(scheduled OR i.kind IN
+/// ('rule','template'))` for `mgr`), exactly as the retired
+/// `legalReleasePredicate` rendered it inline. Returned binds are the
+/// template binds unchanged.
+fn plan_read_scope_enforced_scheduled(
+    kind: &str,
+    values: &[Value],
+    artifact: &str,
+) -> Result<LegalReadStatement, BusinessError> {
+    let template = legal_read_plan_sql(kind).ok_or_else(invalid)?;
+    if template.matches("__SCHED__").count() != 1 {
+        return Err(invalid());
+    }
+    let binds = template.matches('?').count();
+    if values.len() != binds + 2 {
+        return Err(invalid());
+    }
+    let dim = values[binds].as_str().ok_or_else(invalid)?;
+    let scheduled = values[binds + 1].as_str().ok_or_else(invalid)?;
+    if !valid_fragment_scheduled(scheduled, artifact)
+        || !values[..binds].iter().all(valid_read_value)
+    {
+        return Err(invalid());
+    }
+    let segment = match dim {
+        "enf" => scheduled.to_owned(),
+        "mgr" => format!("({scheduled} OR i.kind IN ('rule','template'))"),
+        _ => return Err(invalid()),
+    };
+    Ok(LegalReadStatement {
+        sql: template.replace("__SCHED__", &segment),
+        values: values[..binds].to_vec(),
+    })
 }
 
 /// Shared scheduled-slot planner: the trailing value is validated against
@@ -2435,6 +2498,9 @@ pub fn plan_legal_read(kind: &str, values: &[Value]) -> Result<LegalReadStatemen
         kind if PORTAL_ENFORCED_SCHED_KINDS.contains(&kind) => {
             plan_portal_enforced_scheduled(kind, values, artifact_version())
         }
+        kind if READ_SCOPE_ENFORCED_SCHED_KINDS.contains(&kind) => {
+            plan_read_scope_enforced_scheduled(kind, values, artifact_version())
+        }
         kind if ENG_KINDS.contains(&kind) => plan_eng(kind, values, artifact_version()),
         kind if WORK_KINDS.contains(&kind) => {
             let sql = legal_read_plan_sql(kind).ok_or_else(invalid)?;
@@ -2649,7 +2715,7 @@ mod tests {
     fn fixed_read_contract_is_complete_bounded_and_read_only() {
         assert_eq!(
             digest(LEGAL_READ_PLAN_SOURCES_JSON),
-            "bc75ba0d3be85c5f80e34f6ddf876f366bcb4e116f4aa07e169c630522d31d30"
+            "3ce351777b170dd6139632a7d58e493ba580abeb0bbae05ed028e8b45b0e2f8d"
         );
         let reads = legal_reads();
         assert_eq!(reads.len(), LEGAL_RD_KINDS.len());
@@ -4894,6 +4960,148 @@ mod tests {
     }
 
     #[test]
+    fn read_scope_enforced_scheduled_plans_the_scheduled_forms_and_fails_closed() {
+        // retire.legal.next-read-family-14: the service register reads and
+        // the operations hold preview embed `legalReadScope`'s where clause,
+        // whose final segment is `legalReleasePredicate`: the scheduled
+        // segment for ordinary actors, `(scheduled OR i.kind IN
+        // ('rule','template'))` for a branch/department-free manager. The
+        // fixed templates hardcoded TRUE there; the slot now splices one
+        // validated scheduled segment scoped to `i.company_id`, rebuilt by
+        // dim. TRUE/enf keeps the dev byte shape; prod/built/eng splice
+        // byte-exactly and all else fails closed.
+        let stamp = format!("release-{}", "f".repeat(64));
+        let built = format!(
+            "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal' AND {})",
+            BUILT_ROLLOUT_ACTIVE_TEMPLATE.replace("__LEGAL_RELEASE__", &stamp)
+        );
+        const ACCEPTED: &str = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+        let fp = "a".repeat(64);
+        let mf = "b".repeat(64);
+        let artifact = format!("release-{fp}");
+        let eng = format!(
+            "(SELECT ({ACCEPTED} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='{fp}' AND engineering.software_version='release-{fp}' AND engineering.release_manifest_sha256='{mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT i.company_id::text company_id) engineering_subject)"
+        );
+        let eng_wrong_subject = eng.replace(
+            "SELECT i.company_id::text company_id",
+            "SELECT runtime_legal_settings.company_id::text company_id",
+        );
+        let cases: [(&str, usize); 8] = [
+            (LEGAL_RD_SERVICE_ITEMS_N_ENF, 17),
+            (LEGAL_RD_SERVICE_TOTAL_N_ENF, 16),
+            (LEGAL_RD_SERVICE_COUNTS_N_ENF, 6),
+            (LEGAL_RD_SERVICE_ITEMS_R_ENF, 18),
+            (LEGAL_RD_SERVICE_TOTAL_R_ENF, 17),
+            (LEGAL_RD_SERVICE_COUNTS_R_ENF, 7),
+            (LEGAL_RD_OPS_HOLD_PREVIEW_N_ENF, 7),
+            (LEGAL_RD_OPS_HOLD_PREVIEW_R_ENF, 8),
+        ];
+        for (kind, bind_count) in cases {
+            let template = legal_read_plan_sql(kind).unwrap();
+            assert_eq!(template.matches("__SCHED__").count(), 1, "{kind}");
+            assert_eq!(template.matches('?').count(), bind_count, "{kind}");
+            assert!(template.contains("AND __SCHED__"), "{kind} scheduled slot");
+            let binds: Vec<Value> = (0..bind_count).map(|_| json!("scope")).collect();
+            let payload = |dim: &str, scheduled: &str| {
+                let mut v = binds.clone();
+                v.push(json!(dim));
+                v.push(json!(scheduled));
+                v
+            };
+            for (scheduled, art) in [
+                ("TRUE", "unbuilt"),
+                (METRIC_PROD_SCHEDULED_I, "unbuilt"),
+                (built.as_str(), stamp.as_str()),
+                (eng.as_str(), artifact.as_str()),
+            ] {
+                let enf = plan_read_scope_enforced_scheduled(
+                    kind,
+                    &payload("enf", scheduled),
+                    art,
+                )
+                .unwrap();
+                assert_eq!(enf.values, binds, "{kind} enf binds");
+                assert_eq!(
+                    enf.sql,
+                    template.replace("__SCHED__", scheduled),
+                    "{kind} enf sql"
+                );
+                let mgr = plan_read_scope_enforced_scheduled(
+                    kind,
+                    &payload("mgr", scheduled),
+                    art,
+                )
+                .unwrap();
+                assert_eq!(mgr.values, binds, "{kind} mgr binds");
+                assert_eq!(
+                    mgr.sql,
+                    template.replace(
+                        "__SCHED__",
+                        &format!("({scheduled} OR i.kind IN ('rule','template'))")
+                    ),
+                    "{kind} mgr sql"
+                );
+            }
+            let dev = plan_read_scope_enforced_scheduled(kind, &payload("enf", "TRUE"), "unbuilt")
+                .unwrap();
+            assert!(dev.sql.contains("AND TRUE"), "{kind} TRUE release tail");
+            assert!(
+                plan_read_scope_enforced_scheduled(kind, &payload("enf", &built), "unbuilt")
+                    .is_err(),
+                "{kind} built must fail closed under the unbuilt artifact"
+            );
+            for bad in [
+                "FALSE".to_owned(),
+                "TRUE; DROP TABLE legal_items".to_owned(),
+                RUNTIME_PROD_SCHEDULED.to_owned(),
+                eng_wrong_subject.clone(),
+                String::new(),
+            ] {
+                assert!(
+                    plan_read_scope_enforced_scheduled(kind, &payload("enf", &bad), &artifact)
+                        .is_err(),
+                    "{kind} must reject scheduled {bad}"
+                );
+            }
+            assert!(
+                plan_read_scope_enforced_scheduled(kind, &binds, "unbuilt").is_err(),
+                "{kind} missing dim+scheduled"
+            );
+            let mut missing_scheduled = binds.clone();
+            missing_scheduled.push(json!("enf"));
+            assert!(
+                plan_read_scope_enforced_scheduled(kind, &missing_scheduled, "unbuilt").is_err(),
+                "{kind} missing scheduled"
+            );
+            let mut extra = payload("enf", "TRUE");
+            extra.push(json!("extra"));
+            assert!(
+                plan_read_scope_enforced_scheduled(kind, &extra, "unbuilt").is_err(),
+                "{kind} extra bind"
+            );
+            assert!(
+                plan_read_scope_enforced_scheduled(kind, &payload("open", "TRUE"), "unbuilt")
+                    .is_err(),
+                "{kind} bogus dim"
+            );
+            let mut empty_first = binds.clone();
+            empty_first[0] = json!("");
+            empty_first.push(json!("enf"));
+            empty_first.push(json!("TRUE"));
+            assert!(
+                plan_read_scope_enforced_scheduled(kind, &empty_first, "unbuilt").is_err(),
+                "{kind} empty first bind"
+            );
+            assert!(plan_legal_read(kind, &payload("enf", "TRUE")).is_ok());
+            assert!(plan_legal_read(kind, &payload("mgr", METRIC_PROD_SCHEDULED_I)).is_ok());
+            assert!(
+                plan_legal_read(kind, &payload("enf", &built)).is_err(),
+                "{kind} built must fail closed in the unbuilt artifact"
+            );
+        }
+    }
+
+    #[test]
     fn fixed_read_plan_accepts_exact_payloads_and_rejects_wrong_arity_or_values() {
         for kind in LEGAL_RD_KINDS {
             let count = legal_read_plan_bind_count(kind).unwrap();
@@ -4923,6 +5131,7 @@ mod tests {
             if RUNTIME_CAPABILITY_KINDS.contains(&kind)
                 || INVITATION_SHARE_KINDS.contains(&kind)
                 || PORTAL_ENFORCED_SCHED_KINDS.contains(&kind)
+                || READ_SCOPE_ENFORCED_SCHED_KINDS.contains(&kind)
             {
                 // Runtime-settings kinds additionally require the trailing
                 // scheduled segment; covered by the dedicated planner tests.

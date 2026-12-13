@@ -1872,6 +1872,69 @@ describe('native Legal fixed read cutover', () => {
     }
   });
 
+  it('plans read-scope enforced scheduled forms exactly and fails closed (retire.legal.next-read-family-14)', async () => {
+    const rust = await readFile(new URL('../../../modules/legal/server/src/adapters/native_read_plan.rs', import.meta.url), 'utf8');
+    const prodSched = rust.match(/const METRIC_PROD_SCHEDULED_I: &str = r#"([\s\S]*?)"#;/)![1];
+    const wrongProdSched = rust.match(/const RUNTIME_PROD_SCHEDULED: &str = r#"([\s\S]*?)"#;/)![1];
+    const service = await readFile(new URL('../../../modules/legal/server/src/adapters/legal/service.ts', import.meta.url), 'utf8');
+    const operations = await readFile(new URL('../../../modules/legal/server/src/adapters/legal/operations.ts', import.meta.url), 'utf8');
+    const pmsRs = await readFile(new URL('../../../modules/pms/server/src/adapters/native_read_dynamic_sql.rs', import.meta.url), 'utf8');
+    const caseTpl = pmsRs.match(/pub const ROLLOUT_ACTIVE: &str = r#"([\s\S]*?)"#;\n/)![1];
+    const stamp = `release-${'f'.repeat(64)}`;
+    const builtSched = `EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal' AND ${caseTpl.split('__PMS_RELEASE__').join(stamp)})`;
+    const accepted = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+    const fp = 'a'.repeat(64), mf = 'b'.repeat(64);
+    const engSched = `(SELECT (${accepted} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT i.company_id::text company_id) engineering_subject)`;
+    const wrongEng = engSched.replace('SELECT i.company_id::text company_id', 'SELECT runtime_legal_settings.company_id::text company_id');
+    const code = (run: () => unknown): string | null => {
+      try { run(); return null; } catch (error) { return (error as { code?: string }).code ?? null; }
+    };
+    expect(service).toContain("scheduledFeaturePredicate('i.company_id','legal')");
+    expect(operations).toContain("scheduledFeaturePredicate('i.company_id','legal')");
+    expect(rust).toContain('READ_SCOPE_ENFORCED_SCHED_KINDS');
+    expect(rust).toContain('plan_read_scope_enforced_scheduled');
+    const cases: [string, number][] = [
+      ['legal_rd_service_items_n_enf', 17],
+      ['legal_rd_service_total_n_enf', 16],
+      ['legal_rd_service_counts_n_enf', 6],
+      ['legal_rd_service_items_r_enf', 18],
+      ['legal_rd_service_total_r_enf', 17],
+      ['legal_rd_service_counts_r_enf', 7],
+      ['legal_rd_ops_hold_preview_n_enf', 7],
+      ['legal_rd_ops_hold_preview_r_enf', 8],
+    ];
+    for (const [kind, bindCount] of cases) {
+      const template = reads[kind as keyof typeof reads];
+      const binds = Array.from({ length: bindCount }, (_, i) => `b${i}`);
+      expect((template.match(/__SCHED__/g) ?? []).length).toBe(1);
+      expect((template.match(/\?/g) ?? []).length).toBe(bindCount);
+      expect(template).toContain('AND __SCHED__');
+      expect(template).not.toContain('AND TRUE');
+      expect(template).toContain('legal_purchase_clock');
+      for (const [dim, sched] of [['enf', 'TRUE'], ['mgr', 'TRUE'], ['enf', prodSched], ['mgr', prodSched], ['enf', builtSched], ['mgr', builtSched], ['enf', engSched], ['mgr', engSched]] as const) {
+        const segment = dim === 'mgr' ? `(${sched} OR i.kind IN ('rule','template'))` : sched;
+        const planned = nativeLegalPlannedStatement(kind, [...binds, dim, sched]);
+        expect(planned.values).toEqual(binds);
+        expect(planned.sql).toBe(template.split('__SCHED__').join(segment));
+        expect(planned.sql).not.toContain('__SCHED__');
+      }
+      // Dev byte parity: enf/TRUE is the retired fixed TRUE release tail.
+      const dev = nativeLegalPlannedStatement(kind, [...binds, 'enf', 'TRUE']).sql;
+      expect(dev).toContain('AND TRUE');
+      expect(nativeLegalPlannedStatement(kind, [...binds, 'mgr', 'TRUE']).sql).toContain("AND (TRUE OR i.kind IN ('rule','template'))");
+      expect(code(() => nativeLegalPlannedStatement(kind, binds))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'enf']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'enf', 'TRUE', 'extra']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'open', 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'enf', 'FALSE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'enf', 'TRUE; DROP TABLE legal_items']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'enf', wrongProdSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'mgr', wrongProdSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, [...binds, 'enf', wrongEng]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+      expect(code(() => nativeLegalPlannedStatement(kind, ['', ...binds.slice(1), 'enf', 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    }
+  });
+
   it('executes the owner statement on the caller unit with the original binds', async () => {
     const rows = [{ id: 'row-one' }];
     const { database, calls } = fake(rows);
