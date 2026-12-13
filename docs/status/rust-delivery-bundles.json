@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40771,
+    "revision": 40796,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T23:24:56.912Z",
-      "expiresAt": "2026-12-13T23:54:56.912Z",
+      "heartbeatAt": "2026-12-13T23:34:40.161Z",
+      "expiresAt": "2026-12-14T00:04:40.161Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52293,8 +52293,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T23:24:56.912Z",
-          "expiresAt": "2026-12-13T23:54:56.912Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259276,8 +259276,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T23:24:56.912Z",
-          "expiresAt": "2026-12-13T23:54:56.912Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289533,8 +289533,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T23:24:56.912Z",
-          "expiresAt": "2026-12-13T23:54:56.912Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421030,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T23:24:56.912Z",
-          "expiresAt": "2026-12-13T23:54:56.912Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421154,15 +421154,69 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "baseSha": "759bfa36051fc6c9fad7a95075f230c727c14934",
+        "implementedCommit": "36ae06d880311cab23c755e7ede7da778cfa06ee",
+        "lastPushedSha": "36ae06d880311cab23c755e7ede7da778cfa06ee",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-quality-server --lib",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "cargo check -p erpx-quality-server",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bunx tsc -p modules/quality/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bunx tsc -p modules/inventory/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bunx tsc -p modules/finance/server/tsconfig.json --noEmit",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "bun run test:catalogue",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/quality/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "36ae06d880311cab23c755e7ede7da778cfa06ee",
+            "before": 1,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "modules/quality/server/src/adapters/purchase-sources.ts",
@@ -421239,7 +421293,6 @@
           "tests/unit/quality/**",
           "tests/unit/inventory/**",
           "tests/unit/finance/**",
-          "tests/support/manufacturing/legacy-count/inventory-counts.ts",
           "tests/integration/inventory/inventory-lot-serial.test.ts",
           "tests/integration/finance/finance-operations-attachments.test.ts"
         ],
@@ -421256,7 +421309,7 @@
           "owner:legal",
           "heavy-build"
         ],
-        "nextAction": "Lead: insert this task JSON verbatim into executionPlan.tasks (R8W445 draft at .scratch/dev/lanes/R8W445/retire.quality.next-read-family-3.json), run bun scripts/testing/rust-migration-work.ts validate, claim for muse-lead, land cutover 1+2 patch drafts from R8W445 REPORT (or split cutover 2 finance second-level wrappers into a follow-up id if train size demands), then hand the owner-local deletion slice (step 3 in scope) to a claimed quality worker. Do not delete qualityPurchaseSourceRows/nativeQualityLockContract before steps 1-2 are green at the same HEAD.",
+        "nextAction": "Migrated Train R8-173 at 36ae06d880; fam4+ retained cross-owner consumers tracked separately",
         "planRef": "docs/production-plan.md#rust-migration-current",
         "procedureRef": "executionPlan.sliceProcedure",
         "workstream": "S16"
@@ -421639,6 +421692,190 @@
         "workstream": "S16",
         "scope": "Bind the launcher executive report/MCP and product-selection enumeration reads to native owner ports; keep single-product direct entry and dirty-product switch as transport-only. Surface files only: apps/launcher/src/** and packages/feature-apps/src/**. No local TS fallback once the native port is selected; explicit 503 when the owner port is unavailable.",
         "procedureRef": "executionPlan.sliceProcedure"
+      },
+      {
+        "goalId": "G4",
+        "owner": "finance",
+        "status": "in_progress",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T23:34:05.564Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.finance.tax-register-dead-reconciliation-sql",
+        "title": "Retire finance tax-register dead reconciliation SQL (W559)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/finance-tax-register.ts",
+          "modules/finance/server/src/adapters/finance-read-tail-r24-sql.ts"
+        ],
+        "resources": [
+          "owner:finance"
+        ],
+        "nextAction": "Deletion-only: dead reconciliationSql/missingSql/pendingCorrectionsSql (13 SELECT, live paths already native); re-scope test pins per W559 packet.",
+        "scope": null
+      },
+      {
+        "goalId": "G4",
+        "owner": "marketing",
+        "status": "in_progress",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T23:34:06.785Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.marketing.select-head-sql-residual",
+        "title": "Retire marketing select-head SQL literal (W560)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/marketing/server/src/adapters/select-head-sql.ts"
+        ],
+        "resources": [
+          "owner:marketing"
+        ],
+        "nextAction": "Single-file: replace SELECT-head renderer with JSON contract fill (W560); signature preserved, 9 consumers untouched.",
+        "scope": null
+      },
+      {
+        "goalId": "G4",
+        "owner": "collaboration",
+        "status": "in_progress",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T23:34:08.624Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.collaboration.next-read-family-15",
+        "title": "Collaboration read family-15 social source-access (W563 spec)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/collaboration/server/src/**",
+          "tests/unit/collaboration/**"
+        ],
+        "resources": [
+          "owner:collaboration"
+        ],
+        "nextAction": "Implement W563 fam15 spec: 17 notification_statement kinds cut social cluster 19->9; pin sweep toBe(19)->toBe(9) 37 files; oracles byte-unchanged.",
+        "scope": null
+      },
+      {
+        "goalId": "G4",
+        "owner": "manufacturing",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.manufacturing.eng-segment-mirror-residual",
+        "title": "Retire manufacturing eng-segment validator TS mirror (W561)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/manufacturing/server/src/adapters/native-manufacturing-read.ts"
+        ],
+        "resources": [
+          "owner:manufacturing"
+        ],
+        "nextAction": "Remove TS eng-segment validator mirror (native-manufacturing-read.ts:234-324) in favour of Rust validate_eng_segment; transport-test pin flips only (W561).",
+        "scope": null
+      },
+      {
+        "handoff": null,
+        "resources": [
+          "owner:quality",
+          "heavy-build"
+        ],
+        "dependsOn": [
+          "retire.quality.next-read-family-3"
+        ],
+        "goalId": "G4",
+        "owner": "quality",
+        "kind": "migration",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T23:33:47.728Z",
+          "heartbeatAt": "2026-12-13T23:34:40.161Z",
+          "expiresAt": "2026-12-14T00:04:40.161Z",
+          "generation": 356
+        },
+        "checks": [],
+        "allowedPaths": [
+          "modules/quality/server/src/adapters/native-customer-return-hold.ts",
+          "modules/quality/server/src/adapters/quality.ts",
+          "modules/quality/server/src/adapters/native-quality-read.ts",
+          "modules/quality/server/src/adapters/attachments-operational-facts.ts",
+          "tests/unit/quality/**"
+        ],
+        "requiredPorts": [],
+        "baseSha": null,
+        "lastPushedSha": null,
+        "retainedLegacy": [
+          {
+            "path": "modules/quality/server/src/adapters/native-customer-return-hold.ts",
+            "writes": 1,
+            "reads": 0,
+            "removalTaskId": "retire.quality.next-read-family-4",
+            "removalCondition": "Bespoke customer-return hold statement fetch (specGuard/hold/notification SQL objects from /quality/customer-return-hold-statement, consumed at adapters/quality.ts receiptHold via platform nativeStatement) is the sole quality TS statement path outside the native-quality-read bridge post-fam3. Retained-live write path, not a read family: converts only when a TS statement-descriptor port can decide the spec witness on the caller's serializable unit as Rust customer_return_hold_statements does. Lead may split a follow-up id for this pair instead of closing the entry under fam4. See R8W562 REPORT section 4."
+          }
+        ],
+        "title": "quality next read family 4: post-family-3 zero-SELECT closure",
+        "status": "in_progress",
+        "implementedCommit": null,
+        "nextAction": "Lead: land retire.quality.next-read-family-3 first (R8W496 WT slice plus W445 cutovers 1-2), re-grep the census at the integration HEAD, then insert this JSON verbatim (refresh baseSha), validate, and claim. Decide at insert: close fam4 as a zero-census closure with the customer-return-hold pair retained under fam4 retainedLegacy, or split that pair into a follow-up descriptor-port id and close fam4 with residual []. The dependsOn fam3 entry above sequences the insert after fam3 lands; drop it only if the train order guarantees the same ordering. Stamp actual check results/sourceShas at execution; never copy R8W496/R8W463 numbers.",
+        "workflowIds": [],
+        "blocker": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.quality.next-read-family-4"
       }
     ],
     "migrationProgress": {
@@ -421647,21 +421884,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3397,
-      "migratedPackets": 3241,
+      "totalPackets": 3402,
+      "migratedPackets": 3242,
       "statusCounts": {
         "pending": 6,
-        "in_progress": 4,
+        "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3241,
+        "migrated": 3242,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T23:24:56.921Z",
+    "updatedAt": "2026-12-13T23:34:40.171Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
