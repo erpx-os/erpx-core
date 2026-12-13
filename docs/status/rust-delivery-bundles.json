@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37893,
+    "revision": 37895,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -243533,31 +243533,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:45.292Z",
-          "heartbeatAt": "2026-12-13T07:18:28.326Z",
-          "expiresAt": "2026-12-13T07:48:28.326Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "7e963f4539abc042dad3ea5df9df99800187a8fb",
+        "lastPushedSha": "7e963f4539abc042dad3ea5df9df99800187a8fb",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261125-g",
-          "agentId": "retire-crm",
-          "at": "2026-11-25T19:04:53.208Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "r46 fold 40->39; remaining heads need cross-owner ports/composition"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:21:51.995Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "integrated 7e963f4539abc042dad3ea5df9df99800187a8fb; 5 pre-existing stale pins (records/workspace-record-source + analytics cutovers) belong to records integration follow-up"
         },
         "scopeRefinementRequired": false,
         "id": "retire.crm.next-read-family",
@@ -243570,7 +243563,7 @@
         "resources": [
           "owner:crm"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: r46 fold 40->39; remaining heads need cross-owner ports/composition"
+        "nextAction": "integrated 7e963f4539abc042dad3ea5df9df99800187a8fb; 5 pre-existing stale pins (records/workspace-record-source + analytics cutovers) belong to records integration follow-up"
       },
       {
         "goalId": "G4",
@@ -364087,8 +364080,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 11,
-        "in_progress": 14,
-        "ready_for_integration": 100,
+        "in_progress": 13,
+        "ready_for_integration": 101,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 367,
@@ -364097,7 +364090,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:20:40.249Z",
+    "updatedAt": "2026-12-13T07:21:52.009Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
