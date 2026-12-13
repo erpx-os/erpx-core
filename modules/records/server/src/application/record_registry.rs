@@ -85,6 +85,14 @@ where
     G: RecordRegistryGuard,
     R::Error: From<G::Error>,
 {
+    // Guard first: TS `assertModule` rejects unknown modules (404) before
+    // permission/module-access checks; the composition guard owns the
+    // known-module and owner gates. Permission/access stay as defense in
+    // depth for guard implementations that admit everything.
+    guard
+        .authorize_module(actor, query.module_id())
+        .await
+        .map_err(Into::into)?;
     actor.require_read(now)?;
     if !actor.permits_module(query.module_id()) {
         return Err(module_forbidden().into());
@@ -92,10 +100,7 @@ where
     if !repository.current_authority(actor, now).await? {
         return Err(context_changed().into());
     }
-    guard
-        .authorize_module(actor, query.module_id())
-        .await
-        .map_err(Into::into)
+    Ok(())
 }
 
 pub async fn record_registry_page<R, G>(

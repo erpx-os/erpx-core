@@ -121,15 +121,17 @@ pub async fn record_context_document<R: RecordContextRepository, G: RecordContex
 where
     R::Error: From<G::Error>,
 {
-    actor.require_read(now)?;
     validate_request(module_id, id)?;
+    // Guard first (see `record_registry::authorize`): unknown-module 404
+    // precedes permission/module-access checks, mirroring TS assertModule.
+    guard.authorize_source(actor, module_id, id).await?;
+    actor.require_read(now)?;
     if !actor.permits_module(module_id) {
         return Err(module_forbidden().into());
     }
     if !repository.current_authority(actor, now).await? {
         return Err(context_changed().into());
     }
-    guard.authorize_source(actor, module_id, id).await?;
     let row = repository
         .record(actor, module_id, id)
         .await?

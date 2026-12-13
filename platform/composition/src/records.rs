@@ -114,6 +114,27 @@ impl RecordsConfiguration {
     }
 }
 
+const MODULE_REGISTRY_JSON: &str = include_str!("../../catalogue/src/module-registry.json");
+
+/// Known-module check against the platform catalogue registry — the Rust
+/// counterpart of TS `findModule` (`platform-catalogue/module-registry`).
+/// TS `assertModule` rejects unknown modules with 404 before any
+/// permission or module-access check; the guards below mirror that order.
+fn known_module(module_id: &str) -> bool {
+    static IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        serde_json::from_str::<Value>(MODULE_REGISTRY_JSON)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|module| module.get("id").and_then(Value::as_str).map(ToOwned::to_owned))
+            .collect()
+    })
+    .iter()
+    .any(|id| id == module_id)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RecordsContextGuardImpl;
 
@@ -127,7 +148,9 @@ impl RecordContextGuard for RecordsContextGuardImpl {
         _: &'a str,
     ) -> erpx_records_server::public::record_context::RecordContextFuture<'a, (), Self::Error> {
         Box::pin(async move {
-            if actor.permits_module(module_id) {
+            if !known_module(module_id) {
+                Err(not_found())
+            } else if actor.permits_module(module_id) {
                 Ok(())
             } else {
                 Err(module_forbidden())
@@ -142,7 +165,7 @@ impl RecordContextGuard for RecordsContextGuardImpl {
         _: &'a str,
     ) -> erpx_records_server::public::record_context::RecordContextFuture<'a, bool, Self::Error>
     {
-        Box::pin(async move { Ok(actor.permits_module(module_id)) })
+        Box::pin(async move { Ok(known_module(module_id) && actor.permits_module(module_id)) })
     }
 }
 
@@ -159,7 +182,9 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
     ) -> erpx_records_server::public::record_registry::RecordRegistryFuture<'a, (), Self::Error>
     {
         Box::pin(async move {
-            if actor.permits_module(module_id) {
+            if !known_module(module_id) {
+                Err(not_found())
+            } else if actor.permits_module(module_id) {
                 Ok(())
             } else {
                 Err(module_forbidden())
@@ -173,7 +198,9 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
         row: &'a RecordRow,
     ) -> erpx_records_server::public::record_registry::RecordRegistryFuture<'a, bool, Self::Error>
     {
-        Box::pin(async move { Ok(actor.permits_module(&row.module_id)) })
+        Box::pin(async move {
+            Ok(known_module(&row.module_id) && actor.permits_module(&row.module_id))
+        })
     }
 }
 
@@ -1242,6 +1269,31 @@ mod guard_tests {
         );
         assert_eq!(
             block(registry.row_visible(&member, &row("finance"))).unwrap(),
+            false
+        );
+
+        // Unknown module: 404 even when the actor lists it (TS assertModule
+        // order — known-module check precedes permission/module access),
+        // and unknown targets/rows stay hidden.
+        let stranger = actor(&["nope-not-a-module"]);
+        assert_eq!(
+            block(context.authorize_source(&stranger, "nope-not-a-module", "record-1"))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            block(context.target_visible(&stranger, "nope-not-a-module", "record-1")).unwrap(),
+            false
+        );
+        assert_eq!(
+            block(registry.authorize_module(&stranger, "nope-not-a-module"))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            block(registry.row_visible(&stranger, &row("nope-not-a-module"))).unwrap(),
             false
         );
     }
