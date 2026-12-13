@@ -6,9 +6,11 @@
 //! schema-capped), the followup-list family (cursor `LIMIT ?`
 //! paged adapter-side at the 500-row transport cap) and the
 //! followup-filter family (joined-id `ANY` bind chunked
-//! adapter-side at 500 ids per execute) and the pricing-resolver
+//! adapter-side at 500 ids per execute), the pricing-resolver
 //! family (active-list `LIMIT 1` reads; items filtered to the ordered
-//! products by a joined-id `ANY` bind).
+//! products by a joined-id `ANY` bind) and the price-list family
+//! (cursor `LIMIT ?` paged adapter-side at 500; the transaction arm
+//! stays on caller-unit plan pages).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
@@ -63,10 +65,14 @@ pub trait SalesReadExecute: Send + Sync {
 /// `ANY` bind over `UNIQUE(price_list_id,product_id)`, so it returns at
 /// most one row per distinct ordered product — at most the order-line
 /// count, schema-capped at 20, and the TS caller fails closed above
-/// 500 distinct ids)
+/// 500 distinct ids) and price-list family (both statements end
+/// `LIMIT ?` behind a cursor predicate — NULLS-LAST-safe arms over
+/// the nullable `customer_id`, null-guard row-value over
+/// `UNIQUE(price_list_id,ordinal)`; the TS facts adapter pages at
+/// 500 on the autocommit arm and on the transaction arm alike)
 /// migrated from caller-unit plan transport to Rust row transport.
 /// Every other registered kind stays plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 39] = [
+pub const READ_EXECUTE_KINDS: [&str; 41] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -98,6 +104,8 @@ pub const READ_EXECUTE_KINDS: [&str; 39] = [
     "sales_rd_followup_filter_purchase_read_nosales",
     "sales_rd_followup_filter_purchase_deny_sales",
     "sales_rd_followup_filter_purchase_deny_nosales",
+    "sales_rd_price_list_active",
+    "sales_rd_price_list_items_active",
     "sales_rd_executive_search_projection",
     "sales_rd_executive_search_projection_cursor",
     "sales_rd_executive_search_projection_query",
@@ -580,11 +588,59 @@ mod tests {
     }
 
     #[test]
+    fn price_list_family_kinds_are_bounded_by_limit_bind() {
+        // Both price statements end in a cursor `LIMIT ?`; the TS
+        // facts adapter binds page size 500 and loops on the last
+        // row's cursor until a short page (on the owned-transaction
+        // arm via plan transport, on the autocommit arm via this
+        // pool), so each execute returns at most 500 rows — safely
+        // under the transport cap — while the complete-set contracts
+        // hold. Lists: nullable `customer_id` sorts NULLS LAST, so
+        // the arm predicate admits null-customer rows only behind
+        // the non-null rows (`IS NOT DISTINCT FROM` tie-break plus
+        // the IS NULL arm); order gains the `id` tiebreak. Items:
+        // NOT NULL columns over `UNIQUE(price_list_id,ordinal)`, so
+        // the null guard gives the first page and the row-value
+        // compare advances; `ordinal` needs no numeric sentinel.
+        let lists = read_statement("sales_rd_price_list_active").expect("list kind is registered");
+        assert_eq!(lists.bind_count, 7);
+        assert!(
+            lists
+                .sql
+                .ends_with("ORDER BY customer_id NULLS LAST,name,id LIMIT ?")
+        );
+        assert!(
+            lists.sql.contains(
+                "(customer_id>? OR (customer_id IS NOT DISTINCT FROM ? AND (name,id)>(?,?)) OR (customer_id IS NULL AND ?::text IS NOT NULL)) ORDER BY"
+            )
+        );
+        assert!(is_read_execute_kind("sales_rd_price_list_active"));
+        assert!(statement_for("sales_rd_price_list_active", 7).is_ok());
+        assert!(statement_for("sales_rd_price_list_active", 8).is_err());
+        let items =
+            read_statement("sales_rd_price_list_items_active").expect("items kind is registered");
+        assert_eq!(items.bind_count, 5);
+        assert!(
+            items
+                .sql
+                .ends_with("ORDER BY i.price_list_id,i.ordinal LIMIT ?")
+        );
+        assert!(
+            items
+                .sql
+                .contains("(?::text IS NULL OR (i.price_list_id,i.ordinal)>(?,?)) ORDER BY")
+        );
+        assert!(is_read_execute_kind("sales_rd_price_list_items_active"));
+        assert!(statement_for("sales_rd_price_list_items_active", 5).is_ok());
+        assert!(statement_for("sales_rd_price_list_items_active", 6).is_err());
+    }
+
+    #[test]
     fn unlisted_registered_kind_is_rejected() {
         // Registered for caller-unit plan transport, but outside these
         // families: row execution must refuse it.
-        assert!(read_statement("sales_rd_price_list_active").is_some());
-        assert!(statement_for("sales_rd_price_list_active", 1).is_err());
+        assert!(read_statement("sales_rd_followup_recipients").is_some());
+        assert!(statement_for("sales_rd_followup_recipients", 8).is_err());
         assert!(statement_for("sales_rd_notification_settings_extra", 1).is_err());
     }
 

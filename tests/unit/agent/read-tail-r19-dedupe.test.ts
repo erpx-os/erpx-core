@@ -51,6 +51,21 @@ describe('Agent read-tail r19 hospitality projection (BEFORE=2)', () => {
     }
   });
 
+  it('leaves no package export pointing at a deleted file', async () => {
+    const manifest = JSON.parse(
+      await readFile(new URL('../../../modules/agent/server/package.json', import.meta.url), 'utf8'),
+    ) as { exports: Record<string, string> };
+    const missing: string[] = [];
+    for (const [name, target] of Object.entries(manifest.exports)) {
+      try {
+        await readFile(new URL(`../../../modules/agent/server/${target}`, import.meta.url), 'utf8');
+      } catch {
+        missing.push(`${name} -> ${target}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   it('keeps the shared noop sentinel and native read transport byte-unchanged', async () => {
     const ownerWrite = await src('adapters/native-owner-write.ts');
     expect(ownerWrite).not.toContain('"SELECT 1"');

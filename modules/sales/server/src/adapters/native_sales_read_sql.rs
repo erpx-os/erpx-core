@@ -31,26 +31,34 @@ pub struct NativeSalesReadStatement {
 }
 
 /// Native successor of the TypeScript `CommerceSalesFacts.readSalesPriceLists1`
-/// active price-list read. The caller binds `[company_id]`.
+/// active price-list read. The caller binds
+/// `[company_id, customer_id, customer_id, name, id, customer_id, limit]`:
+/// the nullable `customer_id` sorts NULLS LAST, so the cursor predicate is
+/// the NULLS-LAST-safe arm form (a plain row-value compare yields NULL
+/// against null customers). The TS caller pages at 500 until a short page.
 pub const RD_PRICE_LIST_ACTIVE: &str = "sales_rd_price_list_active";
 const SQL_PRICE_LIST_ACTIVE: &str =
-    "SELECT id,name,customer_id,valid_from,valid_until,max_auto_discount_bps,version FROM sales_price_lists WHERE company_id=? AND status='active' ORDER BY customer_id NULLS LAST,name";
+    "SELECT id,name,customer_id,valid_from,valid_until,max_auto_discount_bps,version FROM sales_price_lists WHERE company_id=? AND status='active' AND (customer_id>? OR (customer_id IS NOT DISTINCT FROM ? AND (name,id)>(?,?)) OR (customer_id IS NULL AND ?::text IS NOT NULL)) ORDER BY customer_id NULLS LAST,name,id LIMIT ?";
 const READ_PRICE_LIST_ACTIVE: NativeSalesReadStatement = NativeSalesReadStatement {
     kind: RD_PRICE_LIST_ACTIVE,
     sql: SQL_PRICE_LIST_ACTIVE,
-    bind_count: 1,
+    bind_count: 7,
     scope: "holding",
 };
 
 /// Native successor of the TypeScript `CommerceSalesFacts.readSalesPriceListItems1`
-/// active price-list item read. The caller binds `[company_id]`.
+/// active price-list item read. The caller binds
+/// `[company_id, guard, price_list_id, ordinal, limit]`; both cursor columns
+/// are NOT NULL and `UNIQUE(price_list_id,ordinal)` makes the order total,
+/// so the null guard (first page) keeps the remaining binds never-null and
+/// avoids a numeric ordinal sentinel. The TS caller pages at 500.
 pub const RD_PRICE_LIST_ITEMS_ACTIVE: &str = "sales_rd_price_list_items_active";
 const SQL_PRICE_LIST_ITEMS_ACTIVE: &str =
-    "SELECT i.* FROM sales_price_list_items i JOIN sales_price_lists l ON l.id=i.price_list_id WHERE l.company_id=? AND l.status='active' ORDER BY i.price_list_id,i.ordinal";
+    "SELECT i.* FROM sales_price_list_items i JOIN sales_price_lists l ON l.id=i.price_list_id WHERE l.company_id=? AND l.status='active' AND (?::text IS NULL OR (i.price_list_id,i.ordinal)>(?,?)) ORDER BY i.price_list_id,i.ordinal LIMIT ?";
 const READ_PRICE_LIST_ITEMS_ACTIVE: NativeSalesReadStatement = NativeSalesReadStatement {
     kind: RD_PRICE_LIST_ITEMS_ACTIVE,
     sql: SQL_PRICE_LIST_ITEMS_ACTIVE,
-    bind_count: 1,
+    bind_count: 5,
     scope: "holding",
 };
 
@@ -958,8 +966,8 @@ mod tests {
         assert!(!upper.contains("INSERT"));
         assert!(!upper.contains("UPDATE"));
         assert!(!upper.contains("DELETE"));
-        assert_eq!(read.bind_count, 1);
-        assert_eq!(read.sql.matches('?').count(), 1);
+        assert_eq!(read.bind_count, 7);
+        assert_eq!(read.sql.matches('?').count(), 7);
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_PRICE_LIST_ACTIVE));
         assert!(!is_read("sales_stmt_1"));
@@ -971,7 +979,7 @@ mod tests {
         let read = read_statement(RD_PRICE_LIST_ACTIVE).expect("read kind");
         assert_eq!(
             read.sql,
-            "SELECT id,name,customer_id,valid_from,valid_until,max_auto_discount_bps,version FROM sales_price_lists WHERE company_id=? AND status='active' ORDER BY customer_id NULLS LAST,name"
+            "SELECT id,name,customer_id,valid_from,valid_until,max_auto_discount_bps,version FROM sales_price_lists WHERE company_id=? AND status='active' AND (customer_id>? OR (customer_id IS NOT DISTINCT FROM ? AND (name,id)>(?,?)) OR (customer_id IS NULL AND ?::text IS NOT NULL)) ORDER BY customer_id NULLS LAST,name,id LIMIT ?"
         );
     }
 
@@ -983,8 +991,8 @@ mod tests {
         assert!(!upper.contains("INSERT"));
         assert!(!upper.contains("UPDATE"));
         assert!(!upper.contains("DELETE"));
-        assert_eq!(read.bind_count, 1);
-        assert_eq!(read.sql.matches('?').count(), 1);
+        assert_eq!(read.bind_count, 5);
+        assert_eq!(read.sql.matches('?').count(), 5);
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_PRICE_LIST_ITEMS_ACTIVE));
     }
@@ -994,7 +1002,7 @@ mod tests {
         let read = read_statement(RD_PRICE_LIST_ITEMS_ACTIVE).expect("read kind");
         assert_eq!(
             read.sql,
-            "SELECT i.* FROM sales_price_list_items i JOIN sales_price_lists l ON l.id=i.price_list_id WHERE l.company_id=? AND l.status='active' ORDER BY i.price_list_id,i.ordinal"
+            "SELECT i.* FROM sales_price_list_items i JOIN sales_price_lists l ON l.id=i.price_list_id WHERE l.company_id=? AND l.status='active' AND (?::text IS NULL OR (i.price_list_id,i.ordinal)>(?,?)) ORDER BY i.price_list_id,i.ordinal LIMIT ?"
         );
     }
 

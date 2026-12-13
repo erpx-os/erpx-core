@@ -50,8 +50,14 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(metric).toContain("'sales_rd_metric_authority'");
     expect(obligations).toContain("const kind=selection==='ecommerce'?'sales_rd_package_settlement_ecommerce':'sales_rd_package_settlement_sales';");
     expect(obligations).toContain("nativeSalesLock('sales_lock_package_obligations',[],database)");
-    expect(commerceFacts).toContain("nativeSalesReadAll<Row>('sales_rd_price_list_active',[facts.companyId],db)");
-    expect(commerceFacts).toContain("nativeSalesReadAll<Row>('sales_rd_price_list_items_active',[facts.companyId],db)");
+    // Price-list facts page at 500 on the cursor: owned-transaction
+    // handle (locked editor) via caller-unit plan, autocommit handle
+    // (overview) via Rust read-execute; the old single-call binds are gone.
+    expect(commerceFacts).toContain("nativeSalesReadRows<Row>('sales_rd_price_list_active'");
+    expect(commerceFacts).toContain("nativeSalesReadRows<Row>('sales_rd_price_list_items_active'");
+    expect(commerceFacts).toContain('isOwnedTransactionDatabase');
+    expect(commerceFacts).not.toContain("nativeSalesReadAll<Row>('sales_rd_price_list_active',[facts.companyId],db)");
+    expect(commerceFacts).not.toContain("nativeSalesReadAll<Row>('sales_rd_price_list_items_active',[facts.companyId],db)");
     expect(commerceFacts).toContain("nativeSalesGuard(db,facts.key,facts.guardId,'sales_guard_price_list_active',facts.values)");
     expect(pricingPurchases).toContain("const kind=permission==='commerce.sales'?'sales_rd_pricing_scope_sales':'sales_rd_pricing_scope_read';");
     expect(commerceOwner).toContain("nativeSalesLockContract('sales_lock_price_list_sources',database)");
