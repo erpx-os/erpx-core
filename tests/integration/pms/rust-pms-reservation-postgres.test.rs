@@ -215,6 +215,9 @@ fn create(expected_version: i64) -> PmsReservationCommand {
             group_name: String::new(),
             notes: "Front desk".into(),
             block_id: String::new(),
+            quote: None,
+            payment_pending: false,
+            currency: None,
             rooms: vec![line("2026-11-04", "2026-11-06")],
         }),
     }
