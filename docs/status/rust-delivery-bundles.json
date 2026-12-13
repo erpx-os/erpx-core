@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37917,
+    "revision": 37925,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -119990,7 +119990,7 @@
         "owner": "marketing",
         "title": "Restore public submission rate limit: return RETURNING rows through native command",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -120008,17 +120008,10 @@
           "owner:marketing",
           "resource:composition"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:57.068Z",
-          "heartbeatAt": "2026-12-13T07:29:27.149Z",
-          "expiresAt": "2026-12-13T07:59:27.149Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "3b5bea206154bbdd6302ce75f5b89fe669d10caa",
+        "lastPushedSha": "3b5bea206154bbdd6302ce75f5b89fe669d10caa",
         "checks": [
           {
             "command": "cargo check -p erpx-server-marketing",
@@ -120048,15 +120041,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Integrated; claim/composition released",
+        "blocker": "released with work preserved",
+        "nextAction": "slice integrated+pushed; spot checks green (files suite 17/17, marketing cargo 95)",
         "handoff": {
-          "runId": "run-20261123-f",
-          "agentId": "wX01",
-          "at": "2026-11-23T19:43:58.102Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Integrated; claim/composition released"
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:32:41.907Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "slice integrated+pushed; spot checks green (files suite 17/17, marketing cargo 95)"
         },
         "scopeRefinementRequired": false
       },
@@ -266063,15 +266056,15 @@
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": "80cc17bcb62009c17b3773bf843be74874929466",
-        "lastPushedSha": "80cc17bcb62009c17b3773bf843be74874929466",
+        "implementedCommit": "8a5de7a365f64efca70b76d475a214f71044adeb",
+        "lastPushedSha": "8a5de7a365f64efca70b76d475a214f71044adeb",
         "checks": [],
         "retainedLegacy": [],
         "blocker": "released with work preserved",
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-13T07:30:17.818Z",
+          "at": "2026-12-13T07:30:39.150Z",
           "previousStatus": "ready_for_integration",
           "reason": "released with work preserved",
           "nextAction": "fam1 mirrors deleted, exports+turbo swept; 21 tests + cargo green"
@@ -302668,24 +302661,17 @@
         "owner": "files",
         "title": "Cut over ordinary attachment ID content and retire 18 Next files",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "ready_for_integration",
         "dependsOn": [
           "migrate.files.canonical-content-candidates",
           "coordination.g4.files-ordinary-content-browser-wire"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:47.490Z",
-          "heartbeatAt": "2026-12-13T07:29:27.149Z",
-          "expiresAt": "2026-12-13T07:59:27.149Z",
-          "generation": 354
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "3b5bea206154bbdd6302ce75f5b89fe669d10caa",
+        "lastPushedSha": "3b5bea206154bbdd6302ce75f5b89fe669d10caa",
         "checks": [
           {
             "command": "git grep content_by_link content_by_attachment platform/composition/src/files.rs",
@@ -302695,14 +302681,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "handoff": {
-          "runId": "run-20261212-muse-lead-r3",
+          "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
-          "at": "2026-12-12T11:32:14.310Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Owner content surface complete but platform/composition/src/files.rs still lacks content_by_link/content_by_attachment at f31cb05011. Next: composition content mount + 17 attachment-id content routes, then ready."
+          "at": "2026-12-13T07:32:40.771Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "slice integrated+pushed; spot checks green (files suite 17/17, marketing cargo 95)"
         },
         "scopeRefinementRequired": false,
         "allowedPaths": [
@@ -302732,7 +302718,7 @@
         "resources": [
           "cutover.files.ordinary-attachment-content"
         ],
-        "nextAction": "Owner content surface complete but platform/composition/src/files.rs still lacks content_by_link/content_by_attachment at f31cb05011. Next: composition content mount + 17 attachment-id content routes, then ready.",
+        "nextAction": "slice integrated+pushed; spot checks green (files suite 17/17, marketing cargo 95)",
         "scope": "Implement FilesBackend::content_by_attachment for GET /api/v1/holdings/{holdingSlug}/attachments/{id}/content inside platform/composition/src/files.rs: resolve the Company-scoped canonical attachment links, dispatch each link to the native owner reader (brand, messaging, supplier-bill, incident, support-ticket, project) or the generic AttachmentContentAuthority + HoldingOriginalStore reader, preserve the current variant/page/header contract, register the native route in scripts/local/native-api-paths.json, and delete the 18 Next route files once parity tests pass."
       },
       {
@@ -363694,7 +363680,7 @@
         "owner": "files",
         "kind": "migration",
         "title": "Retire text-only SQL witness sources in files server",
-        "status": "blocked",
+        "status": "in_progress",
         "workflowIds": [],
         "dependsOn": [],
         "requiredPorts": [],
@@ -363710,13 +363696,20 @@
         "resources": [
           "retire.files.text-only-sql-witnesses"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:32:42.481Z",
+          "heartbeatAt": "2026-12-13T07:32:42.481Z",
+          "expiresAt": "2026-12-13T08:02:42.481Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
         "lastPushedSha": "550b78fb01ba154afc40f57492c0e3fc0b89bab0",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
@@ -364024,17 +364017,17 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 10,
-        "in_progress": 5,
-        "ready_for_integration": 110,
+        "in_progress": 4,
+        "ready_for_integration": 112,
         "integrating": 0,
         "migrated": 2869,
-        "blocked": 367,
+        "blocked": 366,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:30:17.826Z",
+    "updatedAt": "2026-12-13T07:32:42.488Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
