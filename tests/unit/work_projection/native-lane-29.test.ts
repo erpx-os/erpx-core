@@ -400,7 +400,9 @@ describe('native lane 29 contract', () => {
     expect(appointments).toContain('nativeSeriesBatch');
     expect(appointments).toContain('nativeConflictProbe');
     expect(facts).not.toMatch(/\bSELECT\b/);
-    expect(facts).toContain('nativeAvailabilitySources');
+    expect(facts).not.toContain('nativeAvailabilitySources');
+    expect(facts).not.toContain('calendarAvailabilityWorkProjectionFacts');
+    expect(rust).toContain('SQL_AVAILABILITY_HEAD');
     expect(facts).toContain('nativeMovedOccurrences');
     expect(facts).toContain('nativeOccurrenceException');
   });

@@ -52,8 +52,13 @@ describe('work_projection read-tail r20 dedupe', () => {
     const reminders = await readFile(src('calendar-reminders-facts.ts'), 'utf8');
     expect(norm(availability)).not.toContain(norm(inlineJoin));
     expect(norm(reminders)).not.toContain(norm(inlineJoin));
-    // Lane 29 cutover: the availability series read delegates to the native client.
-    expect(availability).toContain('nativeAvailabilitySources(');
+    // Lane 29 cutover: the TS availability adapter/application/public chain
+    // is retired; availability is served natively (collaboration calendar
+    // backend GET /calendar/availability, lane-29 SQL pinned below). The
+    // retained occurrence helpers for reminders stay in this facts file.
+    expect(availability).not.toContain('nativeAvailabilitySources(');
+    expect(availability).not.toContain('calendarAvailabilityWorkProjectionFacts');
+    expect(existsSync(src('calendar/availability.ts'))).toBe(false);
     expect(reminders).not.toContain('appointmentAttendeeSeriesSql(');
     expect(reminders).toContain('WP_RD_CALENDAR_REMINDER_CANDIDATES');
   });

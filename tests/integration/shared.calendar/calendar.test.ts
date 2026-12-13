@@ -13,7 +13,6 @@ import { publishedAnnouncements } from "@erpx/work-projection-server/public/cale
 import { rosterCommand, rosterData } from "@erpx/people-payroll-server/public/people-roster";
 import { localInterval } from "@erpx/work-projection-server/public/calendar/commands";
 import {drainCalendarReminders} from "@erpx/work-projection-server/public/calendar/reminders";
-import {calendarAvailability} from "@erpx/work-projection-server/public/calendar/availability";
 import { rosterMonday, addDays } from "@erpx/people-payroll-ui/lib/people-roster";
 import { packageGrantStore } from "@erpx/commercial-server/public/package-grants";
 import { calendarRosterPeoplePayrollFacts } from "@erpx/people-payroll-server/public/calendar-roster-facts";
@@ -162,14 +161,7 @@ it("deduplicates reminders and suppresses them after cancellation",async()=>{
   await command({action:"appointment.status",id:saved.id,expectedVersion:saved.version,status:"cancelled"},f.claimant);
   expect(await drainCalendarReminders(db,due+60000)).toBe(0);
 });
-it("returns busy intervals without appointment details",async()=>{
-  const saved=await command(appointment(),f.claimant);
-  const row=await db.prepare("SELECT starts_at,ends_at FROM calendar_appointments WHERE id=?").bind(saved.id).first<{starts_at:number;ends_at:number}>();
-  const availability=await calendarAvailability(db,f.claimant,[f.tie.userId],row!.starts_at-3600000,row!.ends_at+3600000);
-  expect(availability.intervals.some(interval=>interval.startsAt===row!.starts_at&&interval.endsAt===row!.ends_at)).toBe(true);
-  expect(JSON.stringify(availability)).not.toContain("Private interview");
-  expect(JSON.stringify(availability)).not.toContain("Visitor");
-});
+
 it("accepts independent attendee responses with a stale appointment version",async()=>{
   const saved=await command(appointment({participantIds:[person(f.tie),person(f.manager)]}),f.claimant);
   await command({action:"appointment.respond",id:saved.id,expectedVersion:saved.version,response:"accepted"},f.tie);
