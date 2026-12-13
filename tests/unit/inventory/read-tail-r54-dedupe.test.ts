@@ -133,7 +133,7 @@ describe('Inventory read-tail r54 stock-head dedupe', () => {
     // kind-parameterized owner-local renderer: 3 source tokens -> 1, i.e. 300 -> 298.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(54);
+    expect(total).toBe(51); // 54 -> 51 landed in 58dac1c709 (r16 wave17 checkpoint); sibling pins re-pinned R8W116
     expect(total).toBeLessThan(299);
   });
 });

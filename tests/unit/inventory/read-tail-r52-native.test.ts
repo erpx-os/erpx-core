@@ -82,7 +82,7 @@ describe('r52 landed-cost detail-lines native read', () => {
     // r54 folds 3 package-obligation stock heads into one kind-parameterized renderer: 300 -> 298.
     // Native transfer list/detail cutovers retired the two SELECT
     // authorities in inventory-transfers.ts: 276 -> 274.
-    expect(total).toBe(54);
+    expect(total).toBe(51); // 54 -> 51 landed in 58dac1c709 (r16 wave17 checkpoint); sibling pins re-pinned R8W116
     expect(total).toBeLessThan(299);
   });
 });

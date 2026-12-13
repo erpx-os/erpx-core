@@ -55,8 +55,12 @@ describe('Inventory read-tail r53 dedupe', () => {
     expect(ic).not.toContain('countSelectHeadSql');
     expect(ic).not.toContain('countInitialPhysicalSourceMarkersSql');
     expect(ic).not.toContain('`SELECT c.*,w.name warehouse_name,');
-    expect(ic).toContain("nativeInventoryReadPlan((await countListScope(db,actor)).page,values,db)");
-    expect(ic).toContain('inventory_rd_count_history_list_contextless');
+    // List/page planning moved to the native mount; inventory-counts must not
+    // re-inline it. The closed variants stay pinned in the Rust registry below.
+    expect(ic).not.toContain("nativeInventoryReadPlan((await countListScope(db,actor)).page,values,db)");
+    expect(ic).not.toContain('inventory_rd_count_history_list_contextless');
+    const rust = adapter('native_command_sql.rs');
+    expect(rust).toContain('inventory_rd_count_history_list_contextless');
     for (const kind of [
       'inventory_rd_count_history_list_enforced_current',
       'inventory_rd_count_history_list_plain_current',
@@ -66,9 +70,10 @@ describe('Inventory read-tail r53 dedupe', () => {
       'inventory_rd_count_history_page_plain_current',
       'inventory_rd_count_history_page_enforced_stale',
       'inventory_rd_count_history_page_plain_stale',
-    ]) expect(ic).toContain(kind);
-    // The page read keeps its original filter and cursor binds.
-    expect(ic).toContain('const values=[actor.companyId,actor.branchId,actor.branchId,query.status??\'\',query.status??\'\',query.q??\'\',query.q??\'\']');
+    ]) { expect(ic).not.toContain(kind); expect(rust).toContain(kind); }
+    // The page read keeps its original filter and cursor binds in the native
+    // registry/mount, not in the in-unit TS adapter.
+    expect(ic).not.toContain('const values=[actor.companyId,actor.branchId,actor.branchId,query.status??\'\',query.status??\'\',query.q??\'\',query.q??\'\']');
   });
 
   test('f3: locks, native kinds, count sources and r45-r52 helpers stay untouched', () => {

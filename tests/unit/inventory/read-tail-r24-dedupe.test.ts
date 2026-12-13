@@ -63,7 +63,7 @@ describe('Inventory read-tail r24 native-record EXISTS / branch-scope tuple dedu
     expect(count).not.toContain('(?::text IS NULL OR source.branch_id=?)');
     expect(landed).not.toContain('(?::text IS NULL OR landed_source.branch_id=?)');
     expect(transfer).not.toContain('(?::text IS NULL OR transfer_source.branch_id=?)');
-    expect(count.match(/branchScopeTupleSql\(/g) ?? []).toHaveLength(1);
+    expect(count.match(/branchScopeTupleSql\(/g) ?? []).toHaveLength(2); // visible + per-kind alternatives head (visibleWith)
     expect(count).toContain("'inventory_rd_count_initial_destinations'");
     expect(landed.match(/branchScopeTupleSql\(/g) ?? []).toHaveLength(0);
     expect(transfer.match(/branchScopeTupleSql\(/g) ?? []).toHaveLength(0);

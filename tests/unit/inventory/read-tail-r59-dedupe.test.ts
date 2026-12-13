@@ -103,7 +103,7 @@ describe('Inventory read-tail r59 stock-obligation head dedupe', () => {
     expect(src('adapters/counts.rs')).toContain('SELECT l.*,p.sku,p.tracking_mode,');
     expect(src('adapters/native-inventory-read.ts').length).toBeGreaterThan(0);
     expect(src('adapters/native_command_sql.rs').length).toBeGreaterThan(0);
-    expect(src('public/inventory-counts.ts')).toContain('countDetail, countOptions');
+    expect(src('public/inventory-counts.ts')).toContain('readScopedCount'); // countDetail/countOptions are native-mount-only now
   });
 
   test('retirement:ts-statements KPI is 293 after the r59 stock-obligation head fold (strictly below r58 294)', () => {

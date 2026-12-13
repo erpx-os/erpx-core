@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/inventory/server/src');
@@ -44,11 +44,8 @@ describe('Inventory read-tail r39 dedupe', () => {
   });
 
   test('production projection is retired; the emptied adapter owns no SQL', () => {
-    const text = src('production-read-projections.ts');
-    expect(text).toBe(''); // emptied; lead removes the package.json export
-    for (const [, tail] of sites) {
-      expect(text).not.toContain(headSum(tail));
-    }
+    // Emptied adapter was then deleted with its export; absence is the pin.
+    expect(existsSync(resolve(adapterDir, 'production-read-projections.ts'))).toBe(false);
     expect(src('native_command_sql.rs')).toContain('RD_PRODUCTION_AVAILABLE_MATERIAL_LOTS');
   });
 

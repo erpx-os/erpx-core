@@ -92,9 +92,11 @@ describe('native Inventory count repository reads',()=>{
     expect(source).toContain('inventory_rd_count_scoped');
     expect(source).toContain('inventory_rd_count_lines');
     expect(source).toContain('inventory_rd_count_decisions');
-    expect(source).toContain('inventory_rd_count_history_list_');
-    expect(source).toContain('inventory_rd_count_history_probe_');
-    expect(source).toContain('inventory_rd_count_history_page_enforced_current');
+    // Generic GET list/page/probe moved to the native mount (native-count-read
+    // transport + Rust registry); the in-unit adapter must not re-inline them.
+    expect(source).not.toContain('inventory_rd_count_history_list_');
+    expect(source).not.toContain('inventory_rd_count_history_probe_');
+    expect(source).not.toContain('inventory_rd_count_history_page_enforced_current');
     expect(source).not.toContain('countSelectHeadSql');
     expect(source).not.toContain('FROM inventory_counts c WHERE c.company_id=? AND (?::text IS NULL OR c.branch_id=?) AND ${where}');
     const destinations=readFileSync(`${root}/modules/inventory/server/src/adapters/count-record-purchases.ts`,'utf8');

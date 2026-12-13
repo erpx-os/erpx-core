@@ -43,7 +43,7 @@ describe('Inventory read-tail r12 byte-identical dedupe', () => {
     expect(pos.match(/schemaReady\(database,'pos'\)/g) ?? []).toHaveLength(2);
     const mfg = src('manufacturing-initial-physical-stock-count.ts');
     expect(mfg).not.toContain('mfgInitialPhysicalSchemaReadySql');
-    expect(mfg.match(/schemaReady\(database,'manufacturing'\)/g) ?? []).toHaveLength(2);
+    expect(mfg.match(/schemaReady\(database,'manufacturing'\)/g) ?? []).toHaveLength(1); // second probe retired to native schema_ready registry
     const initial = src('initial-physical-stock-count.ts');
     expect(initial).toContain("schemaReady(database,'initial')");
     const rust = src('native_command_sql.rs');

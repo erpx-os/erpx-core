@@ -76,10 +76,11 @@ describe('Inventory read-tail r41 clock-CTE dedupe', () => {
       '[id,scope.companyId,scope.branchId,scope.branchId,scope.assignmentId,scope.userId,scope.role,scope.assignmentId,scope.assignmentVersion]',
     );
     expect(src('count-record-purchases.ts')).toContain(
-      'args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]',
+      'const visibleArgs=[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]',
     );
-    expect(src('inventory-counts.ts')).toContain('const values=[actor.companyId,actor.branchId,actor.branchId,query.status??\'\',query.status??\'\',query.q??\'\',query.q??\'\']');
-    expect(src('inventory-counts.ts')).toContain('inventory_rd_count_history_page_enforced_current');
+    // List/page binds+kind moved to the native mount; not re-inlined in TS.
+    expect(src('inventory-counts.ts')).not.toContain('const values=[actor.companyId,actor.branchId,actor.branchId,query.status??\'\',query.status??\'\',query.q??\'\',query.q??\'\']');
+    expect(src('inventory-counts.ts')).not.toContain('inventory_rd_count_history_page_enforced_current');
     expect(src('inventory-counts.ts')).not.toContain("clockCteSql('count_list_clock')");
     expect(src('finance-record-sources.ts')).toContain(
       'journal:`${countJournal} UNION ${transitLossJournal} UNION (${landedCostJournal})`',

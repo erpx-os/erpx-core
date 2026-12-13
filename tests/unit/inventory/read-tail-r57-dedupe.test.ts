@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { countEvidenceRowHeadSql, countLineProductGuardSql } from '../../../modules/inventory/server/src/adapters/read-tail-sql';
 
@@ -89,7 +89,7 @@ describe('Inventory read-tail r57 count-line product guard dedupe', () => {
     expect(adapter('supply-package-obligations.ts')).toContain('inventory_lock_supply_package_obligations');
     expect(src('adapters/native-inventory-read.ts').length).toBeGreaterThan(0);
     expect(src('adapters/native_command_sql.rs').length).toBeGreaterThan(0);
-    expect(src('public/quality-count-purchases.ts')).not.toContain('qualityDisposalCountRows'); // public barrel retired; the adapter path is the live surface
+    expect(existsSync(resolve(srcRoot, 'public/quality-count-purchases.ts'))).toBe(false); // public barrel retired and deleted; the adapter path is the live surface
   });
 
   test('retirement:ts-statements KPI is 295 after the r57 count-line guard head fold (strictly below r56 296)', () => {

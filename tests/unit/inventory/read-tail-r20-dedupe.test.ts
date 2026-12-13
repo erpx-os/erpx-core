@@ -44,8 +44,10 @@ describe('Inventory read-tail r20 parameterized EXISTS-family dedupe', () => {
     const text = src('inventory-counts.ts');
     expect(text).not.toContain('actual_initial WHERE actual_initial.id=c.id');
     expect(text.match(/countInitialPhysicalSourceMarkersSql\(/g) ?? []).toHaveLength(0);
-    expect(text).toContain('inventory_rd_count_history_list_');
-    expect(text).toContain('inventory_rd_count_history_page_enforced_current');
+    // List/page reads moved to the native mount; inventory-counts keeps only
+    // the in-transaction scoped/lines/decisions reads.
+    expect(text).not.toContain('inventory_rd_count_history_list_');
+    expect(text).not.toContain('inventory_rd_count_history_page_enforced_current');
   });
 
   test('posted source probe is composed, never inlined, in sales/mfg/pos obligations', () => {
