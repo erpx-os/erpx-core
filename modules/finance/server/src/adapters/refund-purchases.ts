@@ -44,7 +44,7 @@ export async function withRefundPurchasedCommand<Result>(actor:WorkContext,targe
  if(owned){const ownership=owner as SqlDatabase&{assertActiveTransaction?:(database:SqlDatabase)=>void};if(!ownership.assertActiveTransaction)throw new ApiError(503,"TRANSACTION_OWNERSHIP_REQUIRED","Refund settlement requires its original owned Holding transaction.");ownership.assertActiveTransaction(owned);}
  if(disabled)return run(owned);
  const execute=async(transaction:SqlDatabase)=>{
-  await executeWithNativeEffects(transaction,financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId});
+  await executeWithNativeEffects(transaction,await financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId});
   const original=await source(transaction,actor,target,true);
   const result=await withFinanceSourceDocuments(actor,original.ids.map(id=>({kind:"refund" as const,id})),command,run,transaction);
   const current=await source(transaction,actor,target);
@@ -64,7 +64,7 @@ export async function withServiceRefundCashPreparation<Result>(actor:WorkContext
  try{return await owner.transaction(async database=>{
   // All source table leases precede the first native snapshot/advisory SELECT.
   // The closed writer option takes instruction SRE directly, without upgrade.
-  await executeWithNativeEffects(database,[...financeSourceDocumentReadLeases(database,actor.companyId,false,undefined,true),...serviceRefundCashSourceReadLocks(database),
+  await executeWithNativeEffects(database,[...await financeSourceDocumentReadLeases(database,actor.companyId,false,undefined,true),...serviceRefundCashSourceReadLocks(database),
    ...(await nativeFinanceLock('finance_lock_parties_payments_share', [], database)),
    ...(await nativeFinanceLock('finance_lock_refund_obligations_sre', [], database))],{db:database,companyId:actor.companyId});
   await database.batch(companyPurchaseReadLocks(database,actor.companyId));

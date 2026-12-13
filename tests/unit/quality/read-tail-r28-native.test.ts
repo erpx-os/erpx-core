@@ -67,7 +67,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
       }
     };
     walk(src);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 
   it('keeps the unscoped kind out of every TypeScript producer', () => {

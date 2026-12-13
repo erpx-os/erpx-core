@@ -98,7 +98,7 @@ describe('quality obligation fact ARM dedupe (r23)', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-obligation-fact-arm-sql.ts'))).toBe(false);
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     expect(read('adapters/attachments-policy-facts.ts')).toContain('descriptorTargets');
     expect(read('adapters/customer_return_hold_statement.rs')).toContain('customer_return_hold_statements');
     expect(read('adapters/customer_return_hold_http.rs')).toContain('customer_return_hold');
@@ -107,7 +107,7 @@ describe('quality obligation fact ARM dedupe (r23)', () => {
       'quality-lineage-recursion-sql': 0, 
     };
     for (const [name, count] of Object.entries(counts)) {
-      expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);
+      expect(existsSync(resolve(srcRoot, `adapters/${name}.ts`))).toBe(false);
     }
   });
 });
@@ -124,6 +124,6 @@ describe('quality read-tail r23 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(67);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

@@ -60,9 +60,7 @@ describe('quality read-tail r34 alert recipient head dedupe', () => {
   test('the retired helper owns no inline SELECT and the native kind is registered', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-alert-recipient-sql.ts'))).toBe(false);
     expect(read('adapters/native_quality_read_sql.rs')).toContain('pub const RD_ALERTS: &str = "quality_rd_alerts";');
-    const head = read('adapters/inspection-evidence-source-sql.ts');
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect(head.match(/SELECT /g)).toHaveLength(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 
   test('alerts.ts routes through the native plan and keeps the [userId, companyId, branchId, branchId] bind order', () => {
@@ -74,7 +72,7 @@ describe('quality read-tail r34 alert recipient head dedupe', () => {
   });
 
   test('retirement:ts-statements is strictly lower than the BEFORE=28 baseline', () => {
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
-    expect(kpi(/SELECT /g)).toBe(1);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
+    expect(kpi(/SELECT /g)).toBe(0);
   });
 });

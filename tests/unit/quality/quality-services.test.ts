@@ -228,7 +228,7 @@ describe('quality package-obligation scope and clock CTE dedupe',()=>{
  test('the owner TS statement KPI stays strictly below the r17 BEFORE=75 baseline',()=>{
   const count=files(source('modules/quality/server/src')).reduce((total,path)=>total+(readFileSync(path,'utf8').match(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)?.length??0),0);
   expect(count).toBeLessThan(75);
-  expect(count).toBe(1);
+  expect(count).toBe(0);
  });
 });
 describe('quality command-receipt guard dedupe',()=>{
@@ -344,8 +344,8 @@ describe('quality source-rows family dedupe (r12)',()=>{
  });
  test('source locks and r10/r11 helpers stay independent and untouched',()=>{
   const adapter=readFileSync(source('modules/quality/server/src/adapters/sales-package-sources.ts'),'utf8');
-  expect(adapter).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
-  expect(adapter).toContain('export function salesQualitySettlementSourceReadLocks');
+  expect(adapter).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
+  expect(adapter).toContain('export async function salesQualitySettlementSourceReadLocks');
   expect(existsSync(source('modules/quality/server/src/adapters/quality-source-rows-sql.ts'))).toBe(false);
  });
 });

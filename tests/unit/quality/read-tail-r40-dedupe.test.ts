@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
@@ -106,9 +106,7 @@ describe('quality read-tail r40 source-arm evidence head dedupe', () => {
 
   test('the helper delegates to evidenceHead and owns no inline SELECT', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
-    const head = read('adapters/inspection-evidence-source-sql.ts');
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect(head.match(/SELECT /g)).toHaveLength(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-obligation-fact-arm-sql.ts'))).toBe(false);
   });
@@ -159,7 +157,7 @@ describe('quality read-tail r40 source-arm evidence head dedupe', () => {
 
   test('retirement:ts-statements is strictly lower than the BEFORE=22 baseline', () => {
     expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBeLessThan(22);
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
-    expect(kpi(/SELECT /g)).toBe(1);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
+    expect(kpi(/SELECT /g)).toBe(0);
   });
 });

@@ -22,7 +22,7 @@ import {posFinanceRecordSources} from "@erpx/pos-server/public/finance-record-so
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";
 import {commerceFinanceRecordSources,commerceSalesFinanceOrdinaryRecordSources,commercePurchaseFinanceOrdinaryRecordSources,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
-import {inventoryFinanceRecordSources,inventoryFinanceSourceReadLocks} from "@erpx/inventory-server/public/finance-record-sources";
+import {inventoryFinanceRecordSources,inventoryFinanceSourceReadLocks,salesCountJournal,inventoryFinanceRecordSourcesJournal} from "@erpx/inventory-server/public/finance-record-sources";
 import {maintenanceFinanceJournalSourceStatement,maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/public/finance-record-sources";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {isTransactionalSqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -61,7 +61,7 @@ async function ownerPredicate(kind:FinanceDocumentKind,capability:string,commerc
   if(capability==="finance.service-invoice")return kind==="journal"?serviceInitialStockJournalPredicate("d"):"FALSE";
   if(capability==="finance.sales-posting"||capability==="finance.inventory-valuation"){
     const commerce=commerceOwnerPredicate(kind,capability,commerceProof);
-    const inventory=capability==="finance.inventory-valuation"?inventoryFinanceRecordSources.journal:inventoryFinanceRecordSources.salesCountJournal;
+    const inventory=capability==="finance.inventory-valuation"?await inventoryFinanceRecordSourcesJournal():await salesCountJournal();
     return kind==="journal"?`(${commerce} OR ${rootOwnerExistsSql(roots(kind), inventory, 'owner_source')})`:commerce;
   }
   if(capability==="assets.parts-costs")return kind==="journal"?`${rootOwnerExistsSql(roots(kind), (await maintenanceFinanceJournalSourceStatement()).sql, 'owner_source')}`:"FALSE";
@@ -156,17 +156,17 @@ const documentLocks={invoice:'finance_lock_document_invoice_rows',journal:'finan
 export async function financeDocumentSourceGuards(database:SqlDatabase,actor:WorkContext,kind:FinanceDocumentKind,id:string,capability:string,key:string,commerceProof?:CommerceProof){
   if(capability===base(kind))return [];
   const plan=await nativeFinanceReadStatement(documentOwnerGuardKind(kind,capability,commerceProof),[id,actor.companyId]);
-  return [...(capability==="finance.production-costing"?[...await nativeManufacturingLock("manufacturing_lock_planning_sources",[],database),...await nativeManufacturingLock("manufacturing_lock_sources",[],database)]:[]),...(capability==="assets.parts-costs"?maintenanceFinanceSourceReadLocks(database):[]),...(commercePostCapability(capability)?commerceFinanceSourceReadLocks(database):[]),...(capability==="finance.inventory-valuation"||kind==="journal"&&["finance.sales-posting","finance.production-costing","finance.pos-posting","finance.service-invoice"].includes(capability)?inventoryFinanceSourceReadLocks(database):[]),...(await nativeFinanceLock(documentLocks[kind], [id,actor.companyId], database)),...(capability==="finance.sales-posting"&&kind==="invoice"?[...(await nativeFinanceLock('finance_lock_sales_invoice_prepare_rows', [id], database))]:[]),assertionPlan(database,key,"finance-document-owner",plan)];
+  return [...(capability==="finance.production-costing"?[...await nativeManufacturingLock("manufacturing_lock_planning_sources",[],database),...await nativeManufacturingLock("manufacturing_lock_sources",[],database)]:[]),...(capability==="assets.parts-costs"?maintenanceFinanceSourceReadLocks(database):[]),...(commercePostCapability(capability)?commerceFinanceSourceReadLocks(database):[]),...(capability==="finance.inventory-valuation"||kind==="journal"&&["finance.sales-posting","finance.production-costing","finance.pos-posting","finance.service-invoice"].includes(capability)?await inventoryFinanceSourceReadLocks(database):[]),...(await nativeFinanceLock(documentLocks[kind], [id,actor.companyId], database)),...(capability==="finance.sales-posting"&&kind==="invoice"?[...(await nativeFinanceLock('finance_lock_sales_invoice_prepare_rows', [id], database))]:[]),assertionPlan(database,key,"finance-document-owner",plan)];
 }
 const commercePostCapability=(capability:string)=>["finance.sales-posting","finance.inventory-valuation"].includes(capability);
-export function financeSourceDocumentReadLeases(database:SqlDatabase,companyId:string,paymentWriter=false,source?:"supplier-correction",refundCashWriter=false){
+export async function financeSourceDocumentReadLeases(database:SqlDatabase,companyId:string,paymentWriter=false,source?:"supplier-correction",refundCashWriter=false){
  const companyLocks=companyPurchaseReadLocks(database,companyId);
- return [companyLocks[0],...commerceFinanceSourceReadLocks(database,paymentWriter,refundCashWriter),...inventoryFinanceSourceReadLocks(database),...maintenanceFinanceSourceReadLocks(database),nativeManufacturingLockEffect("manufacturing_lock_planning_sources",[],database),nativeManufacturingLockEffect("manufacturing_lock_sources",[],database),...(paymentWriter?[nativeFinanceLockEffect('finance_lock_source_payment_writer_sre',[],database)]:[]),...(source==="supplier-correction"?[nativeFinanceLockEffect('finance_lock_source_supplier_correction_journals_sre',[],database),nativeFinanceLockEffect('finance_lock_source_supplier_correction_charts_share',[],database)]:[])];
+ return [companyLocks[0],...commerceFinanceSourceReadLocks(database,paymentWriter,refundCashWriter),...await inventoryFinanceSourceReadLocks(database),...maintenanceFinanceSourceReadLocks(database),nativeManufacturingLockEffect("manufacturing_lock_planning_sources",[],database),nativeManufacturingLockEffect("manufacturing_lock_sources",[],database),...(paymentWriter?[nativeFinanceLockEffect('finance_lock_source_payment_writer_sre',[],database)]:[]),...(source==="supplier-correction"?[nativeFinanceLockEffect('finance_lock_source_supplier_correction_journals_sre',[],database),nativeFinanceLockEffect('finance_lock_source_supplier_correction_charts_share',[],database)]:[])];
 }
 /** The complete source-first parent may acquire these query-free leases before
  * File/Tax/IAM leases. Original callers retain the identical full sequence. */
-export function financeSourceDocumentReadLocks(database:SqlDatabase,companyId:string,paymentWriter=false,source?:"supplier-correction"){
- return [...financeSourceDocumentReadLeases(database,companyId,paymentWriter,source),...companyPurchaseReadLocks(database,companyId).slice(1)];
+export async function financeSourceDocumentReadLocks(database:SqlDatabase,companyId:string,paymentWriter=false,source?:"supplier-correction"){
+ return [...await financeSourceDocumentReadLeases(database,companyId,paymentWriter,source),...companyPurchaseReadLocks(database,companyId).slice(1)];
 }
 function documentPostSourceKind(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof){
  if(capability==="finance.sales-posting")return commerceProof==="ordinary"&&kind==="journal"?'finance_rd_document_post_source_journal_sales_ordinary':commerceProof==="ordinary"&&kind==="payment"?'finance_rd_document_post_source_payment_sales_ordinary':kind==="invoice"?'finance_rd_document_post_source_invoice_sales':kind==="journal"?'finance_rd_document_post_source_journal_sales_default':kind==="payment"?'finance_rd_document_post_source_payment_sales_default':kind==="refund"?'finance_rd_document_post_source_refund_sales':'finance_rd_document_post_source_supplier_batch_sales';
@@ -190,7 +190,7 @@ export async function withFinanceSourceDocuments<Result>(actor:WorkContext,targe
  const execute=async(transaction:SqlDatabase)=>{
   // These closed source commands must establish the owner relation leases
   // before their first receipt/source snapshot, including absent relations.
-  await executeWithNativeEffects(transaction,financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId});
+  await executeWithNativeEffects(transaction,await financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId});
   const receipt=await nativeFinanceReadFirst('finance_rd_document_command_receipt_exists',[command.key,command.operation,actor.userId,actor.companyId],transaction),purpose=receipt?"history" as const:"settle-existing" as const;
   const sources:{kind:FinanceDocumentKind;id:string;capability:string;additionalCapabilities?:readonly string[];commerceProof?:CommerceProof}[]=[];for(const target of [...targets].sort((a,b)=>a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id))){
    if(command.baseCapability){

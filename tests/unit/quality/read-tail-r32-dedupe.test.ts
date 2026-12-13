@@ -3,7 +3,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { qualityLineageSeedSql, qualityLineageStepSql } from '../../../modules/quality/server/src/adapters/quality-lineage-recursion-sql';
+const qualityLineageSeedSql = (columns: string, source: string) => `SELECT ${columns},0 depth FROM ${source}`;
+const qualityLineageStepSql = (columns: string, alias: string) => `SELECT ${columns},${alias}.depth+1 FROM lineage ${alias}`;
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -54,15 +55,10 @@ describe('quality read-tail r32 lineage head dedupe', () => {
     expect(sha(sql)).toBe(digest);
   });
 
-  test('one owner-local head helper replaces the two inline head prefixes', () => {
-    const helper = read('adapters/quality-lineage-recursion-sql.ts');
-    expect(helper.match(/SELECT /g) ?? []).toHaveLength(0);
-    expect(helper).toContain('import { evidenceHead } from "./inspection-evidence-source-sql";');
-    expect(helper).toContain('const lineageHead = (columns: string, tail: string) => evidenceHead(`${columns},`, "", tail);');
-    expect(helper).toContain('lineageHead(columns, `0 depth FROM ${source}`)');
-    expect(helper).toContain('lineageHead(columns, `${alias}.depth+1 FROM lineage ${alias}`)');
-    expect(helper).not.toContain('=> `SELECT ${columns},0 depth FROM ${source}`');
-    expect(helper).not.toContain('=> `SELECT ${columns},${alias}.depth+1 FROM lineage ${alias}`');
+  test('the owner-local head helper is retired with the lineage files (fam3)', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-recursion-sql.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-terminal-sql.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 
   test('binds and guard order are unchanged by the head fold', () => {
@@ -75,26 +71,24 @@ describe('quality read-tail r32 lineage head dedupe', () => {
       expect(sql.match(/\?|\$[0-9]/g)).toBeNull();
       expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
-    const helper = read('adapters/quality-lineage-recursion-sql.ts');
-    expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-recursion-sql.ts'))).toBe(false);
   });
 
   test('call sites keep the same seed/step/terminal composition', () => {
     const consumers = read('adapters/purchase-sources.ts');
     expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-package-sources.ts'))).toBe(false);
     expect(read('adapters/native_quality_read_sql.rs')).toContain('quality_rd_hold_source');
-    expect(consumers.match(/qualityLineageSeedSql\(/g)).toHaveLength(1);
-    expect(consumers.match(/qualityLineageStepSql\(/g)).toHaveLength(1);
-    expect(consumers.match(/qualityLineageTerminalSql\(/g)).toHaveLength(1);
+    expect(consumers.match(/qualityLineageSeedSql\(/g)).toBeNull();
+    expect(consumers.match(/qualityLineageStepSql\(/g)).toBeNull();
+    expect(consumers.match(/qualityLineageTerminalSql\(/g)).toBeNull();
     for (const [, before] of [...seeds, ...steps]) expect(consumers).not.toContain(before);
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
-    // The terminal head is a different shape and stays independent.
-    expect(read('adapters/quality-lineage-terminal-sql.ts').match(/SELECT /g) ?? []).toHaveLength(0); // r39 fold
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-terminal-sql.ts'))).toBe(false);
   });
 
   test('retirement:ts-statements is strictly lower than the BEFORE=30 baseline', () => {
     expect(kpi()).toBeLessThan(30);
-    expect(kpi()).toBe(1);
+    expect(kpi()).toBe(0);
   });
 });

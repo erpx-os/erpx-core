@@ -2985,7 +2985,7 @@ describe('finance native collection, payroll, commerce, refund and document read
 describe('finance document-purchases batch routing', () => {
   it('routes read locks and both owner fences via executeWithNativeEffects', async () => {
     const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/document-purchases.ts', import.meta.url), 'utf8');
-    expect(adapter).toContain('await executeWithNativeEffects(transaction,financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId})');
+    expect(adapter).toContain('await executeWithNativeEffects(transaction,await financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId})');
     expect(adapter.split('await executeWithNativeEffects(transaction,await fence(),{db:transaction,companyId:actor.companyId})').length - 1).toBe(2);
     expect(adapter).not.toContain('transaction.batch(');
   });

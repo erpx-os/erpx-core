@@ -52,7 +52,7 @@ async function authority(database:SqlDatabase,actor:WorkContext,permission:'fina
 async function owner(actor:WorkContext){const write=(await holdingResources(actor.holdingId)).write;if(!isTransactionalSqlDatabase(write))throw new ApiError(503,'TRANSACTION_REQUIRED','Supply posting prerequisites require their owned Holding transaction.');return write;}
 async function leases(database:SqlDatabase,companyId:string,kind?:Kind){
  const purchase=companyPurchaseReadLocks(database,companyId);
- await database.batch([purchase[0],...commerceCompleteOwnerSourceReadLocks(database),...(kind?await nativeFinanceLock(writerLocks[kind], [], database):[])]);
+ await database.batch([purchase[0],...await commerceCompleteOwnerSourceReadLocks(database),...(kind?await nativeFinanceLock(writerLocks[kind], [], database):[])]);
  await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(purchase.slice(1));
 }
 const unavailable=(companyId:string,reason:SupplyPostingPrerequisitesView['unavailableReason']):SupplyPostingPrerequisitesView=>({companyId,available:false,configured:null,contextKey:null,canCreateChart:false,canCreateAccount:false,canCreatePeriod:false,canConfirmRate:false,charts:[],accounts:[],periods:[],rates:[],unavailableReason:reason});

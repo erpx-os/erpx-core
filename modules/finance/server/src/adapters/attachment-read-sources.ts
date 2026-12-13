@@ -13,8 +13,8 @@ export const financeAttachmentReadTables={
 } as const;
 export type FinanceAttachmentReadTarget=keyof typeof financeAttachmentReadTables;
 export function isFinanceAttachmentReadTarget(target:string):target is FinanceAttachmentReadTarget{return Object.hasOwn(financeAttachmentReadTables,target);}
-export function financeAttachmentReadSourceLocks(database:SqlDatabase,companyId:string){return [
- ...financeSourceDocumentReadLeases(database,companyId),posFinanceRecordSourceReadLocks(database),pmsFinanceRecordSourceReadLocks(database),payrollFinanceRecordSourceReadLocks(database),
+export async function financeAttachmentReadSourceLocks(database:SqlDatabase,companyId:string){return [
+ ...await financeSourceDocumentReadLeases(database,companyId),posFinanceRecordSourceReadLocks(database),pmsFinanceRecordSourceReadLocks(database),payrollFinanceRecordSourceReadLocks(database),
  nativeFinanceLockEffect('finance_lock_attachment_read_sources_sre',[],database),
 ];}
 

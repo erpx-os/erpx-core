@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const source = (path: string) => resolve(process.cwd(), path);

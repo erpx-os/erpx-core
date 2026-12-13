@@ -29,13 +29,13 @@ describe('quality customer-return id-source family dedupe (r18)', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-id-source-sql.ts'))).toBe(false);
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     for (const name of [
       'inspection-evidence-source-sql',
       'quality-lineage-recursion-sql', 
     ]) {
       const expected = name === 'native-source-wrapper-sql' || name === 'quality-source-rows-sql' || name === 'quality-lineage-recursion-sql' || name === 'quality-work-scope-sql' || name === 'quality-child-agg-sql' || name === 'quality-receipt-guard-sql' || name === 'quality-scope-sql' ? 0 : 1;
-      expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(expected);
+      expect(existsSync(resolve(srcRoot, `adapters/${name}.ts`))).toBe(false);
     }
     expect(existsSync(resolve(srcRoot, 'adapters/quality-alert-recipient-sql.ts'))).toBe(false);
   });
@@ -53,6 +53,6 @@ describe('quality read-tail r18 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(75);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

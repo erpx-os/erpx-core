@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
@@ -53,14 +53,14 @@ describe('quality source projection UNION family dedupe (r20)', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     expect(read('adapters/attachments-policy-facts.ts')).toContain('descriptorTargets');
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
     };
     for (const [name, count] of Object.entries(counts)) {
-      expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);
+      expect(existsSync(resolve(srcRoot, `adapters/${name}.ts`))).toBe(false);
     }
   });
 });
@@ -77,6 +77,6 @@ describe('quality read-tail r20 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(72);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

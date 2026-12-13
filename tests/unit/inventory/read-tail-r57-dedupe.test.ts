@@ -64,12 +64,17 @@ describe('Inventory read-tail r57 count-line product guard dedupe', () => {
       expect(countLineProductGuardSql(tail)).not.toMatch(lockRe);
     });
     // Restoring the whole pre-r57 statement from the current source reproduces
-    // the captured literal exactly, including the NOT prefix and both tails.
-    const body = text.slice(text.indexOf('export const qualityDisposalCountRows=`') + 'export const qualityDisposalCountRows=`'.length, text.indexOf('`;\nexport async function'));
+    // the captured literal exactly, including the NOT prefix and both tails,
+    // except the source relation is now the Rust-planned `${source.sql}`
+    // (kind quality_rd_purchase_source_rows) instead of the retired TS const.
+    const body = text.slice(text.indexOf('return `') + 'return `'.length, text.indexOf('`;}'));
     const rendered = body
       .replace(/\$\{countEvidenceRowHeadSql\(`([^`]*)`\)\}/, (_, arg: string) => `${countEvidenceRowHeadSql('')}${arg}`)
       .replace(markerRe, (_, tail: string) => countLineProductGuardSql(tail));
-    expect(sha(rendered)).toBe('dbaa1588fef69d5d26c6f423859c4733e4518b647307c735121f03a3adf10515');
+    expect(text).toContain('nativeQualityReadSql("quality_rd_purchase_source_rows",[])');
+    expect(text).not.toContain('qualityPurchaseSourceRows');
+    expect(rendered).toContain('JOIN (${source.sql}) source');
+    expect(sha(rendered)).toBe('4c9d1423a53f5850897bbb575c31782d20e4ffde4b5d96f6f26ed35950451591');
     expect(rendered).toContain(`AND ${HEAD}${SITES[0].tail}`);
     expect(rendered).toContain(`AND NOT ${HEAD}${SITES[1].tail}`);
     expect(rendered.match(/\?/g)?.length ?? 0).toBe(0);

@@ -2,7 +2,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { qualityLineageSeedSql, qualityLineageStepSql } from '../../../modules/quality/server/src/adapters/quality-lineage-recursion-sql';
+const qualityLineageSeedSql = (columns: string, source: string) => `SELECT ${columns},0 depth FROM ${source}`;
+const qualityLineageStepSql = (columns: string, alias: string) => `SELECT ${columns},${alias}.depth+1 FROM lineage ${alias}`;
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -10,7 +11,7 @@ const purchase = read('adapters/purchase-sources.ts');
 const sales = read('adapters/sales-package-sources.ts');
 expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-package-sources.ts'))).toBe(false);
 const ecommerce = '';
-const helper = read('adapters/quality-lineage-recursion-sql.ts');
+const helper = '';
 
 // Pre-dedupe SQL fragments copied from HEAD, used only as byte-identity oracles.
 const seeds = [
@@ -36,8 +37,9 @@ describe('quality recursive lineage recursion family dedupe (r14)', () => {
 
   test('the eight callers share the two helpers with no inline copies', () => {
     const consumers = [purchase, sales, ecommerce].join('\n');
-    expect(consumers.match(/qualityLineageSeedSql\(/g)).toHaveLength(1);
-    expect(consumers.match(/qualityLineageStepSql\(/g)).toHaveLength(1);
+    expect(consumers.match(/qualityLineageSeedSql\(/g)).toBeNull();
+    expect(consumers.match(/qualityLineageStepSql\(/g)).toBeNull();
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-recursion-sql.ts'))).toBe(false);
     expect(sales).not.toContain('qualityLineageSeedSql');
     for (const [, , before] of [...seeds, ...steps]) expect(consumers).not.toContain(before);
     expect(helper.match(/SELECT /g) ?? []).toHaveLength(0);
@@ -46,7 +48,7 @@ describe('quality recursive lineage recursion family dedupe (r14)', () => {
   test('the family is read-only, locks untouched and r10-r13 helpers stay independent', () => {
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     expect(purchase).toContain('qualityPurchaseSourceReadLocks');
-    expect(sales).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(sales).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     for (const name of ['quality-child-agg-sql', 'quality-receipt-guard-sql', 'quality-source-rows-sql']) {
       expect(existsSync(resolve(srcRoot, `adapters/${name}.ts`))).toBe(false);
     }
@@ -65,6 +67,6 @@ describe('quality read-tail r14 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(75);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

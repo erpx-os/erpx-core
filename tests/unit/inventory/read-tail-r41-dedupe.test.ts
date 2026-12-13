@@ -83,8 +83,9 @@ describe('Inventory read-tail r41 clock-CTE dedupe', () => {
     expect(src('inventory-counts.ts')).not.toContain('inventory_rd_count_history_page_enforced_current');
     expect(src('inventory-counts.ts')).not.toContain("clockCteSql('count_list_clock')");
     expect(src('finance-record-sources.ts')).toContain(
-      'journal:`${countJournal} UNION ${transitLossJournal} UNION (${landedCostJournal})`',
+      'export async function inventoryFinanceRecordSourcesJournal(){return `${countJournal} UNION ${transitLossJournal} UNION (${landedCostJournal})`;}',
     );
+    expect(src('finance-record-sources.ts')).not.toContain('journal:`${countJournal}');
     expect(src('calendar-transit-facts.ts')).toContain('...(enforced?[actor.companyId,actor.branchId]:[])');
     expect(src('calendar-transit-facts.ts')).toContain('...(enforced?[actor.assignmentId,actor.userId,actor.role]:[])');
   });

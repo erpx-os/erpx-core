@@ -45,14 +45,14 @@ describe('quality attachment source projection family dedupe (r19)', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-attachment-source-select-sql.ts'))).toBe(false);
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     const counts: Record<string, number> = {
       'inspection-evidence-source-sql': 1,
       'quality-lineage-recursion-sql': 0, 
       
     };
     for (const [name, count] of Object.entries(counts)) {
-      expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);
+      expect(existsSync(resolve(srcRoot, `adapters/${name}.ts`))).toBe(false);
     }
   });
 });
@@ -69,6 +69,6 @@ describe('quality read-tail r19 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(73);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

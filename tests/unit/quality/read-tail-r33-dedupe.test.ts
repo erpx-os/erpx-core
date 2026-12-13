@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
@@ -80,7 +80,7 @@ describe('quality read-tail r33 UNION arm head dedupe', () => {
   });
 
   test('retirement:ts-statements is strictly lower than the BEFORE=29 baseline', () => {
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
-    expect(kpi(/SELECT /g)).toBe(1);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
+    expect(kpi(/SELECT /g)).toBe(0);
   });
 });

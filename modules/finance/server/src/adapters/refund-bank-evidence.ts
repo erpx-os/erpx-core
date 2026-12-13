@@ -104,7 +104,7 @@ async function fresh<Result>(actor:WorkContext,run:(database:SqlDatabase)=>Promi
  return owner.transaction(async database=>{
   await lockPackageSettlementSources(database);
   await executeWithNativeEffects(database,[...(await nativeFinanceLock('finance_lock_command_receipts_sre', [], database)),
-   ...financeSourceDocumentReadLeases(database,actor.companyId,false,undefined,true),
+   ...await financeSourceDocumentReadLeases(database,actor.companyId,false,undefined,true),
    ...(await nativeFinanceLock('finance_lock_parties_corrections_share', [], database)),
    ...(await nativeFinanceLock('finance_lock_accounts_sre', [], database)),
    ...(await nativeFinanceLock('finance_lock_bank_statements_sre', [], database)),

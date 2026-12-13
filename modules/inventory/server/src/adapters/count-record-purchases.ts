@@ -20,10 +20,11 @@ import {nativeInventoryReadAll} from './native-inventory-read';
 
 /** Filter actual physical-count identities before the consumer limit. Other
  * Inventory records, shared Stock facts and durable deliveries retain owners. */
-function countSourcePurchaseBranches(id:string,company:string,purpose:"history"|"settle-existing",clock:string){
+async function countSourcePurchaseBranches(id:string,company:string,purpose:"history"|"settle-existing",clock:string){
+ const disposal=await qualityDisposalCountRows();
  const marked=countInitialMarkedExistsSql(initialPhysicalStockMarkedRows,id),manufacturingMarked=countInitialMarkedExistsSql(manufacturingInitialPhysicalStockMarkedRows,id,'marker');
  const initial=sourceRowsExistsSql(initialPhysicalStockCountSourceRows,'initial_source',id,company,`${['sales.orders','inventory.stock-core','finance.sales-posting'].map(capability=>purchasedCapabilityPredicate('initial_source.company_id',capability,purpose,clock)).join(' AND ')} AND ${['sales','inventory','finance'].map(module=>scheduledFeaturePredicate('initial_source.company_id',module)).join(' AND ')}`);
- const ordinary=`(${purchasedCapabilityPredicate(company,"supply.counts",purpose,clock)} OR EXISTS(SELECT 1 FROM (${qualityDisposalCountRows}) actual_disposal WHERE actual_disposal.id=${id} AND actual_disposal.company_id=${company} AND actual_disposal.kind='customer-return' AND ${purchasedCapabilityPredicate("actual_disposal.company_id","sales.orders",purpose,clock)} AND ${purchasedCapabilityPredicate("actual_disposal.company_id","inventory.stock-core",purpose,clock)}))`;
+ const ordinary=`(${purchasedCapabilityPredicate(company,"supply.counts",purpose,clock)} OR EXISTS(SELECT 1 FROM (${disposal}) actual_disposal WHERE actual_disposal.id=${id} AND actual_disposal.company_id=${company} AND actual_disposal.kind='customer-return' AND ${purchasedCapabilityPredicate("actual_disposal.company_id","sales.orders",purpose,clock)} AND ${purchasedCapabilityPredicate("actual_disposal.company_id","inventory.stock-core",purpose,clock)}))`;
  const manufacturing=sourceRowsExistsSql(manufacturingInitialPhysicalStockCountSourceRows,'manufacturing_source',id,company,`${manufacturingInitialPhysicalStockCapabilities.map(capability=>purchasedCapabilityPredicate('manufacturing_source.company_id',capability,purpose,clock)).join(' AND ')} AND ${['manufacturing','inventory','finance'].map(module=>scheduledFeaturePredicate('manufacturing_source.company_id',module)).join(' AND ')}`);
  const serviceMarked=countInitialMarkedExistsSql(serviceInitialPhysicalStockMarkedRows,id,'marker'),service=sourceRowsExistsSql(serviceInitialPhysicalStockCountSourceRows,'pos_source',id,company,`${serviceInitialPhysicalStockCapabilities.map(cap=>purchasedCapabilityPredicate('pos_source.company_id',cap,purpose,clock)).join(' AND ')} AND ${['field_service','inventory','finance'].map(module=>scheduledFeaturePredicate('pos_source.company_id',module)).join(' AND ')}`);
  const posMarked=countInitialMarkedExistsSql(posInitialPhysicalStockMarkedRows,id,'marker'),pos=sourceRowsExistsSql(posInitialPhysicalStockCountSourceRows,'pos_source',id,company,`${posInitialPhysicalStockCapabilities.map(cap=>purchasedCapabilityPredicate('pos_source.company_id',cap,purpose,clock)).join(' AND ')} AND ${['pos','inventory','finance'].map(module=>scheduledFeaturePredicate('pos_source.company_id',module)).join(' AND ')}`);
@@ -35,8 +36,8 @@ function countSourcePurchaseBranches(id:string,company:string,purpose:"history"|
   {key:'ordinary',marked:null,predicate:ordinary},
  ] as const;
 }
-export function countSourcePurchasePredicate(id:string,company:string,purpose:"history"|"settle-existing",clock:string){
- const branches=countSourcePurchaseBranches(id,company,purpose,clock);
+export async function countSourcePurchasePredicate(id:string,company:string,purpose:"history"|"settle-existing",clock:string){
+ const branches=await countSourcePurchaseBranches(id,company,purpose,clock);
  return `(CASE WHEN ${branches[0].marked} THEN ${branches[0].predicate} WHEN ${branches[1].marked} THEN ${branches[1].predicate} WHEN ${branches[2].marked} THEN ${branches[2].predicate} WHEN ${branches[3].marked} THEN ${branches[3].predicate} ELSE ${branches[4].predicate} END)`;
 }
 export async function countSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:"staff"|"inbox"|"records"){
@@ -48,7 +49,7 @@ export async function countSourceReadScope(database:SqlDatabase,actor:WorkContex
  const initialMarked=`EXISTS(${allInitialPhysicalStockMarkedRowsSql(initialPhysicalStockMarkedRows,manufacturingInitialPhysicalStockMarkedRows,posInitialPhysicalStockMarkedRows,serviceInitialPhysicalStockMarkedRows)} initial_marker WHERE initial_marker.id=${id})`;
  const visibleArgs=[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role];
  if(actor.departmentId||!hasPermission(actor,'inventory.read'))return {where:mode==='enforced'?`NOT (${relevant})`:`(NOT (${relevant}) OR NOT (${initialMarked}))`,args:[],alternatives:mode==='enforced'?[{where:`NOT (${relevant})`,args:[] as unknown[]}]:[{where:`NOT (${relevant})`,args:[] as unknown[]},{where:`(${relevant} AND NOT (${initialMarked}))`,args:[] as unknown[]}]};
- const predicate=countSourcePurchasePredicate('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
+ const predicate=await countSourcePurchasePredicate('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
  const allowed=mode==='enforced'?predicate:`(NOT EXISTS(${allInitialPhysicalStockMarkedRowsSql(initialPhysicalStockMarkedRows,manufacturingInitialPhysicalStockMarkedRows,posInitialPhysicalStockMarkedRows,serviceInitialPhysicalStockMarkedRows)} marker WHERE marker.id=count_source.id) OR ${predicate})`;
  // Per-kind alternatives for body-bounded plan requests: pass-through,
  // unmarked, and one disjoint CASE branch each (negated higher-priority
@@ -56,8 +57,8 @@ export async function countSourceReadScope(database:SqlDatabase,actor:WorkContex
  // the visible authority head carries placeholders.
  const visibleWith=(branchPredicate:string)=>`EXISTS(WITH ${clockCteSql('count_source_clock')} SELECT 1 FROM ${countAuthorityScopeSql('count_source')} CROSS JOIN count_source_clock WHERE count_source.id=${id} AND count_source.company_id=${company} AND ${branchScopeTupleSql('count_source')} AND ${assignmentReadSql("count_source","inventory.read")} AND ${branchPredicate})`;
  const visible=visibleWith(allowed);
- const branches=countSourcePurchaseBranches('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
- const guardBranches=countSourcePurchaseBranches(id,company,'history','count_source_clock.now_ms');
+ const branches=await countSourcePurchaseBranches('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
+ const guardBranches=await countSourcePurchaseBranches(id,company,'history','count_source_clock.now_ms');
  const guardFor=(index:number)=>[...guardBranches.slice(0,index).map(branch=>`NOT (${branch.marked})`),...(guardBranches[index].marked?[`(${guardBranches[index].marked})`]:[])].join(' AND ');
  const branchAlternatives=branches.map((branch,index)=>({where:`(${relevant} AND ${guardFor(index)} AND ${visibleWith(branch.predicate)})`,args:visibleArgs}));
  const alternatives=mode==='enforced'

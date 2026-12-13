@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 const qualitySourceArmHead = (columns: string, source: string, predicate = '') => evidenceHead(columns, ` FROM ${source}`, predicate);
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
@@ -109,7 +109,7 @@ describe('quality hold-source pair head dedupe (r25)', () => {
     expect(qualitySourceArmHead('a', 'b', ' WHERE c')).toBe('SELECT a FROM b WHERE c');
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
-    expect(read('adapters/inspection-evidence-source-sql.ts')).toContain('export const evidenceHead =');
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
   test('the retired return-anchor helper is deleted; the shared head remains', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-return-anchor-sql.ts'))).toBe(false);
@@ -141,7 +141,7 @@ const ecommerce = '';
   test('locks, native and r1-r23 helpers stay untouched', () => {
     expect(read('adapters/purchase-sources.ts')).toContain('qualityPurchaseSourceReadLocks');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     expect(read('adapters/attachments-policy-facts.ts')).toContain('descriptorTargets');
     expect(read('adapters/customer_return_hold_statement.rs')).toContain('customer_return_hold_statements');
     expect(read('adapters/customer_return_hold_http.rs')).toContain('customer_return_hold');
@@ -151,7 +151,7 @@ const ecommerce = '';
       'quality-lineage-terminal-sql': 0,
     };
     for (const [name, count] of Object.entries(counts)) {
-      expect(read(`adapters/${name}.ts`).match(/SELECT /g) ?? []).toHaveLength(count);
+      expect(existsSync(resolve(srcRoot, `adapters/${name}.ts`))).toBe(false);
     }
   });
 });
@@ -168,6 +168,6 @@ describe('quality read-tail r25 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(59);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

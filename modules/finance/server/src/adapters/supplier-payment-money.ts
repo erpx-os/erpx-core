@@ -160,7 +160,7 @@ async function owned<Result>(actor:WorkContext,command:Command,run:(database:Sql
   // Receipt-first legacy reference writers must finish before any Finance
   // reference/source lease. Selected Work is leased before the receipt fence.
   await database.batch(await nativeFinanceLock('finance_lock_command_receipts_sre', [], database));
-  await executeWithNativeEffects(database,financeSourceDocumentReadLeases(database,actor.companyId,true,'supplier-correction'),{db:database,companyId:actor.companyId});
+  await executeWithNativeEffects(database,await financeSourceDocumentReadLeases(database,actor.companyId,true,'supplier-correction'),{db:database,companyId:actor.companyId});
   await database.batch(await nativeFinanceLock('finance_lock_supplier_batches_sre', [], database));
   await database.batch(await nativeFinanceLock('finance_lock_company_money_settings_share', [], database));
   await lockQueuedCommandAuthority(database);

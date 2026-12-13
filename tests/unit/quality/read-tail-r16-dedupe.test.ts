@@ -54,7 +54,7 @@ describe('quality executive evidence join family dedupe (r16)', () => {
     expect(text).toContain('quality_rd_inspection_evidence');
     expect(text).not.toContain(`SELECT ${list}`);
     expect(text).not.toContain('SELECT i.id,i.hold_id,i.result,i.evidence,i.inspected_by');
-    expect(read('adapters/inspection-evidence-source-sql.ts').match(/SELECT /g)).toHaveLength(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 });
 
@@ -70,15 +70,15 @@ describe('quality read-tail r16 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(75);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
   test('the three helpers are read-only and leave locks and prior families untouched', () => {
-    expect(read('adapters/inspection-evidence-source-sql.ts')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-work-scope-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/native-source-wrapper-sql.ts'))).toBe(false);
-    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(read('adapters/sales-package-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     expect(read('adapters/attachment-read.ts')).toContain('qualityAttachmentReadSourceLocks');
-    expect(read('adapters/quality-lineage-recursion-sql.ts').match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-recursion-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-child-agg-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-receipt-guard-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-rows-sql.ts'))).toBe(false);

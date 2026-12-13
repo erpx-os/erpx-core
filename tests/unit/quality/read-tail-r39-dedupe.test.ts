@@ -3,8 +3,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
-import { qualityLineageTerminalSql } from '../../../modules/quality/server/src/adapters/quality-lineage-terminal-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
+const qualityLineageTerminalSql = (columns: string, tail = '') => `SELECT ${columns} FROM lineage${tail ? ` ${tail}` : ''}`;
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -75,15 +75,9 @@ describe('quality read-tail r39 lineage-terminal evidence head dedupe', () => {
     expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('the helper delegates to evidenceHead and owns no inline SELECT', () => {
-    const helper = read('adapters/quality-lineage-terminal-sql.ts');
-    expect(helper).toContain('import { evidenceHead } from "./inspection-evidence-source-sql";');
-    expect(helper).toContain("evidenceHead(columns, ' FROM lineage', tail ? ` ${tail}` : '')");
-    expect(helper.match(/SELECT /g) ?? []).toHaveLength(0);
-    const head = read('adapters/inspection-evidence-source-sql.ts');
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect(head.match(/SELECT /g)).toHaveLength(1);
-    expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+  test('the terminal helper is retired with the evidence head (fam3)', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/quality-lineage-terminal-sql.ts'))).toBe(false);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 
   test('readers still consume the shared helper with no residual inline terminals', () => {
@@ -91,7 +85,7 @@ describe('quality read-tail r39 lineage-terminal evidence head dedupe', () => {
     const sales = read('adapters/sales-package-sources.ts');
     expect(existsSync(resolve(srcRoot, 'adapters/ecommerce-package-sources.ts'))).toBe(false);
 const ecommerce = '';
-    expect(purchase).toContain('import {qualityLineageTerminalSql} from "./quality-lineage-terminal-sql"');
+    expect(purchase).not.toContain('qualityLineageTerminalSql');
     expect(sales).not.toContain('qualityLineageTerminalSql');
     expect(sales).toContain('salesQualitySettlementSourceReadLocks');
     for (const t of terminals) {
@@ -111,7 +105,7 @@ const ecommerce = '';
 
   test('retirement:ts-statements is strictly lower than the BEFORE=23 baseline', () => {
     expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBeLessThan(23);
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
-    expect(kpi(/SELECT /g)).toBe(1);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
+    expect(kpi(/SELECT /g)).toBe(0);
   });
 });

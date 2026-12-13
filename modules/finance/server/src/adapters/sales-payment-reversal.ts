@@ -40,7 +40,7 @@ export async function withSalesReceiptReversal<Result>(actor:WorkContext,payment
  const mode=await financePackageEnforcementMode();if(mode!=='enforced')return fallback();
  const owner=(await holdingResources(actor.holdingId)).write;if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,'TRANSACTION_REQUIRED','Sales receipt correction requires its owned Holding transaction.');
  const resolved=await owner.transaction(async database=>{
-  await executeWithNativeEffects(database,[...financeSourceDocumentReadLeases(database,actor.companyId,true,'supplier-correction'),...(await nativeFinanceLock('finance_lock_customer_receipts_share', [], database))],{db:database,companyId:actor.companyId});
+  await executeWithNativeEffects(database,[...await financeSourceDocumentReadLeases(database,actor.companyId,true,'supplier-correction'),...(await nativeFinanceLock('finance_lock_customer_receipts_share', [], database))],{db:database,companyId:actor.companyId});
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(companyPurchaseReadLocks(database,actor.companyId).slice(1));
   const receipt=await nativeFinanceReadFirst<Record<string,unknown>>('finance_rd_sales_reversal_receipt',[key,actor.userId,actor.companyId],database),purpose=receipt?'history' as const:'settle-existing' as const;
   const access=await readPurchasedAccesses(database,mode,actor.companyId,['finance.banking','finance.sales-posting']);

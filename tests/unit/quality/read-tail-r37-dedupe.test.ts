@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -71,9 +71,7 @@ describe('quality read-tail r37 source-rows evidence head dedupe', () => {
 
   test('the retired helper is deleted and evidenceHead owns the head', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-rows-sql.ts'))).toBe(false);
-    const head = read('adapters/inspection-evidence-source-sql.ts');
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect(head.match(/SELECT /g)).toHaveLength(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 
   test('callers and all protected locks are unchanged', () => {
@@ -82,8 +80,8 @@ describe('quality read-tail r37 source-rows evidence head dedupe', () => {
     expect(purchase.match(/qualitySourceRows\(/g)).toBeNull();
     expect(purchase).toContain('quality_rd_hold_source');
     expect(sales.match(/qualitySourceRows\(/g)).toBeNull();
-    expect(purchase).toContain('nativeQualityLockContract(QUALITY_LOCK_PURCHASE_SOURCES');
-    expect(sales).toContain('nativeQualityLockContract(QUALITY_LOCK_SALES_SETTLEMENT');
+    expect(purchase).toContain('nativeQualityLock(QUALITY_LOCK_PURCHASE_SOURCES');
+    expect(sales).toContain('nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT');
     expect(read('adapters/attachment-read-sources.ts')).toContain('nativeQualityLock(QUALITY_LOCK_ATTACHMENT_READ_SOURCES');
     expect(purchase).toContain('qualityPurchaseSourceReadLocks');
     expect(sales).toContain('salesQualitySettlementSourceReadLocks');
@@ -91,7 +89,7 @@ describe('quality read-tail r37 source-rows evidence head dedupe', () => {
 
   test('retirement:ts-statements is strictly lower than the BEFORE=25 baseline', () => {
     expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBeLessThan(25);
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
-    expect(kpi(/SELECT /g)).toBe(1);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
+    expect(kpi(/SELECT /g)).toBe(0);
   });
 });

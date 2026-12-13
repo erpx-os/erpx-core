@@ -57,10 +57,10 @@ describe('quality read-tail r9 native record-source scope fragments', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-scope-sql.ts'))).toBe(false);
     expect(read('modules/quality/server/package.json')).not.toContain('quality-scope-sql');
-    // Retained for the out-of-scope inventory consumer; its direct readers
-    // already run on native kinds.
-    expect(read('modules/quality/server/src/adapters/purchase-sources.ts')).toContain('export const qualityPurchaseSourceRows=');
-    expect(read('modules/quality/server/src/adapters/inspection-evidence-source-sql.ts')).toContain('export const evidenceHead =');
+    // Retired in fam3 (R8W496): purchase-source rows plan through the Rust
+    // kind and no TS head remains.
+    expect(read('modules/quality/server/src/adapters/purchase-sources.ts')).not.toContain('export const qualityPurchaseSourceRows=');
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 
   it('pins the owner TypeScript SELECT KPI at 1', () => {
@@ -73,6 +73,6 @@ describe('quality read-tail r9 native record-source scope fragments', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });

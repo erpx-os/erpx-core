@@ -210,10 +210,8 @@ const SQL_ATTACHMENT_PURCHASE_HOLD_SOURCE: &str = r#"SELECT id,company_id,branch
 pub const RD_ATTACHMENT_PURCHASE_SPEC_SOURCE: &str = "quality_rd_attachment_purchase_spec_source";
 const SQL_ATTACHMENT_PURCHASE_SPEC_SOURCE: &str = r#"SELECT id,company_id,NULL::text branch_id,NULL::text department_id,'advanced' kind,(to_jsonb(s)-'version'-'updated_at')::text image FROM inventory_quality_specs s WHERE id=? AND company_id=?"#;
 
-/// Purchase-source row relation: fixed plan successor for the synchronous
-/// `qualityPurchaseSourceRows` const in purchase-sources.ts. Bind-free; the
-/// inventory quality-count consumer still interpolates the TS const, so this
-/// kind is registered but has no TS caller yet (see final-head-audit pin).
+/// Purchase-source row relation: fixed plan successor for the former
+/// synchronous purchase-source-rows const in purchase-sources.ts. Bind-free.
 pub const RD_PURCHASE_SOURCE_ROWS: &str = "quality_rd_purchase_source_rows";
 const SQL_PURCHASE_SOURCE_ROWS: &str = r#"WITH RECURSIVE lineage AS (
  SELECT id hold_id,id root_id,0 depth FROM inventory_quality_holds

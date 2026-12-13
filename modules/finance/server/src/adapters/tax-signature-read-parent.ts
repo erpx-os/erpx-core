@@ -39,7 +39,7 @@ export async function inFinanceSignatureParent<Result>(owner:SqlDatabase,actor:W
   try{
    // File binding writes metadata before its Tax identity version. Keep that
    // order, using writer-compatible leases across separate Companies.
-   const sourceLeases=command.operation==='finance.payment.confirm'?(await import('@erpx/finance-server/adapters/document-purchases')).financeSourceDocumentReadLeases(database,actor.companyId,true,command.signatureSource):[companyPurchaseReadLocks(database,actor.companyId)[0]];
+   const sourceLeases=command.operation==='finance.payment.confirm'?await (await import('@erpx/finance-server/adapters/document-purchases')).financeSourceDocumentReadLeases(database,actor.companyId,true,command.signatureSource):[companyPurchaseReadLocks(database,actor.companyId)[0]];
    await executeWithNativeEffects(database,[...sourceLeases,attachmentPrivateReadSourceLocks(database),...(await nativeFinanceLock('finance_lock_tax_identities_sre', [], database)),...privateFileDenialAuthoritySourceLocks(database)],{db:database,companyId:actor.companyId});
    await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);unit.preparing=false;
    const result=await run(database);

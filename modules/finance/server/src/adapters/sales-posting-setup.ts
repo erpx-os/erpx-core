@@ -60,7 +60,7 @@ async function authority(database:SqlDatabase,actor:WorkContext,permission:Permi
 async function owner(actor:WorkContext){const write=(await holdingResources(actor.holdingId)).write;if(!isTransactionalSqlDatabase(write))throw new ApiError(503,'TRANSACTION_REQUIRED','Sales posting setup requires its owned Holding transaction.');return write;}
 async function leases(database:SqlDatabase,companyId:string,kind?:Kind){
  const purchase=companyPurchaseReadLocks(database,companyId);
- await executeWithNativeEffects(database,[purchase[0],...commerceCompleteOwnerSourceReadLocks(database),...(await nativeFinanceLock('finance_lock_sales_defaults_sre', [], database)),...(kind?await nativeFinanceLock(writerLocks[kind], [], database):[])],{db:database,companyId});
+ await executeWithNativeEffects(database,[purchase[0],...await commerceCompleteOwnerSourceReadLocks(database),...(await nativeFinanceLock('finance_lock_sales_defaults_sre', [], database)),...(kind?await nativeFinanceLock(writerLocks[kind], [], database):[])],{db:database,companyId});
  await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(purchase.slice(1));
 }
 async function accessFor(database:SqlDatabase,actor:WorkContext,mode:PackageEnforcementMode,strict:boolean,purpose:'history'|'new-work'|'settle-existing'){

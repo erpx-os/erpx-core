@@ -12,6 +12,11 @@ vi.mock('../../../modules/inventory/server/src/adapters/native-inventory-read', 
   const actual = await importOriginal<typeof import('../../../modules/inventory/server/src/adapters/native-inventory-read')>();
   return { ...actual, nativeInventoryReadAll: vi.fn(async () => ({ results: [], success: true, meta: { changes: 1, duration: 0 } })) };
 });
+const {qualityKinds} = vi.hoisted(() => ({qualityKinds: [] as string[]}));
+vi.mock('@erpx/quality-server/public/native-quality-read', () => ({
+  nativeQualityReadSql: async (kind: string, values: readonly unknown[]) => { qualityKinds.push(kind); return {sql: 'SELECT id,company_id,kind,stock_capability,finance_capability,witness FROM quality_rd_purchase_source_rows_oracle', values}; },
+  nativeQualityLock: async () => [],
+}));
 
 const RETIRED_SQL='SELECT id,company_id,branch_id,warehouse_id FROM inventory_counts WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?)';
 const root=resolve(new URL('.',import.meta.url).pathname,'../../..');
@@ -502,7 +507,9 @@ describe('count notification scope per-kind alternatives',()=>{
   vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
   vi.stubEnv('ERPX_ENVIRONMENT','local');
   const actor = { userId:'u1', assignmentId:'a1', role:'warehouse_manager', companyId:'company-1', branchId:null, departmentId:null, holdingId:'h001', holdingSlug:'test', permissions:['inventory.read'] } as never;
+  qualityKinds.length = 0;
   const scope = await countSourceReadScope(null as never, actor, 'staff');
+  expect(qualityKinds).toEqual(['quality_rd_purchase_source_rows','quality_rd_purchase_source_rows','quality_rd_purchase_source_rows']);
   const alternatives = (scope as { alternatives?: Array<{where:string,args:unknown[]}> }).alternatives;
   expect(Array.isArray(alternatives)).toBe(true);
   const alts = alternatives!;

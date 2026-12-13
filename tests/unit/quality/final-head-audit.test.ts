@@ -3,25 +3,24 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
-import { qualityLineageSeedSql, qualityLineageStepSql } from '../../../modules/quality/server/src/adapters/quality-lineage-recursion-sql';
-import { qualityLineageTerminalSql } from '../../../modules/quality/server/src/adapters/quality-lineage-terminal-sql';
-import { qualityPurchaseSourceRows } from '../../../modules/quality/server/src/adapters/purchase-sources';
 
-// retire.quality.final-head-audit (OCW928): exhaustive audit that Quality
-// closes at exactly 1 irreducible canonical evidenceHead. Unlike the r41
-// snapshot checks, every assertion here walks the whole
-// modules/quality/server/src tree dynamically, so a future TS file owning a
-// SELECT literal, a second head definition, or a new evidenceHead consumer
-// fails without anyone updating a hand-maintained list.
+// retire.quality.next-read-family-3 (R8W496 owner slice): the sync
+// purchase-source const chain and sync lock contract are deleted.
+// Rust owns the byte-identical purchase-source-rows plan kind and the
+// lock-plan JSON; TS callers plan through nativeQualityReadSql /
+// nativeQualityLock. This audit walks the whole quality src tree
+// dynamically, so a reintroduced TS SELECT literal, evidenceHead
+// definer, or sync bridge fails without a hand-maintained list.
 const srcRoot = resolve(__dirname, '../../../modules/quality/server/src');
 const repoRoot = resolve(__dirname, '../../..');
 const sha = (sql: string) => createHash('sha256').update(sql).digest('hex');
-const HEAD = 'adapters/inspection-evidence-source-sql.ts';
-const CONSUMERS = [
-  'adapters/purchase-sources.ts',
-  'adapters/quality-lineage-recursion-sql.ts',
-  'adapters/quality-lineage-terminal-sql.ts',
+const REMOVED = [
+  'qualityPurchaseSourceRows',
+  'nativeQualityLockContract',
+  'evidenceHead',
+  'qualityLineageSeedSql',
+  'qualityLineageStepSql',
+  'qualityLineageTerminalSql',
 ];
 
 const walk = (dir: string, suffixes: string[]): string[] => {
@@ -41,52 +40,39 @@ const count = (text: string, pattern: RegExp) => (text.match(pattern) ?? []).len
 const tsFiles = walk(srcRoot, ['.ts']).map((p) => rel(p));
 const rsFiles = walk(srcRoot, ['.rs']).map((p) => rel(p));
 
-describe('quality final-head audit: one canonical definition', () => {
-  test('exactly one evidenceHead definition exists across TS and Rust, in the owner file', () => {
+describe('quality final-head audit: no TS SQL head remains (fam3)', () => {
+  test('no evidenceHead definition exists across TS and Rust in quality', () => {
     const definers = [...tsFiles, ...rsFiles].filter((f) => /export const evidenceHead =|fn evidence_head|EVIDENCE_HEAD|EvidenceHead/.test(read(f)));
-    expect(definers).toEqual([HEAD]);
-    const head = read(HEAD);
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect(count(head, /SELECT /g)).toBe(1);
-    // The parameterized template literal itself is unique tree-wide.
-    const templateOwners = [...tsFiles, ...rsFiles].filter((f) => read(f).includes('SELECT ${projection}'));
-    expect(templateOwners).toEqual([HEAD]);
+    expect(definers).toEqual([]);
+    const templateOwners = tsFiles.filter((f) => read(f).includes('SELECT ${projection}'));
+    expect(templateOwners).toEqual([]);
   });
 
-  test('the TS statement KPI is exactly 1 tree-wide, owned solely by the head', () => {
-    expect(tsFiles.length).toBeGreaterThanOrEqual(50);
+  test('the TS statement KPI is exactly 0 tree-wide', () => {
+    expect(tsFiles.length).toBeGreaterThanOrEqual(48);
     const selectOwners = tsFiles
       .map((f) => [f, count(read(f), /SELECT /g)] as const)
       .filter(([, n]) => n > 0);
-    expect(selectOwners).toEqual([[HEAD, 1]]);
+    expect(selectOwners).toEqual([]);
     const writers = tsFiles.map((f) => count(read(f), /INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET/g));
     expect(writers).toEqual(tsFiles.map(() => 0));
     const prepares = tsFiles.map((f) => count(read(f), /\.prepare\(/g));
     expect(prepares).toEqual(tsFiles.map(() => 0));
-    // No backtick-SELECT template literal anywhere except the head.
     const literalOwners = tsFiles.filter((f) => /`SELECT[\s]/.test(read(f)));
-    expect(literalOwners).toEqual([HEAD]);
+    expect(literalOwners).toEqual([]);
   });
 
-  test('the exhaustive evidenceHead consumer set is the three known synchronous builders', () => {
-    const importers = tsFiles.filter((f) => read(f).includes('inspection-evidence-source-sql') && read(f).includes('evidenceHead'));
-    expect(importers).toEqual([...CONSUMERS].sort());
-    let calls = 0;
-    for (const f of CONSUMERS) {
-      const text = read(f);
-      calls += count(text, /evidenceHead\(/g);
-      expect(count(text, /SELECT /g), f).toBe(0);
-      expect(text, f).toContain('from "./inspection-evidence-source-sql"');
+  test('no production TS file carries a removed fam3 symbol', () => {
+    for (const f of tsFiles) {
+      for (const symbol of REMOVED) expect(read(f), `${f}:${symbol}`).not.toContain(symbol);
     }
-    // purchase-sources final head + recursion lineageHead wrapper (seed and
-    // step) + terminal head: three call expressions, four renderings.
-    expect(calls).toBe(3);
-    const lineageHeadOwners = tsFiles.filter((f) => read(f).includes('const lineageHead'));
-    expect(lineageHeadOwners).toEqual(['adapters/quality-lineage-recursion-sql.ts']);
   });
 
-  test('retired sibling head files stay deleted', () => {
+  test('retired head and lineage files stay deleted', () => {
     for (const f of [
+      'adapters/inspection-evidence-source-sql.ts',
+      'adapters/quality-lineage-recursion-sql.ts',
+      'adapters/quality-lineage-terminal-sql.ts',
       'adapters/quality-scope-sql.ts',
       'adapters/quality-source-arm-head.ts',
       'adapters/quality-source-rows-sql.ts',
@@ -99,61 +85,11 @@ describe('quality final-head audit: one canonical definition', () => {
   });
 });
 
-describe('quality final-head audit: byte parity of every rendering', () => {
-  const arms: Array<{ name: string; sql: string; before: string; digest: string }> = [
-    {
-      name: 'lineage seed (purchase-sources fragment)',
-      sql: qualityLineageSeedSql('id hold_id,id root_id', 'inventory_quality_holds'),
-      before: 'SELECT id hold_id,id root_id,0 depth FROM inventory_quality_holds',
-      digest: 'ff7dbe771cf290c6e351789ce29ed6c986070867f851cfb6a6473c9deacb1c11',
-    },
-    {
-      name: 'lineage step (purchase-sources fragment)',
-      sql: qualityLineageStepSql('walk.hold_id,parent.id', 'walk'),
-      before: 'SELECT walk.hold_id,parent.id,walk.depth+1 FROM lineage walk',
-      digest: 'efd1abdd2b0975be75856675c392314b2fa7169a9362e781e5d4064e6656133a',
-    },
-    {
-      name: 'lineage terminal (purchase-sources fragment)',
-      sql: qualityLineageTerminalSql('DISTINCT ON(hold_id) hold_id,root_id', 'ORDER BY hold_id,depth DESC'),
-      before: 'SELECT DISTINCT ON(hold_id) hold_id,root_id FROM lineage ORDER BY hold_id,depth DESC',
-      digest: '813da2a9643c5aa8f439b34ee5b8eff1e47132e8280c03a1bf7354189ea1e735',
-    },
-    {
-      name: 'generic point-read head',
-      sql: evidenceHead('*', ' FROM inventory_quality_holds', ''),
-      before: 'SELECT * FROM inventory_quality_holds',
-      digest: '59a99c9d8dde215add6f60795d76960e3bcc88825213e5968b39524a7a1db73c',
-    },
-  ];
-
-  test.each(arms)('$name reproduces the pre-dedupe inline rendering byte-for-byte', ({ sql, before, digest }) => {
-    expect(sql).toBe(before);
-    expect(sha(sql)).toBe(digest);
-    expect(sql).not.toContain('?');
-    expect(sql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
-  });
-
-  test('qualityPurchaseSourceRows composes all four renderings with no bind', () => {
-    expect(qualityPurchaseSourceRows.startsWith('WITH RECURSIVE lineage AS (\n ')).toBe(true);
-    for (const { before } of arms.slice(0, 3)) expect(qualityPurchaseSourceRows).toContain(before);
-    expect(qualityPurchaseSourceRows).toContain('\n SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,');
-    expect(qualityPurchaseSourceRows.endsWith("AND ((origin.kind='receipt' AND root.source_type='goods_receipt') OR (origin.kind='customer-return' AND root.source_type='customer_return' AND origin.source_id=root.source_id AND origin.created_by=root.created_by))")).toBe(true);
-    expect(qualityPurchaseSourceRows).not.toContain('?');
-    // Digest captured at 03e973982144289e49104575516e9f3d37cce609 and
-    // reverified unchanged at 22b4a75841196780f9bae1ea250b05e6ac34ccc0 (no
-    // quality-path diff between them); r26 pins the same string to its
-    // pre-dedupe oracle.
-    expect(sha(qualityPurchaseSourceRows)).toBe('f161074e50938ee151471ba5e865d661e8e6dd9cb9017ff563d4eeea283f3c71');
-  });
-});
-
-describe('quality final-head audit: why the head is irreducible', () => {
+describe('quality final-head audit: Rust owns the purchase-source rows', () => {
   test('the native registry is a closed allow-list, not a generic head template', () => {
     const registry = read('adapters/native_quality_read_sql.rs');
     expect(registry).toContain("pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement>");
     expect(registry).toContain("pub fn data_statement(kind: &str) -> Option<&'static QualityReadStatement>");
-    expect(registry).not.toContain('evidenceHead');
     expect(registry).not.toContain('SELECT ${projection}');
     expect(registry).not.toContain('caller_sql');
     const http = read('adapters/quality_http.rs');
@@ -161,33 +97,18 @@ describe('quality final-head audit: why the head is irreducible', () => {
     expect(http).toContain('values.len() != plan.bind_count');
   });
 
-  test('the fixed purchase-source-rows successor kind is byte-identical to the TS const', () => {
-    // Owner-side staged piece (R7T8W18): the registry gains one fixed,
-    // bind-free plan kind whose statement is exactly the rendered
-    // qualityPurchaseSourceRows. It is not a generic head: no caller fragment
-    // crosses the wire (kind + zero values only, quality_http bind check).
-    // No TS caller uses it yet; the synchronous const stays live until the
-    // inventory quality-count consumer migrates off it (outside this task).
+  test('the fixed purchase-source-rows successor kind keeps the former TS digest', () => {
     const registry = read('adapters/native_quality_read_sql.rs');
     const match = registry.match(/pub const RD_PURCHASE_SOURCE_ROWS: &str = "quality_rd_purchase_source_rows";\nconst SQL_PURCHASE_SOURCE_ROWS: &str = r#"([\s\S]*?)"#;/);
     expect(match, 'SQL_PURCHASE_SOURCE_ROWS literal').not.toBeNull();
-    expect(match![1]).toBe(qualityPurchaseSourceRows);
+    expect(match![1].startsWith('WITH RECURSIVE lineage AS (\n SELECT id hold_id,id root_id,0 depth FROM inventory_quality_holds')).toBe(true);
+    expect(match![1]).toContain('\n SELECT h.id,h.company_id,h.branch_id,h.warehouse_id,h.product_id,h.lot_id,root.id root_id,');
+    expect(match![1]).not.toContain('?');
     expect(sha(match![1])).toBe('f161074e50938ee151471ba5e865d661e8e6dd9cb9017ff563d4eeea283f3c71');
     expect(registry).toContain('RD_PURCHASE_SOURCE_ROWS => Some(&READ_PURCHASE_SOURCE_ROWS),');
     expect(registry).toContain('const READ_PURCHASE_SOURCE_ROWS: QualityReadStatement = QualityReadStatement {\n    kind: RD_PURCHASE_SOURCE_ROWS,\n    sql: SQL_PURCHASE_SOURCE_ROWS,\n    bind_count: 0,\n};');
     const dataFn = registry.slice(registry.indexOf('pub fn data_statement'), registry.indexOf('#[cfg(test)]'));
     expect(dataFn).not.toContain('PURCHASE_SOURCE_ROWS');
-  });
-
-  test('the synchronous exported string and its retained consumers stay pinned', () => {
-    // evidenceHead is expanded synchronously inside an exported const string;
-    // the async native HTTP transport cannot replace it without migrating
-    // every consumer below (none of which is in OCW928 allowed paths).
-    expect(read('adapters/purchase-sources.ts')).toContain('export const qualityPurchaseSourceRows=');
-    expect(read('public/purchase-sources.ts')).toContain('export {qualityPurchaseSourceRows,qualityPurchaseSourceReadLocks} from "@erpx/quality-server/adapters/purchase-sources"');
-    const inventory = repoRead('modules/inventory/server/src/adapters/quality-count-purchases.ts');
-    expect(inventory).toContain('import {qualityPurchaseSourceRows} from "@erpx/quality-server/public/purchase-sources"');
-    expect(inventory).toContain('JOIN (${qualityPurchaseSourceRows}) source');
   });
 });
 
@@ -202,7 +123,6 @@ describe('quality next-read-family audit: Rust owns every TS-planned kind (R8W28
     for (const kind of [...tsKinds].sort()) {
       expect(registry, kind).toContain(`"${kind}"`);
     }
-    // No TS file executes SQL directly; planning goes through the bridge.
     for (const f of tsFiles) {
       expect(read(f), f).not.toMatch(/executeCommand|database\.prepare\(|db\.prepare\(/);
     }
@@ -224,16 +144,49 @@ describe('quality next-read-family-2 audit: dead committed-read pair retired (R8
       expect(read(f), f).not.toContain('/quality/native-read');
     }
   });
+});
 
-  test('the retained-live sync surfaces stay explicitly classified', () => {
-    // Purchase-source rows: Rust plan kind is byte-identical (asserted above);
-    // the TS const stays only for the cross-owner inventory JOIN consumer.
-    const inventory = repoRead('modules/inventory/server/src/adapters/quality-count-purchases.ts');
-    expect(inventory).toContain('JOIN (${qualityPurchaseSourceRows}) source');
-    // Lock plans: one JSON contract shared by the Rust include_str! registry
-    // and the synchronous TS contract bridge; never a second copy.
+describe('quality next-read-family-3 audit: sync surfaces retired (R8W496)', () => {
+  test('lock plans stay one Rust-bound JSON contract; TS keeps only kind consts', () => {
     const lockRegistry = read('adapters/native_quality_lock_sql.rs');
     expect(lockRegistry).toContain('include_str!("quality-lock-plans.json")');
-    expect(read('adapters/native-quality-lock.ts')).toContain('from "./quality-lock-plans.json"');
+    const lock = read('adapters/native-quality-lock.ts');
+    expect(lock).not.toContain('quality-lock-plans.json');
+    for (const kind of [
+      'QUALITY_LOCK_ATTACHMENT_SPECS',
+      'QUALITY_LOCK_ATTACHMENT_READ_SOURCES',
+      'QUALITY_LOCK_COMMERCE_HOLDS',
+      'QUALITY_LOCK_COMMERCE_SPECS',
+      'QUALITY_LOCK_PURCHASE_SOURCES',
+      'QUALITY_LOCK_SALES_SETTLEMENT',
+    ]) {
+      expect(lock, kind).toContain(`export const ${kind}`);
+    }
+  });
+
+  test('the three quality lock wrappers are async over nativeQualityLock in original order', () => {
+    const purchase = read('adapters/purchase-sources.ts');
+    expect(purchase).toContain('export async function qualityPurchaseSourceReadLocks(database:SqlDatabase){return [...commerceQualitySourceReadLocks(database),...(await nativeQualityLock(QUALITY_LOCK_PURCHASE_SOURCES,database))];}');
+    const sales = read('adapters/sales-package-sources.ts');
+    expect(sales).toContain('export async function salesQualitySettlementSourceReadLocks(database:SqlDatabase){return nativeQualityLock(QUALITY_LOCK_SALES_SETTLEMENT,database);}');
+    const commerce = read('adapters/commerce-owner-sources.ts');
+    expect(commerce).toContain('export async function commerceOwnerQualitySourceReadLocks(database:SqlDatabase)');
+    expect(commerce.indexOf('QUALITY_LOCK_COMMERCE_HOLDS')).toBeLessThan(commerce.indexOf('QUALITY_LOCK_COMMERCE_SPECS'));
+    expect(commerce).toContain('...await nativeQualityLock(QUALITY_LOCK_COMMERCE_HOLDS,database)');
+    expect(commerce).toContain('...await nativeQualityLock(QUALITY_LOCK_COMMERCE_SPECS,database)');
+  });
+
+  test('internal quality callers await the async purchase-source locks', () => {
+    expect(read('adapters/attachment-purchases.ts')).toContain('...await qualityPurchaseSourceReadLocks(database)');
+    expect(read('adapters/supply-package-obligations.ts')).toContain('await database.batch(await qualityPurchaseSourceReadLocks(database))');
+  });
+
+  test('the public native-read bridge and package exports are the only cross-owner surface', () => {
+    expect(read('public/native-quality-read.ts')).toContain('export {nativeQualityReadSql,nativeQualityLock} from "@erpx/quality-server/adapters/native-quality-read";');
+    expect(read('public/purchase-sources.ts')).toBe('export {qualityPurchaseSourceReadLocks} from "@erpx/quality-server/adapters/purchase-sources";\n');
+    const pkg = repoRead('modules/quality/server/package.json');
+    expect(pkg).toContain('"./adapters/native-quality-read": "./src/adapters/native-quality-read.ts"');
+    expect(pkg).toContain('"./public/native-quality-read": "./src/public/native-quality-read.ts"');
   });
 });
+

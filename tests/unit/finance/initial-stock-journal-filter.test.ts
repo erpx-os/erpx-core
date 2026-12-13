@@ -3,6 +3,10 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {describe,expect,it,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
+vi.mock('@erpx/quality-server/public/native-quality-read', () => ({
+  nativeQualityReadSql: async (_kind: string, values: readonly unknown[]) => ({sql: 'SELECT NULL::text id,NULL::text company_id,NULL::text kind WHERE FALSE', values}),
+  nativeQualityLock: async () => [],
+}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com'})}));
 import {initialPhysicalStockFinanceJournalFilter} from '../../../modules/finance/server/src/adapters/document-purchases';
 import {rootOwnerExistsSql} from '../../../modules/finance/server/src/adapters/finance-read-tail-r19-sql';

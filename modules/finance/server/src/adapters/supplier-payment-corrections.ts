@@ -43,7 +43,7 @@ export async function withSupplierPaymentCorrection<Result>(actor:WorkContext,ta
  const mode=await financePackageEnforcementMode();if(mode!=="enforced"&&target.kind!=="create")return owned?withFinancePurchasedCommand(actor,{key:command.key,operation:command.operation,purpose:"settle-existing",capability:"finance.banking"},run,owned):fallback();
  const owner=(await holdingResources(actor.holdingId)).write;if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"TRANSACTION_REQUIRED","Supplier correction requires its original Holding transaction.");
  const execute=async(database:SqlDatabase)=>{
-  await executeWithNativeEffects(database,financeSourceDocumentReadLocks(database,actor.companyId,true,"supplier-correction"),{db:database,companyId:actor.companyId});
+  await executeWithNativeEffects(database,await financeSourceDocumentReadLocks(database,actor.companyId,true,"supplier-correction"),{db:database,companyId:actor.companyId});
   const receipt=await nativeFinanceReadFirst<{result_json:string}>('finance_rd_supplier_correction_receipt_replay',[command.key,command.operation,actor.userId,actor.companyId],database),purpose=receipt?"history" as const:"settle-existing" as const;
   await requireFinanceCurrentAuthority(database,actor,`supplier-correction:${crypto.randomUUID()}`);
   const purchases=await readPurchasedAccesses(database,mode,actor.companyId,["finance.banking","finance.inventory-valuation"]);

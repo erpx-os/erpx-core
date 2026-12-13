@@ -3,9 +3,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
-import { evidenceHead } from '../../../modules/quality/server/src/adapters/inspection-evidence-source-sql';
+const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;
 import {
-  nativeQualityLockContract,
   QUALITY_LOCK_ATTACHMENT_READ_SOURCES,
   QUALITY_LOCK_ATTACHMENT_SPECS,
   QUALITY_LOCK_COMMERCE_HOLDS,
@@ -98,9 +97,7 @@ describe('quality read-tail r41 id-source membership evidence head dedupe', () =
 
   test('the retired helper is deleted and the head owns the literal', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-id-source-sql.ts'))).toBe(false);
-    const head = read('adapters/inspection-evidence-source-sql.ts');
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect(head.match(/SELECT /g)).toHaveLength(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
   });
 
   test('the consumer is retired to the native registry with no residual inline literal', () => {
@@ -120,18 +117,16 @@ describe('quality read-tail r41 id-source membership evidence head dedupe', () =
 
   test('retirement:ts-statements is strictly lower than the BEFORE=21 baseline', () => {
     expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBeLessThan(2);
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
-    expect(kpi(/SELECT /g)).toBe(1);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
+    expect(kpi(/SELECT /g)).toBe(0);
   });
 });
 
 describe('quality final canonical head audit', () => {
-  test('the sole SELECT literal is the parameterized owner evidenceHead', () => {
-    const head = read('adapters/inspection-evidence-source-sql.ts');
-    expect(head).toContain('export const evidenceHead = (projection: string, from: string, tail: string) => `SELECT ${projection}${from}${tail}`;');
-    expect((head.match(/SELECT /g) ?? [])).toHaveLength(1);
-    expect(kpi(/SELECT /g)).toBe(1);
-    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(1);
+  test('no SELECT literal remains in quality TS (fam3)', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/inspection-evidence-source-sql.ts'))).toBe(false);
+    expect(kpi(/SELECT /g)).toBe(0);
+    expect(kpi(/INSERT INTO|DELETE FROM|UPDATE [a-z_]+ SET|SELECT /g)).toBe(0);
   });
 
   test('the head is irreducible: many synchronous builders delegate, none owns a SELECT', () => {
@@ -145,16 +140,15 @@ describe('quality final canonical head audit', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/quality-id-source-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/native-source-wrapper-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/quality-child-agg-sql.ts'))).toBe(false);
-    for (const path of consumers) {
-      expect(read(path)).toContain('evidenceHead(');
-      expect(read(path).match(/SELECT /g) ?? []).toHaveLength(0);
+    for (const path of consumers.slice(0, 2)) {
+      expect(existsSync(resolve(srcRoot, path))).toBe(false);
     }
+    expect(read('adapters/purchase-sources.ts')).not.toContain('evidenceHead(');
     for (const path of ['adapters/alerts.ts', 'adapters/attachment-read-sources.ts', 'adapters/attachment-read.ts', 'adapters/calendar-quality-facts.ts', 'adapters/executive-main-evidence-sources.ts', 'adapters/executive-metric-projections.ts', 'adapters/product-entry.ts', 'adapters/purchases.ts', 'adapters/supply-package-obligations.ts', 'adapters/record-purchases.ts']) {
       expect(read(path)).not.toContain('evidenceHead(');
       expect(read(path).match(/SELECT /g) ?? []).toHaveLength(0);
     }
-    // Static exported SQL strings depend on synchronous head expansion.
-    expect(read('adapters/purchase-sources.ts')).toContain('export const qualityPurchaseSourceRows=');
+    expect(read('adapters/purchase-sources.ts')).toContain('export async function qualityPurchaseSourceReadLocks');
     expect(existsSync(resolve(srcRoot, 'adapters/quality-source-arm-head.ts'))).toBe(false);
   });
 
@@ -328,17 +322,12 @@ describe('quality native caller-unit table locks', () => {
     }
   });
 
-  test('the synchronous contract prepares one bind-free statement per kind', () => {
-    const prepared: string[] = [];
-    const database = {
-      prepare(sql: string) {
-        prepared.push(sql);
-        return { bind(...values: unknown[]) { expect(values).toEqual([]); return this; } };
-      },
-    };
-    for (const kind of kinds) expect(nativeQualityLockContract(kind, database as never)).toHaveLength(1);
-    expect(prepared).toEqual(kinds.map(kind => plans[kind]));
-    expect(() => nativeQualityLockContract('quality_lock_unknown', database as never)).toThrow();
+  test('the synchronous contract is retired; kinds stay shared with the Rust registry', () => {
+    const lock = read('adapters/native-quality-lock.ts');
+    expect(lock).not.toContain('nativeQualityLockContract');
+    expect(lock).not.toContain('quality-lock-plans.json');
+    for (const kind of kinds) expect(plans[kind]).toBeDefined();
+    expect(read('adapters/native_quality_lock_sql.rs')).toContain('include_str!("quality-lock-plans.json")');
   });
 
   test('no Quality adapter owns a raw table lock and each consumer names its kind', () => {

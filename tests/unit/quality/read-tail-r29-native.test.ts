@@ -95,6 +95,6 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
       }
     };
     walk(resolve(root, 'modules/quality/server/src'));
-    expect(total).toBe(1);
+    expect(total).toBe(0);
   });
 });
