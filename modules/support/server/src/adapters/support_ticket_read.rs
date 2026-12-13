@@ -1141,6 +1141,15 @@ mod tests {
                 version: 3,
             })
         );
+        // Kind admission is the caller's; parsing stays kind-agnostic.
+        assert_eq!(
+            parse_source_link(r#"{"kind":"staff_task","id":"task-1","version":2}"#),
+            Some(SupportSourceReference {
+                kind: "staff_task".into(),
+                id: "task-1".into(),
+                version: 2,
+            })
+        );
         assert_eq!(parse_source_link("{}"), None);
         assert_eq!(parse_source_link(r#"{"kind":"asset","id":"","version":1}"#), None);
         assert_eq!(parse_source_link(r#"{"kind":"asset","id":"a","version":0}"#), None);
