@@ -1,16 +1,16 @@
 {
  "version": 1,
  "planRef": "docs/production-plan.md#rust-migration-current",
- "sourceSha": "d4eb2e709657b675c2b2048739dc0b140d3c5261",
- "generatedAt": "2026-12-13T16:56:52Z",
+ "sourceSha": "234037dc86ffbbfb39cf43b725250fe473b18e6e",
+ "generatedAt": "2026-12-13T17:17:11Z",
  "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
  "counts": {
   "handlers": 248,
-  "retired": 108,
-  "remaining": 140,
+  "retired": 109,
+  "remaining": 139,
   "deleteReady": 0,
   "catchAlls": 35,
-  "R3-ts-read": 124,
+  "R3-ts-read": 123,
   "R2-native-exec": 3,
   "R5-provider": 13,
   "R4-transport": 0,
@@ -35,10 +35,10 @@
   },
   {
    "lane": "L03",
-   "handlers": 8,
+   "handlers": 7,
    "readyToDelete": 0,
    "classes": {
-    "R3-ts-read": 8
+    "R3-ts-read": 7
    }
   },
   {
@@ -1512,14 +1512,17 @@
     "ownedCaptureSupplierBill still runs TS purchased-read SQL before proxying",
     "No gateway entry and no route-gone/native-payload test"
    ],
-   "gatewayEntries": [],
+   "gatewayEntries": [
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/supplier-bills",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/supplier-bills"
+   ],
    "deletionPlan": [
     "Add native owner workspace read and align the capture path with the public route",
     "Move purchase admission into the Rust owner",
     "Add gateway entry, switch browser callers, then delete handler and app re-exports"
    ],
    "estimatedEffort": "large",
-   "status": "present"
+   "status": "retired"
   },
   {
    "lane": "L03",
@@ -7139,7 +7142,11 @@
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/customers/search",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/day-report",
     "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/room-charge-reversals",
-    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/workspace"
+    "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pos/workspace",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/cash/create",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/commands/{}",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/day/{}",
+    "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/pos/stripe/webhook"
    ],
    "deletionPlan": [
     "Port remaining posCommand/posDayReport subpaths to Rust with real SQL and full payload parity",
@@ -12909,16 +12916,16 @@
   }
  ],
  "routeFiles": {
-  "current": 552,
-  "app": 443,
-  "handlers": 109,
+  "current": 549,
+  "app": 441,
+  "handlers": 108,
   "baseline": {
    "app": 1044,
    "handlers": 150,
    "total": 1194
   },
-  "retired": 642,
-  "retiredApp": 601,
-  "retiredHandlers": 41
+  "retired": 645,
+  "retiredApp": 603,
+  "retiredHandlers": 42
  }
 }
