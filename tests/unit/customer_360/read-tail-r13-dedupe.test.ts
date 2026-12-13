@@ -97,22 +97,36 @@ describe('Customer 360 read-tail scoped-projection retirement', () => {
     expect(handler).toContain('plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1)');
   });
 
-  it('family-3 portal-release audit: TRUE/FALSE probe kinds deleted from Rust registry, ENG retained', () => {
+  it('family-4 portal-release audit: TRUE/FALSE/ENG probe kinds deleted from Rust registry', () => {
     const rust = src('native_360_read_sql.rs');
     expect(rust).not.toContain('RD_PORTAL_RELEASE_TRUE');
     expect(rust).not.toContain('RD_PORTAL_RELEASE_FALSE');
     expect(rust).not.toContain('SQL_PORTAL_RELEASE_TRUE');
     expect(rust).not.toContain('SQL_PORTAL_RELEASE_FALSE');
-    expect(rust).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
-    expect(rust).toContain('pub fn plan_portal_release_eng(');
+    // Family-4: the ENG dynamic planner (const, template, scheduled-fragment
+    // validators, plan_portal_release_eng, release_version) is deleted; it had
+    // zero callers (TS bridge excluded it since family-1; no Rust/composition
+    // caller planned it). The release decision executes under customer-authority.
+    expect(rust).not.toContain('RD_PORTAL_RELEASE_ENG');
+    expect(rust).not.toContain('SQL_PORTAL_RELEASE_ENG_TEMPLATE');
+    expect(rust).not.toContain('plan_portal_release_eng');
+    expect(rust).not.toContain('validate_portal_eng_scheduled');
     // Fail-closed tombstones stay pinned in the Rust registry tests.
     expect(rust).toContain('assert!(plan_for("c360_rd_portal_release_true", 1).is_err());');
     expect(rust).toContain('assert!(plan_for("c360_rd_portal_release_false", 1).is_err());');
+    expect(rust).toContain('assert!(plan_for("c360_rd_portal_release_eng", 2).is_err());');
+    expect(rust).toContain('assert!(plan_timeline_metric("c360_rd_portal_release_eng", &[]).is_none());');
 
     const pub = readFileSync(resolve(srcRoot, 'public/native_360_read.rs'), 'utf8');
     expect(pub).not.toContain('RD_PORTAL_RELEASE_TRUE');
     expect(pub).not.toContain('RD_PORTAL_RELEASE_FALSE');
-    expect(pub).toContain('RD_PORTAL_RELEASE_ENG');
+    expect(pub).not.toContain('RD_PORTAL_RELEASE_ENG');
+    expect(pub).not.toContain('plan_portal_release_eng');
+
+    const http = src('native_360_read_http.rs');
+    expect(http).not.toContain('plan_portal_release_eng');
+    expect(http).not.toContain('RD_PORTAL_RELEASE_ENG');
+    expect(http).toContain('body("c360_rd_portal_release_eng"'); // HTTP tombstone pin
 
     const bridge = src('native-customer-360-read.ts');
     expect(bridge).not.toContain('c360_rd_portal_release_true');

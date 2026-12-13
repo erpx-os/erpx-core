@@ -296,7 +296,8 @@ describe('Customer 360 package-obligation native plan', () => {
       expect(reads).not.toContain('companyScopeSource');
       expect(c360Src('package-obligations.ts')).not.toContain('WITH scope AS${scope.sql}');
       expect(existsSync(resolve(c360SrcRoot, 'adapters/portal.ts'))).toBe(false);
-      expect(c360Src('native_360_read_sql.rs')).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+      // Family-4: the ENG probe planner is deleted from the Rust registry too.
+      expect(c360Src('native_360_read_sql.rs')).not.toContain('pub const RD_PORTAL_RELEASE_ENG');
     } finally {
       if (previous === undefined) delete process.env[key];
       else process.env[key] = previous;
@@ -322,13 +323,15 @@ describe('Customer 360 package-obligation native plan', () => {
       // The Rust gate owner executes the release decision natively
       // (customer-authority portal_binding owns its own release kind).
       // Family-3: the c360 TRUE/FALSE probe kinds are deleted from the
-      // Rust registry too; only the ENG dynamic planner remains.
+      // Rust registry. Family-4: the ENG dynamic planner is deleted too
+      // (zero callers; TS bridge has excluded it since family-1).
       const rust = c360Src('native_360_read_sql.rs');
       expect(rust).not.toContain('pub const RD_PORTAL_RELEASE_TRUE');
       expect(rust).not.toContain('pub const RD_PORTAL_RELEASE_FALSE');
       expect(rust).not.toContain('const SQL_PORTAL_RELEASE_TRUE');
       expect(rust).not.toContain('const SQL_PORTAL_RELEASE_FALSE');
-      expect(rust).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+      expect(rust).not.toContain('pub const RD_PORTAL_RELEASE_ENG');
+      expect(rust).not.toContain('plan_portal_release_eng');
     } finally {
       if (previous === undefined) delete process.env[key];
       else process.env[key] = previous;

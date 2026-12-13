@@ -4,9 +4,10 @@
 //! replace. A caller asks the mounted owner route for a plan and executes the
 //! returned statement on its own already-open unit; no TypeScript SQL mirror
 //! remains. Read kinds cover the persisted portal action lookups, the whole
-//! portal package-obligation fact UNION, the portal release scope, and the
-//! timeline directory, visible-customer and events reads; the lock kind
-//! covers the portal action source lease.
+//! portal package-obligation fact UNION, and the timeline directory,
+//! visible-customer and events reads; the lock kind covers the portal action
+//! source lease. The portal-release probe kinds (TRUE/FALSE/ENG) are retired:
+//! the release decision executes natively under customer-authority.
 //! Cross-owner projections and the native timeline/directory/activity ports are
 //! unchanged.
 use erpx_platform_shared_server::public::BusinessError;
@@ -793,203 +794,6 @@ pub fn plan_timeline_metric(
 const SELECT_TAIL: &str = ") SELECT e.id,e.source_id,e.source_type,e.title,e.status,e.version,e.at,e.href,e.customer_id,e.customer_name FROM events e";
 
 
-/// Allow-listed native Customer 360 dynamic portal-release kind: the
-/// engineering-attestation scheduled shape. Values are
-/// `[company_id, scheduledFragment]`; the trailing fragment is validated by
-/// strict reconstruction and consumed (never returned as a bind), mirroring
-/// the timeline-metric flag consumption above.
-pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";
-
-/// Exact portal release probe template with the validated scheduled slot.
-const SQL_PORTAL_RELEASE_ENG_TEMPLATE: &str =
-    "SELECT __ENG_SCHEDULED__ allowed FROM (SELECT ?::text company_id) portal_release";
-
-/// Software version stamped into the compiled artifact, read from the same
-/// release-artifact.json the TypeScript predicate imports (PMS precedent).
-pub fn release_version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION
-        .get_or_init(|| {
-            serde_json::from_str::<serde_json::Value>(include_str!(
-                "../../../../../platform/catalogue/src/release-artifact.json"
-            ))
-            .ok()
-            .and_then(|value| value.get("softwareVersion")?.as_str().map(str::to_owned))
-            .unwrap_or_else(|| "unbuilt".to_owned())
-        })
-        .as_str()
-}
-
-fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
-    let start = s.find(marker)? + marker.len();
-    let rest = &s[start..];
-    let stop = rest.find('\'')?;
-    Some(&rest[..stop])
-}
-
-fn is_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn validate_roster_identity(identity: &str) -> bool {
-    let Some(rest) = identity.strip_prefix(
-        "/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=",
-    ) else {
-        return false;
-    };
-    const MS_END: &str = " AND EXISTS(SELECT 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND (";
-    let Some(ms_end) = rest.find(MS_END) else {
-        return false;
-    };
-    let ms_str = &rest[..ms_end];
-    let Ok(ms) = ms_str.parse::<u64>() else {
-        return false;
-    };
-    if ms == 0 || ms > 9007199254740991 || ms.to_string() != ms_str {
-        return false;
-    }
-    let Some(entries_str) = rest[ms_end + MS_END.len()..].strip_suffix(")))") else {
-        return false;
-    };
-    let mut rest_entries = entries_str;
-    let mut count = 0;
-    let mut tokens: Vec<&str> = Vec::new();
-    let mut oids: Vec<u64> = Vec::new();
-    loop {
-        let Some(r1) = rest_entries.strip_prefix("(d.datname='erpx_dev_rust_") else {
-            return false;
-        };
-        let Some(tok_end) = r1.find("' AND d.oid=") else {
-            return false;
-        };
-        let token = &r1[..tok_end];
-        if !is_lower_hex(token, 32) || tokens.contains(&token) {
-            return false;
-        }
-        let r2 = &r1[tok_end + "' AND d.oid=".len()..];
-        const OID_END: &str =
-            "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
-        let Some(oid_end) = r2.find(OID_END) else {
-            return false;
-        };
-        let oid_str = &r2[..oid_end];
-        let Ok(oid) = oid_str.parse::<u64>() else {
-            return false;
-        };
-        if oid == 0 || oid > 4294967295 || oid.to_string() != oid_str || oids.contains(&oid) {
-            return false;
-        }
-        let r3 = &r2[oid_end + OID_END.len()..];
-        let Some(tok2_end) = r3.find("')") else {
-            return false;
-        };
-        if &r3[..tok2_end] != token {
-            return false;
-        }
-        tokens.push(token);
-        oids.push(oid);
-        count += 1;
-        let after = &r3[tok2_end + 2..];
-        if after.is_empty() {
-            break;
-        }
-        let Some(next) = after.strip_prefix(" OR ") else {
-            return false;
-        };
-        rest_entries = next;
-    }
-    count == 3
-}
-
-/// Validate the portal engineering scheduled fragment by strict
-/// reconstruction: `customer_authority` is not a release module, so the
-/// accepted segment is the literal FALSE; identity is either the exact
-/// browser-database list for the extracted run or a valid native roster
-/// fence, and the version must be `release-{fingerprint}` matching this
-/// build's stamped artifact.
-fn validate_portal_eng_scheduled(scheduled: &str, artifact: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 {
-        return false;
-    }
-    const FENCE: &str = "/*erpx-native-engineering-fence*/";
-    if scheduled.matches(FENCE).count() > 1 {
-        return false;
-    }
-    let ban_checked = scheduled.replace(FENCE, "");
-    if ban_checked.contains(';')
-        || ban_checked.contains("--")
-        || ban_checked.contains("/*")
-        || ban_checked.contains("*/")
-    {
-        return false;
-    }
-    const PREFIX: &str = "(SELECT (FALSE OR (";
-    if !scheduled.starts_with(PREFIX)
-        || !scheduled.ends_with(
-            "FROM (SELECT portal_release.company_id::text company_id) engineering_subject)",
-        )
-    {
-        return false;
-    }
-    let (Some(run), Some(fingerprint), Some(version), Some(manifest)) = (
-        extract_literal(scheduled, "engineering.run_id='"),
-        extract_literal(scheduled, "engineering.source_fingerprint='"),
-        extract_literal(scheduled, "engineering.software_version='"),
-        extract_literal(scheduled, "engineering.release_manifest_sha256='"),
-    ) else {
-        return false;
-    };
-    if !is_lower_hex(run, 12) || !is_lower_hex(fingerprint, 64) || !is_lower_hex(manifest, 64) {
-        return false;
-    }
-    if version != format!("release-{fingerprint}") || version != artifact {
-        return false;
-    }
-    const ENG_MARKER: &str =
-        " AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ";
-    let Some(eng_idx) = scheduled.find(ENG_MARKER) else {
-        return false;
-    };
-    let identity = &scheduled[PREFIX.len()..eng_idx];
-    if identity.starts_with("current_database() IN (") {
-        let expected_identity = format!(
-            "current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')"
-        );
-        if identity != expected_identity {
-            return false;
-        }
-    } else if !validate_roster_identity(identity) {
-        return false;
-    }
-    let expected = format!("(SELECT (FALSE OR ({identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='{run}' AND engineering.source_fingerprint='{fingerprint}' AND engineering.software_version='{version}' AND engineering.release_manifest_sha256='{manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT portal_release.company_id::text company_id) engineering_subject)");
-    expected == scheduled
-}
-
-/// Plan the portal engineering release probe. Values are
-/// `[company_id, scheduledFragment]`; only the company bind is returned.
-pub fn plan_portal_release_eng(
-    values: &[serde_json::Value],
-    artifact: &str,
-) -> Option<(String, Vec<serde_json::Value>)> {
-    if values.len() != 2 {
-        return None;
-    }
-    let scheduled = values[1].as_str()?;
-    if !validate_portal_eng_scheduled(scheduled, artifact) {
-        return None;
-    }
-    if SQL_PORTAL_RELEASE_ENG_TEMPLATE.matches("__ENG_SCHEDULED__").count() != 1 {
-        return None;
-    }
-    let sql = SQL_PORTAL_RELEASE_ENG_TEMPLATE.replace("__ENG_SCHEDULED__", scheduled);
-    if sql.matches('?').count() != 1 {
-        return None;
-    }
-    Some((sql, vec![values[0].clone()]))
-}
 
 #[cfg(test)]
 mod tests {
@@ -1177,6 +981,11 @@ mod tests {
         // release decision is executed natively by customer-authority.
         assert!(plan_for("c360_rd_portal_release_true", 1).is_err());
         assert!(plan_for("c360_rd_portal_release_false", 1).is_err());
+        // Retired family-4 portal-release ENG planner fails closed on every
+        // closed planner; zero callers remained (TS bridge excluded it since
+        // family-1, no Rust/composition caller plans it).
+        assert!(plan_for("c360_rd_portal_release_eng", 2).is_err());
+        assert!(plan_timeline_metric("c360_rd_portal_release_eng", &[]).is_none());
         assert!(plan_for(LK_PORTAL_ACTIONS_SOURCE, 0).is_err());
         assert!(lock_for("c360_lk_unknown", 0).is_err());
         assert!(lock_for(LK_PORTAL_ACTIONS_SOURCE, 1).is_err());
@@ -1227,50 +1036,6 @@ mod tests {
         assert!(plan_timeline_metric(RD_TIMELINE_METRIC_MONTH, &bad_flag).is_none());
         assert!(plan_timeline_metric(RD_TIMELINE_METRIC_MONTH, &good[..6]).is_none());
         assert!(plan_timeline_metric("c360_rd_timeline_metric_unknown", &good).is_none());
-    }
-
-    /// Portal engineering scheduled fragments validate by strict
-    /// reconstruction for both identity forms and fail closed on artifact
-    /// mismatch, tampered literals, or wrong subjects.
-    #[test]
-    fn portal_release_eng_planner_validates_both_identity_forms() {
-        let run = "0123456789ab";
-        let fingerprint = "a".repeat(64);
-        let manifest = "b".repeat(64);
-        let version = format!("release-{fingerprint}");
-        let eng_exists = |identity: &str| {
-            format!("(SELECT (FALSE OR ({identity} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='{run}' AND engineering.source_fingerprint='{fingerprint}' AND engineering.software_version='{version}' AND engineering.release_manifest_sha256='{manifest}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT portal_release.company_id::text company_id) engineering_subject)")
-        };
-        let db_identity = format!("current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')");
-        let db_fragment = eng_exists(&db_identity);
-        let company = serde_json::json!("company-1");
-        let (sql, binds) = plan_portal_release_eng(
-            &[company.clone(), serde_json::json!(db_fragment)],
-            &version,
-        )
-        .expect("db-list eng fragment");
-        assert_eq!(sql, format!("SELECT {db_fragment} allowed FROM (SELECT ?::text company_id) portal_release"));
-        assert_eq!(binds, vec![company.clone()]);
-        // Roster identity form.
-        let entries: Vec<String> = (1..=3u32)
-            .map(|i| {
-                let token = format!("{i:032x}");
-                format!("(d.datname='erpx_dev_rust_{token}' AND d.oid={}::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:{token}')", 16383 + i)
-            })
-            .collect();
-        let roster_identity = format!("/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=1735689600000 AND EXISTS(SELECT 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND ({})))", entries.join(" OR "));
-        let roster_fragment = eng_exists(&roster_identity);
-        assert!(plan_portal_release_eng(&[company.clone(), serde_json::json!(roster_fragment)], &version).is_some());
-        // Artifact mismatch (unbuilt source artifact) fails closed.
-        assert!(plan_portal_release_eng(&[company.clone(), serde_json::json!(db_fragment)], "unbuilt").is_none());
-        assert_eq!(release_version(), "unbuilt");
-        // Tampered database run and wrong subject fail reconstruction.
-        let bad_identity = db_identity.replace(run, "fedcba987654");
-        assert!(plan_portal_release_eng(&[company.clone(), serde_json::json!(eng_exists(&bad_identity))], &version).is_none());
-        let wrong_subject = db_fragment.replace("portal_release.company_id", "i.company_id");
-        assert!(plan_portal_release_eng(&[company.clone(), serde_json::json!(wrong_subject)], &version).is_none());
-        assert!(plan_portal_release_eng(&[company.clone()], &version).is_none());
-        assert!(plan_portal_release_eng(&[company, serde_json::json!("SELECT 1")], &version).is_none());
     }
 
 }

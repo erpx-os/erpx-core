@@ -325,7 +325,7 @@ describe('native Customer 360 timeline transport',()=>{
   const {existsSync:existsPortal}=await import('node:fs');
   expect(existsPortal(new URL('../../../modules/customer-360/server/src/adapters/portal.ts',import.meta.url))).toBe(false);
   const rustPortal=await read('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs');
-  expect(rustPortal).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+  expect(rustPortal).not.toContain('pub const RD_PORTAL_RELEASE_ENG'); // family-4: ENG planner deleted
   expect(scoped).not.toContain('companyScopeSource');
   expect(facts).toContain("nativeC360ReadStatement('c360_rd_portal_package_obligations',[input.companyId])");
   expect(facts).not.toContain('RD_PORTAL_PACKAGE_OBLIGATIONS');
@@ -356,7 +356,7 @@ describe('native Customer 360 timeline transport',()=>{
  expect(facts).not.toContain('LOCK TABLE customer_portal_actions');
  expect(existsSync(new URL('../../../modules/customer-360/server/src/adapters/portal.ts',import.meta.url))).toBe(false);
  const rust=await read('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs');
- expect(rust).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+ expect(rust).not.toContain('pub const RD_PORTAL_RELEASE_ENG'); // family-4: ENG planner deleted
  });
 
   it('shares one parameterized customer-party projection with the scoped CTE family (r10)',async()=>{
@@ -394,7 +394,7 @@ describe('native Customer 360 timeline transport',()=>{
    // native-plan kinds and the retained bridge contains no portal SQL text.
    expect(existsSync(new URL('../../../modules/customer-360/server/src/adapters/portal.ts',import.meta.url))).toBe(false);
    const rustPortal=await read('../../../modules/customer-360/server/src/adapters/native_360_read_sql.rs');
-   expect(rustPortal).toContain('pub const RD_PORTAL_RELEASE_ENG: &str = "c360_rd_portal_release_eng";');
+   expect(rustPortal).not.toContain('pub const RD_PORTAL_RELEASE_ENG'); // family-4: ENG planner deleted
    expect(rustPortal).toContain('const SQL_PORTAL_ACTION_BY_KEY: &str = "SELECT id,binding_id,order_id,action,status,created_at,request_hash,user_id FROM customer_portal_actions WHERE request_key=?"');
    expect(bridge).toContain('export function nativeC360ReadStatement(');
    expect(bridge).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|LOCK\s+TABLE/i);

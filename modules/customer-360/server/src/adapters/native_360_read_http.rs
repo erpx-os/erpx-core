@@ -190,17 +190,6 @@ fn plan_request(
     if values.len() > MAX_VALUES || !values.iter().all(primitive) {
         return Err(invalid());
     }
-    // Dynamic portal engineering kind validates the scheduled fragment by
-    // strict reconstruction and consumes it (only the company bind returns).
-    if kind == crate::adapters::native_360_read_sql::RD_PORTAL_RELEASE_ENG {
-        return match crate::adapters::native_360_read_sql::plan_portal_release_eng(
-            values,
-            crate::adapters::native_360_read_sql::release_version(),
-        ) {
-            Some((sql, binds)) => Ok(json!({"data":{"statement":{"sql":sql,"values":binds}}})),
-            None => Err(invalid()),
-        };
-    }
     // Dynamic timeline-metric kinds assemble SQL from closed fragments and
     // return bind values only (leading axis flags are consumed, never SQL).
     if let Some((sql, binds)) =
@@ -364,6 +353,8 @@ mod tests {
         assert!(plan_request(&state, &headers(HOST, None, None), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, Some("x=1"), &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_unknown", "[]")).is_err());
+        // Retired family-4 ENG planner kind fails closed at the HTTP ingress.
+        assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body("c360_rd_portal_release_eng", "[\"company\",\"fragment\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[\"k\",\"extra\"]")).is_err());
         assert!(plan_request(&state, &headers(HOST, Some(ORIGIN), Some(COMPANY)), SLUG, None, &body(RD_PORTAL_ACTION_BY_KEY, "[{\"sql\":\"x\"}]")).is_err());
