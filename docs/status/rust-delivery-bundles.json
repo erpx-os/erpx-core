@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37976,
+    "revision": 37979,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r6",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T04:06:39.224Z",
-      "heartbeatAt": "2026-12-13T07:59:33.480Z",
-      "expiresAt": "2026-12-13T08:29:33.480Z",
+      "heartbeatAt": "2026-12-13T08:01:16.577Z",
+      "expiresAt": "2026-12-13T08:31:16.577Z",
       "generation": 354,
       "tokenHash": "a11048b6a480199ed472d9641fe501d23540adfb359f89b6af81a1ab3984ce4e"
     },
@@ -239532,8 +239532,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T06:42:46.410Z",
-          "heartbeatAt": "2026-12-13T07:59:33.480Z",
-          "expiresAt": "2026-12-13T08:29:33.480Z",
+          "heartbeatAt": "2026-12-13T08:01:16.577Z",
+          "expiresAt": "2026-12-13T08:31:16.577Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364095,8 +364095,8 @@
           "runId": "run-20261213-muse-lead-r6",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T07:56:26.386Z",
-          "heartbeatAt": "2026-12-13T07:59:33.480Z",
-          "expiresAt": "2026-12-13T08:29:33.480Z",
+          "heartbeatAt": "2026-12-13T08:01:16.577Z",
+          "expiresAt": "2026-12-13T08:31:16.577Z",
           "generation": 354
         },
         "baseSha": null,
@@ -364165,23 +364165,23 @@
         "resources": [
           "owner:pms-route-branches-pins"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:56:54.005Z",
-          "heartbeatAt": "2026-12-13T07:59:33.480Z",
-          "expiresAt": "2026-12-13T08:29:33.480Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "5effb93f0eb20a668b8092a1ca78f81a6fcc68cd",
+        "lastPushedSha": "5effb93f0eb20a668b8092a1ca78f81a6fcc68cd",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Claim, grep zero-caller proof, delete only with proof, run owner suites, freeze uncommitted for lead.",
-        "handoff": null
+        "blocker": "released with work preserved",
+        "nextAction": "suite 14/14; follow-up: gateway pms/stay-room + pms/room-command entries (lead)",
+        "handoff": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T08:01:23.938Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "suite 14/14; follow-up: gateway pms/stay-room + pms/room-command entries (lead)"
+        }
       }
     ],
     "migrationProgress": {
@@ -364194,8 +364194,8 @@
       "migratedPackets": 2869,
       "statusCounts": {
         "pending": 5,
-        "in_progress": 3,
-        "ready_for_integration": 123,
+        "in_progress": 2,
+        "ready_for_integration": 124,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 365,
@@ -364204,7 +364204,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:59:43.473Z",
+    "updatedAt": "2026-12-13T08:01:23.945Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
