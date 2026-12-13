@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40570,
+    "revision": 40572,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -121194,7 +121194,7 @@
           "owner:commercial"
         ],
         "status": "blocked",
-        "nextAction": "R8W343 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W343/REPORT.md.",
+        "nextAction": "R8W399 probe claimed accidentally; zero edits; R8W314 frozen HOLD applies - restore blocked. FU-C inventory R8W343, wave-1 prep R8W412.",
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "baseSha": null,
@@ -121220,10 +121220,10 @@
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T22:40:53.308Z",
+          "at": "2026-12-13T22:51:17.556Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "R8W343 BLOCKED/HOLD per frozen packet; see .scratch/dev/lanes/R8W343/REPORT.md."
+          "nextAction": "R8W399 probe claimed accidentally; zero edits; R8W314 frozen HOLD applies - restore blocked. FU-C inventory R8W343, wave-1 prep R8W412."
         }
       },
       {
@@ -417324,7 +417324,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:50:55.631Z",
+    "updatedAt": "2026-12-13T22:51:17.564Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
