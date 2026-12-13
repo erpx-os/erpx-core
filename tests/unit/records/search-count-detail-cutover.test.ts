@@ -10,7 +10,6 @@ const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `
 const root = resolve(__dirname, '../../..');
 const read = (p: string) => readFileSync(resolve(root, p), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const records = read('modules/records/server/src/adapters/native-records-operation.ts');
 
 // The retired r18 count generator is now rendered directly by the shared head.
 const requestAiUsageCountSql = (predicate: string) =>
@@ -38,13 +37,16 @@ describe('Records search/count detail generator retirement', () => {
   });
 
   test('the replaced TS SQL is deleted and both retired members fail closed', () => {
-    expect(records).not.toContain('recordContextDetailSql');
-    expect(records).not.toContain('referenceEdgesSql');
-    expect(records).not.toMatch(/SELECT /);
-    expect(records).not.toContain('readAddReferenceCount');
-    expect(records.match(/readRecordContextEdgesbacklinksmentionssuggestionshistory\d*\(\) \{ throw new NativeApiError\(503/g) ?? []).toHaveLength(0); // lane 907: stubs removed by context port cutover (see context-read-port pin)
-    expect(records).not.toContain("${purchase.clock}${projectionColumnHeadSql('module_id,id,title,status,version','workspace_records',` WHERE archived_at IS NULL AND ${scope.sql}");
-    expect(records).toContain('records_rd_workspace_search_noclock_department');
+    // Shim deletion: the operation file and its re-export shims are gone;
+    // the Rust search kinds own the noclock reads and fail closed.
+    for (const gone of ['modules/records/server/src/adapters/native-records-operation.ts', 'modules/records/server/src/public/native-records-operation.ts', 'modules/records/server/src/adapters/records.ts', 'modules/records/server/src/application/records.ts']) {
+      expect(existsSync(resolve(root, gone)), gone).toBe(false);
+    }
+    const readSql = read('modules/records/server/src/adapters/native_records_read_sql.rs');
+    expect(readSql).toContain('records_rd_workspace_search_noclock_department');
+    const detail = read('modules/records/server/src/adapters/native-records-detail/client.ts');
+    expect(detail).toContain('export async function searchReferences(');
+    expect(detail).not.toMatch(/SELECT /);
   });
 
   test('owner retirement:ts-statements drops 11 -> 10', () => {

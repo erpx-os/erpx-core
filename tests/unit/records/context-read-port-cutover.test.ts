@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -10,7 +10,6 @@ const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `
 const root = resolve(__dirname, '../../..');
 const read = (p: string) => readFileSync(resolve(root, p), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const records = read('modules/records/server/src/adapters/native-records-operation.ts');
 const nativeClient = read('modules/records/server/src/public/native-record-context.ts');
 const rustPort = read('modules/records/server/src/adapters/record_context.rs');
 const rustReadPath = rustPort.split('#[cfg(test)]')[0] ?? rustPort;
@@ -26,19 +25,21 @@ describe('Records record_context native read port cutover', () => {
       'SELECT target_module,target_id,kind,ordinal FROM record_reference_edges WHERE host_module=? AND host_id=? ORDER BY ordinal',
     );
     expect(sha(rendered)).toBe('06c718e5cfb225e12dd1b41a3bac38884d2af27749b39be73d972ef63a70c7b3');
-    expect(records).not.toContain('recordContextDetailSql');
-    expect(records).not.toContain('referenceEdgesSql');
-    expect(records).not.toContain("import { projectionColumnHeadSql } from './read-tail-r32-sql';");
+    // Shim deletion: the operation file and its re-export shims are gone.
+    for (const gone of ['modules/records/server/src/adapters/native-records-operation.ts', 'modules/records/server/src/public/native-records-operation.ts', 'modules/records/server/src/adapters/records.ts', 'modules/records/server/src/application/records.ts']) {
+      expect(existsSync(resolve(root, gone)), gone).toBe(false);
+    }
   });
 
   test('the exported context read goes through the native client with no TS SQL fallback', () => {
-    expect(records).not.toContain('import { createNativeRecordContextClient, nativeRecordContextConfiguration, nativeRecordContextFailure }');
-    expect(records).not.toContain('process.env.ERPX_NATIVE_RECORDS_CONFIG');
-    expect(records).not.toContain('client.context(await requestHeaders()');
-    expect(records).not.toContain('NATIVE_RECORD_CONTEXT_UNAVAILABLE');
-    expect(records).not.toContain('nativeRecordContextFailure(error)');
-    expect(records).not.toContain('export async function recordContext');
-    expect(records).not.toContain('application(undefined,actor).recordContext(actor, moduleId, id)');
+    // Shim deletion: the former operation host of recordContext is gone;
+    // the detail client owns the context read with no TS SQL fallback.
+    for (const gone of ['modules/records/server/src/adapters/native-records-operation.ts', 'modules/records/server/src/public/native-records-operation.ts', 'modules/records/server/src/adapters/records.ts', 'modules/records/server/src/application/records.ts']) {
+      expect(existsSync(resolve(root, gone)), gone).toBe(false);
+    }
+    const detail = read('modules/records/server/src/adapters/native-records-detail/client.ts');
+    expect(detail).toContain('export async function getRecordTitle(');
+    expect(detail).not.toMatch(/SELECT /);
     expect(nativeClient).not.toMatch(/SELECT /);
     expect(nativeClient).not.toContain('createNativeRecordContextClient');
     expect(nativeClient).not.toContain('nativeRecordContextFailure');
@@ -47,11 +48,12 @@ describe('Records record_context native read port cutover', () => {
   });
 
   test('the five replaced repository reads are fail-closed native stubs', () => {
-    const stubs = records.match(
-      /readRecordContextEdgesbacklinksmentionssuggestionshistory\d*\(\) \{ throw new NativeApiError\(503,'NATIVE_RECORDS_UNAVAILABLE'/g,
-    ) ?? [];
-    expect(stubs).toHaveLength(0);
-    expect(records).not.toMatch(/readRecordContextEdgesbacklinksmentionssuggestionshistory\d*\([^)]*\) \{\s*return database\.prepare/);
+    // Shim deletion removed the stub host entirely; the detail client
+    // fails closed with no TS SQL fallback.
+    expect(existsSync(resolve(root, 'modules/records/server/src/adapters/native-records-operation.ts'))).toBe(false);
+    const detail = read('modules/records/server/src/adapters/native-records-detail/client.ts');
+    expect(detail).toContain('NATIVE_RECORDS_DETAIL_UNAVAILABLE');
+    expect(detail).not.toMatch(/\.prepare\(/);
   });
 
   test('owner retirement:ts-statements is 11 (context cut 13 -> 12, row-projection fold 12 -> 11)', () => {

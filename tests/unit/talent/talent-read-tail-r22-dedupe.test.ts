@@ -32,16 +32,12 @@ async function tsFiles(directory: URL): Promise<string[]> {
 
 describe('talent read-tail r22 source-row family dedupe', () => {
   it('retires the r32 helper and the TS sources template; native kinds own all five rows', async () => {
-    const t = await readFile(file, 'utf8');
-    // talentSourceRows and the TS sources template retired: the native
-    // RD_WORKSPACE_RECORD_SOURCE statement and the Records native fragment
-    // own the same five-row union.
+    // Shim deletion: records.ts (talentSourceRows, the sources template)
+    // is gone; the native RD_WORKSPACE_RECORD_SOURCE statement and the
+    // Records native fragment own the same five-row union.
     expect(existsSync(util)).toBe(false);
-    expect(t.split('talentSourceRows').length - 1).toBe(0);
-    expect(t.split('${selectProjection(').length - 1).toBe(0);
-    expect(t).not.toContain("from './talent-read-tail-r37-sources'");
-    expect(t).not.toContain('const sources=');
-    expect(t).not.toContain('FROM talent_requisitions');
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(new URL('../../../modules/records/server/src/adapters/native-records-operation.ts', import.meta.url))).toBe(false);
     const rustText = await readFile(rust, 'utf8');
     for (const line of EXPECTED_SOURCES.split('\n')) expect(rustText).toContain(line.trim());
     expect(rustText).toContain('sql: SQL_RD_WORKSPACE_RECORD_SOURCE,');
@@ -49,8 +45,8 @@ describe('talent read-tail r22 source-row family dedupe', () => {
   });
 
   it('keeps the five-row union byte-identical in the Records native fragment', async () => {
-    const t = await readFile(file, 'utf8');
-    expect(t.split('const sources=').length - 1).toBe(0);
+    // Shim deletion: the TS sources template left with records.ts.
+    expect(existsSync(file)).toBe(false);
     const recordsText = await readFile(recordsRust, 'utf8');
     expect(recordsText).toContain(`const TALENT_SOURCES_SQL: &str = r#"${EXPECTED_SOURCES}"#;`);
     const rustText = await readFile(rust, 'utf8');
@@ -58,16 +54,15 @@ describe('talent read-tail r22 source-row family dedupe', () => {
   });
 
   it('keeps source consumers and locks unchanged', async () => {
-    const text = await readFile(file, 'utf8');
-    // Current reality (step-8 Set A): records.ts is only the 2-line shim
-    // re-exporting native-records-operation; the TS talent point read and
-    // its require chain are deleted from TS. The point read is Rust-owned
+    // Shim deletion (step-8 Set A successor): records.ts and
+    // native-records-operation.ts are deleted; the TS talent point read
+    // and its require chain left with them. The point read is Rust-owned
     // via the records_rd_talent_workspace_record_source kind in the
     // Records talent scope, consumed by the composition talent gate.
-    expect(text).toContain("export { getRecord, searchReferences } from './native-records-operation';");
-    expect(text).not.toContain('nativeRecordsReadFirst<{ capability: string; company_id: string }>(RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE, [id], actor.companyId, database)');
-    expect(text).not.toContain('async function requireTalentWorkspaceRecordRead(database: SqlDatabase, actor: WorkContext, moduleId: string, id: string)');
-    expect(text).not.toContain('await requireTalentWorkspaceRecordRead(database,actor,moduleId,id);');
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(new URL('../../../modules/records/server/src/adapters/native-records-operation.ts', import.meta.url))).toBe(false);
+    expect(existsSync(new URL('../../../modules/records/server/src/public/native-records-operation.ts', import.meta.url))).toBe(false);
+    expect(existsSync(new URL('../../../modules/records/server/src/application/records.ts', import.meta.url))).toBe(false);
     const scopeText = await readFile(recordsRust, 'utf8');
     for (const ref of [
       'RD_TALENT_WORKSPACE_RECORD_SOURCE',
@@ -81,6 +76,8 @@ describe('talent read-tail r22 source-row family dedupe', () => {
     ]) expect(scopeText, ref).toContain(ref);
     const composition = await readFile(new URL('../../../platform/composition/src/records.rs', import.meta.url), 'utf8');
     for (const ref of [
+      'fn authorize_source',
+      'fn authorize_point',
       'async fn talent_point_gate(',
       'let probe_sql = renumber(&talent_workspace_record_source_sql());',
       'let read_sql = renumber(&talent_workspace_record_read_sql(&scope_actor, permitted));',
@@ -93,27 +90,24 @@ describe('talent read-tail r22 source-row family dedupe', () => {
       'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS',
       '"FINANCE_ACCESS_CHANGED"',
     ]) expect(composition, ref).toContain(ref);
-    // TS operation: no talent require chain; F1 finance history gate is
-    // Rust-owned, row read carries the actor context, talent search scope intact.
-    const operation = await readFile(new URL('../../../modules/records/server/src/adapters/native-records-operation.ts', import.meta.url), 'utf8');
-    expect(operation).not.toContain('requireTalentWorkspaceRecordRead');
-    expect(operation).not.toContain('requireFinanceWorkspaceHistory');
-    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
-    expect(operation).toContain('talent=actor?await talentScope(database,actor):{where:"TRUE",args:[]}');
-    expect(operation).toContain("nativeRecordsTalentSourceFragment(permitted ? 'records_frag_talent_source_records' : 'records_frag_talent_source_records_unpermitted', [actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role], actor.companyId)");
+    // Successors: no TS talent require chain survives (shim deleted);
+    // the command-plan bridge carries the actor context, composition
+    // search owns the talent scope splice, and the bridge renders the
+    // talent fragment. F1 finance history gate is Rust-owned (above).
+    const bridge = await readFile(new URL('../../../modules/records/server/src/adapters/native-records-read.ts', import.meta.url), 'utf8');
+    expect(bridge).toContain('export type NativeRecordsReadActorContext');
+    expect(bridge).toContain('body.actorContext = actorContext');
+    expect(bridge).toContain('export async function nativeRecordsTalentSourceFragment(');
+    const search = await readFile(new URL('../../../platform/composition/src/records_search.rs', import.meta.url), 'utf8');
+    expect(search).toContain('talent_source_read_scope(');
+    expect(search).toContain('owner_predicates.push(OwnerPredicate');
     expect(existsSync(new URL('../../../modules/talent/server/src/adapters/record-purchases.ts', import.meta.url))).toBe(false);
-    // The list-scope export and its TS SQL fragments are deleted; the
-    // Records/Collaboration consumers resolve the native fragment kinds.
-    expect(text.split('talentSourceReadScope').length - 1).toBe(0);
-    expect(text).not.toContain('export async function talentSourceReadScope');
-    expect(text).not.toContain('SELECT 1 FROM (${sources}) talent_source CROSS JOIN ${talentActorScopeCte} talent_viewer');
-    expect(text).not.toContain('SELECT 1 FROM (${sources}) actual_talent_source WHERE actual_talent_source.id=');
-    expect(text).not.toContain('talent_source CROSS JOIN ${talentActorScopeCte} talent_viewer');
-    expect(text).not.toContain('actual_talent_source WHERE actual_talent_source.id=');
-    expect(text).not.toContain('currentSource');
-    expect(text).not.toContain('talentSourceSubqueryExists');
-    expect(text).not.toContain('talent-read-tail-r41-sources');
-    expect(text).not.toMatch(/LOCK TABLE|FOR\s+UPDATE|FOR\s+SHARE|INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|pg_advisory/i);
+    // The list-scope export and its TS SQL fragments are deleted with
+    // records.ts; the Records/Collaboration consumers resolve the native
+    // fragment kinds via the bridge (no TS SQL remains there).
+    expect(existsSync(file)).toBe(false);
+    expect(bridge).not.toContain('SELECT ');
+    expect(bridge).not.toContain('talentSourceReadScope');
   });
 
   it('re-pins the talent owner SELECT KPI to the current count 0', async () => {

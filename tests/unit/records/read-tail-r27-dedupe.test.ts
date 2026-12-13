@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -8,7 +8,6 @@ vi.mock('server-only', () => ({}));
 const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `SELECT ${columns} FROM ${table}${tail}`; // retired src renderer; local oracle only
 
 const srcRoot = resolve(__dirname, '../../../modules/records/server/src');
-const records = readFileSync(resolve(srcRoot, 'adapters/native-records-operation.ts'), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');
@@ -68,28 +67,33 @@ describe('Records read-tail r27 search references head', () => {
   });
 
   test('the retained detail generator is deleted; search uses r32 and the context/count members fail closed', () => {
-    expect(records).not.toContain('recordContextDetailSql');
-    expect(records).not.toContain('referenceEdgesSql');
-    expect(records).not.toMatch(/SELECT /);
-    expect(records.match(/readRecordContextEdgesbacklinksmentionssuggestionshistory\d*\(\) \{ throw new NativeApiError\(503/g) ?? []).toHaveLength(0); // lane 907: stubs removed by context port cutover (see context-read-port pin)
-    expect(records).not.toContain('readAddReferenceCount');
-    expect(records).not.toContain("${purchase.clock}${projectionColumnHeadSql('module_id,id,title,status,version','workspace_records',` WHERE archived_at IS NULL AND ${scope.sql}");
-    expect(records).not.toContain("(module_id||'/'||id ILIKE ? OR title ILIKE ?) ORDER BY updated_at DESC LIMIT 12`)}");
-    expect(records).not.toContain("module_id IN (${placeholders}) AND (module_id||'/'||id ILIKE ? OR title ILIKE ?)");
-    expect(records).not.toContain('.bind(...args,...purchase.args,...commerce.args,');
-    expect(records).toContain('records_rd_workspace_search_clock_company');
-    expect(records).toContain('nativeRecordsFragmentReadAll(kind,[...args,...frags.flatMap(f=>f.args),...modules,term,term2]');
-    expect(records).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    // Shim deletion: the operation file and its re-export shims are gone;
+    // the Rust search kinds + detail client own the search reads.
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const readSql = readFileSync(resolve(srcRoot, 'adapters/native_records_read_sql.rs'), 'utf8');
+    for (const kind of ['records_rd_workspace_search_clock_company', 'records_rd_workspace_search_noclock_department']) expect(readSql, kind).toContain(kind);
+    const bridge = readFileSync(resolve(srcRoot, 'adapters/native-records-read.ts'), 'utf8');
+    expect(bridge).toContain('export async function nativeRecordsFragmentReadAll');
+    expect(bridge).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    const searchRust = readFileSync(resolve(srcRoot, 'adapters/record_search.rs'), 'utf8');
+    expect(searchRust).toContain('pub const HOLDING_SQL');
+    const detail = readFileSync(resolve(srcRoot, 'adapters/native-records-detail/client.ts'), 'utf8');
+    expect(detail).toContain('export async function searchReferences(');
+    expect(detail).not.toMatch(/SELECT /);
   });
 
   test('r11-r25 families, cross-owner ports and all Records source locks stay independent', () => {
-    expect(records).not.toContain('const recordVersionExistsSql ='); // r11
-    expect(records).not.toContain('recordRowSelectSql'); // r12 retired: Rust RECORDS_RD_WORKSPACE_RECORD_* plans own list/get heads
-    expect(records).not.toContain('const referenceEdgesSql ='); // r14 retired
-    expect(records).not.toContain('const recordContextDetailSql ='); // r15 retired
-    expect(records).toContain("import {withExpenseWorkspaceRecordRead} from '@erpx/people-payroll-server/public/record-purchases';");
-    expect(records).toContain('financeWorkspaceSearchScope} from "@erpx/finance-server/public/document-purchases"');
-    expect(records).toContain("import { RecordsIdentityAccessOwnedFacts } from '@erpx/identity-access-server/public/records-records-owned-facts';");
+    // Shim deletion: retired heads left with the operation file; the Rust
+    // read kinds own them and composition search owns the cross-owner ports.
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const readSql = readFileSync(resolve(srcRoot, 'adapters/native_records_read_sql.rs'), 'utf8');
+    for (const kind of ['records_rd_workspace_record_company', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_department']) expect(readSql, kind).toContain(kind);
+    const search = readFileSync(resolve(srcRoot, '../../../../platform/composition/src/records_search.rs'), 'utf8');
+    for (const ref of ['records_search_finance_predicate(', 'field_record_probe(', 'talent_source_read_scope(', 'expense_records_search::ExpenseRecordsSearchPorts']) expect(search, ref).toContain(ref);
     const legal = [
       readFileSync(resolve(srcRoot, '../../../files/server/src/adapters/employee-evidence-read.ts'), 'utf8'),
       readFileSync(resolve(srcRoot, '../../../legal/server/src/adapters/evidence-attachment-read.ts'), 'utf8'),

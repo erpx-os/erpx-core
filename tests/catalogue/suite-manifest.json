@@ -127608,7 +127608,8 @@
       ],
       "id": "records.native-records-read.unit",
       "files": [
-        "tests/unit/records/native-records-read.test.ts"
+        "tests/unit/records/native-records-read.test.ts",
+        "tests/unit/records/native-records-detail.test.ts"
       ],
       "framework": "vitest"
     },

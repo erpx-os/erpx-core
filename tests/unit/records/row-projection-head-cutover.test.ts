@@ -10,13 +10,17 @@ const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `
 const root = resolve(__dirname, '../../..');
 const read = (p: string) => readFileSync(resolve(root, p), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
-const records = read('modules/records/server/src/adapters/native-records-operation.ts');
 
 describe('Records row-projection head r12 cutover', () => {
   test('list/get projection is retired from TS; Rust workspace plans own the heads', () => {
-    expect(records).not.toContain('recordRowSelectSql');
-    expect(records).toContain('records_rd_workspace_record_company');
-    expect(records).not.toContain('RECORDS_RD_WORKSPACE_LIST_COMPANY');
+    // Shim deletion: the operation file is gone; the Rust workspace
+    // kinds own the list/get heads.
+    for (const gone of ['modules/records/server/src/adapters/native-records-operation.ts', 'modules/records/server/src/public/native-records-operation.ts', 'modules/records/server/src/adapters/records.ts', 'modules/records/server/src/application/records.ts']) {
+      expect(existsSync(resolve(root, gone)), gone).toBe(false);
+    }
+    const readSql = read('modules/records/server/src/adapters/native_records_read_sql.rs');
+    expect(readSql).toContain('records_rd_workspace_record_company');
+    expect(readSql).not.toContain('RECORDS_RD_WORKSPACE_LIST_COMPANY');
   });
 
   test('paged projection keeps the page_key column and exact prior head', () => {
@@ -34,18 +38,17 @@ describe('Records row-projection head r12 cutover', () => {
   });
 
   test('the replaced SQL literal is deleted and the list/page callers delegate to r32', () => {
-    expect(records).not.toMatch(/SELECT /);
-    expect(records).not.toContain("import { projectionColumnHeadSql } from './read-tail-r32-sql';");
-    expect(records).not.toContain('recordRowSelectSql');
-    expect(records).not.toContain('const recordRowPageSql = (suffix: string) =>');
-    expect(records).not.toContain('export const recordRowPageSql');
-    expect(records).not.toContain('projectionColumnHeadSql(`${recordRowColumns},updated_at::text page_key`, \'workspace_records\', suffix)');
-    expect(records.match(/database\.prepare\(recordRowSelectSql\(/g) ?? []).toHaveLength(0);
-    expect(records.match(/sql: recordRowPageSql\(/g) ?? []).toHaveLength(0);
-    expect(records).toContain('records_rd_workspace_record_company');
-    expect(records).toContain('records_rd_workspace_record_branch');
-    expect(records).toContain('records_rd_workspace_record_department');
-    expect(records).not.toContain('FROM workspace_records WHERE archived_at IS NULL AND module_id=? AND section_id=? AND ${scope.sql} AND ${commerce.where}');
+    // Shim deletion: the operation file is gone; the Rust workspace
+    // kinds own the list/page heads (byte parity pinned in Rust + the
+    // SHA oracle above).
+    for (const gone of ['modules/records/server/src/adapters/native-records-operation.ts', 'modules/records/server/src/public/native-records-operation.ts', 'modules/records/server/src/adapters/records.ts', 'modules/records/server/src/application/records.ts']) {
+      expect(existsSync(resolve(root, gone)), gone).toBe(false);
+    }
+    const readSql = read('modules/records/server/src/adapters/native_records_read_sql.rs');
+    expect(readSql).toContain('records_rd_workspace_record_company');
+    expect(readSql).toContain('records_rd_workspace_record_branch');
+    expect(readSql).toContain('records_rd_workspace_record_department');
+    expect(readSql).not.toContain('recordRowSelectSql');
     expect(existsSync(resolve(root, 'modules/records/server/src/adapters/read-tail-r32-sql.ts'))).toBe(false);
   });
 

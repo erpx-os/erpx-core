@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 
@@ -8,7 +8,6 @@ vi.mock('server-only', () => ({}));
 const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `SELECT ${columns} FROM ${table}${tail}`; // retired src renderer; local oracle only
 
 const srcRoot = resolve(__dirname, '../../../modules/records/server/src');
-const records = readFileSync(resolve(srcRoot, 'adapters/native-records-operation.ts'), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');
@@ -64,16 +63,18 @@ describe('Records read-tail r28 reference-edge shapes after generator retirement
   });
 
   test('the detail generator is deleted; count is a fail-closed native stub', () => {
-    expect(records).not.toContain('recordContextDetailSql');
-    expect(records).not.toContain('referenceEdgesSql');
-    expect(records).not.toMatch(/SELECT /);
-    expect(records).not.toContain('readAddReferenceCount');
-    // r11-r12 heads and cross-owner ports stay pinned.
-    expect(records).not.toContain('const recordVersionExistsSql ='); // r11
-    expect(records).not.toContain('recordRowSelectSql'); // r12 retired: Rust RECORDS_RD_WORKSPACE_RECORD_* plans own list/get heads
-    expect(records).toContain("import {withExpenseWorkspaceRecordRead} from '@erpx/people-payroll-server/public/record-purchases';");
-    expect(records).toContain('financeWorkspaceSearchScope} from "@erpx/finance-server/public/document-purchases"');
-    expect(records).toContain("import { RecordsIdentityAccessOwnedFacts } from '@erpx/identity-access-server/public/records-records-owned-facts';");
+    // Shim deletion: the detail generator left with the operation file;
+    // the Rust read kinds and composition search own the successors.
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const readSql = readFileSync(resolve(srcRoot, 'adapters/native_records_read_sql.rs'), 'utf8');
+    for (const kind of ['records_rd_workspace_record_company', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_department']) expect(readSql, kind).toContain(kind);
+    const search = readFileSync(resolve(srcRoot, '../../../../platform/composition/src/records_search.rs'), 'utf8');
+    for (const ref of ['records_search_finance_predicate(', 'field_record_probe(', 'talent_source_read_scope(', 'expense_records_search::ExpenseRecordsSearchPorts']) expect(search, ref).toContain(ref);
+    const detail = readFileSync(resolve(srcRoot, 'adapters/native-records-detail/client.ts'), 'utf8');
+    expect(detail).toContain('export async function searchReferences(');
+    expect(detail).not.toMatch(/SELECT /);
     const legal = [
       readFileSync(resolve(srcRoot, '../../../files/server/src/adapters/employee-evidence-read.ts'), 'utf8'),
       readFileSync(resolve(srcRoot, '../../../legal/server/src/adapters/evidence-attachment-read.ts'), 'utf8'),

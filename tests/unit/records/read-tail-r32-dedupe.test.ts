@@ -136,21 +136,25 @@ describe('Records read-tail r32 shared column-projection head', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-projection-source-guard.ts'))).toBe(false);
 
     // Prior rounds, registry fallback, locks, native and cross-owner ports stay pinned.
-    const records = read('adapters/native-records-operation.ts');
+    // Shim deletion: the operation file and its re-export shims are gone;
+    // the Rust read kinds and composition search own the successors.
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const readSqlHead = read('adapters/native_records_read_sql.rs');
+    for (const kind of ['records_rd_workspace_record_company', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_department']) expect(readSqlHead, kind).toContain(kind);
+    const searchHead = readFileSync(resolve(srcRoot, '../../../../platform/composition/src/records_search.rs'), 'utf8');
+    expect(searchHead).toContain('expense_records_search::ExpenseRecordsSearchPorts');
     const legal = [
       read('../../../files/server/src/adapters/employee-evidence-read.ts'),
       read('../../../legal/server/src/adapters/evidence-attachment-read.ts'),
     ].join('\n');
     expect(existsSync(resolve(srcRoot, 'adapters/legal-attachment-read-sources.ts'))).toBe(false);
-    expect(records).not.toContain('const recordContextDetailSql =');
-    expect(records).not.toContain('const referenceEdgesSql =');
-    expect(records).not.toContain('Removal task for the retained Field partition below: retire.records.registry-fallback.');
     expect(legal).toContain('RECORDS_PLAN_LEGAL_REQUEST_SOURCE_LOCK');
     expect(legal).toContain('RECORDS_PLAN_LEGAL_APPROVAL_SOURCE_LOCK');
     expect(legal).not.toContain('LOCK TABLE');
     expect(existsSync(resolve(srcRoot, 'public/native-record-registry.ts'))).toBe(false);
     expect(read('public/native-record-context.ts')).not.toMatch(/SELECT /);
-    expect(records).toContain("import {withExpenseWorkspaceRecordRead} from '@erpx/people-payroll-server/public/record-purchases';");
   });
 });
 
@@ -238,21 +242,20 @@ describe('Records read-tail r32 retirement check', () => {
       for (const token of sqlTokens) expect(text, `${path} ${token}`).not.toMatch(token);
     });
 
-    // Workspace rows: the TS operation selects only the closed Rust
-    // kinds; the exact contract heads + Rust renderers own the bytes.
-    const operation = read('adapters/native-records-operation.ts');
-    for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) {
-      expect(operation).toContain(kind);
+    // Workspace rows: shim deletion removed the TS operation; the closed
+    // Rust kinds, the command-plan actorContext bridge and the composition
+    // point gate own the row read. F1: the finance history gate is
+    // Rust-owned (composition finance_record_gate).
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
     }
-    // Step-8 Set A: the 21-owner require chain is deleted; the row read
-    // is the single native call carrying the actor context (undefined
-    // fragment slot). F1: the finance history gate is Rust-owned
-    // (composition finance_record_gate), so no TS finance require survives.
-    expect(operation).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,assignmentVersion:actor.authority?.assignmentVersion??actor.iam?.queuedAssignmentVersion??null,authorityRevision:actor.authority?.revision??null,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,modules:actor.modules,permissions:actor.iam?.permissions??[]}:undefined);");
-    expect(operation).not.toContain('requireFinanceWorkspaceHistory');
+    const bridgeHead = read('adapters/native-records-read.ts');
+    expect(bridgeHead).toContain('export type NativeRecordsReadActorContext');
+    expect(bridgeHead).toContain('body.actorContext = actorContext');
     const composition = readFileSync(resolve(srcRoot, '../../../../platform/composition/src/records.rs'), 'utf8');
+    expect(composition).toContain('fn authorize_source');
+    expect(composition).toContain('fn authorize_point');
     for (const ref of ['async fn finance_record_gate(', 'finance_purchase_denial(pool, clock, actor, module_id).await?', '"finance.accounting"', '"finance.read"', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
-    expect(operation.match(/require[A-Z][A-Za-z]*WorkspaceRecordRead\(/g) ?? []).toHaveLength(0);
     const readSql = read('adapters/native_records_read_sql.rs');
     for (const kind of ['RD_WORKSPACE_RECORD_COMPANY', 'RD_WORKSPACE_RECORD_BRANCH', 'RD_WORKSPACE_RECORD_DEPARTMENT']) {
       expect(readSql).toContain(kind);

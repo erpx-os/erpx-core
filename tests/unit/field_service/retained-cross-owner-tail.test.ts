@@ -44,30 +44,24 @@ describe('field_service retained cross-owner records/finance tail', () => {
   });
 
   test('records registry fallback uses the records-owned field partition successors', () => {
-    // r6 re-pin: records.ts is now a shim; the successor guard/scope live in
-    // native-records-operation.ts delegating to Rust kinds (see r3/r5 probes).
-    const shim = read('modules/records/server/src/adapters/records.ts');
-    expect(shim).not.toContain(RECORDS_PORT);
-    expect(shim).toContain("export { getRecord, searchReferences } from './native-records-operation';");
-    const records = read('modules/records/server/src/adapters/native-records-operation.ts');
-    expect(records).not.toContain(RECORDS_PORT);
-    expect(records).toContain('function fieldServiceSourceReadScope(');
-    // Step-8 Set A: the TS Field point-read guard/call and its native
-    // source errors left the operation file with the require chain.
-    expect(records).not.toContain('function requireFieldServiceWorkspaceRecordRead(');
-    expect(records.match(/fieldServiceSourceReadScope\(database,actor,"records"\)/g)).toHaveLength(1);
-    expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead(database,actor,moduleId,id,provided)');
-    expect(records).not.toContain('nativeFieldSourceRecord(actor, id)');
-    expect(records).not.toContain('FIELD_RECORD_SOURCE_NATIVE_UNAVAILABLE');
-    // Retained row-read positives: unchanged row kinds and the actor
-    // context on the single native row read. F1: the finance history
-    // gate is Rust-owned, so no TS finance require survives.
-    expect(records).not.toContain('requireFinanceWorkspaceHistory');
-    for (const kind of ['records_rd_workspace_record_department', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_company']) expect(records).toContain(kind);
-    expect(records).toContain("nativeRecordsReadFirst<RecordRow>(kind,[moduleId,id,...args],selection.companyId,database,undefined,actor?{userId:actor.userId,assignmentId:actor.assignmentId,");
+    // Shim deletion: records.ts and native-records-operation.ts are gone;
+    // the Rust field scope, composition search probe and point gate own
+    // the partition (see r3/r5 probes).
+    for (const gone of ['modules/records/server/src/adapters/native-records-operation.ts', 'modules/records/server/src/public/native-records-operation.ts', 'modules/records/server/src/adapters/records.ts', 'modules/records/server/src/application/records.ts']) {
+      expect(existsSync(resolve(repo, gone)), gone).toBe(false);
+    }
+    const search = read('platform/composition/src/records_search.rs');
+    expect(search).toContain('field_record_probe(');
+    expect(search).toContain('"sourceReadScopeProbe"');
+    const searchRust = read('modules/records/server/src/adapters/record_search.rs');
+    expect(searchRust).toContain("workspace_records.module_id<>'field_service' AND NOT EXISTS({field_probe})");
+    const fieldScope = read('modules/records/server/src/adapters/field_service_record_scope.rs');
+    for (const name of ['FRAG_FIELD_SERVICE_SOURCE_RECORDS', 'RD_FIELD_WORKSPACE_RECORD_PROBE', 'FIELD_SERVICE_SOURCE_FRAGMENT_SQL']) expect(fieldScope, name).toContain(name);
     // Rust/TS successors: composition gate + probe kind, and the
     // source-record policy port keeps the native-unit/unavailable errors.
     const composition = read('platform/composition/src/records.rs');
+    expect(composition).toContain('fn authorize_source');
+    expect(composition).toContain('fn authorize_point');
     expect(composition).toContain('async fn field_record_gate(');
     expect(composition).toContain('if is_native_module(module_id)');
     expect(composition).toContain('Err(native_unit_required())');
@@ -166,13 +160,13 @@ describe('field_service retained cross-owner records/finance tail', () => {
       'modules/field-service/server/src/public/record-purchases.ts',
       'modules/field-service/server/src/public/finance-record-sources.ts',
     ]) expect(existsSync(resolve(repo, gone)), gone).toBe(false);
-    const records = read('modules/records/server/src/adapters/native-records-operation.ts');
-    // Step-8 Set A: search scope retained in TS; the point-read guard
-    // name is deleted from the operation file (Rust composition owns it).
-    for (const name of ['fieldServiceSourceReadScope']) expect(records).toContain(name);
-    expect(records).not.toContain('requireFieldServiceWorkspaceRecordRead');
-    // F1: finance history gate is Rust-owned; no TS finance require remains.
-    expect(records).not.toContain('requireFinanceWorkspaceHistory');
+    // Shim deletion: the operation host is gone; composition search
+    // supplies the field probe and the point gate owns the guard.
+    expect(existsSync(resolve(repo, 'modules/records/server/src/adapters/native-records-operation.ts'))).toBe(false);
+    expect(existsSync(resolve(repo, 'modules/records/server/src/adapters/records.ts'))).toBe(false);
+    const search = read('platform/composition/src/records_search.rs');
+    expect(search).toContain('field_record_probe(');
+    expect(search).toContain('"sourceReadScopeProbe"');
     const composition = read('platform/composition/src/records.rs');
     for (const ref of ['async fn finance_record_gate(', 'FINANCE_LOCK_ASSIGNMENTS_ACTOR_ROWS', '"FINANCE_ACCESS_CHANGED"']) expect(composition, ref).toContain(ref);
     const recordsScope = read('modules/records/server/src/adapters/field_service_record_scope.rs');

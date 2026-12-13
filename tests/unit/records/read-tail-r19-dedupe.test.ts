@@ -8,7 +8,6 @@ vi.mock('server-only', () => ({}));
 const projectionColumnHeadSql = (columns: string, table: string, tail = '') => `SELECT ${columns} FROM ${table}${tail}`; // retired src renderer; local oracle only
 
 const srcRoot = resolve(__dirname, '../../../modules/records/server/src');
-const records = readFileSync(resolve(srcRoot, 'adapters/native-records-operation.ts'), 'utf8');
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');
@@ -63,17 +62,25 @@ describe('Records read-tail r19 existsGuardSql family', () => {
 
   test('the dead family is deleted and the workspace guards moved to native kinds', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-exists-sql.ts'))).toBe(false);
-    expect(records.match(/existsGuardSql\(/g) ?? []).toHaveLength(0);
-    expect(records).not.toContain(pre.recordVersion.sql);
-    expect(records).not.toContain(pre.companyVersion.sql);
-    expect(records).not.toContain(pre.suggestionReady.table);
+    // Shim deletion: the operation file that pinned the guards is gone;
+    // composition authorize_source + the Rust read kinds own the gates.
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const composition = readFileSync(resolve(srcRoot, '../../../../platform/composition/src/records.rs'), 'utf8');
+    expect(composition).toContain('fn authorize_source');
+    const readSql = readFileSync(resolve(srcRoot, 'adapters/native_records_read_sql.rs'), 'utf8');
+    for (const kind of ['records_rd_workspace_record_company', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_department']) expect(readSql, kind).toContain(kind);
   });
 
   test('r11-r18 families and all Records source locks stay independent', () => {
-    expect(records).not.toContain('const recordVersionExistsSql ='); // r11
-    expect(records).not.toContain('recordRowSelectSql'); // r12 retired: Rust RECORDS_RD_WORKSPACE_RECORD_* plans own list/get heads
-    expect(records).not.toContain('const referenceEdgesSql ='); // r14 retired
-    expect(records).not.toContain('const recordContextDetailSql ='); // r15 retired
+    // Shim deletion: the operation file and its re-export shims are gone;
+    // the Rust read kinds own the r11/r12/r14/r15 heads.
+    for (const gone of ['adapters/native-records-operation.ts', 'public/native-records-operation.ts', 'adapters/records.ts', 'application/records.ts']) {
+      expect(existsSync(resolve(srcRoot, gone)), gone).toBe(false);
+    }
+    const readSql = readFileSync(resolve(srcRoot, 'adapters/native_records_read_sql.rs'), 'utf8');
+    for (const kind of ['records_rd_workspace_record_company', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_department']) expect(readSql, kind).toContain(kind);
     const ai = readFileSync(resolve(srcRoot, 'adapters/ai-usage-projection.ts'), 'utf8');
     expect(ai).toContain('export const requestAiUsageProjectionSql ='); // r16
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-sql.ts'))).toBe(false);

@@ -330,10 +330,10 @@ describe('Records native owner read expansion', () => {
       kind: 'records_rd_commerce_entrypoint_linked_request',
       values: ['company', 'order-1'],
     });
-    const recordsSource = read('modules/records/server/src/adapters/native-records-operation.ts');
-    expect(recordsSource).toContain('records_rd_workspace_record_company');
-    expect(recordsSource).toContain('records_rd_workspace_record_branch');
-    expect(recordsSource).toContain('records_rd_workspace_record_department');
+    // Shim deletion: the operation file is gone; the Rust workspace
+    // kinds own the scope variants.
+    expect(existsSync(resolve(root, 'modules/records/server/src/adapters/native-records-operation.ts'))).toBe(false);
+    for (const kind of ['records_rd_workspace_record_company', 'records_rd_workspace_record_branch', 'records_rd_workspace_record_department']) expect(readRust, kind).toContain(kind);
   });
 
   it('plans caller-unit guards through the native assertion path', async () => {
