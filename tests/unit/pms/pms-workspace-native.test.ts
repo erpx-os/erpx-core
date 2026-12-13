@@ -35,8 +35,8 @@ describe('native bare PMS workspace handler (owner-local)', () => {
     const http = read('../../../modules/pms/server/src/adapters/pms_http.rs');
     expect(http).toContain('`/pms/guest-account`');
     expect(http).toContain('`charge.import_pos`');
-    expect(http).toContain('attachment-bearing and');
-    expect(http).toContain('department/beta commands (TS exact errors)');
+    expect(http).toContain('attachment-bearing variants');
+    expect(http).toContain('the beta-area refusal (no Rust');
     expect(http).toContain('`refund.*`/`booking.save` effect');
   });
 });
