@@ -47,6 +47,11 @@ use erpx_field_service_server::public::record_purchases::{
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    TimestampMillis,
+};
+use erpx_commercial_server::public::{
+    capability_decision::PgCapabilityDecisionReader,
+    purchases::{CapabilityPurpose, PackageEnforcementMode, current_package_catalogue},
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -166,21 +171,184 @@ async fn field_record_gate(
     require_service_workspace_record_read(&mut repository, module_id, id).await
 }
 
+pub(crate) fn package_mode(key: &str) -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = std::env::var(key).unwrap_or_else(|_| "disabled".to_owned());
+    let mode = match raw.as_str() {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled
+        && std::env::var("ERPX_ENVIRONMENT").as_deref() != Ok("local")
+    {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+pub(crate) fn finance_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    package_mode("ERPX_FINANCE_PACKAGE_ENFORCEMENT")
+}
+
+/// Company-level `finance.accounting` history decision shared by search
+/// and the records point/registry guards (NV014 A0 / NV015).
+pub(crate) struct FinanceHistoryOutcome {
+    pub allowed: bool,
+    pub code: Option<&'static str>,
+}
+
+pub(crate) async fn finance_accounting_history(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+) -> Result<FinanceHistoryOutcome, PgTransactionError<BusinessError>> {
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(FinanceHistoryOutcome {
+            allowed: true,
+            code: None,
+        });
+    }
+    let catalogue = current_package_catalogue()?;
+    let check = PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
+        .check("finance.accounting", CapabilityPurpose::History, mode, now)
+        .await?;
+    if mode == PackageEnforcementMode::Shadow {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "commercial.purchase.shadow",
+                "phase": "read",
+                "companyId": company.as_str(),
+                "capability": "finance.accounting",
+                "purpose": "history",
+                "code": check.decision.as_ref().map(|decision| decision.code),
+                "purchaseRevision": check.revision,
+            }),
+        );
+    }
+    Ok(FinanceHistoryOutcome {
+        allowed: check.allowed_by_mode,
+        code: check
+            .decision
+            .as_ref()
+            .map(|decision| decision.code.as_code()),
+    })
+}
+
+fn finance_access_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FINANCE_ACCESS_CHANGED",
+        "Choose a current Finance assignment.",
+    )
+}
+
+/// Runs the shared `finance.accounting` history probe when the guard
+/// carries a pool and clock. Returns the denial code when purchase is
+/// denied; `None` admits (disabled mode, allowed, or probe-less guard —
+/// the field-gate precedent for sites without a pool handle).
+async fn finance_purchase_denial(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+) -> Result<Option<&'static str>, BusinessError> {
+    if module_id != "finance" {
+        return Ok(None);
+    }
+    let mode = finance_enforcement_mode()?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(None);
+    }
+    let (Some(pool), Some(clock)) = (pool, clock) else {
+        return Ok(None);
+    };
+    let company =
+        CompanyId::new(actor.company_id.clone()).map_err(|_| record_probe_unavailable())?;
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let outcome = finance_accounting_history(&mut connection, &company, mode, clock.now())
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    Ok(if outcome.allowed {
+        None
+    } else {
+        Some(outcome.code.unwrap_or("PACKAGE_REQUIRED"))
+    })
+}
+
+/// Finance point-read gate (NV014 A0 / NV015): mirrors TS
+/// `requireFinanceWorkspaceHistory` — disabled admits immediately;
+/// otherwise the `finance.read` permission is required (assignment
+/// currency stays with the repository's current-authority recheck) and
+/// an enforced purchase denial fails closed with the decision code.
+async fn finance_record_gate(
+    pool: &Option<DatabasePool>,
+    clock: &Option<Arc<dyn Clock + Send + Sync>>,
+    actor: &RecordContextActor,
+    module_id: &str,
+) -> Result<(), BusinessError> {
+    if module_id != "finance" {
+        return Ok(());
+    }
+    let mode = finance_enforcement_mode()?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(());
+    }
+    if !actor
+        .permissions
+        .iter()
+        .any(|permission| permission == "finance.read")
+    {
+        return Err(finance_access_changed());
+    }
+    if let Some(code) = finance_purchase_denial(pool, clock, actor, module_id).await? {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            code,
+            "This package does not permit the requested work.",
+        ));
+    }
+    Ok(())
+}
+
 /// Connection-carrying context guard: known-module 404 first (slice-1a),
 /// then module access, then per-owner point-read gates on the holding
 /// pool (slice-1b, field first).
 #[derive(Clone)]
 pub(crate) struct RecordsContextGuardImpl {
     pool: Option<DatabasePool>,
+    clock: Option<Arc<dyn Clock + Send + Sync>>,
 }
 
 impl RecordsContextGuardImpl {
-    pub(crate) fn new(pool: Option<DatabasePool>) -> Self {
-        Self { pool }
+    pub(crate) fn new(
+        pool: Option<DatabasePool>,
+        clock: Option<Arc<dyn Clock + Send + Sync>>,
+    ) -> Self {
+        Self { pool, clock }
     }
 
     pub(crate) fn probe_less() -> Self {
-        Self { pool: None }
+        Self {
+            pool: None,
+            clock: None,
+        }
     }
 }
 
@@ -200,7 +368,8 @@ impl RecordContextGuard for RecordsContextGuardImpl {
             if !actor.permits_module(module_id) {
                 return Err(module_forbidden());
             }
-            field_record_gate(&self.pool, module_id, id).await
+            field_record_gate(&self.pool, module_id, id).await?;
+            finance_record_gate(&self.pool, &self.clock, actor, module_id).await
         })
     }
 
@@ -216,6 +385,7 @@ impl RecordContextGuard for RecordsContextGuardImpl {
                 return Ok(false);
             }
             field_record_gate(&self.pool, module_id, id).await?;
+            finance_record_gate(&self.pool, &self.clock, actor, module_id).await?;
             Ok(true)
         })
     }
@@ -224,15 +394,19 @@ impl RecordContextGuard for RecordsContextGuardImpl {
 #[derive(Clone)]
 struct RecordsRegistryGuardImpl {
     pool: Option<DatabasePool>,
+    clock: Option<Arc<dyn Clock + Send + Sync>>,
 }
 
 impl RecordsRegistryGuardImpl {
-    fn new(pool: Option<DatabasePool>) -> Self {
-        Self { pool }
+    fn new(pool: Option<DatabasePool>, clock: Option<Arc<dyn Clock + Send + Sync>>) -> Self {
+        Self { pool, clock }
     }
 
     fn probe_less() -> Self {
-        Self { pool: None }
+        Self {
+            pool: None,
+            clock: None,
+        }
     }
 }
 
@@ -274,6 +448,9 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
                 return Ok(false);
             }
             field_record_gate(&self.pool, &row.module_id, &row.id).await?;
+            if finance_purchase_denial(&self.pool, &self.clock, actor, &row.module_id).await?.is_some() {
+                return Ok(false);
+            }
             Ok(true)
         })
     }
@@ -429,7 +606,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                         let actor = records_actor(current)?;
                         let now = clock.now().get();
                         let mut repository = PgRecordContext::new(connection);
-                        let mut guard = RecordsContextGuardImpl::new(pool);
+                        let mut guard = RecordsContextGuardImpl::new(pool, Some(clock.clone()));
                         let data = record_context(
                             &mut repository,
                             &mut guard,
@@ -489,7 +666,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                         let query =
                             RecordDetailsQuery::new(&module_id, &record_id, Some(&page_text))?;
                         let mut repository = PgRecordContext::new(connection);
-                        let mut guard = RecordsContextGuardImpl::new(pool);
+                        let mut guard = RecordsContextGuardImpl::new(pool, Some(clock.clone()));
                         let data = record_details(&mut repository, &mut guard, &actor, &query, now)
                             .await?;
                         Ok(RecordsDetailsHttpResponse {
@@ -570,7 +747,8 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                         let actor = records_actor(current)?;
                         let now = clock.now().get();
                         let mut repository = PgRecordRegistry::in_authorized_work(connection);
-                        let mut guard = RecordsRegistryGuardImpl::new(pool);
+                        let mut guard =
+                            RecordsRegistryGuardImpl::new(pool, Some(clock.clone()));
                         let data = if is_page {
                             let query = RegistryQuery::page(
                                 &module_id,

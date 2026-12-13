@@ -1981,7 +1981,10 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                         .await?;
                         let data = record_context(
                             &mut PgRecordContext::new(connection),
-                            &mut crate::records::RecordsContextGuardImpl::new(pool.clone()),
+                            &mut crate::records::RecordsContextGuardImpl::new(
+                                pool.clone(),
+                                Some(clock.clone()),
+                            ),
                             &actor,
                             &module_id,
                             &request.record_id,
@@ -2073,7 +2076,10 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                         .await?;
                         let data = record_context(
                             &mut PgRecordContext::new(connection),
-                            &mut crate::records::RecordsContextGuardImpl::new(pool.clone()),
+                            &mut crate::records::RecordsContextGuardImpl::new(
+                                pool.clone(),
+                                Some(clock.clone()),
+                            ),
                             &actor,
                             &module_id,
                             &request.record_id,

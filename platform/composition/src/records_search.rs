@@ -1,10 +1,7 @@
 //! Records search on the Holding transaction which validated the current Work selection.
-use erpx_commercial_server::public::{
-    capability_decision::PgCapabilityDecisionReader,
-    purchases::{
-        CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
-        lock_commercial_authority_sources,
-    },
+use crate::records::{finance_accounting_history, finance_enforcement_mode, package_mode};
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, lock_commercial_authority_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -37,7 +34,7 @@ use erpx_platform_runtime_server::public::{
     http_support::HeaderMap,
     postgres::{PgTransactionError, PgWorkFuture},
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use sqlx::PgConnection;
 use std::sync::Arc;
 
@@ -60,66 +57,6 @@ struct SearchRead<'c> {
     holding: &'c mut PgConnection,
     control: &'c mut PgConnection,
     guards: RecordSearchGuards<'c>,
-}
-
-fn package_mode(key: &str) -> Result<PackageEnforcementMode, BusinessError> {
-    let raw = std::env::var(key).unwrap_or_else(|_| "disabled".to_owned());
-    let mode = match raw.as_str() {
-        "disabled" => PackageEnforcementMode::Disabled,
-        "shadow" => PackageEnforcementMode::Shadow,
-        "enforced" => PackageEnforcementMode::Enforced,
-        _ => {
-            return Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "PACKAGE_ENFORCEMENT_CONFIGURATION",
-                "Package enforcement is unavailable.",
-            ));
-        }
-    };
-    if mode != PackageEnforcementMode::Disabled
-        && std::env::var("ERPX_ENVIRONMENT").as_deref() != Ok("local")
-    {
-        return Err(BusinessError::new(
-            FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
-            "Package enforcement is unavailable in this environment.",
-        ));
-    }
-    Ok(mode)
-}
-
-fn finance_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
-    package_mode("ERPX_FINANCE_PACKAGE_ENFORCEMENT")
-}
-
-async fn finance_accounting_history(
-    connection: &mut PgConnection,
-    company: &CompanyId,
-    mode: PackageEnforcementMode,
-    now: TimestampMillis,
-) -> Result<bool, PgTransactionError<BusinessError>> {
-    if mode == PackageEnforcementMode::Disabled {
-        return Ok(true);
-    }
-    let catalogue = current_package_catalogue()?;
-    let check = PgCapabilityDecisionReader::new(company.clone(), connection, &catalogue)
-        .check("finance.accounting", CapabilityPurpose::History, mode, now)
-        .await?;
-    if mode == PackageEnforcementMode::Shadow {
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "event": "commercial.purchase.shadow",
-                "phase": "read",
-                "companyId": company.as_str(),
-                "capability": "finance.accounting",
-                "purpose": "history",
-                "code": check.decision.as_ref().map(|decision| decision.code),
-                "purchaseRevision": check.revision,
-            }),
-        );
-    }
-    Ok(check.allowed_by_mode)
 }
 
 impl RecordSearchRead for SearchRead<'_> {
@@ -263,7 +200,9 @@ impl RecordSearchBackend for RecordsSearchBackend {
                                     &workspace.company_id,
                                     finance_mode,
                                     search_time,
-                                ).await?;
+                                )
+                                .await?
+                                .allowed;
                                 erpx_finance_server::public::records_search_policy::records_search_finance_predicate(
                                     finance_mode == PackageEnforcementMode::Enforced,
                                     accounting_history,
