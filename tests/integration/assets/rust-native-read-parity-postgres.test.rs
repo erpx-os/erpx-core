@@ -119,7 +119,7 @@ INSERT INTO maintenance_preventive_plans VALUES ('plan-1','company','asset-2');\
 INSERT INTO maintenance_work_orders VALUES ('work-1','company','asset-1');\
 INSERT INTO operational_inventory_consumptions VALUES ('cons-1','company','work-1','maintenance');";
 
-/// Retained cross-owner fragments still match their TypeScript authorities.
+/// Cross-owner fragments are retired from TypeScript to native lock plans.
 #[test]
 fn cross_owner_fragments_match_typescript_authority() {
     // r36: the record-purchase fragments are owner-planned; no TS composition
@@ -141,13 +141,24 @@ fn cross_owner_fragments_match_typescript_authority() {
     assert!(!TS_PROBE.contains("nativeAssetsClockScalar"));
     assert!(!TS_PROBE.contains("assetClockNowMsSql"));
     assert!(!TS_PROBE.contains("packageClockSql"));
-    assert!(TS_PKG.contains("${assetSourceExistsSql(placements"));
-    // The Organization authority now renders this projection from a closed
-    // column/relation pair instead of a literal; the projection is unchanged.
-    assert!(TS_PLACEMENTS.contains("'id,company_id,branch_id,kind,status','organization_nodes'"));
-    assert!(TS_FINANCIAL.contains(financial!()));
-    assert!(TS_REFS.contains("settlementRefSource(\"company_id,asset_id\",\"maintenance_preventive_plans\")"));
-    assert!(TS_CONSUMPTIONS.contains(consumptions!()));
+    // Cross-owner fragments are retired from TypeScript: the Assets adapter
+    // fences the placements/finance/refs/consumptions sources through the
+    // owners' native lock plans and emits no inline fragment SQL.
+    assert!(!TS_PKG.contains("${assetSourceExistsSql(placements"));
+    assert!(TS_PKG.contains("placementLocks(database)"));
+    assert!(TS_PKG.contains("assetsSettlementFinancialAssetReadLocks(database)"));
+    assert!(TS_PKG.contains("maintenanceAssetSettlementRefReadLocks(database)"));
+    assert!(TS_PKG.contains("maintenanceSettlementInventoryReadLocks(database)"));
+    assert!(TS_PLACEMENTS.contains("talentSettlementPlacementReadLocks"));
+    assert!(TS_PLACEMENTS.contains("nativeOrgLockStatement(database,'org_lock_talent_settlement_placements')"));
+    assert!(!TS_PLACEMENTS.contains("'id,company_id,branch_id,kind,status','organization_nodes'"));
+    assert!(TS_FINANCIAL.contains("assetsSettlementFinancialAssetReadLocks"));
+    assert!(TS_FINANCIAL.contains("nativeFinanceLockEffect('finance_lock_assets_only_share',[],database)"));
+    assert!(!TS_FINANCIAL.contains(financial!()));
+    assert!(TS_REFS.contains("maintenanceAssetSettlementRefReadLocks"));
+    assert!(!TS_REFS.contains("settlementRefSource(\"company_id,asset_id\",\"maintenance_preventive_plans\")"));
+    assert!(TS_CONSUMPTIONS.contains("maintenanceSettlementInventoryReadLocks"));
+    assert!(!TS_CONSUMPTIONS.contains(consumptions!()));
 }
 
 /// Every `.ts` file under the Assets owner that still names a native read kind.
