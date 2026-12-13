@@ -149,6 +149,100 @@ pub fn supported(kind: &str) -> bool {
     KINDS.contains(&kind)
 }
 
+/// Shared positional segments of the six startup-entry statements (four
+/// fixed `sql()` kinds and the two production templates below). The
+/// rendered bytes are unchanged: `r34_sql_is_byte_identical_with_expected_binds`
+/// pins every fixed kind against the independent EXPECTED oracle, and the
+/// template tests pin the scheduled slot. Folded r34 (R8W174): HEAD, the
+/// branch/non-branch finance segments, the three scheduled segments and
+/// the purchase tail were each spelled out six times.
+const STARTUP_HEAD: &str = r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
+  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
+  AND ("#;
+const STARTUP_FIN_BRANCH: &str = r#"FALSE OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'inventory.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))"#;
+const STARTUP_FIN_NONBRANCH: &str = r#"(EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.write')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.approve')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)))) OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'inventory.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))"#;
+const STARTUP_SCHED_DEV: &str = "\n  AND TRUE AND TRUE AND TRUE";
+const STARTUP_SCHED_UNBUILT: &str = r#"
+  AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='pos' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='inventory' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='finance' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))"#;
+const STARTUP_SCHED_SLOT: &str = "\n  AND __POS_SCHEDULED__";
+const STARTUP_PURCHASE_TAIL: &str = r#"
+  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#;
+
+fn startup_statement(fin: &str, sched: &str, slot: &'static OnceLock<String>) -> &'static str {
+    slot.get_or_init(|| format!("{STARTUP_HEAD}{fin}{sched}{STARTUP_PURCHASE_TAIL}"))
+        .as_str()
+}
+
+fn startup_branch_sql() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    startup_statement(STARTUP_FIN_BRANCH, STARTUP_SCHED_DEV, &SQL)
+}
+
+fn startup_nonbranch_sql() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    startup_statement(STARTUP_FIN_NONBRANCH, STARTUP_SCHED_DEV, &SQL)
+}
+
+fn startup_prod_unbuilt_branch_sql() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    startup_statement(STARTUP_FIN_BRANCH, STARTUP_SCHED_UNBUILT, &SQL)
+}
+
+fn startup_prod_unbuilt_nonbranch_sql() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    startup_statement(STARTUP_FIN_NONBRANCH, STARTUP_SCHED_UNBUILT, &SQL)
+}
+
+fn startup_prod_branch_template() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    startup_statement(STARTUP_FIN_BRANCH, STARTUP_SCHED_SLOT, &SQL)
+}
+
+fn startup_prod_nonbranch_template() -> &'static str {
+    static SQL: OnceLock<String> = OnceLock::new();
+    startup_statement(STARTUP_FIN_NONBRANCH, STARTUP_SCHED_SLOT, &SQL)
+}
+
 /// Authoritative SQL for the round-34 POS read-tail kinds, byte-identical to
 /// the retired TypeScript literals. Lock kinds carry the original transaction
 /// lease; guard/step kinds keep their original condition and bind order.
@@ -205,130 +299,10 @@ pub fn sql(kind: &str) -> Option<&'static str> {
         METRIC_HISTORY_SCOPE => {
             "SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=metric_scope.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'pos.reports')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=metric_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=metric_scope.department_id)) allowed\n    FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) metric_scope"
         }
-        STARTUP_ENTRY_BRANCH => r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
-  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
-  AND (FALSE OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))
-  AND TRUE AND TRUE AND TRUE
-  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#,
-        STARTUP_ENTRY_NONBRANCH => r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
-  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
-  AND ((EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.write')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.approve')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)))) OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))
-  AND TRUE AND TRUE AND TRUE
-  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#,
-        STARTUP_ENTRY_PROD_UNBUILT_BRANCH => r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
-  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
-  AND (FALSE OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))
-  AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='pos' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='inventory' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='finance' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))
-  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#,
-        STARTUP_ENTRY_PROD_UNBUILT_NONBRANCH => r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
-  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
-  AND ((EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.write')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.approve')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)))) OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))
-  AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='pos' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='inventory' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END)) AND EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=pos_startup_scope.company_id AND f.module_id='finance' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))
-  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#,
+        STARTUP_ENTRY_BRANCH => startup_branch_sql(),
+        STARTUP_ENTRY_NONBRANCH => startup_nonbranch_sql(),
+        STARTUP_ENTRY_PROD_UNBUILT_BRANCH => startup_prod_unbuilt_branch_sql(),
+        STARTUP_ENTRY_PROD_UNBUILT_NONBRANCH => startup_prod_unbuilt_nonbranch_sql(),
         PRODUCT_IMAGE_SOURCE_LOCK => r#"SELECT image.*,set_row.state set_state,link.state link_state,
       set_row.expected_target_version,set_row.component_ref
     FROM pos_product_images image
@@ -424,68 +398,6 @@ pub fn sql(kind: &str) -> Option<&'static str> {
 /// attestation predicate) carry no `?` placeholders, so bind counts stay
 /// 12/21 in retired order. Release literals are stamped from the same
 /// compiled release artifact; built/eng kinds fail closed while unbuilt.
-const SQL_STARTUP_ENTRY_PROD_BRANCH_TEMPLATE: &str = r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
-  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
-  AND (FALSE OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))
-  AND __POS_SCHEDULED__
-  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#;
-const SQL_STARTUP_ENTRY_PROD_NONBRANCH_TEMPLATE: &str = r#"WITH pos_startup_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) pos_startup_scope CROSS JOIN pos_startup_clock
-  WHERE a.id=? AND a.user_id=? AND a.company_id=pos_startup_scope.company_id AND a.role=? AND a.version=? AND a.scope_kind IN ('holding','branch')
-  AND ((EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.write')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'finance.approve')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)))) OR (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.read')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id)) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=pos_startup_scope.company_id
-    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
-    AND iam_role_allows(g.role,g.company_id,'inventory.prepare')
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=pos_startup_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=pos_startup_scope.department_id))))
-  AND __POS_SCHEDULED__
-  AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pms' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1)) OR (EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=pos_startup_scope.company_id AND starts_at<=pos_startup_clock.now_ms AND state<>'inactive'
-      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=pos_startup_scope.company_id AND retained_at<=pos_startup_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='pos' AND purchase.package_version=1)))"#;
 /// Rollout-active predicate template (built accepted-release shape), shared
 /// by the built and engineering scheduled segments. The release literal is
 /// stamped from the same compiled artifact at plan time.
@@ -861,9 +773,9 @@ fn auto_statement(kind: &str, values: &[Value]) -> Option<(String, Vec<Value>)> 
         eng_segment(&eng_fragment_from_facts(engineering, release_version())?)
     };
     let template = if branch {
-        SQL_STARTUP_ENTRY_PROD_BRANCH_TEMPLATE
+        startup_prod_branch_template()
     } else {
-        SQL_STARTUP_ENTRY_PROD_NONBRANCH_TEMPLATE
+        startup_prod_nonbranch_template()
     };
     let planned = template
         .replace("__POS_SCHEDULED__", &segment)
@@ -884,9 +796,9 @@ pub fn dynamic_statement(kind: &str, values: &[Value]) -> Option<(String, Vec<Va
     let (binds, eng) = dynamic_binds(kind)?;
     let template = match kind {
         STARTUP_ENTRY_PROD_BUILT_BRANCH | STARTUP_ENTRY_PROD_ENG_BRANCH => {
-            SQL_STARTUP_ENTRY_PROD_BRANCH_TEMPLATE
+            startup_prod_branch_template()
         }
-        _ => SQL_STARTUP_ENTRY_PROD_NONBRANCH_TEMPLATE,
+        _ => startup_prod_nonbranch_template(),
     };
     if values.len() != binds + usize::from(eng) {
         return None;
@@ -1329,8 +1241,8 @@ mod tests {
         assert!(dynamic_statement(STARTUP_ENTRY_PROD_ENG_NONBRANCH, &eng21).is_none());
         // Templates carry exactly one scheduled slot and no static release stamp.
         for template in [
-            SQL_STARTUP_ENTRY_PROD_BRANCH_TEMPLATE,
-            SQL_STARTUP_ENTRY_PROD_NONBRANCH_TEMPLATE,
+            startup_prod_branch_template(),
+            startup_prod_nonbranch_template(),
         ] {
             assert_eq!(template.matches("__POS_SCHEDULED__").count(), 1);
             assert_eq!(template.matches("__POS_RELEASE__").count(), 0);

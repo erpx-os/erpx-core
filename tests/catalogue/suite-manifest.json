@@ -189476,6 +189476,31 @@
     "tests/unit/support/read-tail-r33-dedupe.test.ts"
    ],
    "framework": "vitest"
+  },
+  {
+   "lane": "unit",
+   "owner": "pos",
+   "modules": [
+    "pos"
+   ],
+   "fixture": "none",
+   "requires": {
+    "jobs": false,
+    "scanner": false
+   },
+   "ci": {
+    "critical": true,
+    "reason": "POS payment by id must reuse the native stripe kind."
+   },
+   "apps": [
+    "pos"
+   ],
+   "packages": [],
+   "id": "pos.read-tail-r34-dedupe.unit",
+   "files": [
+    "tests/unit/pos/read-tail-r34-dedupe.test.ts"
+   ],
+   "framework": "vitest"
   }
  ]
 }
