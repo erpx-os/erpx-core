@@ -110,6 +110,15 @@ export async function nativeProcurementReadPlan(
   return planStatement('command-plan', kind, values);
 }
 
+/** Plan one zero-bind owner SQL fragment in Rust and return its exact bytes.
+ * The caller splices its own refs, aliases, tails and binds around the
+ * fragment in the original bind order; the fragment itself is never executed
+ * standalone and no SQL text is sent to the native owner. */
+export async function nativeProcurementFragment(kind: string): Promise<string> {
+  if (!/^procurement_frag_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
+  return (await nativeProcurementReadPlan(kind, [])).sql;
+}
+
 /** Plan a fixed caller-unit lock in Rust and prepare it for the caller's open
  * unit. The caller batches the returned statement, preserving lock order. */
 export async function nativeProcurementLock(

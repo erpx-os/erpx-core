@@ -1886,9 +1886,158 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeReadStatement> {
     READS.iter().find(|read| read.kind == kind)
 }
 
+/// A planned owner SQL fragment (never executed standalone): caller-unit
+/// scope builders splice their own refs, aliases, tails and binds around the
+/// owner-owned bytes in the original bind order. Fragment kinds carry no
+/// binds and resolve only through the `command-plan` route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeFragmentStatement {
+    pub kind: &'static str,
+    pub sql: &'static str,
+}
+
+/// Native successor of the TypeScript `supplierBillOwnerPredicate('r')`
+/// fragment (`bill-source-sql.ts`, via read-tail r23/r25/r50): the primary
+/// purchase-receipt owner witness plus the receipt binding and foreign
+/// receipt witnesses for alias `r`.
+pub const FRAG_SUPPLIER_BILL_OWNER_R: &str = "procurement_frag_supplier_bill_owner_r";
+const FRAGMENT_SUPPLIER_BILL_OWNER_R: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SUPPLIER_BILL_OWNER_R,
+    sql: r#"EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=r.fulfillment_id AND primary_receipt.order_id=r.order_id AND primary_order.company_id=r.company_id AND primary_order.kind='purchase' AND primary_order.party_id=r.supplier_id AND primary_order.currency=r.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=r.id AND br.fulfillment_id=r.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=r.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>r.company_id OR o.party_id<>r.supplier_id OR o.currency<>r.currency))"#,
+};
+
+/// Native successor of the TypeScript `supplierBillOwnerPredicate` fragment
+/// for alias `procurement_bill_source` (the record-scope bill alias).
+pub const FRAG_SUPPLIER_BILL_OWNER_BILL_SOURCE: &str =
+    "procurement_frag_supplier_bill_owner_bill_source";
+const FRAGMENT_SUPPLIER_BILL_OWNER_BILL_SOURCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SUPPLIER_BILL_OWNER_BILL_SOURCE,
+    sql: r#"EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))"#,
+};
+
+/// Native successor of the r25/r52 source-visibility head for RFQs: the
+/// caller splices `<id> AND procurement_source.company_id=<company> AND
+/// <scope where>)` after this head.
+pub const FRAG_SOURCE_VISIBLE_RFQ: &str = "procurement_frag_source_visible_rfq";
+const FRAGMENT_SOURCE_VISIBLE_RFQ: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SOURCE_VISIBLE_RFQ,
+    sql: "EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=",
+};
+
+/// Native successor of the r25/r52 source-visibility head for supplier
+/// bills: the caller splices `<id> AND procurement_bill_source.company_id=
+/// <company> AND <scope where>)` after this head.
+pub const FRAG_SOURCE_VISIBLE_BILL: &str = "procurement_frag_source_visible_bill";
+const FRAGMENT_SOURCE_VISIBLE_BILL: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SOURCE_VISIBLE_BILL,
+    sql: "EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=",
+};
+
+/// Native successor of the r39 actual-source witness head for RFQs: the
+/// caller splices `<id>)` after this head.
+pub const FRAG_ACTUAL_SOURCE_RFQ: &str = "procurement_frag_actual_source_rfq";
+const FRAGMENT_ACTUAL_SOURCE_RFQ: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_ACTUAL_SOURCE_RFQ,
+    sql: "(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id=",
+};
+
+/// Native successor of the r39 actual-source witness head for supplier
+/// bills: the caller splices `<id>)` after this head.
+pub const FRAG_ACTUAL_SOURCE_BILL: &str = "procurement_frag_actual_source_bill";
+const FRAGMENT_ACTUAL_SOURCE_BILL: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_ACTUAL_SOURCE_BILL,
+    sql: "(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=",
+};
+
+const FRAGMENTS: &[NativeFragmentStatement] = &[
+    FRAGMENT_SUPPLIER_BILL_OWNER_R,
+    FRAGMENT_SUPPLIER_BILL_OWNER_BILL_SOURCE,
+    FRAGMENT_SOURCE_VISIBLE_RFQ,
+    FRAGMENT_SOURCE_VISIBLE_BILL,
+    FRAGMENT_ACTUAL_SOURCE_RFQ,
+    FRAGMENT_ACTUAL_SOURCE_BILL,
+];
+
+/// Resolve an allow-listed owner fragment by kind (plan-only; never a read).
+pub fn fragment_statement(kind: &str) -> Option<&'static NativeFragmentStatement> {
+    FRAGMENTS.iter().find(|fragment| fragment.kind == kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fragment_kinds_compose_byte_identical_to_retired_ts_helpers() {
+        // Retired TS renderers (bill-source-sql via r23/r25/r50, r25/r52
+        // sourceVisible, r39 actualSourceExists) reproduced here as literal
+        // oracles; the caller-spliced compositions must match byte for byte.
+        let owner = |alias: &str| {
+            format!(
+                "EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id={alias}.fulfillment_id AND primary_receipt.order_id={alias}.order_id AND primary_order.company_id={alias}.company_id AND primary_order.kind='purchase' AND primary_order.party_id={alias}.supplier_id AND primary_order.currency={alias}.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id={alias}.id AND br.fulfillment_id={alias}.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id={alias}.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>{alias}.company_id OR o.party_id<>{alias}.supplier_id OR o.currency<>{alias}.currency))"
+            )
+        };
+        assert_eq!(
+            fragment_statement(FRAG_SUPPLIER_BILL_OWNER_R)
+                .expect("fragment")
+                .sql,
+            owner("r")
+        );
+        assert_eq!(
+            fragment_statement(FRAG_SUPPLIER_BILL_OWNER_BILL_SOURCE)
+                .expect("fragment")
+                .sql,
+            owner("procurement_bill_source")
+        );
+        assert_eq!(
+            format!(
+                "{}workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND SCOPE)",
+                fragment_statement(FRAG_SOURCE_VISIBLE_RFQ).expect("fragment").sql
+            ),
+            "EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND SCOPE)"
+        );
+        assert_eq!(
+            format!(
+                "{}e.source_id AND procurement_bill_source.company_id=e.company_id AND SCOPE)",
+                fragment_statement(FRAG_SOURCE_VISIBLE_BILL).expect("fragment").sql
+            ),
+            "EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND SCOPE)"
+        );
+        assert_eq!(
+            format!(
+                "{}{})",
+                fragment_statement(FRAG_ACTUAL_SOURCE_RFQ)
+                    .expect("fragment")
+                    .sql,
+                "workspace_records.id"
+            ),
+            "(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id=workspace_records.id)"
+        );
+        assert_eq!(
+            format!(
+                "{}{})",
+                fragment_statement(FRAG_ACTUAL_SOURCE_BILL).expect("fragment").sql,
+                "workspace_records.id"
+            ),
+            "(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=workspace_records.id)"
+        );
+        // Fragments are plan-only: never executable reads, never writes.
+        for fragment in FRAGMENTS {
+            assert!(
+                !is_read(fragment.kind),
+                "fragment {} must not be a read",
+                fragment.kind
+            );
+            assert_eq!(
+                fragment.sql.matches('?').count(),
+                0,
+                "fragment {} binds",
+                fragment.kind
+            );
+        }
+        assert!(fragment_statement("procurement_frag_unknown").is_none());
+        assert!(fragment_statement(RD_RFQ_SCOPED_LIST).is_none());
+    }
 
     #[test]
     fn every_statement_keeps_its_parentheses_balanced() {

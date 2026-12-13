@@ -96,10 +96,10 @@ describe('Procurement read-tail r51 jsonb_agg head dedupe', () => {
     expect(existsSync(adapters('read-tail-r31.ts'))).toBe(false); // lane 168 retired
     for (const f of ['read-tail-r28.ts', 'read-tail-r44.ts', 'read-tail-r47.ts', 'read-tail-r48.ts'])
       expect(existsSync(adapters(f))).toBe(false); // lane 147 retired
-    expect(sha(src('read-tail-r50.ts'))).toBe('a22440f40b969c713465c4ad55110805176fb27c70500cc4c7584889110d919e');
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r50.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     expect(sha(src('package-obligations.ts'))).toBe('7c7bdd74c22cd123c0d7d4c5577a5ec966b9bc8efb48e0262d5704fb5c887a73');
-    expect(sha(src('read-tail-r23.ts'))).toBe('5019bf0177115941e9ba43849bc69eacebe80ccd247a6a765d49d779f7c3d966'); // retire.procurement.read-tail-r45
-    expect(sha(src('read-tail-r25.ts'))).toBe('8e2aa4012a6b54153fc69dcf9ccb5c479235fe8b5ccb4e37cc46d8797151c49a'); // lane 168 retired sourceScopeExists
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r23.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     expect(sha(src('supplier-bills.ts'))).toBe('a9ad37c74c303cba0bef17dbf22a5b2969e767dc92f4f0904f41e82b5ba5a8ae');
   });
 
@@ -116,6 +116,6 @@ describe('Procurement read-tail r51 jsonb_agg head dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(81);
-    expect(total).toBe(8); // lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8).
+    expect(total).toBe(4); // retire.procurement.native-read-r46 retired bill-source-sql/r23/r25/r39/r50/r52 TS fragments to Rust fragment kinds (8 -> 4); lane 168 retired r20 receiptCount, r19 requestOrderLink/receiptImage, read-tail-sql pointRead/orderedRead/workforce/inList, r25 sourceScopeExists, r21/r22/r51/r31/r54/r53 (22 -> 11); lane 186 retired tableRead (11 -> 10); lane 254 retired r35 quotedFromSource (10 -> 9); retire.procurement.read-tail-r45 lane retired dead returnedWithoutReplacement TS duplicate (9 -> 8).
   });
 });

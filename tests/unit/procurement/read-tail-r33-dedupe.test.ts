@@ -39,8 +39,8 @@ describe('Procurement read-tail r33 parameterized family dedupe', () => {
   test('no write, lock, command_receipts or r17-r32 helper was touched', () => {
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-sql.ts', import.meta.url))).toBe(false); // lane 168 retired
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r19.ts', import.meta.url))).toBe(false); // lane 186 retired tableRead
-    expect(src('read-tail-r23.ts')).toContain('export const billReceiptBinding =');
-    expect(src('read-tail-r25.ts')).toContain('export const foreignBillReceiptWitness =');
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r23.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     for (const f of ['read-tail-r24.ts', 'read-tail-r26.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts', 'read-tail-r32.ts'])
       expect(existsSync(new URL(`../../../modules/procurement/server/src/adapters/${f}`, import.meta.url))).toBe(false); // lane 147 retired
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r30.ts', import.meta.url))).toBe(false); // lane 138 retired

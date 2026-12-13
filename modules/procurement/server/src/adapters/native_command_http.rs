@@ -279,7 +279,10 @@ async fn company_write(
 /// read registry, never the write statement registry, and carry no ledger key.
 fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(value).map_err(|_| invalid())?;
-    if c.kind.is_empty() || c.kind.len() > 120 || c.values.is_empty() || c.values.len() > 64 {
+    // Empty values are admitted here for zero-bind fragment kinds; the exact
+    // bind-count check against the resolved statement still fails closed for
+    // every kind that declares binds, and unknown kinds resolve to nothing.
+    if c.kind.is_empty() || c.kind.len() > 120 || c.values.len() > 64 {
         return Err(invalid());
     }
     Ok(c)
@@ -322,12 +325,16 @@ async fn plan_read(
 }
 
 /// Resolve an allow-listed owner statement for the command-plan route.
-/// Reads resolve only from the read registry and caller-unit planned writes
-/// only from the planned-write registry; discrimination is exclusive and
-/// unknown kinds (including ledger statement kinds) fail closed.
+/// Reads resolve only from the read registry, zero-bind fragments only from
+/// the fragment registry and caller-unit planned writes only from the
+/// planned-write registry; discrimination is exclusive and unknown kinds
+/// (including ledger statement kinds) fail closed.
 fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
     if let Some(read) = crate::adapters::native_read_sql::read_statement(kind) {
         return Some((read.sql, read.bind_count));
+    }
+    if let Some(fragment) = crate::adapters::native_read_sql::fragment_statement(kind) {
+        return Some((fragment.sql, 0));
     }
     crate::adapters::native_command_sql::planned_write_statement(kind)
         .map(|write| (write.sql, write.bind_count))
@@ -501,7 +508,13 @@ mod tests {
         )
         .is_ok());
         assert!(read_command(json!({"kind":"","values":[1]})).is_err());
-        assert!(read_command(json!({"kind":"x","values":[]})).is_err());
+        // Zero-bind fragment envelopes are admitted here; resolution below
+        // still fails closed for unknown kinds and bind-count mismatches.
+        assert!(read_command(
+            json!({"kind":"procurement_frag_source_visible_rfq","values":[],"now":1})
+        )
+        .is_ok());
+        assert!(planned_statement("x").is_none());
         let mut too_many = serde_json::Map::new();
         too_many.insert("kind".to_owned(), json!("x"));
         too_many.insert("values".to_owned(), json!((0..65).collect::<Vec<_>>()));
@@ -525,5 +538,17 @@ mod tests {
         for forged in ["procurement_stmt_1", "procurement_lock_source_rfq", "bogus", ""] {
             assert!(planned_statement(forged).is_none(), "forged kind must fail closed: {forged}");
         }
+        // Zero-bind fragments plan through the same route but are never reads:
+        // the data-returning executor rejects them via `is_read`.
+        let (fragment_sql, fragment_binds) =
+            planned_statement("procurement_frag_source_visible_rfq").expect("fragment kind");
+        assert_eq!(fragment_binds, 0);
+        assert_eq!(
+            fragment_sql,
+            "EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id="
+        );
+        assert!(!crate::adapters::native_read_sql::is_read(
+            "procurement_frag_source_visible_rfq"
+        ));
     }
 }

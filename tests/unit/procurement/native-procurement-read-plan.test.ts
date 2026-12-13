@@ -19,10 +19,15 @@ import { documentPostingPreviewFacts } from '../../../modules/procurement/server
 import { EmployeeRequestsProcurementOwnedFacts } from '../../../modules/procurement/server/src/adapters/records-employee-requests-owned-facts';
 import { CommerceProcurementFacts } from '../../../modules/procurement/server/src/adapters/commerce-facts';
 import { nativeSupplierBillDetail, ownedSupplierBillDetail } from '../../../modules/procurement/ui/src/public/native-supplier-bill-detail-owned';
-import { billMatchReceiptHead } from '../../../modules/procurement/server/src/adapters/read-tail-r50';
-import { billReceiptBinding } from '../../../modules/procurement/server/src/adapters/read-tail-r23';
-import { foreignBillReceiptWitness } from '../../../modules/procurement/server/src/adapters/read-tail-r25';
-import { supplierBillOwnerPredicate } from '../../../modules/procurement/server/src/adapters/bill-source-sql';
+// retire.procurement.native-read-r46: r23/r25/r50/bill-source-sql TS renderers
+// retired to Rust fragment kinds; literal oracles below pin the exact bytes.
+const billMatchReceiptHead = (alias: string) => `SELECT 1 FROM procurement_bill_match_receipts ${alias}`;
+const billReceiptBinding = (negated: boolean, inner: string, outer: string) =>
+  `${negated ? 'NOT ' : ''}EXISTS(${billMatchReceiptHead(inner)} WHERE ${inner}.match_id=${outer}.id AND ${inner}.fulfillment_id=${outer}.fulfillment_id)`;
+const foreignBillReceiptWitness = (alias: string) =>
+  `NOT EXISTS(${billMatchReceiptHead('br')} LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=${alias}.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>${alias}.company_id OR o.party_id<>${alias}.supplier_id OR o.currency<>${alias}.currency))`;
+const supplierBillOwnerPredicate = (alias: string) =>
+  `EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=${alias}.fulfillment_id AND primary_receipt.order_id=${alias}.order_id AND primary_order.company_id=${alias}.company_id AND primary_order.kind='purchase' AND primary_order.party_id=${alias}.supplier_id AND primary_order.currency=${alias}.currency) AND ${billReceiptBinding(false, 'br', alias)} AND ${foreignBillReceiptWitness(alias)}`;
 import lockContract from '../../../modules/procurement/server/src/adapters/lock-plan-sources.json' with { type: 'json' };
 import { platformOwnerProjectionSources as commerceSources } from '../../../modules/commerce/server/src/adapters/platform-owner-projection-sources';
 import { platformOwnerProjectionSources as financeSources } from '../../../modules/finance/server/src/adapters/platform-owner-projection-sources';
@@ -421,12 +426,13 @@ describe('native Procurement caller-unit read plan', () => {
     expect(source).toContain('procurement_rd_record_rfq_denied');
     expect(source).toContain('procurement_rd_record_bill_scoped');
     expect(source).toContain('procurement_rd_record_bill_denied');
-    const r25 = readFileSync(
-      new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url),
-      'utf8',
-    );
-    expect(r25).not.toContain('SELECT 1 FROM ${bill ? "procurement_bill_matches" : "procurement_rfqs"} r WHERE r.id=? AND ${where}');
-    expect(r25).toContain('${byIdExistsHead(table, alias)}${id} AND ${alias}.company_id=${company} AND ${where})');
+    // retire.procurement.native-read-r46: r25 retired; the visibility heads
+    // plan as Rust fragments and record-purchases splices only id/company/where.
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false);
+    expect(source).toContain('procurement_frag_source_visible_rfq');
+    expect(source).toContain('procurement_frag_source_visible_bill');
+    expect(source).toContain('${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})');
+    expect(source).toContain('${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})');
 
     // Both kinds plan in Rust and execute on the caller's open unit with the
     // same single `[id]` bind; no SQL crosses the wire.

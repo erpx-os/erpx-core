@@ -19,8 +19,8 @@ describe('Procurement read-tail r38 retired (lane 147)', () => {
   test('no write, lock, command_receipts or live helper was touched', () => {
     expect(existsSync(adapters('read-tail-sql.ts'))).toBe(false); // lane 168 retired
     expect(existsSync(adapters('read-tail-r19.ts'))).toBe(false); // lane 186 retired tableRead
-    expect(src('read-tail-r23.ts')).toContain('export const billReceiptBinding =');
-    expect(src('read-tail-r25.ts')).toContain('export const foreignBillReceiptWitness =');
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r23.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
+    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r25.ts', import.meta.url))).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     expect(src('read-tail-r33.ts')).toContain('export const quotedProjection =');
     expect(existsSync(adapters('read-tail-r35.ts'))).toBe(false); // lane 254 retired quotedFromSource
     expect(src('package-obligations.ts')).toContain('procurement_lock_package_obligation_sources');

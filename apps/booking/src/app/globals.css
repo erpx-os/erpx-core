@@ -1261,11 +1261,6 @@
 @source "../../../../modules/procurement/server/src/adapters/bill-source-sql.ts";
 @source "../../../../modules/procurement/server/src/adapters/commerce-source-locks.ts";
 @source "../../../../modules/procurement/server/src/adapters/native-procurement-read.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r23.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r25.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r39.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r50.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r52.ts";
 @source "../../../../modules/procurement/server/src/adapters/record-purchases.ts";
 @source "../../../../modules/procurement/server/src/public/attachment-purchases.ts";
 @source "../../../../modules/procurement/server/src/public/attachment-read.ts";

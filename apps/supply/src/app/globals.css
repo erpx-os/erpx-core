@@ -2709,12 +2709,7 @@
 @source "../../../../modules/procurement/server/src/adapters/native-supplier-bill-policy-read.ts";
 @source "../../../../modules/procurement/server/src/adapters/presentation-queries.ts";
 @source "../../../../modules/procurement/server/src/adapters/purchases.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r23.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r25.ts";
 @source "../../../../modules/procurement/server/src/adapters/read-tail-r33.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r39.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r50.ts";
-@source "../../../../modules/procurement/server/src/adapters/read-tail-r52.ts";
 @source "../../../../modules/procurement/server/src/adapters/record-purchases.ts";
 @source "../../../../modules/procurement/server/src/adapters/records-employee-requests-owned-facts.ts";
 @source "../../../../modules/procurement/server/src/adapters/rfqs.ts";

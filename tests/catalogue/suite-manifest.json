@@ -118839,6 +118839,33 @@
       },
       "ci": {
         "critical": true,
+        "reason": "Procurement r46 fragment kinds must stay byte-identical to retired TS renderers."
+      },
+      "apps": [
+        "supply"
+      ],
+      "packages": [
+        "@erpx/procurement-server"
+      ],
+      "id": "procurement.read-tail-r46-dedupe.unit",
+      "files": [
+        "tests/unit/procurement/read-tail-r46-dedupe.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
+      "lane": "unit",
+      "owner": "procurement",
+      "modules": [
+        "procurement"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
         "reason": "Procurement settlement fact heads must stay byte-identical."
       },
       "apps": [

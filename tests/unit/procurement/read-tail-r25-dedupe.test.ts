@@ -1,60 +1,55 @@
 import { describe, expect, test } from 'vitest';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
-import { foreignBillReceiptWitness, sourceVisible } from '../../../modules/procurement/server/src/adapters/read-tail-r25';
 
-const src = (name: string) => readFileSync(
-  new URL(`../../../modules/procurement/server/src/adapters/${name}`, import.meta.url), 'utf8',
-);
+const adapters = (name: string) => new URL(`../../../modules/procurement/server/src/adapters/${name}`, import.meta.url);
+const src = (name: string) => readFileSync(adapters(name), 'utf8');
 
-describe('Procurement read-tail r25 parameterized family dedupe', () => {
-  test('sourceScopeExists is retired (lane 168): every caller plans in Rust', () => {
-    expect(src('read-tail-r25.ts')).not.toContain('sourceScopeExists');
-    expect(src('record-purchases.ts')).toContain('procurement_rd_record_rfq_scoped');
-    expect(src('attachment-purchases.ts')).toContain('procurement_rd_record_rfq_scoped');
-  });
+// retire.procurement.native-read-r46: sourceVisible/foreignBillReceiptWitness
+// retired to Rust fragment kinds; literal oracle pins the exact bytes.
+const sourceVisible = (table: string, alias: string, id: string, company: string, where: string) =>
+  `EXISTS(SELECT 1 FROM ${table} ${alias} WHERE ${alias}.id=${id} AND ${alias}.company_id=${company} AND ${where})`;
+const foreignBillReceiptWitness = (alias: string) =>
+  `NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=${alias}.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>${alias}.company_id OR o.party_id<>${alias}.supplier_id OR o.currency<>${alias}.currency))`;
 
-  test('sourceVisible renders both original company/scope visibility witnesses', () => {
+describe('Procurement read-tail r25 retired to Rust fragment kinds (native-read-r46)', () => {
+  test('read-tail-r25.ts is retired; visibility and foreign-receipt bytes live in Rust fragments', () => {
+    expect(existsSync(adapters('read-tail-r25.ts'))).toBe(false);
     expect(sourceVisible('procurement_rfqs', 'procurement_source', '${id}', '${company}', '${rfq.where}')).toBe(
       'EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=${id} AND procurement_source.company_id=${company} AND ${rfq.where})',
     );
     expect(sourceVisible('procurement_bill_matches', 'procurement_bill_source', '${id}', '${company}', '${bill.where}')).toBe(
       'EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})',
     );
-  });
-
-  test('foreignBillReceiptWitness renders the original non-foreign-receipt predicate', () => {
-    const rendered = foreignBillReceiptWitness('m');
-    expect(rendered).toBe(
+    expect(foreignBillReceiptWitness('m')).toBe(
       "NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=m.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>m.company_id OR o.party_id<>m.supplier_id OR o.currency<>m.currency))",
     );
-    expect(rendered).toContain("o.kind<>'purchase'");
-    expect(rendered).toContain('br.match_id=m.id');
+    const rust = src('native_read_sql.rs');
+    expect(rust).toContain('EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=');
+    expect(rust).toContain('EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=');
+    expect(rust).toContain("o.party_id<>r.supplier_id OR o.currency<>r.currency");
   });
 
-  test('callers use the helpers and keep no inline family fragments', () => {
-    expect(src('record-purchases.ts')).toContain('sourceVisible("procurement_rfqs","procurement_source",id,company,rfq.where)');
-    expect(src('record-purchases.ts')).toContain('sourceVisible("procurement_bill_matches","procurement_bill_source",id,company,bill.where)');
-    expect(src('record-purchases.ts')).not.toContain('sourceScopeExists(bill,scope.where)');
-    expect(src('record-purchases.ts')).toContain('procurement_rd_record_rfq_scoped');
-    expect(src('record-purchases.ts')).toContain('procurement_rd_record_bill_denied');
-    expect(src('attachment-purchases.ts')).not.toContain('sourceScopeExists(bill,authority.where)'); // authorization read reuses the record-scope kinds
+  test('callers plan fragments in Rust and keep the scoped record kinds', () => {
+    const record = src('record-purchases.ts');
+    expect(record).toContain('procurement_frag_source_visible_rfq');
+    expect(record).toContain('procurement_frag_source_visible_bill');
+    expect(record).toContain('AND procurement_source.company_id=${company} AND ${rfq.where})');
+    expect(record).toContain('AND procurement_bill_source.company_id=${company} AND ${bill.where})');
+    expect(record).not.toContain('sourceVisible(');
+    expect(record).not.toContain('sourceScopeExists');
+    expect(record).toContain('procurement_rd_record_rfq_scoped');
+    expect(record).toContain('procurement_rd_record_bill_denied');
     expect(src('attachment-purchases.ts')).toContain('procurement_rd_record_rfq_scoped');
-    expect(src('bill-source-sql.ts')).toContain('foreignBillReceiptWitness(alias)');
-    expect(src('bill-purchases.ts')).toContain('PROCUREMENT_RD_SUPPLIER_BILL_PURCHASE_IMAGE');
-    expect(src('record-purchases.ts')).not.toContain('`SELECT 1 FROM ${bill?"procurement_bill_matches":"procurement_rfqs"} r WHERE r.id=? AND ${scope.where}`');
-    expect(src('attachment-purchases.ts')).not.toContain('`SELECT 1 FROM ${bill?"procurement_bill_matches":"procurement_rfqs"} r WHERE r.id=? AND ${authority.where}`');
+    expect(src('bill-source-sql.ts')).not.toContain('foreignBillReceiptWitness');
     expect(src('bill-source-sql.ts')).not.toContain('NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN');
-    expect(src('bill-purchases.ts')).not.toContain('NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN');
   });
 
-  test('no write, lock, command_receipts or r17-r24 helper was touched', () => {
-    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-sql.ts', import.meta.url))).toBe(false); // lane 168 retired
-    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r19.ts', import.meta.url))).toBe(false); // lane 186 retired tableRead
-    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r20.ts', import.meta.url))).toBe(false); // lane 168 retired
-    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r21.ts', import.meta.url))).toBe(false); // lane 168 retired
-    expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r22.ts', import.meta.url))).toBe(false); // lane 168 retired
-    expect(src('read-tail-r23.ts')).not.toContain('export const returnedWithoutReplacement ='); // retire.procurement.read-tail-r45: Rust exec kinds own the predicate
-    expect(src('read-tail-r23.ts')).toContain('export const billReceiptBinding ='); // lane 147 retired r24
+  test('no write, lock, command_receipts or r33 helper was touched', () => {
+    expect(existsSync(adapters('read-tail-sql.ts'))).toBe(false);
+    expect(existsSync(adapters('read-tail-r19.ts'))).toBe(false);
+    expect(existsSync(adapters('read-tail-r20.ts'))).toBe(false);
+    expect(existsSync(adapters('read-tail-r23.ts'))).toBe(false);
+    expect(src('read-tail-r33.ts')).toContain('export const quotedProjection =');
     expect(src('purchases.ts')).toContain('procurement_lock_source_');
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');
   });
@@ -72,5 +67,6 @@ describe('Procurement read-tail r25 parameterized family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(140);
+    expect(total).toBe(4);
   });
 });

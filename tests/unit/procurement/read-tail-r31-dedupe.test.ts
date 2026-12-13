@@ -1,9 +1,15 @@
 import { describe, expect, test, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
-import { billReceiptBinding } from '../../../modules/procurement/server/src/adapters/read-tail-r23';
-import { foreignBillReceiptWitness } from '../../../modules/procurement/server/src/adapters/read-tail-r25';
-import { supplierBillOwnerPredicate } from '../../../modules/procurement/server/src/adapters/bill-source-sql';
+// retire.procurement.native-read-r46: r23/r25/bill-source-sql renderers retired
+// to Rust fragment kinds; literal oracles below pin the exact bytes.
+const billMatchReceiptHead = (alias: string) => `SELECT 1 FROM procurement_bill_match_receipts ${alias}`;
+const billReceiptBinding = (negated: boolean, inner: string, outer: string) =>
+  `${negated ? 'NOT ' : ''}EXISTS(${billMatchReceiptHead(inner)} WHERE ${inner}.match_id=${outer}.id AND ${inner}.fulfillment_id=${outer}.fulfillment_id)`;
+const foreignBillReceiptWitness = (alias: string) =>
+  `NOT EXISTS(${billMatchReceiptHead('br')} LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=${alias}.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>${alias}.company_id OR o.party_id<>${alias}.supplier_id OR o.currency<>${alias}.currency))`;
+const supplierBillOwnerPredicate = (alias: string) =>
+  `EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=${alias}.fulfillment_id AND primary_receipt.order_id=${alias}.order_id AND primary_order.company_id=${alias}.company_id AND primary_order.kind='purchase' AND primary_order.party_id=${alias}.supplier_id AND primary_order.currency=${alias}.currency) AND ${billReceiptBinding(false, 'br', alias)} AND ${foreignBillReceiptWitness(alias)}`;
 
 const src = (name: string) => readFileSync(
   new URL(`../../../modules/procurement/server/src/adapters/${name}`, import.meta.url), 'utf8',
@@ -62,8 +68,8 @@ describe('Procurement read-tail r31 parameterized family dedupe', () => {
     expect(absent('read-tail-r20.ts')).toBe(false); // lane 168 retired
     expect(absent('read-tail-r21.ts')).toBe(false); // lane 168 retired
     expect(absent('read-tail-r22.ts')).toBe(false); // lane 168 retired
-    expect(src('read-tail-r23.ts')).toContain('export const billReceiptBinding =');
-    expect(src('read-tail-r25.ts')).toContain('export const foreignBillReceiptWitness =');
+    expect(absent('read-tail-r23.ts')).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
+    expect(absent('read-tail-r25.ts')).toBe(false); // retire.procurement.native-read-r46: Rust fragment kinds own the bytes
     for (const f of ['read-tail-r24.ts', 'read-tail-r26.ts', 'read-tail-r27.ts', 'read-tail-r28.ts', 'read-tail-r29.ts'])
       expect(existsSync(new URL(`../../../modules/procurement/server/src/adapters/${f}`, import.meta.url))).toBe(false); // lane 147 retired
     expect(existsSync(new URL('../../../modules/procurement/server/src/adapters/read-tail-r30.ts', import.meta.url))).toBe(false); // lane 138 retired

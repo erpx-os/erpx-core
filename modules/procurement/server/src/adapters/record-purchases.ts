@@ -7,9 +7,7 @@ import {commercePackageEnforcementMode,readPurchasedAccess,checkPurchasedCapabil
 import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {supplierBillOwnerPredicate} from "@erpx/procurement-server/adapters/bill-source-sql";
-import {nativeProcurementReadFirst} from "./native-procurement-read";
-import {sourceVisible} from './read-tail-r25';
-import {actualSourceExists} from './read-tail-r39';
+import {nativeProcurementFragment,nativeProcurementReadFirst} from "./native-procurement-read";
 
 export async function procurementSourcePredicate(database:SqlDatabase,actor:WorkContext|undefined,alias:string,purchased=true){
  return sourcePredicate(database,actor,alias,"commerce.read",purchased);
@@ -17,7 +15,7 @@ export async function procurementSourcePredicate(database:SqlDatabase,actor:Work
 export async function supplierBillSourcePredicate(database:SqlDatabase,actor:WorkContext|undefined,alias:string,purchased=true){
  const scope=await sourcePredicate(database,actor,alias,"finance.read",purchased);
  if(await commercePackageEnforcementMode()==="disabled")return scope;
- return {...scope,where:`(${scope.where}) AND ${supplierBillOwnerPredicate(alias)}`};
+ return {...scope,where:`(${scope.where}) AND ${await supplierBillOwnerPredicate(alias)}`};
 }
 async function sourcePredicate(database:SqlDatabase,actor:WorkContext|undefined,alias:string,permission:"commerce.read"|"finance.read",purchased:boolean){
  const mode=await commercePackageEnforcementMode();
@@ -36,9 +34,10 @@ export async function procurementSourceReadScope(database:SqlDatabase,actor:Work
   return {where:"TRUE",args:[] as unknown[]};
  }
  const id=surface==="records"?"workspace_records.id":surface==="staff"?"staff_notifications.record_id":"e.source_id",company=surface==="records"?"workspace_records.company_id":surface==="staff"?"staff_notifications.company_id":"e.company_id";
- const rfq=await procurementSourcePredicate(database,actor,"procurement_source"),visible=sourceVisible("procurement_rfqs","procurement_source",id,company,rfq.where);
- const bill=await supplierBillSourcePredicate(database,actor,"procurement_bill_source"),billVisible=sourceVisible("procurement_bill_matches","procurement_bill_source",id,company,bill.where);
- if(surface==="records")return {where:`(NOT(module_id='procurement' AND (EXISTS${actualSourceExists("procurement_rfqs","actual_rfq",id)} OR EXISTS${actualSourceExists("procurement_bill_matches","actual_bill",id)})) OR ${visible} OR ${billVisible})`,args:[...rfq.args,...bill.args]};
+ const [rfqHead,billHead]=await Promise.all([nativeProcurementFragment("procurement_frag_source_visible_rfq"),nativeProcurementFragment("procurement_frag_source_visible_bill")]);
+ const rfq=await procurementSourcePredicate(database,actor,"procurement_source"),visible=`${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})`;
+ const bill=await supplierBillSourcePredicate(database,actor,"procurement_bill_source"),billVisible=`${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})`;
+ if(surface==="records"){const [actualRfqHead,actualBillHead]=await Promise.all([nativeProcurementFragment("procurement_frag_actual_source_rfq"),nativeProcurementFragment("procurement_frag_actual_source_bill")]);return {where:`(NOT(module_id='procurement' AND (EXISTS${actualRfqHead}${id}) OR EXISTS${actualBillHead}${id})) OR ${visible} OR ${billVisible})`,args:[...rfq.args,...bill.args]};}
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type",promise=await procurementSourcePredicate(database,actor,"procurement_promise_source");
  return {where:`(${type} NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (${type}='procurement_rfq' AND ${visible}) OR (${type}='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=${id} AND procurement_promise_source.company_id=${company} AND procurement_promise_source.kind='purchase' AND ${promise.where})) OR (${type}='supplier_bill' AND ${billVisible}))`,args:[...rfq.args,...promise.args,...bill.args]};
 }
