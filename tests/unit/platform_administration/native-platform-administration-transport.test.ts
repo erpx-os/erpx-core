@@ -818,6 +818,9 @@ describe('native Admin API route retirement', () => {
     const executiveHttp = readFileSync(new URL('../../../modules/platform-administration/server/src/adapters/platform_executive_http.rs', import.meta.url), 'utf8');
     expect(executiveHttp).toContain('pub fn platform_executive_router');
     expect(executiveHttp).toContain('route("/api/v1/platform/executive"');
+    const adminPackage = readFileSync(new URL('../../../products/admin/ui/package.json', import.meta.url), 'utf8');
+    expect(adminPackage).not.toContain('native-platform-executive');
+    expect(adminPackage).not.toContain('"@erpx/feature-admin"');
   });
 
   it('keeps the eleven retired handlers and every app re-export unresolvable', () => {
