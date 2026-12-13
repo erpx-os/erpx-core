@@ -217,7 +217,6 @@ async fn actual_router_serves_exact_ask_path_and_fails_closed() {
         r#"{"path":"/work","question":"x","extra":1}"#,
         r#"{"path":"/work","question":"  "}"#,
         r#"{"path":"/work"}"#,
-        "not-json",
     ] {
         let (status, body, _) = http(
             addr,
@@ -233,6 +232,22 @@ async fn actual_router_serves_exact_ask_path_and_fails_closed() {
         assert_eq!(status, 422, "{invalid}");
         assert_eq!(body["error"]["code"], "VALIDATION_FAILED");
     }
+
+    // Malformed JSON keeps the retained route's INVALID_JSON pair, not
+    // the schema-violation code above.
+    let (status, body, _) = http(
+        addr,
+        post(
+            path,
+            "acme.example.test",
+            "https://acme.example.test",
+            Some("key-12345678"),
+            "not-json",
+        ),
+    )
+    .await;
+    assert_eq!(status, 422);
+    assert_eq!(body["error"]["code"], "INVALID_JSON");
 
     // Backend business errors map by kind.
     let (status, body, _) = http(
