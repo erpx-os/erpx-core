@@ -1,0 +1,3 @@
+{
+  "ppRd21ClockNowMs": "(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
+}

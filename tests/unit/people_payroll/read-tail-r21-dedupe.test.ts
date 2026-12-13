@@ -62,9 +62,11 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     expect(src('expense-ai-source.ts')).toContain('PP_GUARD_EXPENSE_AI_EXISTS');
   });
 
-  test('the shared module declares each fragment exactly once', () => {
+  test('the Rust JSON contract owns the clock fragment and the TS adapter carries no copy', () => {
     const s = src('pp-read-tail-r21-sources.ts');
-    expect(s.split('`(SELECT ${packageClockSql} now_ms)`')).toHaveLength(2);
+    const json = src('pp-read-tail-r21-sources.json');
+    expect(s.split(quoted(PP_RD21_CLOCK_NOW_MS_SQL))).toHaveLength(1);
+    expect(json.split(quoted(PP_RD21_CLOCK_NOW_MS_SQL))).toHaveLength(2);
     expect(s).not.toContain('PP_RD21_SCOPE_COMPANY_SQL');
     expect(s).not.toContain('ppRd21IdCompanyStatusVersionGuard');
     expect(s).not.toContain('ppRd21IdVersionStatusGuard');

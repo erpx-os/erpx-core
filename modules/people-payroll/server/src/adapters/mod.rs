@@ -47,6 +47,9 @@ pub(crate) mod pp_read_tail_r16_sources;
 pub(crate) mod pp_read_tail_r19_sources;
 pub(crate) mod pp_read_tail_r20_sources;
 pub(crate) mod pp_read_tail_r22_sources;
+pub(crate) mod pp_read_tail_r18_sources;
+pub(crate) mod pp_read_tail_r21_sources;
+pub(crate) mod identity_snapshot_sources;
 
 pub(crate) mod field_service_worker;
 

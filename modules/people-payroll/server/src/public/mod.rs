@@ -44,6 +44,9 @@ pub mod pp_read_tail_r16_sources;
 pub mod pp_read_tail_r19_sources;
 pub mod pp_read_tail_r20_sources;
 pub mod pp_read_tail_r22_sources;
+pub mod pp_read_tail_r18_sources;
+pub mod pp_read_tail_r21_sources;
+pub mod identity_snapshot_sources;
 
 pub mod field_service_worker;
 

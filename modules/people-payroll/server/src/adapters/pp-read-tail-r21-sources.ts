@@ -1,7 +1,8 @@
 import 'server-only';
-import { packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
-/** Canonical byte-identical SELECT-only owner fragments shared across People Payroll
- * adapters (G4 read-tail r21). Each constant/builder owns one literal copied verbatim
- * from its former inline copies; consumers import it and keep no local copy. All are
- * pure reads: no INSERT, UPDATE, DELETE, LOCK TABLE, FOR UPDATE/SHARE or advisory lock. */
-export const PP_RD21_CLOCK_NOW_MS_SQL = `(SELECT ${packageClockSql} now_ms)`;
+import contract from './pp-read-tail-r21-sources.json' with { type: 'json' };
+/** Canonical byte-identical read-only owner fragment shared across People Payroll
+ * adapters (G4 read-tail r21): the exact bytes now live in the Rust-owned
+ * `pp-read-tail-r21-sources.json` contract (`pp_read_tail_r21_sources`), inlining
+ * the former commercial clock bytes; this adapter carries no statement token
+ * and keeps the export shape unchanged. Pure read: no writes, locks or binds. */
+export const PP_RD21_CLOCK_NOW_MS_SQL = contract.ppRd21ClockNowMs;

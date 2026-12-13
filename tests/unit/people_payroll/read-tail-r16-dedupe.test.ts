@@ -36,6 +36,11 @@ describe('People Payroll read-tail r16 byte-identical dedupe', () => {
   });
 
   test('exported snapshot-source keys are unchanged', () => {
-    expect(src('identity-snapshot-sources.ts')).toContain('"position_gpo_hr_people_person_join": "JOIN (SELECT \\"id\\", \\"user_id\\", \\"company_id\\", \\"legal_name\\", \\"preferred_name\\", \\"email\\", \\"phone\\", \\"country_code\\", \\"status\\", \\"version\\", \\"created_by\\", \\"created_at\\", \\"updated_at\\", \\"merged_into_id\\", \\"work_email\\", \\"work_phone\\" FROM hr_people) person"');
+    const identity = src('identity-snapshot-sources.ts');
+    expect(identity).toContain('"position_gpo_hr_people_person_join": contract.positionGpoHrPeoplePersonJoin');
+    const person = 'JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) person';
+    const personQuoted = '"' + person.replace(/"/g, '\\"') + '"';
+    expect(identity.split(personQuoted)).toHaveLength(1);
+    expect(src('identity-snapshot-sources.json').split(personQuoted)).toHaveLength(2);
   });
 });
