@@ -234,7 +234,12 @@ export async function GET(request: Request, context: FinanceRouteContext) {
     if(parts[0]==="payables"&&parts.length===2)return nativeSupplierBillDetail(request,actor,holdingSlug,parts[1]);
     if (parts[0] === "payments") {
       if(parts[1])return nativeServicePaymentReadback(request,actor,holdingSlug,parts[1]);
-      // List arm deleted (N222 parity-OK): gateway pin owns GET finance/payments (Rust payments_list).
+      // List arm deleted (N222 parity-OK, OCW936 pin): gateway pin owns GET finance/payments (Rust payments_list_http); fail closed here.
+      throw new ApiError(404, "NOT_FOUND", "Finance resource not found.");
+    }
+    if (parts[0] === "trial-balance" || parts[0] === "statements") {
+      // Arms deleted (84133740bf, OCW936 pin): gateway pins own GET finance/trial-balance and GET finance/statements (Rust finance_report_http); fail closed here.
+      throw new ApiError(404, "NOT_FOUND", "Finance resource not found.");
     }
     if (parts[0] === "aging") { const kind = search.get("kind"); if (kind !== "payable" && kind !== "receivable") throw new ApiError(422, "INVALID_AGING_KIND", "kind must be payable or receivable."); const rows = await nativeFinanceAging(actor, kind, search.get("asOf") ?? new Date().toISOString().slice(0, 10), search.get("chartId") ?? undefined); if (!rows) throw new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance aging service is unavailable."); return Response.json(canonicalDestinationLinks({ data: rows })); }
     if(parts[0]==="engines")return Response.json(canonicalDestinationLinks({data:await financeEngineWorkspace(actor)}));

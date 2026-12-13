@@ -105,4 +105,30 @@ describe('work_projection read-tail r20 dedupe', () => {
     expect(reminders).toContain('readOccurrenceResponse(facts)');
     expect(reminders).toContain('nativeOwnerWriteRow');
   });
+
+  it('keeps the three retired availability stub exports out of the package manifest', async () => {
+    const manifest = JSON.parse(await readFile(
+      new URL('../../../modules/work-projection/server/package.json', import.meta.url),
+      'utf8',
+    )) as { exports: Record<string, string> };
+    for (const stub of [
+      './adapters/calendar/availability',
+      './application/calendar/availability',
+      './public/calendar/availability',
+    ]) {
+      expect(manifest.exports).not.toHaveProperty(stub);
+    }
+    // No dangling stub exports remain: every manifest entry points at a file
+    // that exists (the OCW508 blocker state pointed two entries at deleted files).
+    for (const [key, target] of Object.entries(manifest.exports)) {
+      expect(
+        existsSync(new URL(`../../../modules/work-projection/server/${target}`, import.meta.url)),
+        `${key} -> ${target}`,
+      ).toBe(true);
+    }
+    // Retained occurrence helpers stay internal-only: the facts file exists for
+    // the live reminders chain but carries no package export of its own.
+    expect(existsSync(src('calendar-availability-facts.ts'))).toBe(true);
+    expect(manifest.exports).not.toHaveProperty('./adapters/calendar-availability-facts');
+  });
 });
