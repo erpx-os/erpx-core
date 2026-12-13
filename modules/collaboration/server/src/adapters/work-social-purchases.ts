@@ -150,7 +150,7 @@ export async function withWorkSocialAiPhase<Result>(owner:SqlDatabase,actor:Staf
 async function queuedQuestionSourcePredicate(){return nativeInboxSqlFragment('system','work_social_question_source_predicate');}
 async function queuedReplyRead(modes:Awaited<ReturnType<typeof socialOwnerModes>>){
  const questionSource=await queuedQuestionSourcePredicate();
- const project=modes.project==='enforced',pms=modes.pms==='enforced',work=modes.work==='enforced',purchase=work?await purchasedReadWhere(project,false,operationalHandoverReceiptPredicate('p'),'settle-existing'):'TRUE';
+ const project=modes.project==='enforced',pms=modes.pms==='enforced',work=modes.work==='enforced',purchase=work?await purchasedReadWhere(project,false,await operationalHandoverReceiptPredicate('p'),'settle-existing'):'TRUE';
  const runtime=`${scheduledFeaturePredicate('social_purchase_actor.company_id','agent')} AND (${purchase}) AND ${project?await projectRead('settle-existing',true):'TRUE'} AND ${pms?await pmsRead('settle-existing'):'TRUE'}`;
  const actor="pending.actor_json::jsonb",now=clock,access=await sourceAccessSql('p','social_purchase_actor.assignment_id',{userId:'social_purchase_actor.user_id',now:'social_purchase_actor.now_ms'});
  const [cteHead,cteClose,featureHead]=await Promise.all([nativeInboxSqlFragment('system','social_purchase_actor_cte_head'),nativeInboxSqlFragment('system','social_purchase_actor_cte_close'),nativeInboxSqlFragment('system','social_purchase_actor_feature_head')]);

@@ -44,7 +44,8 @@ async function operationalRead(purpose:CapabilityPurpose){
  const kind=purpose==='history'?'operations_rd_work_social_operational_read_history':purpose==='new-work'?'operations_rd_work_social_operational_read_new_work':'operations_rd_work_social_operational_read_settle_existing';
  return (await nativeOperationsReadSql(kind)).sql;
 }
-export async function purchasedReadWhere(project:boolean,stories:boolean,typed=operationalHandoverReceiptPredicate('p'),purpose:CapabilityPurpose='history'){
+export async function purchasedReadWhere(project:boolean,stories:boolean,typed?:string,purpose:CapabilityPurpose='history'){
+ typed??=await operationalHandoverReceiptPredicate('p');
  const purchased=purchasedCapabilityPredicate(stories?'social_stories.company_id':'p.company_id','work.social',purpose,'social_purchase_actor.now_ms');
  const existsHead=await nativeInboxSqlFragment('system','social_purchase_actor_exists_head');
  return `${existsHead}${scheduledFeaturePredicate('social_purchase_actor.company_id','collaboration')} AND ${stories?purchased:`CASE WHEN ${typed} THEN ${await operationalRead(purpose)} AND ${await projectRead(purpose,project)} ELSE (${purchased} OR NOT (${await workSocialNativePostPredicate('p')}) AND NOT (${await workSocialUnresolvedPostPredicate()}) AND ${await projectRead(purpose,project)}) END`})`;
@@ -56,7 +57,7 @@ export function workSocialReadScope(database:SqlDatabase,actor:Reader,stories=fa
 async function socialReadScope(database:SqlDatabase,actor:Reader,stories=false,strict=false):Promise<ReadScope>{
  const {work:mode,project,pms}=strict?{work:'enforced' as const,project:'enforced' as const,pms:'enforced' as const}:await socialOwnerModes();if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['work.social']);if(mode!=='enforced'){if(stories||project!=='enforced'&&pms!=='enforced')return {prefix:'',where:'TRUE',args:[]};const scope=await actorScope(actor);return {...scope,where:[project==='enforced'?await projectOnlyReadWhere():'TRUE',pms==='enforced'?await pmsRead('history'):'TRUE'].join(' AND ')};}
  const scope=await actorScope(actor),handover=units.get(database)?.handover;
- let typed=operationalHandoverReceiptPredicate('p');if(handover){scope.prefix=scope.prefix.trimEnd()+`,social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) `;scope.args.push(handover.id,JSON.stringify(handover.sources));typed=`(${typed} OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND ${operationalHandoverBindings('p')}=temporary.sources))`;}
+ let typed=await operationalHandoverReceiptPredicate('p');if(handover){scope.prefix=scope.prefix.trimEnd()+`,social_operational_handover AS MATERIALIZED(SELECT ?::text post_id,?::jsonb sources) `;scope.args.push(handover.id,JSON.stringify(handover.sources));typed=`(${typed} OR EXISTS(SELECT 1 FROM social_operational_handover temporary WHERE p.id=temporary.post_id AND ${await operationalHandoverBindings('p')}=temporary.sources))`;}
  // Paid Social keeps the original audience/linked-preview policy. Included
  // Project/PMS text additionally needs its actual source owner; it cannot
  // become free general Social merely by naming a business record.
@@ -79,7 +80,7 @@ export async function workSocialPresentation(database:SqlDatabase,actor:StaffAct
  const enforcedProjectRead=async(purpose:CapabilityPurpose)=>project==='enforced'?await projectOnlyReadWhere(purpose):'TRUE';
  const [existsHead,absentHead,absentJoin,absentTail]=await Promise.all([nativeInboxSqlFragment('system','social_purchase_actor_exists_head'),nativeInboxSqlFragment('system','project_purchase_source_absent_head'),nativeInboxSqlFragment('system','project_purchase_source_absent_join'),nativeInboxSqlFragment('system','project_purchase_source_absent_tail')]);
  const absentHandover=async(predicate:string)=>`${absentHead}${sourceRows}${absentJoin}${(await nativeOperationsReadSql('operations_rd_project_social_purchase_sources')).sql}${absentTail}${predicate})`;
- const ownerDecision=async(purpose:CapabilityPurpose)=>mode==='enforced'?`(${await purchasedReadWhere(project==='enforced',false,operationalHandoverReceiptPredicate('p'),purpose)}) AND ${existsHead}NOT (${operationalHandoverReceiptPredicate('p')}) OR ${project!=='enforced'?'TRUE':`NOT EXISTS(${await absentHandover(purchasedCapabilityPredicate('p.company_id','projects.handover',purpose,'social_purchase_actor.now_ms'))})`})`:await enforcedProjectRead(purpose);
+ const ownerDecision=async(purpose:CapabilityPurpose)=>mode==='enforced'?`(${await purchasedReadWhere(project==='enforced',false,await operationalHandoverReceiptPredicate('p'),purpose)}) AND ${existsHead}NOT (${await operationalHandoverReceiptPredicate('p')}) OR ${project!=='enforced'?'TRUE':`NOT EXISTS(${await absentHandover(purchasedCapabilityPredicate('p.company_id','projects.handover',purpose,'social_purchase_actor.now_ms'))})`})`:await enforcedProjectRead(purpose);
  const decision=async(purpose:CapabilityPurpose)=>`(${await ownerDecision(purpose)}) AND ${await enforcedProjectRead(purpose)} AND ${pms==='enforced'?await pmsRead(purpose):'TRUE'}`;
  // One read per purpose: the composite runtimePredicate (three decision
  // expansions) exceeds the native notification-statement body bound

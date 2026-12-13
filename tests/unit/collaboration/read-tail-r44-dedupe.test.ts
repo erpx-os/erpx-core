@@ -189,7 +189,7 @@ describe('Collaboration read-tail r44 KPI pins', () => {
     // handover ack join 2->1 (-1): 344 -> 341. Prior exact pins were refreshed
     // only where 341 replaced 344; locks and notification targets were untouched.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(28);
+    expect(total).toBe(24);
     expect(total).toBeLessThan(344);
   });
 });

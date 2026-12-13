@@ -84,7 +84,7 @@ describe('Collaboration read-tail r48 KPI pins', () => {
     // Two byte-identical member-aggregate heads -> one member-local renderer
     // with two thin table/scope wrappers. Net: 335 -> 334.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(28);
+    expect(total).toBe(24);
     expect(total).toBeLessThan(335);
   });
 });

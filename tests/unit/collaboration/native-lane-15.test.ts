@@ -272,7 +272,7 @@ describe('native Collaboration lane 15 beta-facts reads', () => {
     for (const file of files) {
       count += fs.readFileSync(path.join(dir, file), 'utf8').split('SELECT ').length - 1;
     }
-    expect(count).toBe(38);
+    expect(count).toBe(20);
   });
 });
 

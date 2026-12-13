@@ -1738,6 +1738,24 @@ pub fn plan_values_statement(
         "social_pms_source_fact_exists_and" => " AND ",
         "social_pms_source_fact_exists_company" => ".company_id=",
         "social_task_origin_guard_head" => "SELECT 1 FROM social_task_origins ",
+        // Work Social source predicates (operational handover receipt,
+        // native-post inclusion, unresolved-source): the owner owns every
+        // fixed byte span per code-owned alias; TS callers splice only the
+        // alias and the runtime-fetched owner rowsets (Operations project
+        // sources, settlement tasks, PMS source facts) in the original order.
+        "operational_handover_bindings_p" => "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)",
+        "operational_handover_bindings_post" => "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id)",
+        "operational_handover_receipt_predicate_p" => "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))",
+        "operational_handover_receipt_predicate_post" => "post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))",
+        "work_social_native_post_head" => ".kind<>'system' AND NOT (",
+        "work_social_handover_receipt_close" => ") AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=",
+        "work_social_native_source_exists_mid" => ".id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id=",
+        "work_social_included_project_head" => "EXISTS(SELECT 1 FROM (",
+        "work_social_included_project_tail" => ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id=",
+        "work_social_included_project_close" => ".company_id) OR native_source.source_kind='pms_record' AND ",
+        "work_social_unresolved_head" => "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM (",
+        "work_social_unresolved_task_tail" => ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM (",
+        "work_social_unresolved_project_tail" => ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND ",
         "social_home_comments_page" => "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list  ORDER BY page_key DESC,id DESC LIMIT ?",
         "social_home_comments_page_cursor" => "WITH list AS (SELECT c.id,c.post_id,c.body,c.author_id,c.author_name,c.created_at,c.mentions_json,c.rich_content_json,c.author_kind,c.parent_comment_id,parent.author_name AS parent_author_name,c.created_at::text AS page_key FROM social_comments c LEFT JOIN social_comments parent ON parent.id=c.parent_comment_id AND parent.post_id=c.post_id WHERE c.post_id=? AND c.state='published') SELECT * FROM list WHERE (page_key,id) < (?,?) ORDER BY page_key DESC,id DESC LIMIT ?",
         // Work Social guard reads, byte-identical to the retired TS literals
@@ -3005,6 +3023,19 @@ mod tests {
                 "social_task_origin_guard_head",
                 "SELECT 1 FROM social_task_origins ",
             ),
+            ("operational_handover_bindings_p", "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)"),
+            ("operational_handover_bindings_post", "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id)"),
+            ("operational_handover_receipt_predicate_p", "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))"),
+            ("operational_handover_receipt_predicate_post", "post.purpose='handover' AND post.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=post.id AND operational_receipt.actor_id=post.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=post.company_id AND operational_receipt.result_json::jsonb->>'id'=post.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=post.id))"),
+            ("work_social_native_post_head", ".kind<>'system' AND NOT ("),
+            ("work_social_handover_receipt_close", ") AND (NOT EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id="),
+            ("work_social_native_source_exists_mid", ".id) OR EXISTS(SELECT 1 FROM social_post_sources native_source WHERE native_source.post_id="),
+            ("work_social_included_project_head", "EXISTS(SELECT 1 FROM ("),
+            ("work_social_included_project_tail", ") included_project WHERE included_project.source_kind=native_source.source_kind AND included_project.source_id=native_source.source_id AND included_project.company_id="),
+            ("work_social_included_project_close", ".company_id) OR native_source.source_kind='pms_record' AND "),
+            ("work_social_unresolved_head", "EXISTS(SELECT 1 FROM social_post_sources unresolved_source WHERE unresolved_source.post_id=p.id AND NOT (unresolved_source.source_kind='staff_task' AND EXISTS(SELECT 1 FROM ("),
+            ("work_social_unresolved_task_tail", ") source_task WHERE source_task.id=unresolved_source.source_id AND source_task.company_id=p.company_id) OR EXISTS(SELECT 1 FROM ("),
+            ("work_social_unresolved_project_tail", ") source_project WHERE source_project.source_kind=unresolved_source.source_kind AND source_project.source_id=unresolved_source.source_id AND source_project.company_id=p.company_id) OR unresolved_source.source_kind='pms_record' AND "),
         ];
         let mut planned = Vec::new();
         for (kind, sql) in cases {

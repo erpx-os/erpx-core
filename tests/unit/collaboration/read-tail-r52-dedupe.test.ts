@@ -131,7 +131,7 @@ describe('Collaboration read-tail r52 KPI pins', () => {
     // Two byte-identical guard heads -> one renderer: 331 -> 330.
     // r53 folded the comment-aggregate head family: 330 -> 329.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(28);
+    expect(total).toBe(24);
     expect(total).toBeLessThan(331);
   });
 });

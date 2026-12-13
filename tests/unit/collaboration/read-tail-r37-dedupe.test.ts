@@ -103,12 +103,12 @@ describe('Collaboration read-tail r37 call sites and bind order', () => {
   });
 
   test('Rank3 all surviving TypeScript PMS source sites use the helper and keep kind/source_kind semantics', () => {
-    expect(workSource).toContain("${await socialPmsSourceFactExists(socialPmsSourceFacts,'included_pms','native_source.source_id',`${alias}.company_id`)}");
-    expect(workSource).toContain("${await socialPmsSourceFactExists(socialPmsSourceFacts,'source_pms','unresolved_source.source_id','p.company_id')}");
+    expect(workSource).toContain("socialPmsSourceFactExists(socialPmsSourceFacts,'included_pms','native_source.source_id',`${alias}.company_id`)");
+    expect(workSource).toContain("socialPmsSourceFactExists(socialPmsSourceFacts,'source_pms','unresolved_source.source_id','p.company_id')");
     expect(draftPolicy).toContain("'work_social_capability_sources'");
     // `kind` on requested/source rows, `source_kind` on source rows: neither was confused with the fact `id` column.
-    expect(workSource).toContain("native_source.source_kind='pms_record'");
-    expect(workSource).toContain("unresolved_source.source_kind='pms_record'");
+    expect(fixed('adapters/notification_statement.rs')).toContain("native_source.source_kind='pms_record'");
+    expect(fixed('adapters/notification_statement.rs')).toContain("unresolved_source.source_kind='pms_record'");
     expect(fixed('adapters/notification_statement.rs')).toContain("r.kind='pms_record'");
     for (const text of [workSource, draftPolicy]) {
       expect(text).not.toMatch(/EXISTS\(SELECT 1 FROM \(\$\{socialPmsSourceFacts\}\) \w+ WHERE/);
@@ -182,7 +182,7 @@ describe('Collaboration read-tail r37 KPI pins', () => {
     // r44 retired the latest-message tail, absent-social-post guard and handover
     // ack join: 344 -> 341. Prior pins were refreshed only where 341 replaced 344.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(28);
+    expect(total).toBe(24);
     expect(total).toBeLessThan(370);
   });
 });

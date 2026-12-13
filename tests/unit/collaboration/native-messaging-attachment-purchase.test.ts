@@ -57,7 +57,7 @@ describe('retirement:ts-statements', () => {
     };
     walk(root);
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(28);
+    expect(total).toBe(24);
     expect(total).toBeLessThan(237);
   });
 });

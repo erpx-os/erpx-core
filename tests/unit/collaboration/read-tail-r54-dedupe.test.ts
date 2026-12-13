@@ -68,7 +68,7 @@ describe('Collaboration read-tail r54 retirement check', () => {
     // Two byte-identical source CTE heads -> one parameterized renderer.
     // -2 at the call site, +1 in the shared helper, net -1.
     // W345 retired read-tail-sql.ts to native planner kinds: 38 -> 28.
-    expect(total).toBe(28);
+    expect(total).toBe(24);
     expect(total).toBeLessThan(320);
   });
 });
