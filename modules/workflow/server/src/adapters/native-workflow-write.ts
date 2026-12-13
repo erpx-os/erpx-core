@@ -40,6 +40,46 @@ function configuration(): Settings {
   catch { throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_CONFIG_INVALID', 'Native Workflow transport is misconfigured.'); }
 }
 
+/** Fetch the fixed owner SQL for one descriptor without executing it, so a
+ * whole command family can be planned first and run as one batch. Planning
+ * only reads the owner planner; no statement runs until the caller batches
+ * the plans. Requires the company-scoped context used by command commits. */
+export async function planNativeWorkflowWrite(
+  descriptor: NativeWorkflowWrite,
+): Promise<{ sql: string; values: readonly unknown[] }> {
+  const config = configuration();
+  const ctx = descriptor.context ?? {};
+  if (!ctx.companyId || !ctx.db)
+    throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_AUTHORITY_INVALID', 'No native Workflow authority is configured.');
+  const now = ctx.now || Date.now();
+  const key = ctx.key || `wf-owner-${descriptor.kind}-${now}`;
+  let response: Response;
+  try {
+    response = await fetch(
+      `${config.privateBaseUrl}/api/v1/companies/${encodeURIComponent(ctx.companyId)}/workflow/wave3-command`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'idempotency-key': key,
+          'x-erpx-context-company': ctx.companyId,
+        },
+        body: JSON.stringify({ kind: descriptor.kind, values: descriptor.values, now }),
+        cache: 'no-store',
+        signal: AbortSignal.timeout(config.timeoutMs),
+      },
+    );
+  } catch {
+    throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_UNAVAILABLE', 'The native Workflow service is unavailable.');
+  }
+  const payload = (await response.json().catch(() => null)) as
+    | { data?: { sql?: unknown; values?: unknown }; error?: { code?: string; message?: string } }
+    | null;
+  if (!response.ok || !payload?.data || typeof payload.data.sql !== 'string' || !Array.isArray(payload.data.values))
+    throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_WORKFLOW_WAVE3_FAILED', payload?.error?.message ?? 'The native Workflow write failed.');
+  return { sql: payload.data.sql, values: payload.data.values };
+}
+
 async function executeNative(
   descriptor: NativeWorkflowWrite,
 ): Promise<{ row?: unknown; changes: number }> {
@@ -49,33 +89,7 @@ async function executeNative(
   // fixed owner SQL natively and execute it on the caller's connection instead
   // of a separate server transaction.
   if (ctx.companyId && ctx.db) {
-    const now = ctx.now || Date.now();
-    const key = ctx.key || `wf-owner-${descriptor.kind}-${now}`;
-    let response: Response;
-    try {
-      response = await fetch(
-        `${config.privateBaseUrl}/api/v1/companies/${encodeURIComponent(ctx.companyId)}/workflow/wave3-command`,
-        {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'idempotency-key': key,
-            'x-erpx-context-company': ctx.companyId,
-          },
-          body: JSON.stringify({ kind: descriptor.kind, values: descriptor.values, now }),
-          cache: 'no-store',
-          signal: AbortSignal.timeout(config.timeoutMs),
-        },
-      );
-    } catch {
-      throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_UNAVAILABLE', 'The native Workflow service is unavailable.');
-    }
-    const payload = (await response.json().catch(() => null)) as
-      | { data?: { sql?: unknown; values?: unknown }; error?: { code?: string; message?: string } }
-      | null;
-    if (!response.ok || !payload?.data || typeof payload.data.sql !== 'string' || !Array.isArray(payload.data.values))
-      throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_WORKFLOW_WAVE3_FAILED', payload?.error?.message ?? 'The native Workflow write failed.');
-    const result = await executeNativeRun(ctx.db, { sql: payload.data.sql, values: payload.data.values });
+    const result = await executeNativeRun(ctx.db, await planNativeWorkflowWrite(descriptor));
     return { changes: Number(result.meta?.changes ?? 1) };
   }
   const holdingId = ctx.holdingId || config.systemHoldingId;

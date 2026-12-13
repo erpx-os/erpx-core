@@ -3,6 +3,7 @@ import type { CommandActor } from '@erpx/workflow-server/domain/commands';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { sha256 } from '@erpx/platform-runtime-server/public/crypto';
+import { nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import { assertion } from '@erpx/workflow-server/public/command-assertions';
 import { clearWorkflowCommandAssertions } from '@erpx/workflow-server/public/command-assertion-effects';
@@ -12,9 +13,9 @@ import { replayCommand } from '@erpx/workflow-server/public/commands';
 import { iamMutationGuards } from '@erpx/identity-access-server/public/iam-store';
 import { createWorkflowCommandGuards, workflowActiveContext, workflowActiveGrant } from '@erpx/identity-access-server/public/workflow-command-authority';
 import {
-  executeWithNativeEffects,
   isNativeWorkflowWrite,
   nativeWorkflowWrite,
+  planNativeWorkflowWrite,
   type NativeWorkflowWrite,
 } from './native-workflow-write';
 
@@ -85,10 +86,10 @@ export async function nativeWorkflowCommit<Result>(
   const recordType = operation.split('.')[0] || operation;
   const ledger = (kind: string, values: readonly unknown[]) => nativeWorkflowWrite(kind, values).withContext(context);
   try {
-    // Owner writes and the receipt/audit/outbox ledger share the caller's open
-    // serializable unit, so late source changes inside deferred triggers roll
-    // the whole command back before any receipt is visible.
-    await executeWithNativeEffects(database, [
+    // Owner writes and the receipt/audit/outbox ledger share one batch, so
+    // late source changes inside deferred triggers roll the whole command
+    // back before any receipt is visible.
+    const family: SqlStatement[] = [
       ...workflowWorkContextGuards(database, actor, key),
       ...iamMutationGuards(database, actor, key),
       workflowAssignmentGuard(database, actor, key),
@@ -98,7 +99,21 @@ export async function nativeWorkflowCommit<Result>(
       ledger('wf_command_authority', [actor.assignmentId, key]),
       ledger('wf_command_audit', [`wf-native-audit-${key}`, key, actor.userId, actor.assignmentId, operation, recordType, recordId, Math.max(version, 1), operation, now, key]),
       ledger('wf_command_outbox', [`wf-native-outbox-${key}`, key, operation, recordType, recordId, Math.max(version, 1), JSON.stringify({ ok: true, rows: 0, result }), now]),
-    ], context);
+    ];
+    // Plan every native descriptor first, then run the whole family as one
+    // batch. On a pooled database the batch is the single serializable
+    // transaction, so a competing command's version guard observes the
+    // winner's version (or aborts whole) instead of both guards passing at
+    // the old version across split transactions. Inside a caller
+    // transaction the batch runs on the pinned client without beginning or
+    // committing, preserving the caller's unit.
+    const resolved: SqlStatement[] = [];
+    for (const effect of family) {
+      resolved.push(isNativeWorkflowWrite(effect)
+        ? nativeStatement(database, await planNativeWorkflowWrite(effect.withContext(context)))
+        : effect);
+    }
+    await database.batch(resolved);
     return result;
   } catch (error) {
     const code = errorCode(error);
