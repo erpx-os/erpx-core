@@ -50,13 +50,6 @@ commit():Promise<{rows:Record<string,unknown>[];rowCount:number|null}>;
 rollback():Promise<{rows:Record<string,unknown>[];rowCount:number|null}>;release():void;calculateTarget(holdingId:string,month:string,now:number):Promise<TargetBillingPeriodView>;}
 interface BillingPorts {error(status:number,code:string,message:string):Error;hash(value:string):string;id():string;now():number;session():Promise<BillingRepository>;view(holdingId:string):Promise<BillingViewFacts>;}
 export function createBillingService(ports:BillingPorts){function fail(code:string,message:string):never{throw ports.error(409,code,message)}
-/** Actions whose native owner command is the only authority. `cost`,
- * `delete-cost` and `complete-costs` use `require_cost_command`, which requires
- * the same platform `platform_admin` actor the retained command required, so
- * the cutover preserves the authorized actor set exactly.
- *
- * The target-evidence/provider/rollout/rate actions and `retry` are NOT here:
- * their native commands use `require_target_command`, which authorizes the
 /**
  * Actions whose native owner command is the only authority.
  *
@@ -77,8 +70,10 @@ export function createBillingService(ports:BillingPorts){function fail(code:stri
  * the native enrollment command is their only authority, so the retained
  * TypeScript cases were deleted.
  *
- * The remaining target-evidence/provider/rollout/rate actions stay on the
- * TypeScript command until their own Holding-host cutovers land.
+ * The target-evidence/provider/rollout/rate actions are likewise
+ * native-only (see `native-billing.ts`); the remaining TypeScript switch
+ * actions (`enroll`, `portal`, `setup`, `resolve-legacy`, `payment-mode`,
+ * `approve-target`) stay retained until their own cutovers land.
  */
 const nativeActions = new Set<BillingInput["action"]>([
   "cost",
