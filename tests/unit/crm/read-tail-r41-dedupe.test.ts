@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 
@@ -16,9 +16,9 @@ const totalSelects = () => {
  * Rust owner registries own those reads. Pin symbol absence in TS. */
 describe('crm read-tail r41 retired to Rust', () => {
   test('dead r40 symbol is absent from TS; Rust successor owns the reads', () => {
-    const r40 = readFileSync(resolve(owner, 'adapters/read-tail-r40-sql.ts'), 'utf8');
-    expect(r40).not.toContain('crmScopedDescListSql');
-    expect(r40).toContain('crmLeadRowSourceSql');
+    expect(existsSync(resolve(owner, 'adapters/read-tail-r40-sql.ts'))).toBe(false);
+    expect(readFileSync(resolve(owner, 'adapters/record-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows})");
+    expect(readFileSync(resolve(owner, 'adapters/metric-purchases.ts'), 'utf8')).toContain("crmSelectBodySql(`lead.* FROM crm_leads lead");
     expect(readFileSync(resolve(owner, 'adapters/native_read_records_sql.rs'), 'utf8')).toContain('crm_leads');
     expect(totalSelects()).toBe(2);
   });

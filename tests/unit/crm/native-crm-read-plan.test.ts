@@ -27,7 +27,6 @@ import { crmAssignmentModuleExists, crmAssignmentScopeExistsSql, crmClockCteSql,
 import { commercialOwnerProjectionSources as organizationProjectionSources } from '../../support/organization-commercial-projection-oracle';
 import { crmAssignmentModuleExistsSql } from '../../../modules/crm/server/src/adapters/read-tail-r35-sql';
 import { crmMarketingCandidateSources } from '@erpx/marketing-server/adapters/crm-purchase-sources';
-import { crmLeadRowSourceSql } from '../../../modules/crm/server/src/adapters/read-tail-r40-sql';
 import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
 import { crmHotelReservationSources } from '@erpx/pms-server/public/crm-purchase-sources';
 import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
@@ -443,7 +442,7 @@ const purchaseLiterals: Record<string, string> = {
   LEAD_OPPORTUNITY_EVIDENCE: `${crmLeadVersionProjection}v.stage,v.expected_minor,v.currency,v.close_date,v.version opportunity_version
  FROM crm_opportunities v JOIN crm_leads l ON l.id=v.lead_id WHERE l.company_id=? AND (?::text IS NULL OR l.branch_id=?) AND (?::text IS NULL OR l.department_id=?) AND v.id=? LIMIT 1`,
   WORKSPACE_RECORD_SOURCE: (() => {
-    const validLeads = crmLeadRowSourceSql(`FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS(${crmOpportunityLeadSql}lead.id) OR EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`);
+    const validLeads = crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS(${crmOpportunityLeadSql}lead.id) OR EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`);
     const recordRows = `SELECT lead.id,'lead' kind,lead.id target_id,lead.company_id,lead.branch_id,lead.department_id,NULL::text created_by,NULL::text account_id,NULL::text contact_id FROM (${validLeads}) lead
  UNION ALL ${crmSelectBodySql(`activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')}) AND lead.company_id=activity.company_id`)}
  UNION ALL ${crmSelectBodySql(`opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN (${validLeads}) lead ON lead.id=opportunity.lead_id`)}

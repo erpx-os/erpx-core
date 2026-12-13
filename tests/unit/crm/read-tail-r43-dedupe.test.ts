@@ -147,7 +147,7 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
     for (const [file, token] of [
       ['purchases.ts', "crmSelectBodySql('account.id,account.company_id,NULL::text branch_id,NULL::text department_id,')"],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
+      ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
     ] as const) expect(src(file)).toContain(token);
   });

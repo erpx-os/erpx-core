@@ -158,7 +158,7 @@ describe('crm read-tail r44 UNION-ALL head folded into canonical select-body ren
       ['purchases.ts', "crmSelectBodySql(`${packageClockSql} now_ms`)"],
       ['purchases.ts', 'AS MATERIALIZED(${crmSelectBodySql('],
       ['read-tail-r33-sql.ts', 'export const crmClockedSourceScopeSql'],
-      ['read-tail-r40-sql.ts', 'export const crmLeadRowSourceSql'],
+      ['record-purchases.ts', "const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS"],
       ['read-tail-r42-sql.ts', 'export const crmSelectOneSql'],
       ['record-purchases.ts', "lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')})"],
     ] as const) expect(src(file)).toContain(token);

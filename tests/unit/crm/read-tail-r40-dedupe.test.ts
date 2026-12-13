@@ -1,7 +1,7 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { crmLeadRowSourceSql } from '../../../modules/crm/server/src/adapters/read-tail-r40-sql';
 import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
@@ -37,12 +37,12 @@ const OPP_EXISTS = 'OPP_EXISTS_SQL';
  * guest-link read retains its two-space continuation indentation. */
 const retired: Array<[string, string, string]> = [
   ['metric lead rows (metric-purchases)',
-    crmLeadRowSourceSql(
-      `FROM crm_leads lead JOIN (${OPP_ROWS}) actual ON actual.id=lead.id AND actual.company_id=lead.company_id`),
+    crmSelectBodySql(
+      `lead.* FROM crm_leads lead JOIN (${OPP_ROWS}) actual ON actual.id=lead.id AND actual.company_id=lead.company_id`),
     `SELECT lead.* FROM crm_leads lead JOIN (${OPP_ROWS}) actual ON actual.id=lead.id AND actual.company_id=lead.company_id`],
   ['valid lead rows (record-purchases, NOT EXISTS / EXISTS tails)',
-    crmLeadRowSourceSql(
-      `FROM (${LEAD_ROWS}) lead WHERE NOT EXISTS(${OPP_LEAD}lead.id) OR EXISTS(${OPP_EXISTS}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`),
+    crmSelectBodySql(
+      `lead.* FROM (${LEAD_ROWS}) lead WHERE NOT EXISTS(${OPP_LEAD}lead.id) OR EXISTS(${OPP_EXISTS}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`),
     `SELECT lead.* FROM (${LEAD_ROWS}) lead WHERE NOT EXISTS(${OPP_LEAD}lead.id) OR EXISTS(${OPP_EXISTS}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`],
 ];
 
@@ -53,12 +53,19 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('the three r40 heads route through the owner bare-SELECT renderer', () => {
-    const helper = src('read-tail-r40-sql.ts');
-    expect(helper).toContain("import { crmSelectBodySql } from './read-tail-r46-sql';");
-    expect(helper.match(/crmSelectBodySql\(/g)).toHaveLength(1);
-    expect(helper).not.toContain('crmScopedDescListSql');
-    expect(helper).not.toContain('crmDistinctOwnerSql');
+  test('the r40 wrapper is retired: lead rows compose the canonical r46 renderer directly', () => {
+    expect(existsSync(resolve(owner, 'adapters', 'read-tail-r40-sql.ts'))).toBe(false);
+    for (const rel of readdirSync(owner, { recursive: true })) {
+      if (!String(rel).endsWith('.ts')) continue;
+      const text = readFileSync(resolve(owner, String(rel)), 'utf8');
+      expect(text, String(rel)).not.toContain('crmLeadRowSourceSql');
+      expect(text, String(rel)).not.toContain("from './read-tail-r40-sql'");
+      expect(text, String(rel)).not.toContain('from "./read-tail-r40-sql"');
+    }
+    // SHA-256 pins captured pre-fold (base HEAD) via the retired helper; the
+    // canonical composition must not change a byte.
+    expect(createHash('sha256').update(retired[0][1]).digest('hex')).toBe('51a0842e5b8d0e0f4a291ab8ec1c680504061dffbf125134d09e6a44918a65e7');
+    expect(createHash('sha256').update(retired[1][1]).digest('hex')).toBe('4369624648a1b8cb86be6cb8fea2cbc8227724df0fe098b30d3fd52deeb40d74');
     const r46 = src('read-tail-r46-sql.ts');
     expect(r46.match(/crmSelectBodySql =/g)).toHaveLength(1);
     expect((r46.match(/SELECT /g) ?? []).length).toBe(1);
@@ -78,11 +85,7 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
   });
 
   test('owns each renderer once and composes it at the seven retired sites', () => {
-    const helper = src('read-tail-r40-sql.ts');
-    for (const name of ['crmLeadRowSourceSql']) {
-      expect(helper.match(new RegExp(`${name} =`, 'g'))).toHaveLength(1);
-    }
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
+    expect(existsSync(resolve(owner, 'adapters', 'read-tail-r40-sql.ts'))).toBe(false);
 
     const i = src('identities.ts');
     // The identity account and guest-link lists are native owner reads now.
@@ -111,14 +114,16 @@ describe('crm read-tail r40 byte-identical tail composition', () => {
     expect(a).not.toContain('`SELECT DISTINCT l.owner_id');
 
     const m = src('metric-purchases.ts');
-    expect(m.match(/crmLeadRowSourceSql\(/g)).toHaveLength(1);
-    expect(m).toContain("import {crmLeadRowSourceSql} from './read-tail-r40-sql';");
-    expect(m).toContain("const rows=crmLeadRowSourceSql(`FROM crm_leads lead JOIN (${crmPurchaseOpportunityRows})");
+    expect(m.match(/crmLeadRowSourceSql\(/g) ?? []).toHaveLength(0);
+    expect(m).not.toContain('read-tail-r40-sql');
+    expect(m).toContain("import {crmSelectBodySql} from './read-tail-r46-sql';");
+    expect(m).toContain("const rows=crmSelectBodySql(`lead.* FROM crm_leads lead JOIN (${crmPurchaseOpportunityRows})");
     expect(m).not.toContain('`SELECT lead.* FROM crm_leads lead');
 
     const r = src('record-purchases.ts');
-    expect(r.match(/crmLeadRowSourceSql\(/g)).toHaveLength(1);
-    expect(r).toContain("import {crmLeadRowSourceSql} from './read-tail-r40-sql';");
+    expect(r.match(/crmLeadRowSourceSql\(/g) ?? []).toHaveLength(0);
+    expect(r).not.toContain('read-tail-r40-sql');
+    expect(r).toContain("const validLeads=crmSelectBodySql(`lead.* FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS");
     expect(r).toContain('WHERE NOT EXISTS(${crmOpportunityLeadSql}lead.id) OR EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`)');
     expect(r).not.toContain('`SELECT lead.* FROM (${crmPurchaseLeadRows})');
   });
