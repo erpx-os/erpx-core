@@ -118,9 +118,9 @@ describe('crm read-tail r46 byte-identical projection/FROM head', () => {
     expect(src('record-purchases.ts')).toContain('crm_rd_analytics_work_filter');
   });
 
-  test('leaves crmSelectOneSql/crmUnionAllSql, locks, receipts and cross-owner exports untouched', () => {
+  test('leaves crmSelectOneSql, locks, receipts and cross-owner exports untouched', () => {
     expect(src('read-tail-r42-sql.ts')).toContain('export const crmSelectOneSql = (body: string) => `SELECT 1 FROM ${body}`');
-    expect(src('read-tail-r44-sql.ts')).toContain('export const crmUnionAllSql = (body: string) => `UNION ALL ${crmSelectBodySql(body)}`');
+    expect(src('record-purchases.ts')).toContain('UNION ALL ${crmSelectBodySql(`activity.id');
     expect(src('sales-package-obligations.ts')).toContain('crm_rd_sales_package_obligations');
     expect(src('sales-package-obligations.ts')).not.toContain('crm_lead_activity_events event JOIN command_receipts receipt');
     expect(src('purchases.ts')).toContain('crm_lock_purchase_sources');

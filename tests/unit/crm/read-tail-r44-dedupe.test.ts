@@ -1,8 +1,8 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
-import { crmUnionAllSql } from '../../../modules/crm/server/src/adapters/read-tail-r44-sql';
 
 const owner = resolve(__dirname, '../../../modules/crm/server/src');
 const src = (name: string) => readFileSync(resolve(owner, 'adapters', name), 'utf8');
@@ -49,36 +49,56 @@ const recordAccount = `account.id,'account',account.id,account.company_id,NULL,N
 const recordContact = `contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (${PURCHASE_CONTACTS}) contact`;
 const recordGuest = `link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (${PURCHASE_LINKS}) link JOIN crm_guest_links native ON native.id=link.id`;
 
-/** The thirteen retired inline literals, paired with the body the helper now
- * receives. Expected heads are written out byte-for-byte, not derived from the
- * helper, so a whitespace or head regression fails the oracle. */
+/** The thirteen retired inline literals, paired with the canonical r46
+ * composition `UNION ALL ${crmSelectBodySql(body)}` that replaces the r44
+ * wrapper. Expected heads are written out byte-for-byte, not derived from the
+ * retired helper, so a whitespace or head regression fails the oracle. */
 const retired: Array<[string, string, string]> = [
-  ['sales history fact', crmUnionAllSql(history), `UNION ALL SELECT ${history}`],
-  ['sales lead identity', crmUnionAllSql(leadIdentity), `UNION ALL SELECT ${leadIdentity}`],
-  ['sales opportunity', crmUnionAllSql(opportunity), `UNION ALL SELECT ${opportunity}`],
-  ['sales activity', crmUnionAllSql(activity), `UNION ALL SELECT ${activity}`],
-  ['sales account', crmUnionAllSql(account), `UNION ALL SELECT ${account}`],
-  ['sales contact', crmUnionAllSql(contact), `UNION ALL SELECT ${contact}`],
-  ['sales guest identity', crmUnionAllSql(guestIdentity), `UNION ALL SELECT ${guestIdentity}`],
-  ['marketing attribution', crmUnionAllSql(attribution), `UNION ALL SELECT ${attribution}`],
-  ['record activity', crmUnionAllSql(recordActivity), `UNION ALL SELECT ${recordActivity}`],
-  ['record opportunity', crmUnionAllSql(recordOpportunity), `UNION ALL SELECT ${recordOpportunity}`],
-  ['record account', crmUnionAllSql(recordAccount), `UNION ALL SELECT ${recordAccount}`],
-  ['record contact', crmUnionAllSql(recordContact), `UNION ALL SELECT ${recordContact}`],
-  ['record guest link', crmUnionAllSql(recordGuest), `UNION ALL SELECT ${recordGuest}`],
+  ['sales history fact', `UNION ALL ${crmSelectBodySql(history)}`, `UNION ALL SELECT ${history}`],
+  ['sales lead identity', `UNION ALL ${crmSelectBodySql(leadIdentity)}`, `UNION ALL SELECT ${leadIdentity}`],
+  ['sales opportunity', `UNION ALL ${crmSelectBodySql(opportunity)}`, `UNION ALL SELECT ${opportunity}`],
+  ['sales activity', `UNION ALL ${crmSelectBodySql(activity)}`, `UNION ALL SELECT ${activity}`],
+  ['sales account', `UNION ALL ${crmSelectBodySql(account)}`, `UNION ALL SELECT ${account}`],
+  ['sales contact', `UNION ALL ${crmSelectBodySql(contact)}`, `UNION ALL SELECT ${contact}`],
+  ['sales guest identity', `UNION ALL ${crmSelectBodySql(guestIdentity)}`, `UNION ALL SELECT ${guestIdentity}`],
+  ['marketing attribution', `UNION ALL ${crmSelectBodySql(attribution)}`, `UNION ALL SELECT ${attribution}`],
+  ['record activity', `UNION ALL ${crmSelectBodySql(recordActivity)}`, `UNION ALL SELECT ${recordActivity}`],
+  ['record opportunity', `UNION ALL ${crmSelectBodySql(recordOpportunity)}`, `UNION ALL SELECT ${recordOpportunity}`],
+  ['record account', `UNION ALL ${crmSelectBodySql(recordAccount)}`, `UNION ALL SELECT ${recordAccount}`],
+  ['record contact', `UNION ALL ${crmSelectBodySql(recordContact)}`, `UNION ALL SELECT ${recordContact}`],
+  ['record guest link', `UNION ALL ${crmSelectBodySql(recordGuest)}`, `UNION ALL SELECT ${recordGuest}`],
 ];
 
-describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
+/** SHA-256 of the record activity arm as rendered before the fam14 fold
+ * (captured at base 24798468 by importing the retired helper under bun).
+ * The fold must not change a byte. */
+const beforeRecordActivityHash = '90e009c90f5750c24078c0b56813cea16e945f71c2423fd59bf3ca0e47d84b8c';
+
+describe('crm read-tail r44 UNION-ALL head folded into canonical select-body renderer', () => {
   test.each(retired)('%s renders byte-identical read-only SQL', (_name, rendered, expected) => {
     expect(rendered).toBe(expected);
     expect((rendered.match(/UNION ALL SELECT /g) ?? []).length).toBe(1);
     expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
   });
 
-  test('owns exactly one renderer with a single read token', () => {
-    const helper = src('read-tail-r44-sql.ts');
-    expect((helper.match(/crmUnionAllSql =/g) ?? []).length).toBe(1);
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
+  test('retires the r44 wrapper module with zero production callers', () => {
+    expect(existsSync(resolve(owner, 'adapters', 'read-tail-r44-sql.ts'))).toBe(false);
+    const record = src('record-purchases.ts');
+    expect(record).not.toContain('crmUnionAllSql(');
+    expect(record).not.toContain('read-tail-r44-sql');
+    for (const rel of readdirSync(owner, { recursive: true })) {
+      if (!String(rel).endsWith('.ts')) continue;
+      const text = readFileSync(resolve(owner, String(rel)), 'utf8');
+      expect(text, String(rel)).not.toContain("from './read-tail-r44-sql'");
+      expect(text, String(rel)).not.toContain('from "./read-tail-r44-sql"');
+    }
+  });
+
+  test('the canonical record activity arm is byte-identical to the pre-fold render', () => {
+    const canonicalBody = `activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (CRM_PURCHASE_ACTIVITY_ROWS) activity JOIN (CRM_VALID_LEADS) lead ON lead.id=(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id) AND lead.company_id=activity.company_id`;
+    const canonical = `UNION ALL ${crmSelectBodySql(canonicalBody)}`;
+    expect(createHash('sha256').update(canonical).digest('hex')).toBe(beforeRecordActivityHash);
+    expect(canonical).toBe(`UNION ALL SELECT ${canonicalBody}`);
   });
 
   test('every retired site uses the renderer and keeps its leading indentation', () => {
@@ -87,15 +107,16 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     // The Sales and Marketing package-obligation scans are native owner reads;
     // only the record-scope projection still composes the UNION ALL renderer.
     const record = src('record-purchases.ts');
-    expect((record.match(/crmUnionAllSql\(/g) ?? []).length).toBe(5);
-    expect(record).toContain("read-tail-r44-sql");
+    expect((record.match(/UNION ALL \$\{crmSelectBodySql\(`/g) ?? []).length).toBe(5);
+    expect(record).not.toContain("read-tail-r44-sql");
+    expect(record).not.toContain('crmUnionAllSql(');
     expect(record).not.toContain('UNION ALL SELECT ');
     expect(sales).toContain('crm_rd_sales_package_obligations');
     expect(marketing).toContain('crm_rd_marketing_package_obligations');
     expect(sales).not.toContain('crmUnionAllSql(');
     expect(marketing).not.toContain('crmUnionAllSql(');
     for (const head of ['activity.id', 'opportunity.id', 'account.id', 'contact.id', 'link.id']) {
-      expect(record).toContain("${crmUnionAllSql(`" + head);
+      expect(record).toContain("UNION ALL ${crmSelectBodySql(`" + head);
     }
   });
 
@@ -104,8 +125,8 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     expect(s).toContain('nativeCrmReadAll<{kind:string;id:string;fact:unknown;pending:boolean}>(\'crm_rd_sales_package_obligations\',[input.companyId],database)');
     expect(m).toContain('nativeCrmReadAll<{kind:string;id:string;fact:unknown;pending:boolean}>(\'crm_rd_marketing_package_obligations\',[input.companyId],database)');
     expect(r).toContain('[actor.assignmentId,actor.userId,actor.role,actor.userId,actor.userId,actor.companyId,ids.join(\',\'),...visible.args]');
-    expect(r).toContain('nativeCrmReadFirst<{kind:CRMPurchaseTarget[\'kind\'];target_id:string}>(\'crm_rd_workspace_record_source\',[id,actor.companyId],database)');
-    expect(r).toContain('nativeCrmReadFirst(\'crm_rd_native_identity_exists\',[id],database)');
+    expect(r).toContain("nativeCrmReadAll<{id:string;kind:string;can_act:boolean}>(kind,[actor.assignmentId,actor.userId,actor.role,actor.userId,actor.userId,actor.companyId,ids.join(','),...visible.args],database)");
+    expect(r).toContain('crm_rd_analytics_work_filter');
     expect(r).not.toContain('`)}`).bind(id).first())');
   });
 
@@ -122,7 +143,7 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     expect(r).toContain("const recordRows=crmSelectBodySql(`lead.id,'lead' kind,");
   });
 
-  test('keeps r8-r44 helpers intact (r47/fam12 folds the MATERIALIZED clock head into r46; r43/fam13 folds the scalar subquery into r46; r45 routes the activity NOT EXISTS)', () => {
+  test('keeps r8-r43 helpers intact (r47/fam12, r43/fam13 and r44/fam14 fold their wrappers into r46; r45 routes the activity NOT EXISTS)', () => {
     const s = src('sales-package-obligations.ts'), m = src('marketing-package-obligations.ts'), r = src('record-purchases.ts');
     expect(s).not.toContain("SELECT 'lead' kind,l.id,to_jsonb(l) fact");
     expect(s).not.toContain('crmMaterializedScopeSql(');
@@ -148,11 +169,11 @@ describe('crm read-tail r44 byte-identical UNION-ALL reuse', () => {
     "activity.id,'activity',activity.id,activity.company_id FROM crm_lead_activities activity",
     "'attribution',touch.id,to_jsonb(touch),false FROM marketing_touches touch",
   ])('the UNION ALL arm folds into the owner select-body plan for %#', (body) => {
-    expect(crmUnionAllSql(body)).toBe(`UNION ALL ${crmSelectBodySql(body)}`);
-    expect(crmUnionAllSql(body)).toBe(`UNION ALL SELECT ${body}`);
+    expect(`UNION ALL ${crmSelectBodySql(body)}`).toBe(`UNION ALL ${crmSelectBodySql(body)}`);
+    expect(`UNION ALL ${crmSelectBodySql(body)}`).toBe(`UNION ALL SELECT ${body}`);
   });
 
-  test('retirement:ts-statements folds the UNION ALL head (38 -> 37)', () => {
+  test('retirement:ts-statements folds the UNION ALL head into r46 (total stays canonical 2)', () => {
     expect(totalSelects()).toBe(2);
     expect(totalSelects()).toBeLessThan(38);
   });

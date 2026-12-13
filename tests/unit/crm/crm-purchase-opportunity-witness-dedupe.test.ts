@@ -10,7 +10,6 @@ const crmOwnedSourceRowSql = (projection: string, source: string, alias: string,
 const crmSingleKeySourceSql = (projection: string, source: string, alias: string, tail = '') => `SELECT ${projection} FROM (${source}) ${alias} WHERE company_id=?${tail}`;
 const crmCurrentScopeAllowedSql = (assignment: string, scope: string, alias: string, tail = '') => `SELECT ${assignment}${tail} allowed FROM ${scope} ${alias}`;
 
-import { crmUnionAllSql } from '../../../modules/crm/server/src/adapters/read-tail-r44-sql';
 
 const purchasesUrl = new URL('../../../modules/crm/server/src/adapters/purchases.ts', import.meta.url);
 const adapter = (name: string) => new URL(`../../../modules/crm/server/src/adapters/${name}`, import.meta.url);
@@ -433,7 +432,7 @@ describe('crm read-tail r20 parameterized history families', () => {
       ['guest-sharing-history', 'crm_guest_sharing_events event,scope WHERE event.company_id=scope.company_id'],
     ];
     for (const [kind, source] of facts)
-      expect(crmUnionAllSql(`'${kind}',event.id,to_jsonb(event),false FROM ${source}`)).toBe(`UNION ALL SELECT '${kind}',event.id,to_jsonb(event),false FROM ${source}`);
+      expect(`UNION ALL ${crmSelectBodySql(`'${kind}',event.id,to_jsonb(event),false FROM ${source}`)}`).toBe(`UNION ALL SELECT '${kind}',event.id,to_jsonb(event),false FROM ${source}`);
   });
 
   it('keeps the history family read-only and leaves r8-r19 helpers and locks untouched', () => {

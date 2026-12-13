@@ -538,7 +538,7 @@ mod tests {
     fn union_all_arm_is_the_owner_select_body_plan() {
         // Canonical native form of the r44 UNION ALL fact arm: the arm body is
         // the bare select-body plan prefixed with `UNION ALL `. The TS
-        // `crmUnionAllSql` delegates on this identity.
+        // The TS record-purchases union composes `UNION ALL ${crmSelectBodySql(body)}` on this identity (r44 folded in fam14).
         let select_body = |body: &str| format!("SELECT {body}");
         let union_all = |body: &str| format!("UNION ALL {}", select_body(body));
         let cases = [

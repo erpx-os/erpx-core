@@ -111,9 +111,9 @@ describe('crm read-tail r47 MATERIALIZED head folded into canonical select-body 
     expect(p).toContain('export const crmClockCteSql=` AS MATERIALIZED(${crmSelectBodySql(`${packageClockSql} now_ms`)})`;');
   });
 
-  test('leaves crmSelectOneSql/crmUnionAllSql/crmProjectionFromSql, locks and exports untouched', () => {
+  test('leaves crmSelectOneSql/crmProjectionFromSql, locks and exports untouched', () => {
     expect(src('read-tail-r42-sql.ts')).toContain('export const crmSelectOneSql = (body: string) => `SELECT 1 FROM ${body}`');
-    expect(src('read-tail-r44-sql.ts')).toContain('export const crmUnionAllSql = (body: string) => `UNION ALL ${crmSelectBodySql(body)}`');
+    expect(src('record-purchases.ts')).toContain('UNION ALL ${crmSelectBodySql(`activity.id');
     expect(src('read-tail-r46-sql.ts')).toContain('crmProjectionFromSql = (projection: string, from: string)');
     expect(src('read-tail-r46-sql.ts')).toContain('crmSelectBodySql(`${projection} FROM ${from}`)');
     expect(src('purchases.ts')).not.toContain('crmLeadActivityExists');

@@ -28,8 +28,7 @@ import { commercialOwnerProjectionSources as organizationProjectionSources } fro
 import { crmAssignmentModuleExistsSql } from '../../../modules/crm/server/src/adapters/read-tail-r35-sql';
 import { crmMarketingCandidateSources } from '@erpx/marketing-server/adapters/crm-purchase-sources';
 import { crmLeadRowSourceSql } from '../../../modules/crm/server/src/adapters/read-tail-r40-sql';
-import { crmUnionAllSql } from '../../../modules/crm/server/src/adapters/read-tail-r44-sql';
-import { crmScalarSubquerySql } from '../../../modules/crm/server/src/adapters/read-tail-r43-sql';
+import { crmSelectBodySql } from '../../../modules/crm/server/src/adapters/read-tail-r46-sql';
 import { crmHotelReservationSources } from '@erpx/pms-server/public/crm-purchase-sources';
 import { crmCommerceOrderSources } from '@erpx/commerce-server/public/crm-purchase-sources';
 import { crmLeadProjectionScope } from '../../../modules/crm/server/src/adapters/record-purchases';
@@ -274,7 +273,7 @@ const propertyOptions = (access: boolean) => crmClockedReadSql(clock, `property.
 const nativeIdentity = 'SELECT 1 FROM (SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links) actual WHERE id=?';
 const opportunityGuard = crmOpportunityOwnerGuardSql(salesRecipientEligibility('l', 'l.owner_id'));
 const accountGuard = crmAccountVersionGuardSql(`${crmAccountCreatedByScopeSql}`);
-const authorityGuard = crmScalarSubquerySql(assignmentReadSql('crm_file_scope', 'commerce.sales'), `${actorScopeSql} crm_file_scope`);
+const authorityGuard = `(${crmSelectBodySql(`${assignmentReadSql('crm_file_scope', 'commerce.sales')} FROM ${actorScopeSql} crm_file_scope`)})`;
 
 const workspaceReads = [
   ['ATTACHMENT_ACCOUNT_IMAGE', 'crm_rd_attachment_account_image', accountImage, 2],
@@ -421,7 +420,7 @@ const purchaseSourceRows: Record<string, string> = {
 const purchaseSourceLiteral = (kind: string) => {
   const identity = kind === 'account' ? 'l.account_id' : 'l.contact_id';
   const scope = kind === 'lead' || kind === 'activity' ? purchaseScope
-    : crmCreatorLeadScopeSql('actual', 'l', `${identity}=${kind === 'guest-link' ? crmScalarSubquerySql('contact_id', 'crm_guest_links WHERE id=actual.id') : 'actual.id'}`, 'l.company_id=actual.company_id');
+    : crmCreatorLeadScopeSql('actual', 'l', `${identity}=${kind === 'guest-link' ? `(${crmSelectBodySql('contact_id FROM crm_guest_links WHERE id=actual.id')})` : 'actual.id'}`, 'l.company_id=actual.company_id');
   return crmOwnedSourceRowSql('id,company_id,branch_id,department_id,witness::text witness', purchaseSourceRows[kind]!, 'actual', ` AND ${scope}`);
 };
 const purchaseLiterals: Record<string, string> = {
@@ -446,11 +445,11 @@ const purchaseLiterals: Record<string, string> = {
   WORKSPACE_RECORD_SOURCE: (() => {
     const validLeads = crmLeadRowSourceSql(`FROM (${crmPurchaseLeadRows}) lead WHERE NOT EXISTS(${crmOpportunityLeadSql}lead.id) OR EXISTS(${crmOpportunityExistsSql}opportunity.id=lead.id AND opportunity.company_id=lead.company_id)`);
     const recordRows = `SELECT lead.id,'lead' kind,lead.id target_id,lead.company_id,lead.branch_id,lead.department_id,NULL::text created_by,NULL::text account_id,NULL::text contact_id FROM (${validLeads}) lead
- ${crmUnionAllSql(`activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=${crmScalarSubquerySql('lead_id', 'crm_lead_activities WHERE id=activity.id')} AND lead.company_id=activity.company_id`)}
- ${crmUnionAllSql(`opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN (${validLeads}) lead ON lead.id=opportunity.lead_id`)}
- ${crmUnionAllSql(`account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM (${crmPurchaseAccountRows}) account`)}
- ${crmUnionAllSql(`contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (${crmPurchaseContactRows}) contact`)}
- ${crmUnionAllSql(`link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`;
+ UNION ALL ${crmSelectBodySql(`activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (${crmPurchaseActivityRows}) activity JOIN (${validLeads}) lead ON lead.id=(${crmSelectBodySql('lead_id FROM crm_lead_activities WHERE id=activity.id')}) AND lead.company_id=activity.company_id`)}
+ UNION ALL ${crmSelectBodySql(`opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN (${validLeads}) lead ON lead.id=opportunity.lead_id`)}
+ UNION ALL ${crmSelectBodySql(`account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM (${crmPurchaseAccountRows}) account`)}
+ UNION ALL ${crmSelectBodySql(`contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (${crmPurchaseContactRows}) contact`)}
+ UNION ALL ${crmSelectBodySql(`link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (${crmPurchaseGuestLinkRows}) link JOIN crm_guest_links native ON native.id=link.id`)}`;
     return crmOwnedSourceRowSql('kind,target_id', recordRows, 'actual');
   })(),
 };
@@ -483,6 +482,8 @@ describe('native CRM purchase and policy read registry', () => {
     expect(purchases).not.toMatch(/\$\{crmLeadActivityExists\}\? AND c\.company_id=\?/);
     for (const [suffix, kind] of purchaseReads) {
       if (['ATTACHMENT_ACCOUNT_POLICY', 'ATTACHMENT_OPPORTUNITY_POLICY', 'LEAD_BRANCH_OPTIONS', 'ANALYTICS_BRANCH_OPTIONS', 'LEAD_OPPORTUNITY_EVIDENCE'].includes(suffix)) continue;
+      // WORKSPACE_RECORD_SOURCE is registered only in the native Rust plan.
+      if (suffix === 'WORKSPACE_RECORD_SOURCE') { expect(src('native_read_workspace_sql.rs')).toContain(kind); continue; }
       expect(purchases + record).toContain(`'${kind}'`);
     }
     expect(record).not.toContain("crmOwnedSourceRowSql('kind,target_id'");
