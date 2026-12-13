@@ -561,10 +561,14 @@ pub struct ProductLaunchChoice {
     pub holding: String,
     pub company: String,
     pub workspace: String,
+    pub branch: Option<String>,
+    pub scope: HoldingWorkspaceScope,
     pub company_id: String,
     pub product_id: String,
     pub product_label: String,
     pub shell_front: bool,
+    pub purchase_purpose: String,
+    pub source_record: bool,
     pub href: String,
 }
 
@@ -574,6 +578,7 @@ pub struct AdminLaunchChoice {
     pub holding: String,
     pub company: String,
     pub workspace: String,
+    pub scope: HoldingWorkspaceScope,
     pub company_id: String,
     pub management: bool,
     pub href: String,
@@ -607,6 +612,14 @@ pub fn switcher_workspaces(
                     choice.holding, choice.company, workspace_segment, choice.product_label
                 ),
                 kind,
+                holding: choice.holding.clone(),
+                company: choice.company.clone(),
+                workspace: choice.workspace.clone(),
+                branch: choice.branch.clone(),
+                scope: choice.scope.clone(),
+                purchase_purpose: Some(choice.purchase_purpose.clone()),
+                source_record: choice.source_record,
+                management: false,
                 product_id: choice.product_id.clone(),
                 company_id: choice.company_id.clone(),
                 target,
@@ -627,6 +640,14 @@ pub fn switcher_workspaces(
             }
         ),
         kind: SwitcherWorkspaceKind::Admin,
+        holding: choice.holding.clone(),
+        company: choice.company.clone(),
+        workspace: choice.workspace.clone(),
+        branch: None,
+        scope: choice.scope.clone(),
+        purchase_purpose: None,
+        source_record: false,
+        management: choice.management,
         product_id: "admin".into(),
         company_id: choice.company_id.clone(),
         target: launch_target(&choice.href),
@@ -904,10 +925,16 @@ mod tests {
                 holding: "Acme".into(),
                 company: "Acme Co".into(),
                 workspace: "Acme Co".into(),
+                branch: None,
+                scope: HoldingWorkspaceScope::Holding {
+                    holding_slug: "acme".into(),
+                },
                 company_id: "c1".into(),
                 product_id: "sales".into(),
                 product_label: "Sales".into(),
                 shell_front: false,
+                purchase_purpose: "new-work".into(),
+                source_record: false,
                 href: "https://sales.test/sso/start?next=%2Flaunch%3FcompanyId%3Dc1%26next%3D%252Fholdings%252Facme%252Fsales%252Forders"
                     .into(),
             },
@@ -915,10 +942,17 @@ mod tests {
                 holding: "Acme".into(),
                 company: "Acme Co".into(),
                 workspace: "Main Store".into(),
+                branch: Some("Main Store".into()),
+                scope: HoldingWorkspaceScope::Branch {
+                    holding_slug: "acme".into(),
+                    branch_slug: "main-store".into(),
+                },
                 company_id: "c1".into(),
                 product_id: "pos".into(),
                 product_label: "Point of sale".into(),
                 shell_front: true,
+                purchase_purpose: "history".into(),
+                source_record: true,
                 href: "https://pos.test/sso/start?next=%2Facme%2Facme-co%2Fholding%2F".into(),
             },
         ];
@@ -926,6 +960,9 @@ mod tests {
             holding: "Acme".into(),
             company: "Acme Co".into(),
             workspace: "Acme Co".into(),
+            scope: HoldingWorkspaceScope::Holding {
+                holding_slug: "acme".into(),
+            },
             company_id: "c1".into(),
             management: false,
             href: "https://admin.test/sso/start?next=%2Fadmin%2Flaunch%3FcompanyId%3Dc1%26next%3D%252Fholdings%252Facme%252Fadministration"
@@ -936,6 +973,18 @@ mod tests {
         assert_eq!(workspaces[0].label, "Acme · Acme Co · Sales");
         assert_eq!(workspaces[0].kind, SwitcherWorkspaceKind::Work);
         assert_eq!(workspaces[0].target, "/holdings/acme/sales/orders");
+        assert_eq!(workspaces[0].holding, "Acme");
+        assert_eq!(workspaces[0].company, "Acme Co");
+        assert_eq!(workspaces[0].workspace, "Acme Co");
+        assert_eq!(workspaces[0].branch, None);
+        assert_eq!(
+            workspaces[0].scope,
+            HoldingWorkspaceScope::Holding {
+                holding_slug: "acme".into()
+            }
+        );
+        assert_eq!(workspaces[0].purchase_purpose.as_deref(), Some("new-work"));
+        assert!(!workspaces[0].source_record);
         assert_eq!(
             workspaces[1].label,
             "Acme · Acme Co · Main Store · Point of sale"
@@ -947,6 +996,9 @@ mod tests {
             "Acme · Acme Co · Acme Co · Administration"
         );
         assert_eq!(workspaces[2].kind, SwitcherWorkspaceKind::Admin);
+        assert_eq!(workspaces[2].purchase_purpose, None);
+        assert!(!workspaces[2].management);
+        assert_eq!(workspaces[2].scope.holding_slug(), "acme");
         assert_eq!(workspaces[2].product_id, "admin");
         assert_eq!(workspaces[2].target, "/holdings/acme/administration");
     }

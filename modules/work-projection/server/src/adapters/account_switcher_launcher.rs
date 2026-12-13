@@ -1510,10 +1510,14 @@ pub fn product_choices_for_candidate(
             holding: candidate.holding_label.clone(),
             company: candidate.company_label.clone(),
             workspace: candidate.workspace_label.clone(),
+            branch: candidate.branch_label.clone(),
+            scope: candidate.scope.clone(),
             company_id: candidate.company_id.clone(),
             product_id: definition.id.clone(),
             product_label,
             shell_front: definition.shell_front,
+            purchase_purpose: decision.purpose.clone(),
+            source_record: decision.source_record,
             href,
         });
     }
@@ -1560,6 +1564,7 @@ pub fn admin_choices_for_candidate(
             holding: candidate.holding_label.clone(),
             company: candidate.company_label.clone(),
             workspace: candidate.workspace_label.clone(),
+            scope: candidate.scope.clone(),
             company_id: candidate.company_id.clone(),
             management,
             href: format!("{origin}/sso/start?next={}", form_encode(&launch)),
