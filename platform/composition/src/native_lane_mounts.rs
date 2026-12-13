@@ -1550,17 +1550,20 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_WORK_CALENDAR_READ_INVALID")?,
     );
 
-    // Collaboration: calendar GET reads and announcement commands
-    // (POST, Slice 1). One owner-local backend per Holding over the
-    // Holding pool with session-backed actor resolution, bound with
-    // the registered Holding id via `with_purchase_holding` so the
-    // manual purchase boundary can attach in non-disabled modes.
+    // Collaboration: calendar GET reads and POST commands
+    // (announcements, appointment invitations, the appointment
+    // lifecycle slice, and preparation-task / roster-shift kinds).
+    // One owner-local backend per Holding over the Holding pool with
+    // session-backed actor resolution, bound with the registered
+    // Holding id via `with_purchase_holding` so the manual purchase
+    // boundary can attach in non-disabled modes.
     // Product stamp per registered host kind (retained
     // `productHostForHost`): the Holding host is no product host, so
     // `Other`; a registered `people` product origin for the same
     // Holding keeps `People`, which 404s announcement/appointment
     // actions exactly as retained. The appointments route and the
-    // POST catch-all stay gateway-unflipped (no templates).
+    // POST catch-all are gateway-flipped (templates in
+    // `scripts/local/native-api-paths.json`).
     {
         let mut calendar_targets = Vec::new();
         let mut calendar_post_targets = Vec::new();
