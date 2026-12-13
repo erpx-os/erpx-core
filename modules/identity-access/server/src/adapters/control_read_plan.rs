@@ -1665,7 +1665,7 @@ pub const SQL_LOCK_IAM_REVIEWS_SHARE: &str = "LOCK TABLE iam_reviews IN SHARE MO
 pub const PC_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS: &str = "pc_lifecycle_revoke_case_assignments";
 pub const SQL_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS: &str = "UPDATE assignments SET revoked_at=?,version=version+1 WHERE id IN (SELECT assignment_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=?) AND revoked_at IS NULL";
 pub const PC_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS_PG: &str = "pc_lifecycle_revoke_case_assignments_pg";
-pub const SQL_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS_PG: &str = "UPDATE assignments SET revoked_at=?,version=version+1 WHERE id IN (SELECT assignment_id FROM people_lifecycle_grants WHERE case_id=?) AND revoked_at IS NULL";
+pub const SQL_LIFECYCLE_REVOKE_CASE_ASSIGNMENTS_PG: &str = "UPDATE assignments SET revoked_at=$2,version=version+1 WHERE id IN (SELECT assignment_id FROM people_lifecycle_grants WHERE case_id=$1) AND revoked_at IS NULL";
 pub const PC_IAM_REVIEW_INSERT: &str = "pc_iam_review_insert";
 pub const SQL_IAM_REVIEW_INSERT: &str = "INSERT INTO iam_reviews(id,company_id,kind,payload,created_by,created_person,created_at,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8)";
 /// Caller-unit statement twins of the remaining Holding-unit worker
@@ -1707,9 +1707,9 @@ pub const SQL_ACCESS_REVIEW_ALERT_AUTHORITY: &str = "SELECT 1 FROM iam_access_re
 pub const PC_INVITATION_REVIEW_STATUS: &str = "pc_invitation_review_status";
 pub const SQL_INVITATION_REVIEW_STATUS: &str = "SELECT status FROM iam_reviews WHERE kind='invitation.authorize' AND payload->>'invitationId'=? ORDER BY created_at DESC LIMIT 1";
 pub const PC_DIRECTORY_FIELD_STATE: &str = "pc_directory_field_state";
-pub const SQL_DIRECTORY_FIELD_STATE: &str = "SELECT s.*,c.version connection_version FROM people_directory_state s JOIN iam_connections c ON c.id=s.connection_id WHERE s.connection_id=? AND s.company_id=? AND c.status='active'";
+pub const SQL_DIRECTORY_FIELD_STATE: &str = "SELECT s.*,c.version connection_version FROM people_directory_state s JOIN iam_connections c ON c.id=s.connection_id WHERE s.connection_id=$1 AND s.company_id=$2 AND c.status='active'";
 pub const PC_DIRECTORY_FIELD_IDENTITIES: &str = "pc_directory_field_identities";
-pub const SQL_DIRECTORY_FIELD_IDENTITIES: &str = "SELECT i.* FROM iam_identities i WHERE i.connection_id=? AND i.company_id=? AND i.user_id IS NOT NULL AND people_person_user($2,$3,i.user_id) AND EXISTS(SELECT 1 FROM iam_members m WHERE m.company_id=i.company_id AND m.user_id=i.user_id AND m.identity_id=i.id AND m.status='active')";
+pub const SQL_DIRECTORY_FIELD_IDENTITIES: &str = "SELECT i.* FROM iam_identities i WHERE i.connection_id=$1 AND i.company_id=$2 AND i.user_id IS NOT NULL AND people_person_user($2,$3,i.user_id) AND EXISTS(SELECT 1 FROM iam_members m WHERE m.company_id=i.company_id AND m.user_id=i.user_id AND m.identity_id=i.id AND m.status='active')";
 
 
 
