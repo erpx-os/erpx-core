@@ -4,7 +4,8 @@
 //! read family in `adapters/learning-read-sql.ts`. The exact bytes now live in
 //! this owner's JSON contract, bound into Rust with `include_str!` and imported
 //! by the TypeScript adapter. No caller supplies SQL: the probe substitutes
-//! only the frozen union and the owner-controlled alias.
+//! only the frozen union and the owner-controlled alias. The clock and
+//! actor-scope templates carry the same contract (R8W267).
 use serde::Deserialize;
 use std::sync::OnceLock;
 
@@ -17,6 +18,10 @@ pub struct LearningNativeSources {
     pub native_sources: String,
     #[serde(rename = "nativeSourceProbe")]
     pub native_source_probe: String,
+    #[serde(rename = "clockProbe")]
+    pub clock_probe: String,
+    #[serde(rename = "actorScopeExistsProbe")]
+    pub actor_scope_exists_probe: String,
 }
 
 static SOURCES: OnceLock<LearningNativeSources> = OnceLock::new();
@@ -39,6 +44,28 @@ pub fn render_learning_native_source_probe(alias: &str) -> String {
         .native_source_probe
         .replace("{nativeSources}", learning_native_source_union_sql())
         .replace("{alias}", alias)
+}
+
+/// Render the clock probe with the caller-owned package-clock fragment.
+/// The fragment is the commercial owner's clock SQL, never caller SQL.
+pub fn render_learning_clock_probe(clock_sql: &str) -> String {
+    learning_native_sources()
+        .clock_probe
+        .replace("{clockSql}", clock_sql)
+}
+
+/// Render the actor-scope existence probe. Replacement order mirrors the
+/// TypeScript bridge (`spacing`, then `columns`, then the assignment read).
+pub fn render_learning_actor_scope_exists_probe(
+    columns: &str,
+    spacing: &str,
+    assignment_read_sql: &str,
+) -> String {
+    learning_native_sources()
+        .actor_scope_exists_probe
+        .replace("{spacing}", spacing)
+        .replace("{columns}", columns)
+        .replace("{assignmentReadSql}", assignment_read_sql)
 }
 
 #[cfg(test)]
@@ -76,7 +103,7 @@ mod tests {
     fn contract_bytes_are_pinned() {
         assert_eq!(
             digest(LEARNING_NATIVE_SOURCES_JSON),
-            "cdf39beb66d1b850542ae2d07a0987542a8346a97bf94a2669da5d2d1e21105b"
+            "6c306001b426c0b89e9308f45dcf3aedb0e3e4cd9060b77280058ba62402413f"
         );
     }
 
@@ -112,5 +139,39 @@ mod tests {
                 assert!(!sql.to_uppercase().contains(write), "{write}");
             }
         }
+    }
+
+    /// Clock and actor-scope templates migrated from the retired TypeScript
+    /// frame in `adapters/learning-read-sql.ts` (R8W267). Renders must keep
+    /// the exact pre-move bytes for both spacings.
+    #[test]
+    fn clock_probe_template_matches_typescript_bytes() {
+        let sources = learning_native_sources();
+        assert_eq!(sources.clock_probe, "MATERIALIZED (SELECT {clockSql} now_ms)");
+        let rendered = render_learning_clock_probe(
+            "floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+        );
+        assert_eq!(
+            rendered,
+            "MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
+        );
+        assert!(!rendered.contains('{'));
+    }
+
+    #[test]
+    fn actor_scope_template_matches_typescript_bytes() {
+        let sources = learning_native_sources();
+        assert_eq!(
+            sources.actor_scope_exists_probe,
+            "EXISTS(SELECT 1 FROM{spacing}(SELECT {columns}){spacing}learning_actor_scope WHERE {assignmentReadSql})"
+        );
+        assert_eq!(
+            render_learning_actor_scope_exists_probe("a,b", "", "ASG"),
+            "EXISTS(SELECT 1 FROM(SELECT a,b)learning_actor_scope WHERE ASG)"
+        );
+        assert_eq!(
+            render_learning_actor_scope_exists_probe("a,b", " ", "ASG"),
+            "EXISTS(SELECT 1 FROM (SELECT a,b) learning_actor_scope WHERE ASG)"
+        );
     }
 }

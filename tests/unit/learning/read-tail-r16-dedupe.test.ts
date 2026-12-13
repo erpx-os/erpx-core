@@ -64,7 +64,7 @@ describe('Learning read-tail r16 scope row', () => {
     const shared = src('learning-read-sql.ts');
     expect(shared.match(/export const scopeRow =/g) ?? []).toHaveLength(0);
     expect(shared.match(/const scopeRow =/g) ?? []).toHaveLength(1);
-    expect(shared).toContain('EXISTS(SELECT 1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope');
+    expect(shared).toContain('EXISTS${imageChildFrame(`1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope WHERE ');
 
     const records = src('record-purchases.ts');
     expect(records.match(/scopeRow\(/g) ?? []).toHaveLength(0);

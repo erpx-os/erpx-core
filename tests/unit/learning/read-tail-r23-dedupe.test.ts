@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
+import { assignmentReadSql } from '@erpx/identity-access-server/public/record-source-authority';
+import {
+  actorScopeExistsProbe,
+  clockedSourceCte,
+} from '../../../modules/learning/server/src/adapters/learning-read-sql';
 const imageChildFrame = (aggregate: string, source: string, separator = ' ') => `(SELECT ${aggregate}${separator}${source})`;
 const scopeRow = (columns: string) => imageChildFrame(columns, '', '');
 
@@ -118,7 +124,7 @@ describe('Learning read-tail r23 scope-row frame fold', () => {
   test('all callers, binds, native sources and locks stay untouched', () => {
     const shared = src('learning-read-sql.ts');
     expect((shared.match(/scopeRow\(/g) ?? []).length).toBeGreaterThanOrEqual(1);
-    expect(shared).toContain('EXISTS(SELECT 1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope');
+    expect(shared).toContain('EXISTS${imageChildFrame(`1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope WHERE ');
     const records = src('record-purchases.ts');
     expect(records.match(/scopeRow\(/g) ?? []).toHaveLength(0);
     expect(records).not.toContain('scopeRow');
@@ -195,5 +201,61 @@ describe('Learning read-tail r23 invariants', () => {
     expect(selectCount(src('executive-metric-projections.ts'))).toBe(0);
     expect(src('native_lane_31/postgres.rs')).toContain('SELECT e.id,e.assignment_id,e.version event_version,e.status,e.created_at,c.title course_title');
     expect(selectCount(src('learning.ts'))).toBe(0);
+  });
+});
+
+// Pre-r25 rendered bytes, captured verbatim at HEAD 55f9e68a
+// (learning-read-sql.ts). Byte-identity oracles only; never live query
+// sources. Binds stay with callers.
+const preClockProbe = `MATERIALIZED (SELECT ${packageClockSql} now_ms)`;
+const preActorScope = (columns: string, spacing = '') =>
+  `EXISTS(SELECT 1 FROM${spacing}(SELECT ${columns})${spacing}learning_actor_scope WHERE ${assignmentReadSql('learning_actor_scope', 'records.read')})`;
+
+describe('Learning read-tail r25 clock/actor-scope fold', () => {
+  test('clockedSourceCte renders both pre-dedupe literals byte-for-byte', () => {
+    expect(clockedSourceCte('learning_source_clock')).toBe(`WITH learning_source_clock AS ${preClockProbe}`);
+    expect(clockedSourceCte('evaluation_learning_clock', '')).toBe(
+      `WITH evaluation_learning_clock AS MATERIALIZED(SELECT ${packageClockSql} now_ms)`,
+    );
+    expect(clockedSourceCte('learning_metric_clock', '  ')).toBe(
+      `WITH learning_metric_clock AS MATERIALIZED  (SELECT ${packageClockSql} now_ms)`,
+    );
+    readOnly(clockedSourceCte('learning_source_clock'));
+  });
+
+  test('actorScopeExistsProbe renders both spacings byte-for-byte', () => {
+    for (const spacing of ['', ' ']) {
+      const rendered = actorScopeExistsProbe('a.company_id,a.branch_id,a.department_id', spacing);
+      expect(rendered).toBe(preActorScope('a.company_id,a.branch_id,a.department_id', spacing));
+      readOnly(rendered);
+    }
+    expect(actorScopeExistsProbe('learning_source.company_id,?::text branch_id,?::text department_id', ' ')).toBe(
+      preActorScope('learning_source.company_id,?::text branch_id,?::text department_id', ' '),
+    );
+  });
+
+  test('both heads delegate through the single imageChildFrame SELECT', () => {
+    const shared = src('learning-read-sql.ts');
+    expect(shared).toContain("const clockProbe = `MATERIALIZED ${imageChildFrame(`${packageClockSql} now_ms`, '', '')}`;");
+    expect(shared).toContain(
+      "EXISTS${imageChildFrame(`1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope WHERE ${assignmentReadSql('learning_actor_scope','records.read')}`, '', '')}",
+    );
+    expect(shared).not.toContain('EXISTS(SELECT');
+    expect(shared).not.toContain('MATERIALIZED (SELECT');
+    expect(shared.match(/const imageChildFrame =/g) ?? []).toHaveLength(1);
+    expect(selectCount(shared)).toBe(1);
+  });
+
+  test('tree-wide SELECT census is the one shared head', () => {
+    let total = 0;
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = resolve(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name.endsWith('.ts')) total += selectCount(readFileSync(path, 'utf8'));
+      }
+    };
+    walk(srcRoot);
+    expect(total).toBe(1);
   });
 });

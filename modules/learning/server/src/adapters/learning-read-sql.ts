@@ -1,6 +1,7 @@
-/** Owner-local byte-identical read SQL shared across Learning adapters. A single
- * text source keeps equivalent actor-scope, clock and course-image fragments
- * from drifting apart. */
+/** Owner-local read fragments shared across Learning adapters. Every byte
+ * now lives in the native owner contract (`learning-native-sources.json`,
+ * bound into Rust with `include_str!`); this module only substitutes the
+ * closed owner-controlled tokens and fails closed on a missing token. */
 import {packageClockSql} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import contract from './learning-native-sources.json' with {type:'json'};
@@ -17,31 +18,8 @@ const fill = (template: string, values: Record<string, string>) => {
   return rendered;
 };
 
-
-/** r15 — assignment-child image frame. The three nested child reads of the
- * attachment image share the same subquery framing; only the aggregate, source
- * and separator vary. Binds stay at the caller so each rendered frame keeps its
- * exact pre-dedupe bytes.
- * r25 — the clock probe and the actor-scope EXISTS head are the same frame
- * with empty source and separator (the frame paren serves as the MATERIALIZED
- * / EXISTS paren), so this renderer now owns the file's only query head. */
-const imageChildFrame = (aggregate: string, source: string, separator = ' ') =>
-  `(SELECT ${aggregate}${separator}${source})`;
-
-
-/** r16 — scope row. The actor-scope, source-record and settlement-scope rows
- * share the same parenthesized column list; only the columns vary. Binds stay
- * with the callers, so every rendered row keeps its exact pre-dedupe bytes.
- * r23 — that frame is exactly the r15 imageChildFrame head with empty source
- * and separator; its one query head now lives in that owner-local renderer. */
-const scopeRow = (columns: string) => imageChildFrame(columns, '', '');
-
-
-const clockProbe = `MATERIALIZED ${imageChildFrame(`${packageClockSql} now_ms`, '', '')}`;
-
 /** The Learning source-union rows are emitted byte-identically by every ownership
- * probe; the exact union and its probe head now live in the native owner
- * contract, so no statement byte remains in TypeScript. */
+ * probe; the exact union and its probe head live in the native owner contract. */
 const learningNativeSources=contract.nativeSources;
 
 /** Native-source existence probe, parameterized only by the source alias; every
@@ -49,18 +27,14 @@ const learningNativeSources=contract.nativeSources;
 export const nativeSourceProbe = (alias: string) =>
   fill(contract.nativeSourceProbe, {nativeSources: learningNativeSources, alias});
 
-
-/** r7 — actor-scope existence probe. The spacing parameter preserves the two
+/** Actor-scope existence probe. The spacing parameter preserves the two
  * byte-identical renderings already emitted by the read tail. */
-export const actorScopeExistsProbe = (columns: string, spacing = '') => `EXISTS${imageChildFrame(`1 FROM${spacing}${scopeRow(columns)}${spacing}learning_actor_scope WHERE ${assignmentReadSql('learning_actor_scope','records.read')}`, '', '')}`;
+export const actorScopeExistsProbe = (columns: string, spacing = '') =>
+  fill(contract.actorScopeExistsProbe, {spacing, columns, assignmentReadSql: assignmentReadSql('learning_actor_scope','records.read')});
 
+/** Clocked source CTE head. The clock body stays the single byte source in
+ * the native contract; only the clock alias and the MATERIALIZED spacing vary. */
+const clockProbe = fill(contract.clockProbe, {clockSql: packageClockSql});
 
-
-
-/** r13 — clocked source CTE head. The three clocked read sites share the same
- * WITH frame; only the clock alias and the MATERIALIZED spacing vary. clockProbe
- * remains the single byte source for the clock body. */
 export const clockedSourceCte = (alias: string, separator = ' ') =>
   `WITH ${alias} AS ${clockProbe.replace('MATERIALIZED (', `MATERIALIZED${separator}(`)}`;
-
-

@@ -15,11 +15,10 @@ function visible(actor:WorkContext,id:string,company:string){
 }
 /** Evaluation may cite only an actual currently readable Learning result. */
 
-export async function learningSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
+export async function learningSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'staff'|'inbox'){
  const mode=await learningPackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'learn.assignments'});return {where:'TRUE',args:[] as unknown[]};}
- const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='records'?'workspace_records.company_id':surface==='staff'?'staff_notifications.company_id':'e.company_id',kind=surface==='staff'?'staff_notifications.record_type':'e.source_type',relevant=surface==='records'?`EXISTS(${nativeSourceProbe('actual_learning')} WHERE actual_learning.id=${id})`:`${kind} IN ('learning_course','learning_assignment','learning_result','learning_certificate','learning_certificate_revocation','learning_eligibility_handoff')`,scope=visible(actor,id,company);
- let generic='';if(surface==='records'){const access=await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'learn.assignments'});generic=` AND (module_id<>'learning' OR ${access.history?'TRUE':'FALSE'})`;}
- return {where:`(NOT (${relevant}) OR ${scope.sql})${generic}`,args:scope.args};
+ const id=surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='staff'?'staff_notifications.company_id':'e.company_id',kind=surface==='staff'?'staff_notifications.record_type':'e.source_type',relevant=`${kind} IN ('learning_course','learning_assignment','learning_result','learning_certificate','learning_certificate_revocation','learning_eligibility_handoff')`,scope=visible(actor,id,company);
+ return {where:`(NOT (${relevant}) OR ${scope.sql})`,args:scope.args};
 }
 export async function filterLearningWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
  if(await learningPackageEnforcementMode()==='disabled'||!items.some(item=>item.type==='learning_assignment'))return items;
