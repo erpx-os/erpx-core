@@ -142,12 +142,8 @@ impl<C: Clock + Send + Sync + 'static> RecordsPreviewService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company().clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
-                return Err(scope());
-            }
             request.mutation = false;
             Ok(request)
         }
@@ -167,7 +163,6 @@ impl<C: Clock + Send + Sync + 'static> RecordsPreviewService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding_id().clone();
-        let company = self.configuration.company().clone();
         let clock = self.clock.clone();
         let request = request.clone();
         self.authorizer
@@ -179,12 +174,11 @@ impl<C: Clock + Send + Sync + 'static> RecordsPreviewService<C> {
                 RecordsSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
                     let clock = clock.clone();
                     let request_id = request_id.clone();
                     let request = request.clone();
                     Box::pin(async move {
-                        authorize(current, &holding, &company)?;
+                        authorize(current, &holding)?;
                         let data = preview(
                             connection,
                             current,
@@ -207,10 +201,8 @@ impl<C: Clock + Send + Sync + 'static> RecordsPreviewService<C> {
 fn authorize(
     current: &AuthorizedWorkContext,
     holding: &HoldingId,
-    company: &erpx_platform_shared_server::public::CompanyId,
 ) -> Result<(), BusinessError> {
-    let selected = current.selection();
-    if current.holding_id() != holding || selected.workspace().company_id != *company {
+    if current.holding_id() != holding {
         return Err(scope());
     }
     current.require_permission("records.read")

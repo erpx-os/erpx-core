@@ -151,7 +151,7 @@ function selected(config: Settings, actor: WorkContext): Holding {
   const holding = config.holdings.find(
     (item) => item.holdingSlug === actor.holdingSlug && item.holdingId === actor.holdingId,
   );
-  if (!holding || !actor.authority || !actor.iam || holding.companyId !== actor.companyId)
+  if (!holding || !actor.authority || !actor.iam)
     return unavailable();
   return holding;
 }

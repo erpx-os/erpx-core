@@ -274,12 +274,8 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
-                return Err(scope());
-            }
             request.mutation = false;
             Ok(request)
         }
@@ -297,7 +293,6 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let module_id_task = module_id.clone();
         let record_id_task = record_id.clone();
@@ -310,14 +305,11 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                 RecordsSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
                     let clock = clock.clone();
                     let module_id = module_id_task.clone();
                     let record_id = record_id_task.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if current.holding_id() != &holding {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -357,7 +349,6 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let page_text = page.to_string();
         self.authorizer
@@ -369,15 +360,12 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                 RecordsSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
                     let clock = clock.clone();
                     let module_id = module_id.clone();
                     let record_id = record_id.clone();
                     let page_text = page_text.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if current.holding_id() != &holding {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -410,7 +398,6 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let (is_page, module_id, section_id, q, cursor) = match command {
             RecordsRegistryHttpCommand::List {
@@ -453,16 +440,13 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                 RecordsSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
                     let clock = clock.clone();
                     let module_id = module_id.clone();
                     let section_id = section_id.clone();
                     let q = q.clone();
                     let cursor = cursor.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if current.holding_id() != &holding {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -909,10 +893,13 @@ impl<C: Clock + Send + Sync + 'static> RecordsBackend<C> {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
+        let company =
+            unique_request_header(headers, "x-erpx-context-company")?.ok_or_else(scope)?;
+        let company_id = CompanyId::new(company).map_err(|_| scope())?;
         Ok((
             inbound.into_proof(),
             HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
+                company_id,
                 branch_slug: branch,
                 department_slug: department,
                 expected: None,
