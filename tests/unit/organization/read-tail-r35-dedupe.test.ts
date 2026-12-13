@@ -81,12 +81,11 @@ describe('Organization read-tail r35 bare owner projection family', () => {
     for (const kind of ['department_id', 'company_id', 'person_id', 'updated_by', 'updated_at', 'department_heads', 'engagement_id', 'previous_level_id', 'level_id', 'actor_id', 'command_id', 'created_at', 'staff_level_history', 'level_number', 'spending_template_publish', 'spending_template_read', 'spending_approval_templates', 'exceptions_json']) expect(nativeRs).toContain(kind);
   });
 
-  test('remaining spaced JOIN constants stay byte-identical and are not merged', async () => {
+  test('remaining spaced JOIN clause stays byte-identical', async () => {
     const spaced = await import('../../../modules/organization/server/src/adapters/organization-nodes-spaced-projections');
-    expect(spaced.ORG_NODES_SPACED_CLAUSE('JOIN', 'c')).toBe(spaced.ORG_NODES_SPACED_C_JOIN);
-    expect(spaced.ORG_NODES_SPACED_CLAUSE('JOIN', 'n')).toBe(spaced.ORG_NODES_SPACED_N_JOIN);
-    expect(spaced.ORG_NODES_SPACED_CLAUSE('JOIN', 'b')).toBe(spaced.ORG_NODES_SPACED_B_JOIN);
-    expect(spaced.ORG_NODES_SPACED_C_JOIN).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) c');
+    expect(spaced.ORG_NODES_SPACED_CLAUSE('JOIN', 'c')).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) c');
+    expect(spaced.ORG_NODES_SPACED_CLAUSE('JOIN', 'n')).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) n');
+    expect(spaced.ORG_NODES_SPACED_CLAUSE('JOIN', 'b')).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) b');
   });
 
   test('inline bare-projection literals are gone and each source map delegates', async () => {

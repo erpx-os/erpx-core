@@ -47,6 +47,6 @@ describe('Organization active-position family retired to native owner', () => {
       }
     };
     walk(srcRoot);
-    expect(space).toBe(47);
+    expect(space).toBe(43);
   });
 });

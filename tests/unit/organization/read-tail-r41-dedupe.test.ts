@@ -100,7 +100,7 @@ describe('Organization read-tail r41 byte-identical families', () => {
     };
     walk(srcRoot);
     // r41 collapses three relocation-snapshot reads into one shared source (-2).
-    expect(space).toBe(47);
+    expect(space).toBe(43);
     expect(space).toBeLessThan(251);
   });
 });

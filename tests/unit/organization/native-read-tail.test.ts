@@ -345,10 +345,10 @@ describe('Organization owner-local read tail', () => {
     expect(readdirSync(resolve(__dirname, '../../../modules/organization/server/src/public'))).not.toContain('learning-talent-snapshot-sources.ts');
     expect(cn.organization_channels_organization_nodes_n_from).toBe(c.ORG_NODES_SPACED_CLAUSE('FROM','n'));
     expect(c.ORG_NODES_SPACED_CLAUSE('FROM','n')).toBe('FROM (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) n');
-    expect(c.ORG_NODES_SPACED_C_JOIN).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) c');
+    expect(c.ORG_NODES_SPACED_CLAUSE('JOIN','c')).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) c');
     expect(c.ORG_NODES_SPACED_CLAUSE('FROM','b')).toBe('FROM (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) b');
-    expect(c.ORG_NODES_SPACED_N_JOIN).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) n');
-    expect(c.ORG_NODES_SPACED_B_JOIN).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) b');
+    expect(c.ORG_NODES_SPACED_CLAUSE('JOIN','n')).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) n');
+    expect(c.ORG_NODES_SPACED_CLAUSE('JOIN','b')).toBe('JOIN (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) b');
   });
 
   it('retired: the IAM snapshot and shared read-tail TS producers are absent; spaced C_FROM literal retained', async () => {
@@ -477,7 +477,7 @@ describe('Organization read-tail r30 native cutover — finance starter node lis
       }
     };
     walk(srcRoot);
-    expect(total).toBe(47);
+    expect(total).toBe(43);
     expect(total).toBeLessThan(189);
     // The shared read literal was fully deleted from people-lifecycle-facts.ts
     // after both former consumers moved to the native owner, so the file KPI
