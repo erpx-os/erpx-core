@@ -452,6 +452,7 @@ mod tests {
         // Published, same-Company post only; candidates are the user's own
         // current (unrevoked, in-window) assignments in stable id order.
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("p.state = 'published'"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("p.id = $1"));
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("p.company_id = $2"));
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("a.user_id = $3"));
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("a.revoked_at IS NULL"));
@@ -467,6 +468,21 @@ mod tests {
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("sp.user_id = a.user_id"));
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("mm.user_id = a.user_id"));
         assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("NOT mt.organization_managed"));
+        // Branch/department placement resolves on the candidate scope.
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains(
+            "p.department_id IS NOT NULL AND a.scope_kind = 'department' AND a.scope_node_id = p.department_id"
+        ));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("a.scope_kind = 'holding'"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains(
+            "a.scope_kind = 'branch' AND a.scope_node_id = p.branch_id"
+        ));
+        // Open audiences admit any placement-valid candidate; project
+        // audiences resolve on the owner or a member row.
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains(
+            "p.audience_kind IS NULL OR p.audience_kind IN ('company','branch','department')"
+        ));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("pr.owner_user_id = a.user_id"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("pm.user_id = a.user_id"));
     }
 
     #[test]
