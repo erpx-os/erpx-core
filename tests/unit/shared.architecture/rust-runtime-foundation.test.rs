@@ -294,3 +294,111 @@ fn native_engineering_roster_matches_actual_typescript_on_json_values() {
         .collect();
     assert_eq!(actual, expected);
 }
+
+// Gateway native templates (migrate.runtime.gateway-native-templates):
+// the Rust constants must stay 1:1 with the lead-owned pin file slice.
+#[test]
+fn gateway_native_templates_match_pin_slice_exactly() {
+    use erpx_platform_runtime_server::public::gateway_native_templates::*;
+    fn fam(path: &str) -> Option<GwFamily> {
+        if path.starts_with("iam/") {
+            Some(GwFamily::Iam)
+        } else if path.starts_with("leave") {
+            Some(GwFamily::Leave)
+        } else if path.starts_with("executive") {
+            Some(GwFamily::Executive)
+        } else if path.starts_with("commerce/") && path != "commerce/fulfillments/{id}/invoice" {
+            Some(GwFamily::Commerce)
+        } else if path.starts_with("expenses") {
+            Some(GwFamily::Expenses)
+        } else if path.contains("invoice") {
+            Some(GwFamily::Invoicing)
+        } else if path.starts_with("calendar") {
+            Some(GwFamily::Calendar)
+        } else {
+            None
+        }
+    }
+    let pin: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../scripts/local/native-api-paths.json"
+    ))
+    .unwrap();
+    let expected: Vec<(GwFamily, &str, &str)> = pin["holdingPaths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| {
+            let p = r["path"].as_str().unwrap();
+            fam(p).map(|f| (f, r["method"].as_str().unwrap(), p))
+        })
+        .collect();
+    let actual: Vec<(GwFamily, &str, &str)> = GW_TEMPLATES
+        .iter()
+        .map(|x| (x.family, x.method, x.path))
+        .collect();
+    assert_eq!(actual.len(), 121);
+    assert_eq!(actual, expected);
+    for (family, want) in [
+        (GwFamily::Iam, 19),
+        (GwFamily::Leave, 10),
+        (GwFamily::Executive, 15),
+        (GwFamily::Commerce, 35),
+        (GwFamily::Expenses, 20),
+        (GwFamily::Invoicing, 12),
+        (GwFamily::Calendar, 10),
+    ] {
+        assert_eq!(gw_count(family), want, "family {}", family.as_str());
+    }
+    let prefixes: Vec<&str> = pin["holdingPrefixes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .filter(|p| fam(p) == Some(GwFamily::Calendar))
+        .collect();
+    let actual_prefixes: Vec<&str> = GW_PREFIXES.iter().map(|(_, p)| *p).collect();
+    assert_eq!(actual_prefixes, prefixes);
+    let platform: Vec<(String, String, String)> = pin["platform"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["path"].as_str().unwrap().contains("executive"))
+        .map(|r| {
+            (
+                r["host"].as_str().unwrap().to_owned(),
+                r["method"].as_str().unwrap().to_owned(),
+                r["path"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(GW_PLATFORM.len(), platform.len());
+    for (i, (h, m, p)) in platform.iter().enumerate() {
+        assert_eq!(GW_PLATFORM[i], (h.as_str(), m.as_str(), p.as_str()));
+    }
+}
+
+#[test]
+fn gateway_native_template_matching_mirrors_gateway_semantics() {
+    use erpx_platform_runtime_server::public::gateway_native_templates::*;
+    assert!(gw_is_native("POST", "leave-requests/abc/approve"));
+    assert!(gw_is_native("PATCH", "leave-requests/abc"));
+    assert!(gw_is_native("GET", "commerce/orders/x1"));
+    assert!(gw_is_native("POST", "commerce/fulfillments/f1/invoice"));
+    assert!(gw_is_native("POST", "expenses/e1/payments/p1/confirm"));
+    assert!(gw_is_native("DELETE", "calendar/anything/deep"));
+    assert!(gw_is_native("GET", "calendar"));
+    assert!(!gw_is_native("GET", "leave-requests/abc/approve"));
+    assert!(!gw_is_native("POST", "leave-requests/%2e%2e/approve"));
+    assert!(!gw_is_native("POST", "leave-requests/%2F/approve"));
+    assert!(!gw_is_native("POST", "leave-requests/%zz/approve"));
+    assert!(!gw_is_native("DELETE", "leave-requests"));
+    assert!(!gw_is_native("GET", "iam/unknown"));
+    assert!(gw_template_matches("a/{id}/b", "a/x%20y/b"));
+    assert!(!gw_template_matches("a/{id}/b", "a/%2e/b"));
+    assert!(!gw_template_matches("a/{1bad}/b", "a/x/b"));
+    let expanded = gw_expand("acme.jesadakorn.com", "acme");
+    assert_eq!(expanded.len(), 1 + 121 + 2);
+    assert_eq!(expanded[0], "acme.jesadakorn.com|/api/v1/holdings/acme/calendar");
+    assert_eq!(expanded[1], "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections");
+    assert_eq!(expanded[expanded.len() - 1], "erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive");
+}

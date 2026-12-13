@@ -1,4 +1,6 @@
 import { afterEach,beforeEach,it,expect,vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { gwCount, gwExpand, gwIsNative, gwPlatform, gwPrefixes, gwTemplateMatches, gwTemplates, type GwFamily } from "@erpx/platform-runtime-server/public/gateway-native-templates";
 import { proxy as accountProxy } from "../../../apps/account/src/proxy";
 import { appProxy } from "../../../scripts/local/app-proxy";
 import { NextRequest } from 'next/server';
@@ -412,4 +414,26 @@ it('redirects exact retained People account bookmarks through normal owner SSO w
  expect(target.origin).toBe('https://people-dev-erpx.jesadakorn.com');expect(target.pathname).toBe(base+'/people-organization/people/external/teams');expect(target.searchParams.get('subject')).toBe('account-one');
  expect(request(base+'/people-organization/people/unclassified').headers.get('location')).toBeNull();
  expect(request('/api/v1/holdings/acme/people/access').headers.get('location')).toBeNull();
+});
+it('keeps gateway native templates 1:1 with the pin slice for IAM leave executive commerce expenses invoicing calendar',()=>{
+ const fam=(p:string):GwFamily|undefined=>p.startsWith('iam/')?'iam':p.startsWith('leave')?'leave':p.startsWith('executive')?'executive':p.startsWith('commerce/')&&p!=='commerce/fulfillments/{id}/invoice'?'commerce':p.startsWith('expenses')?'expenses':p.includes('invoice')?'invoicing':p.startsWith('calendar')?'calendar':undefined;
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[];platform:{host:string;method:string;path:string}[]};
+ const expected=pin.holdingPaths.flatMap(r=>{const f=fam(r.path);return f?[{family:f,method:r.method,path:r.path}]:[];});
+ expect(gwTemplates).toEqual(expected);
+ expect(gwTemplates.length).toBe(121);
+ for(const [family,want] of [['iam',19],['leave',10],['executive',15],['commerce',35],['expenses',20],['invoicing',12],['calendar',10]] as const)expect(gwCount(family)).toBe(want);
+ expect(gwPrefixes.map(x=>x.prefix)).toEqual(pin.holdingPrefixes.filter(p=>fam(p)==='calendar'));
+ expect(gwPlatform).toEqual(pin.platform.filter(r=>r.path.includes('executive')));
+ expect(gwIsNative('POST','leave-requests/abc/approve')).toBe(true);
+ expect(gwIsNative('DELETE','calendar/anything/deep')).toBe(true);
+ expect(gwIsNative('GET','leave-requests/abc/approve')).toBe(false);
+ expect(gwIsNative('POST','leave-requests/%2e%2e/approve')).toBe(false);
+ expect(gwIsNative('POST','leave-requests/%zz/approve')).toBe(false);
+ expect(gwIsNative('DELETE','leave-requests')).toBe(false);
+ expect(gwTemplateMatches('a/{id}/b','a/x%20y/b')).toBe(true);
+ expect(gwTemplateMatches('a/{1bad}/b','a/x/b')).toBe(false);
+ const expanded=gwExpand('acme.jesadakorn.com','acme');
+ expect(expanded.length).toBe(124);
+ expect(expanded[0]).toBe('acme.jesadakorn.com|/api/v1/holdings/acme/calendar');
+ expect(expanded[expanded.length-1]).toBe('erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive');
 });

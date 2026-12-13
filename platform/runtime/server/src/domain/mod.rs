@@ -10,3 +10,4 @@ pub(crate) mod executive_generation;
 pub(crate) mod feature_predicate;
 
 pub(crate) mod native_engineering_roster;
+pub(crate) mod gateway_native_templates;
