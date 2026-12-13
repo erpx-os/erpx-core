@@ -23,6 +23,27 @@ pub const RF_KIND_ACCOUNT: &str = "record_facts_account";
 pub const RF_KIND_PERIOD: &str = "record_facts_period";
 pub const RF_KIND_ROWS: &str = "record_facts_rows";
 
+pub const SW_KIND_INVOICES: &str = "sales_invoices_list";
+pub const SW_KIND_RECEIPTS: &str = "sales_receipts_list";
+
+/// Commerce-owned invoice scope subquery, embedded byte-identically (the
+/// retired TypeScript interpolated `commerceFinanceSalesSources.invoiceScope`
+/// into both statements; the commerce tables stay commerce-owned and this
+/// reader only executes the composed fragment inside its owner statements).
+pub const SALES_INVOICE_SCOPE_SQL: &str = "SELECT f.invoice_id,o.company_id,o.branch_id,o.department_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales'";
+
+/// Byte-identical runtime reconstruction of the retired TypeScript
+/// `salesWorkspace` invoices `readListPage` statement (19 binds:
+/// company, branch/department invoice scope x6, search x2, start x2, end x2,
+/// status x2, currency x2, queue x2).
+pub const SALES_INVOICES_SQL: &str = "SELECT i.*,i.invoice_number number,i.invoice_date date,party.name party_name,i.created_at::text page_key FROM finance_invoices i JOIN finance_parties party ON party.id=i.party_id WHERE i.company_id=? AND i.kind='receivable' AND ((?::text IS NULL AND ?::text IS NULL) OR EXISTS(SELECT 1 FROM (SELECT f.invoice_id,o.company_id,o.branch_id,o.department_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales') sales_scope WHERE sales_scope.invoice_id=i.id AND sales_scope.company_id=i.company_id AND (?::text IS NULL OR sales_scope.branch_id=?) AND (?::text IS NULL OR sales_scope.department_id=?))) AND (?='' OR strpos(lower(i.invoice_number||' '||party.name),lower(?))>0) AND (?='' OR i.invoice_date>=?) AND (?='' OR i.invoice_date<=?) AND (?='' OR i.status=?) AND (?='' OR i.currency=?) AND (? NOT IN ('awaiting','overdue') OR i.status IN ('posted','partially_paid') AND i.outstanding_minor>0) AND (?!='overdue' OR i.due_date<(now() AT TIME ZONE 'Asia/Bangkok')::date::text)";
+
+/// Byte-identical runtime reconstruction of the retired TypeScript
+/// `salesWorkspace` receipts `readListPage` statement (21 binds: company,
+/// branch/department receipt scope x8, search x3, start x2, end x2,
+/// status x2, currency x2, queue x1).
+pub const SALES_RECEIPTS_SQL: &str = "SELECT p.id, r.id receipt_id,COALESCE(r.document_number,p.payment_number) number,p.payment_date date,p.currency,p.amount_minor total_minor,party.name party_name,CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END status,p.created_at::text page_key FROM finance_payments p LEFT JOIN finance_customer_receipts r ON r.payment_id=p.id JOIN finance_parties party ON party.id=p.party_id JOIN finance_journals j ON j.id=p.journal_id WHERE p.company_id=? AND p.kind='receipt' AND (p.status='settled' AND j.status='posted' OR r.id IS NOT NULL) AND ((?::text IS NULL AND ?::text IS NULL) OR (EXISTS(SELECT 1 FROM finance_allocations WHERE payment_id=p.id) AND NOT EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id WHERE a.payment_id=p.id AND NOT ((?::text IS NULL AND ?::text IS NULL) OR EXISTS(SELECT 1 FROM (SELECT f.invoice_id,o.company_id,o.branch_id,o.department_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales') sales_scope WHERE sales_scope.invoice_id=i.id AND sales_scope.company_id=i.company_id AND (?::text IS NULL OR sales_scope.branch_id=?) AND (?::text IS NULL OR sales_scope.department_id=?)))))) AND (?='' OR strpos(lower(COALESCE(r.document_number,'')||' '||party.name||' '||p.payment_number),lower(?))>0 OR EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices related ON related.id=a.invoice_id WHERE a.payment_id=p.id AND strpos(lower(related.invoice_number),lower(?))>0)) AND (?='' OR p.payment_date>=?) AND (?='' OR p.payment_date<=?) AND (?='' OR CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END=?) AND (?='' OR p.currency=?) AND (?!='received' OR p.status='settled' AND j.status='posted')";
+
 /// Byte-identical heads of the four retired record-supplement statements.
 pub const RF_PARTY_SQL: &str = "SELECT * FROM finance_parties WHERE id=? AND company_id=? AND kind IN ('customer','supplier') AND person_id IS NULL";
 pub const RF_ACCOUNT_SQL: &str = "SELECT a.*,c.base_currency FROM finance_accounts a JOIN finance_charts c ON c.id=a.chart_id WHERE a.id=? AND a.company_id=?";
@@ -85,6 +106,34 @@ pub struct RecordFactsRequest {
     pub value5: Option<String>,
     #[serde(default)]
     pub offset: Option<i64>,
+}
+
+/// Wire shape posted by the strict TS sales-list transport. `branchId` /
+/// `departmentId` / `currency` / `queue` stay nullable exactly like the
+/// retired TypeScript `salesQuerySchema` + WorkContext binds: SQL NULL means
+/// "no scope filter" and an absent currency binds `''` while hashing as null.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SalesListRequest {
+    pub kind: String,
+    #[serde(default)]
+    pub branch_id: Option<String>,
+    #[serde(default)]
+    pub department_id: Option<String>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -238,6 +287,113 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
         _ => return Err(invalid()),
     }
     Ok(())
+}
+
+fn valid_date_or_empty(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+}
+
+/// Mirrors the retired TypeScript `salesQuerySchema` bounds (the TS transport
+/// still parses the query before calling) plus the identity shape checks the
+/// SQL binds rely on. An empty branch/department string is rejected rather
+/// than silently widening scope: company scope is sent as explicit null.
+pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessError> {
+    if !matches!(request.kind.as_str(), SW_KIND_INVOICES | SW_KIND_RECEIPTS) {
+        return Err(invalid());
+    }
+    for scope in [&request.branch_id, &request.department_id] {
+        if scope.as_deref().is_some_and(|value| !valid_id(value)) {
+            return Err(invalid());
+        }
+    }
+    if request
+        .q
+        .as_deref()
+        .is_some_and(|value| value.chars().count() > 200)
+        || request
+            .status
+            .as_deref()
+            .is_some_and(|value| value.chars().count() > 40)
+        || !request
+            .start_date
+            .as_deref()
+            .is_none_or(valid_date_or_empty)
+        || !request.end_date.as_deref().is_none_or(valid_date_or_empty)
+    {
+        return Err(invalid());
+    }
+    let start = request.start_date.as_deref().unwrap_or("");
+    let end = request.end_date.as_deref().unwrap_or("");
+    if !start.is_empty() && !end.is_empty() && start > end {
+        return Err(invalid());
+    }
+    if request
+        .currency
+        .as_deref()
+        .is_some_and(|value| value.len() != 3)
+    {
+        return Err(invalid());
+    }
+    if request.queue.as_deref().is_some_and(|queue| {
+        !matches!(queue, "awaiting" | "overdue" | "received")
+    }) {
+        return Err(invalid());
+    }
+    if request
+        .cursor
+        .as_deref()
+        .is_some_and(|value| value.len() > 4096)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Mirrors the retired `readListPage` scope hash for the sales lists:
+/// `sha256(JSON.stringify([scope, descending=true, 30]))` with
+/// `scope = [company, branch, department, tab, q, status, start, end,
+/// currency, queue]`; absent currency/queue hash as null (JSON `undefined`
+/// in an array serialises to null) while absent dates bind as `''`.
+pub fn sales_scope_hash(
+    company: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+    tab: &str,
+    q: &str,
+    status: &str,
+    start: &str,
+    end: &str,
+    currency: Option<&str>,
+    queue: Option<&str>,
+) -> String {
+    let text = |value: Option<&str>| match value {
+        Some(value) => Value::String(value.to_owned()),
+        None => Value::Null,
+    };
+    let scope = vec![
+        Value::String(company.to_owned()),
+        text(branch),
+        text(department),
+        Value::String(tab.to_owned()),
+        Value::String(q.to_owned()),
+        Value::String(status.to_owned()),
+        Value::String(start.to_owned()),
+        Value::String(end.to_owned()),
+        text(currency),
+        text(queue),
+    ];
+    let raw = serde_json::json!([scope, true, PAGE_SIZE]).to_string();
+    hash(&raw)
 }
 
 fn hash(value: &str) -> String {
@@ -460,5 +616,149 @@ mod tests {
         }
         assert!(!RF_ROWS_SQL.contains("${"), "no TS interpolation survived");
         assert!(RF_ROWS_SQL.contains("fiscal_close"));
+    }
+
+    fn sales(kind: &'static str) -> SalesListRequest {
+        SalesListRequest {
+            kind: kind.to_owned(),
+            branch_id: None,
+            department_id: None,
+            q: Some(String::new()),
+            status: Some(String::new()),
+            start_date: Some("2026-01-01".into()),
+            end_date: Some("2026-01-31".into()),
+            currency: None,
+            queue: None,
+            cursor: None,
+        }
+    }
+
+    #[test]
+    fn native_lane_5_sales_list_validate_each_kind_and_bounds() {
+        assert!(validate_sales_list(&sales(SW_KIND_INVOICES)).is_ok());
+        assert!(validate_sales_list(&sales(SW_KIND_RECEIPTS)).is_ok());
+        let mut r = sales(SW_KIND_INVOICES);
+        r.branch_id = Some("branch-1".into());
+        r.department_id = Some("dept-1".into());
+        r.currency = Some("THB".into());
+        r.queue = Some("overdue".into());
+        assert!(validate_sales_list(&r).is_ok());
+        r.branch_id = Some(String::new());
+        assert!(validate_sales_list(&r).is_err(), "empty branch must not widen scope");
+        r.branch_id = Some("branch 1".into());
+        assert!(validate_sales_list(&r).is_err());
+        r = sales(SW_KIND_INVOICES);
+        r.currency = Some("TH".into());
+        assert!(validate_sales_list(&r).is_err());
+        r = sales(SW_KIND_INVOICES);
+        r.queue = Some("later".into());
+        assert!(validate_sales_list(&r).is_err());
+        r = sales(SW_KIND_INVOICES);
+        r.start_date = Some("2026-02-01".into());
+        assert!(validate_sales_list(&r).is_err(), "start after end");
+        r = sales(SW_KIND_INVOICES);
+        r.start_date = Some("2026/01/01".into());
+        assert!(validate_sales_list(&r).is_err());
+        r = sales(SW_KIND_INVOICES);
+        r.q = Some("x".repeat(201));
+        assert!(validate_sales_list(&r).is_err());
+        r = sales("sales_other_list");
+        assert!(validate_sales_list(&r).is_err());
+    }
+
+    #[test]
+    fn native_lane_5_sales_list_sql_oracles_are_byte_identical() {
+        let oracle = [
+            (
+                "salesInvoices",
+                SALES_INVOICES_SQL,
+                "38117cddb5867f18eaeb47be2427543d450b72500807e9c7a1c7d5491491f062",
+                19,
+            ),
+            (
+                "salesReceipts",
+                SALES_RECEIPTS_SQL,
+                "1530cfeb2e7459dbdc43c67828229ffca120479d66f5734a0cb821c0ec60e6a5",
+                21,
+            ),
+        ];
+        for (kind, sql, expected, binds) in oracle {
+            assert!(sql.starts_with("SELECT "), "{kind}");
+            assert_eq!(hash(sql), expected, "{kind}");
+            assert_eq!(sql.matches('?').count(), binds, "{kind} bind count");
+            assert!(!sql.contains("${"), "no TS interpolation survived: {kind}");
+        }
+        assert!(SALES_INVOICES_SQL.contains(&SALES_INVOICE_SCOPE_SQL));
+        assert!(SALES_RECEIPTS_SQL.contains(&SALES_INVOICE_SCOPE_SQL));
+    }
+
+    #[test]
+    fn native_lane_5_sales_scope_hash_matches_read_list_page_contract() {
+        // sha256 of JSON.stringify([[company,null,null,"invoices","","",
+        // "2026-01-01","2026-01-31",null,null],true,30])
+        let scope = sales_scope_hash(
+            "company-1",
+            None,
+            None,
+            "invoices",
+            "",
+            "",
+            "2026-01-01",
+            "2026-01-31",
+            None,
+            None,
+        );
+        assert_eq!(
+            scope,
+            "6bc190598883742a2d2eb52daaab4fa2c88250ff145b1f0f9442f2192854c522"
+        );
+        let other_tab = sales_scope_hash(
+            "company-1",
+            None,
+            None,
+            "receipts",
+            "",
+            "",
+            "2026-01-01",
+            "2026-01-31",
+            None,
+            None,
+        );
+        assert_ne!(scope, other_tab);
+        let with_currency = sales_scope_hash(
+            "company-1",
+            None,
+            None,
+            "invoices",
+            "",
+            "",
+            "2026-01-01",
+            "2026-01-31",
+            Some("THB"),
+            None,
+        );
+        assert_ne!(scope, with_currency);
+    }
+
+    #[test]
+    fn native_lane_5_sales_list_wire_shape_is_camel_case() {
+        let request: SalesListRequest = serde_json::from_value(serde_json::json!({
+            "kind": SW_KIND_RECEIPTS,
+            "branchId": null,
+            "departmentId": "dept-1",
+            "q": "acme",
+            "status": "",
+            "startDate": "2026-01-01",
+            "endDate": "2026-01-31",
+            "currency": "THB",
+            "queue": "received",
+            "cursor": null,
+        }))
+        .unwrap();
+        assert_eq!(request.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(request.queue.as_deref(), Some("received"));
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["startDate"], "2026-01-01");
+        assert!(value.get("start_date").is_none());
     }
 }

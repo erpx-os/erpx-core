@@ -7,5 +7,5 @@ export async function serviceNoChargeSchemaAvailable(database:SqlDatabase){retur
 // A valid new decision cannot commit without updating its exact Invoice.
 // Callers already hold finance_invoices SHARE before reading the view; that
 // fences decision insertion and migration DDL without a catalogue SELECT in
-// the query-free source-lease phase.
-const serviceNoChargeCompletedSources='SELECT id,company_id,confirmation_id,command_id,confirmed_by,confirmed_at,reason,version FROM finance_service_no_charge_completed';
+// the query-free source-lease phase. (The completed-sources statement lives
+// in the native owner; the unused TypeScript copy was deleted.)

@@ -33,6 +33,8 @@ export const FINANCE_LANE5_RD_PRICING_CUSTOMER_VALID = 'pricing_customer_valid';
 export const FINANCE_LANE5_RD_CUSTOMER_PROFILE = 'customer_profile';
 export const FINANCE_LANE5_RD_CUSTOMER_DIRECTORY = 'customer_directory';
 export const FINANCE_LANE5_RD_NOTE_CUSTOMER = 'note_customer';
+export const FINANCE_LANE5_RD_SALES_INVOICES_LIST = 'sales_invoices_list';
+export const FINANCE_LANE5_RD_SALES_RECEIPTS_LIST = 'sales_receipts_list';
 
 const ENV = 'ERPX_NATIVE_FINANCE_CUSTOMER_READ_CONFIG';
 const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
@@ -134,6 +136,8 @@ function validValue(kind: string, value: unknown): boolean {
     case FINANCE_LANE5_RD_CUSTOMER_PROFILE:
       return value === null || row(value);
     case FINANCE_LANE5_RD_CUSTOMER_DIRECTORY:
+    case FINANCE_LANE5_RD_SALES_INVOICES_LIST:
+    case FINANCE_LANE5_RD_SALES_RECEIPTS_LIST:
       return (
         record(value) &&
         Array.isArray(value.items) &&
@@ -155,24 +159,41 @@ function validValue(kind: string, value: unknown): boolean {
   }
 }
 
-/** Execute one registered Finance customer read on the native owner. */
-export async function nativeCustomerRead<T>(
+type NativeReadOptions = Readonly<{
+  path: string;
+  companyInvalidCode: string;
+  inputInvalidCode: string;
+  failedCode: string;
+  rejectedMessage: string;
+  sendBranchHeader: boolean;
+  // Runs after Holding/company admission, preserving the customer read's
+  // original fail-closed ordering for scope-shape errors.
+  scopeCheck?: () => void;
+}>;
+
+/**
+ * Shared strict transport for the lane-5 native reads. Never falls back to
+ * the first configured Holding: only the exact `(holdingId, holdingSlug)`
+ * from the caller's WorkContext is admitted, and the company is bound by the
+ * trusted context header. The native owner executes every statement; this
+ * bridge emits no SQL and exposes no TypeScript fallback.
+ */
+async function nativePost<T>(
   kind: string,
   actor: Actor,
-  args: Args = {},
+  bodyObject: Record<string, unknown>,
+  options: NativeReadOptions,
 ): Promise<T> {
   const config = configuration();
-  // Never fall back to the first configured Holding: only the exact
-  // (holdingId, holdingSlug) from the caller's WorkContext is admitted.
   const target = config.holdings.find(
     (holding) =>
       holding.holdingId === actor.holdingId && holding.holdingSlug === actor.holdingSlug,
   );
   if (!target) throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'The selected Holding is unavailable.');
-  if (!actor.companyId || !text(actor.companyId, 200)) return unavailable('FINANCE_CUSTOMER_COMPANY_INVALID');
+  if (!actor.companyId || !text(actor.companyId, 200)) return unavailable(options.companyInvalidCode);
   if (target.companyId !== undefined && target.companyId !== actor.companyId)
     throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'The selected Holding is unavailable.');
-  if (actor.branchId && !text(actor.branchId, 200)) return unavailable('FINANCE_CUSTOMER_SCOPE_INVALID');
+  options.scopeCheck?.();
 
   const headers = new Headers({
     host: target.host,
@@ -182,21 +203,13 @@ export async function nativeCustomerRead<T>(
     'cache-control': 'no-cache',
     'x-erpx-context-company': actor.companyId,
   });
-  if (actor.branchId) headers.set('x-erpx-context-branch', actor.branchId);
-  const body = JSON.stringify({
-    kind,
-    id: args.id ?? null,
-    currency: args.currency ?? null,
-    search: args.search ?? null,
-    status: args.status ?? null,
-    cursor: args.cursor ?? null,
-    version: args.version ?? null,
-  });
+  if (options.sendBranchHeader && actor.branchId) headers.set('x-erpx-context-branch', actor.branchId);
+  const body = JSON.stringify({ kind, ...bodyObject });
   if (new TextEncoder().encode(body).length > 16 * 1024)
-    throw new ApiError(422, 'FINANCE_CUSTOMER_READ_INPUT_INVALID', 'The read request is too large.');
+    throw new ApiError(422, options.inputInvalidCode, 'The read request is too large.');
 
   const url = new URL(
-    `/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/finance/customer-read`,
+    `/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/${options.path}`,
     config.base,
   );
   let response: Response;
@@ -220,8 +233,8 @@ export async function nativeCustomerRead<T>(
     if (response.status >= 400 && response.status < 500)
       throw new ApiError(
         response.status,
-        text(error?.code, 100) ? String(error!.code) : 'NATIVE_FINANCE_CUSTOMER_READ_FAILED',
-        text(error?.message, 300) ? String(error!.message) : 'The native Finance customer read was rejected.',
+        text(error?.code, 100) ? String(error!.code) : options.failedCode,
+        text(error?.message, 300) ? String(error!.message) : options.rejectedMessage,
       );
     return unavailable();
   }
@@ -233,6 +246,92 @@ export async function nativeCustomerRead<T>(
   )
     return unavailable('NATIVE_FINANCE_CUSTOMER_READ_RESPONSE_INVALID');
   return payload.value as T;
+}
+
+/** Execute one registered Finance customer read on the native owner. */
+export async function nativeCustomerRead<T>(
+  kind: string,
+  actor: Actor,
+  args: Args = {},
+): Promise<T> {
+  return nativePost<T>(
+    kind,
+    actor,
+    {
+      id: args.id ?? null,
+      currency: args.currency ?? null,
+      search: args.search ?? null,
+      status: args.status ?? null,
+      cursor: args.cursor ?? null,
+      version: args.version ?? null,
+    },
+    {
+      path: 'finance/customer-read',
+      companyInvalidCode: 'FINANCE_CUSTOMER_COMPANY_INVALID',
+      inputInvalidCode: 'FINANCE_CUSTOMER_READ_INPUT_INVALID',
+      failedCode: 'NATIVE_FINANCE_CUSTOMER_READ_FAILED',
+      rejectedMessage: 'The native Finance customer read was rejected.',
+      sendBranchHeader: true,
+      scopeCheck: () => {
+        if (actor.branchId && !text(actor.branchId, 200)) unavailable('FINANCE_CUSTOMER_SCOPE_INVALID');
+      },
+    },
+  );
+}
+
+type SalesListActor = Pick<WorkContext, 'holdingId' | 'holdingSlug' | 'companyId' | 'branchId' | 'departmentId'>;
+type SalesListArgs = Readonly<{
+  branchId?: string | null;
+  departmentId?: string | null;
+  q?: string;
+  status?: string;
+  startDate?: string;
+  endDate?: string;
+  currency?: string | null;
+  queue?: string | null;
+  cursor?: string | null;
+}>;
+
+/**
+ * Execute one registered Finance sales workspace list read on the native
+ * owner. Branch/department scope travels in the validated body because it
+ * participates in both the SQL binds and the descending page cursor scope;
+ * the native router re-validates every bound before reading.
+ */
+export async function nativeSalesListRead<T>(
+  kind: string,
+  actor: SalesListActor,
+  args: SalesListArgs = {},
+): Promise<T> {
+  const branchId = args.branchId ?? actor.branchId ?? null;
+  const departmentId = args.departmentId ?? actor.departmentId ?? null;
+  return nativePost<T>(
+    kind,
+    actor,
+    {
+      branchId,
+      departmentId,
+      q: args.q ?? '',
+      status: args.status ?? '',
+      startDate: args.startDate ?? '',
+      endDate: args.endDate ?? '',
+      currency: args.currency ?? null,
+      queue: args.queue ?? null,
+      cursor: args.cursor ?? null,
+    },
+    {
+      path: 'finance/sales-list-read',
+      companyInvalidCode: 'FINANCE_SALES_LIST_COMPANY_INVALID',
+      inputInvalidCode: 'FINANCE_SALES_LIST_INPUT_INVALID',
+      failedCode: 'NATIVE_FINANCE_SALES_LIST_FAILED',
+      rejectedMessage: 'The native Finance sales list read was rejected.',
+      sendBranchHeader: false,
+      scopeCheck: () => {
+        if ((branchId && !text(branchId, 200)) || (departmentId && !text(departmentId, 200)))
+          unavailable('FINANCE_SALES_LIST_SCOPE_INVALID');
+      },
+    },
+  );
 }
 
 

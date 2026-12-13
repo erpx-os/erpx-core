@@ -6,7 +6,7 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
 
-use super::domain::{self, CustomerReadRequest, RecordFactsRequest};
+use super::domain::{self, CustomerReadRequest, RecordFactsRequest, SalesListRequest};
 
 pub type CustomerReadFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -56,6 +56,31 @@ pub fn handle_record_facts<'a, R: RecordFactsRead + ?Sized>(
 ) -> CustomerReadFuture<'a, Value> {
     Box::pin(async move {
         domain::validate_record_facts(request)?;
+        if !domain::valid_company(company) {
+            return Err(domain::invalid());
+        }
+        reader.read(company, request).await
+    })
+}
+
+/// Owner reader for the two Finance sales workspace lists. SQL, the
+/// branch/department invoice scope, descending page cursor and row shapes
+/// stay inside the owner Postgres adapter.
+pub trait SalesListRead: Send + Sync {
+    fn read<'a>(
+        &'a self,
+        company: &'a str,
+        request: &'a SalesListRequest,
+    ) -> CustomerReadFuture<'a, Value>;
+}
+
+pub fn handle_sales_list<'a, R: SalesListRead + ?Sized>(
+    reader: &'a R,
+    company: &'a str,
+    request: &'a SalesListRequest,
+) -> CustomerReadFuture<'a, Value> {
+    Box::pin(async move {
+        domain::validate_sales_list(request)?;
         if !domain::valid_company(company) {
             return Err(domain::invalid());
         }
@@ -137,6 +162,49 @@ mod tests {
             value5: None,
             offset: Some(0),
         }
+    }
+
+    struct SalesListReader;
+
+    impl SalesListRead for SalesListReader {
+        fn read<'a>(
+            &'a self,
+            company: &'a str,
+            request: &'a SalesListRequest,
+        ) -> CustomerReadFuture<'a, Value> {
+            let company = company.to_owned();
+            let kind = request.kind.clone();
+            Box::pin(async move { Ok(serde_json::json!({"company": company, "kind": kind})) })
+        }
+    }
+
+    fn sales_request(kind: &str) -> SalesListRequest {
+        SalesListRequest {
+            kind: kind.to_owned(),
+            branch_id: None,
+            department_id: None,
+            q: Some(String::new()),
+            status: Some(String::new()),
+            start_date: Some(String::new()),
+            end_date: Some(String::new()),
+            currency: None,
+            queue: None,
+            cursor: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn native_lane_5_sales_list_handler_validates_before_reading() {
+        let mut r = sales_request(domain::SW_KIND_INVOICES);
+        r.queue = Some("later".into());
+        assert!(handle_sales_list(&SalesListReader, "company-1", &r).await.is_err());
+        r = sales_request("sales_other_list");
+        assert!(handle_sales_list(&SalesListReader, "company-1", &r).await.is_err());
+        r = sales_request(domain::SW_KIND_RECEIPTS);
+        assert!(handle_sales_list(&SalesListReader, "", &r).await.is_err());
+        let value = handle_sales_list(&SalesListReader, "company-1", &r).await.unwrap();
+        assert_eq!(value["kind"], domain::SW_KIND_RECEIPTS);
+        assert_eq!(value["company"], "company-1");
     }
 
     #[tokio::test]

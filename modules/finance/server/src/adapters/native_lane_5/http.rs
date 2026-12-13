@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::application::{
-    CustomerRead, RecordFactsRead, handle, handle_record_facts,
+    CustomerRead, RecordFactsRead, SalesListRead, handle, handle_record_facts, handle_sales_list,
 };
 use super::domain::{
-    self, CustomerReadRequest, LaneTarget, MAX_BODY_BYTES, RecordFactsRequest,
+    self, CustomerReadRequest, LaneTarget, MAX_BODY_BYTES, RecordFactsRequest, SalesListRequest,
 };
-use super::postgres::{PgCustomerRead, PgRecordFactsRead};
+use super::postgres::{PgCustomerRead, PgRecordFactsRead, PgSalesListRead};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
@@ -28,6 +28,10 @@ struct CustomerReadState {
 
 struct RecordFactsState {
     targets: BTreeMap<(String, String), Arc<dyn RecordFactsRead>>,
+}
+
+struct SalesListState {
+    targets: BTreeMap<(String, String), Arc<dyn SalesListRead>>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -243,6 +247,82 @@ async fn read_record_facts(
     }
 }
 
+/// Build the sales workspace list router with one owner reader per Holding
+/// pool. Branch/department scope travels in the validated request body (it
+/// participates in both the SQL binds and the page cursor scope); company
+/// stays bound by the trusted context header exactly like the other families.
+fn sales_list_state_from<I>(entries: I) -> Result<Arc<SalesListState>, BusinessError>
+where
+    I: IntoIterator<Item = (LaneTarget, Arc<dyn SalesListRead>)>,
+{
+    let mut configured = BTreeMap::new();
+    for (target, reader) in entries {
+        if target.host.is_empty()
+            || !domain::valid_slug(&target.holding_slug)
+            || configured
+                .insert((target.host.clone(), target.holding_slug.clone()), reader)
+                .is_some()
+        {
+            return Err(domain::configuration_invalid());
+        }
+    }
+    if configured.is_empty() {
+        return Err(domain::configuration_invalid());
+    }
+    Ok(Arc::new(SalesListState {
+        targets: configured,
+    }))
+}
+
+pub fn sales_list_router_for_holdings(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    let state = sales_list_state_from(targets.into_iter().map(|(target, pool)| {
+        (
+            target,
+            Arc::new(PgSalesListRead::new(pool)) as Arc<dyn SalesListRead>,
+        )
+    }))?;
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/finance/sales-list-read",
+            post(read_sales_list),
+        )
+        .with_state(state))
+}
+
+async fn read_sales_list(
+    State(state): State<Arc<SalesListState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let host = unique_header(request.headers(), header::HOST)?
+            .filter(|host| !host.is_empty())
+            .ok_or_else(domain::missing)?;
+        let reader = state
+            .targets
+            .get(&(host.to_owned(), slug.clone()))
+            .ok_or_else(domain::missing)?;
+        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
+            .filter(|company| domain::valid_company(company))
+            .ok_or_else(domain::invalid)?
+            .to_owned();
+        let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
+            .await
+            .map_err(|_| domain::invalid())?;
+        let payload: SalesListRequest =
+            serde_json::from_slice(&bytes).map_err(|_| domain::invalid())?;
+        let value = handle_sales_list(reader.as_ref(), &company, &payload).await?;
+        Ok::<_, BusinessError>(serde_json::json!({"kind":payload.kind,"value":value}))
+    }
+    .await;
+    match result {
+        Ok(value) => bounded(value),
+        Err(error) => error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +434,52 @@ mod tests {
         .is_err());
         let invalid: Arc<dyn RecordFactsRead> = Arc::new(FactsReader);
         assert!(record_facts_state_from([(target("", "acme"), invalid)]).is_err());
+    }
+
+    struct SalesListReader;
+
+    impl SalesListRead for SalesListReader {
+        fn read<'a>(
+            &'a self,
+            _company: &'a str,
+            _request: &'a SalesListRequest,
+        ) -> super::super::application::CustomerReadFuture<'a, serde_json::Value> {
+            Box::pin(async {
+                Ok(serde_json::json!({"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false}))
+            })
+        }
+    }
+
+    #[test]
+    fn native_lane_5_sales_list_routes_two_holdings_to_two_readers() {
+        let acme: Arc<dyn SalesListRead> = Arc::new(SalesListReader);
+        let northstar: Arc<dyn SalesListRead> = Arc::new(SalesListReader);
+        assert!(!Arc::ptr_eq(&acme, &northstar));
+        assert!(sales_list_state_from(Vec::new()).is_err());
+        let state = sales_list_state_from([
+            (target("acme.example.com", "acme"), acme.clone()),
+            (
+                target("northstar.example.com", "northstar"),
+                northstar.clone(),
+            ),
+        ])
+        .unwrap();
+        let routed_acme = state
+            .targets
+            .get(&("acme.example.com".to_owned(), "acme".to_owned()))
+            .unwrap();
+        let routed_northstar = state
+            .targets
+            .get(&("northstar.example.com".to_owned(), "northstar".to_owned()))
+            .unwrap();
+        assert!(Arc::ptr_eq(routed_acme, &acme));
+        assert!(Arc::ptr_eq(routed_northstar, &northstar));
+        assert!(!Arc::ptr_eq(routed_acme, routed_northstar));
+        assert!(sales_list_state_from([
+            (target("acme.example.com", "acme"), acme),
+            (target("acme.example.com", "acme"), northstar),
+        ])
+        .is_err());
     }
 
     #[test]

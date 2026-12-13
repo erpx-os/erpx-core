@@ -16,9 +16,8 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { financeTransaction } from "@erpx/finance-server/public/finance-transactions";
 
-import { commerceFinanceSalesSources } from "@erpx/commerce-server/public/finance-sales-sources";
 import {commerceSalesDocuments} from '@erpx/commerce-server/public/commerce-pages';
-import { readListPage } from "@erpx/work-projection-server/public/list-page";
+import { nativeSalesListRead, FINANCE_LANE5_RD_SALES_INVOICES_LIST, FINANCE_LANE5_RD_SALES_RECEIPTS_LIST } from './native-lane-5/client';
 import {replayCommand} from "@erpx/workflow-server/public/commands";
 import {createInvoice} from '@erpx/finance-server/public/finance';
 import {salesDefaultsReferences,withSalesPostingCommand} from '@erpx/finance-server/adapters/sales-posting-setup';
@@ -27,9 +26,7 @@ import {salesPostingDefaultsSchema,salesPostingDecisionSchema} from '@erpx/finan
 type Row = Record<string, string | number | null>;
 async function database(actor: WorkContext, permission = "finance.read") { requirePermission(actor, permission); return (await holdingResources(actor.holdingId)).write; }
 function companyAuthority(actor: WorkContext) { if (actor.branchId || actor.departmentId) throw new ApiError(403, "COMPANY_SCOPE_REQUIRED", "Use a Company Finance assignment for sales configuration."); }
-const invoiceScope = `((?::text IS NULL AND ?::text IS NULL) OR EXISTS(SELECT 1 FROM (${commerceFinanceSalesSources.invoiceScope}) sales_scope WHERE sales_scope.invoice_id=i.id AND sales_scope.company_id=i.company_id AND (?::text IS NULL OR sales_scope.branch_id=?) AND (?::text IS NULL OR sales_scope.department_id=?)))`;
 const scopeArgs = (actor: WorkContext) => [actor.branchId, actor.departmentId, actor.branchId, actor.branchId, actor.departmentId, actor.departmentId];
-const receiptScope = `((?::text IS NULL AND ?::text IS NULL) OR (EXISTS(SELECT 1 FROM finance_allocations WHERE payment_id=p.id) AND NOT EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id WHERE a.payment_id=p.id AND NOT ${invoiceScope})))`;
 const receiptScopeArgs = (actor: WorkContext) => [actor.branchId, actor.departmentId, ...scopeArgs(actor)];
 
 export async function salesDefaultsWorkspace(actor:WorkContext){return salesDefaultsReferences(actor);}
@@ -82,7 +79,6 @@ export async function decideSalesPostingDefaults(actor:WorkContext,id:string,raw
 export async function salesWorkspace(actor: WorkContext, raw: z.input<typeof salesQuerySchema>) {
   const db = await database(actor), query = salesQuerySchema.parse(raw);
   const start = query.startDate ?? "", end = query.endDate ?? "", common = [actor.companyId, ...scopeArgs(actor), query.q, query.q, start, start, end, end];
-  const invoiceWhere = `i.company_id=? AND i.kind='receivable' AND ${invoiceScope} AND (?='' OR strpos(lower(i.invoice_number||' '||party.name),lower(?))>0) AND (?='' OR i.invoice_date>=?) AND (?='' OR i.invoice_date<=?)`;
   const summary = await nativeFinanceReadAll<Row>('finance_rd_sales_workspace_summary', common, db);
   const received = await nativeFinanceReadAll<Row>('finance_rd_sales_workspace_received', [actor.companyId, ...receiptScopeArgs(actor), query.q, query.q, query.q, start, start, end, end], db);
   let page;
@@ -90,9 +86,9 @@ export async function salesWorkspace(actor: WorkContext, raw: z.input<typeof sal
     if (!hasPermission(actor, "commerce.read")) return { query, summary: summary.results, received: received.results, page: null, permissionRequired: "commerce.read" };
     page = await commerceSalesDocuments(actor, { view: query.tab === "quotations" ? "quote" : "sales", q: query.q, status: query.status, cursor: query.cursor, startDate: query.startDate, endDate: query.endDate });
   } else if (query.tab === "receipts") {
-    page = await readListPage<Row & { id: string; page_key: string }>(db, { sql: `SELECT p.id, r.id receipt_id,COALESCE(r.document_number,p.payment_number) number,p.payment_date date,p.currency,p.amount_minor total_minor,party.name party_name,CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END status,p.created_at::text page_key FROM finance_payments p LEFT JOIN finance_customer_receipts r ON r.payment_id=p.id JOIN finance_parties party ON party.id=p.party_id JOIN finance_journals j ON j.id=p.journal_id WHERE p.company_id=? AND p.kind='receipt' AND (p.status='settled' AND j.status='posted' OR r.id IS NOT NULL) AND ${receiptScope} AND (?='' OR strpos(lower(COALESCE(r.document_number,'')||' '||party.name||' '||p.payment_number),lower(?))>0 OR EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices related ON related.id=a.invoice_id WHERE a.payment_id=p.id AND strpos(lower(related.invoice_number),lower(?))>0)) AND (?='' OR p.payment_date>=?) AND (?='' OR p.payment_date<=?) AND (?='' OR CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END=?) AND (?='' OR p.currency=?) AND (?!='received' OR p.status='settled' AND j.status='posted')`, args: [actor.companyId, ...receiptScopeArgs(actor), query.q, query.q, query.q, start, start, end, end, query.status, query.status, query.currency ?? "", query.currency ?? "", query.queue ?? ""], cursor: query.cursor, descending: true, scope: [actor.companyId, actor.branchId, actor.departmentId, query.tab, query.q, query.status, start, end, query.currency, query.queue] });
+    page = await nativeSalesListRead<{ items: (Row & { id: string; page_key: string })[]; nextCursor: string | null; previousCursor: string | null; hasMore: boolean }>(FINANCE_LANE5_RD_SALES_RECEIPTS_LIST, actor, { branchId: actor.branchId, departmentId: actor.departmentId, q: query.q, status: query.status, startDate: start, endDate: end, currency: query.currency ?? null, queue: query.queue ?? null, cursor: query.cursor ?? null });
   } else {
-    page = await readListPage<Row & { id: string; page_key: string }>(db, { sql: `SELECT i.*,i.invoice_number number,i.invoice_date date,party.name party_name,i.created_at::text page_key FROM finance_invoices i JOIN finance_parties party ON party.id=i.party_id WHERE ${invoiceWhere} AND (?='' OR i.status=?) AND (?='' OR i.currency=?) AND (? NOT IN ('awaiting','overdue') OR i.status IN ('posted','partially_paid') AND i.outstanding_minor>0) AND (?!='overdue' OR i.due_date<(now() AT TIME ZONE 'Asia/Bangkok')::date::text)`, args: [...common, query.status, query.status, query.currency ?? "", query.currency ?? "", query.queue ?? "", query.queue ?? ""], cursor: query.cursor, descending: true, scope: [actor.companyId, actor.branchId, actor.departmentId, query.tab, query.q, query.status, start, end, query.currency, query.queue] });
+    page = await nativeSalesListRead<{ items: (Row & { id: string; page_key: string })[]; nextCursor: string | null; previousCursor: string | null; hasMore: boolean }>(FINANCE_LANE5_RD_SALES_INVOICES_LIST, actor, { branchId: actor.branchId, departmentId: actor.departmentId, q: query.q, status: query.status, startDate: start, endDate: end, currency: query.currency ?? null, queue: query.queue ?? null, cursor: query.cursor ?? null });
   }
   return { query, summary: summary.results, received: received.results, page, permissionRequired: null };
 }
