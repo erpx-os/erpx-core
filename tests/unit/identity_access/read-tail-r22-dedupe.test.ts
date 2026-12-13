@@ -19,13 +19,17 @@ describe('Identity access read-tail r22 GPO rules projection family', () => {
     expect(join).toBe(`JOIN (${inline}) r`);
   });
 
-  test('is literalized in the platform owner and the helper is retired', () => {
+  test('is literalized in the r50 helper and the r22 helper stays retired', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/assignment-projection-source.ts'))).toBe(false);
     expect((helperSrc.match(/export const organizationGpoRulesProjection =/g) ?? []).length).toBe(0);
     expect((platformSrc.match(/\borganizationGpoRulesProjection\b/g) ?? []).length).toBe(0);
     expect((payrollSrc.match(/\borganizationGpoRulesProjection\b/g) ?? []).length).toBe(0);
-    expect(platformSrc).toContain(inline.replace(/"/g, '\\"'));
-    expect(payrollSrc).toContain(`JOIN (${inline.replace(/"/g, '\\"')}) r`);
+    // Superseded by r50 (R8W118): the single literal now lives in the shared
+    // r50 helper; both owners render it byte-identically (oracle above).
+    expect(platformSrc).toContain('organizationGpoRulesProjectionSql');
+    expect(payrollSrc).toContain('organizationGpoRulesProjectionSourceSql');
+    expect(platformSrc).not.toContain(inline.replace(/"/g, '\\"'));
+    expect(payrollSrc).not.toContain(`JOIN (${inline.replace(/"/g, '\\"')}) r`);
   });
 
   test('introduces no write or lock and leaves r2-r21 helpers untouched', () => {
