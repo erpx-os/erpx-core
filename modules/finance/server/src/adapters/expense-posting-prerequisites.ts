@@ -19,6 +19,7 @@ import {isTransactionalSqlDatabase} from '@erpx/platform-runtime-server/public/r
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
+import {executeWithNativeEffects} from "@erpx/workflow-server/public/native-workflow-evidence";
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/adapters/finance-transactions';
 import {commercePostingFinanceReferences} from '@erpx/finance-server/adapters/commerce-posting-setup';
@@ -47,7 +48,7 @@ async function authority(database:SqlDatabase,actor:WorkContext,permission:'fina
 async function leases(database:SqlDatabase,companyId:string,kind?:Kind,confirmation=false){
  const purchase=companyPurchaseReadLocks(database,companyId);
  if(kind||confirmation){await lockPackageSettlementSources(database);await database.batch(await nativeFinanceLock('finance_lock_command_receipts_sre', [], database));if(kind)await database.batch(await nativeFinanceLock(writerLocks[kind], [], database));}else await database.batch([purchase[0]]);
- await database.batch(expensePostingPrerequisiteSourceLocks(database));
+ await executeWithNativeEffects(database,expensePostingPrerequisiteSourceLocks(database),{db:database,companyId});
  await database.batch(await nativeFinanceLock('finance_lock_charts_settings_share', [], database));
  await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);if(kind)await database.batch(purchase.slice(1));
 }
