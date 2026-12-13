@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40300,
+    "revision": 40304,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -405033,14 +405033,21 @@
         "resources": [
           "owner:docs-coverage-refresh"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:11:43.628Z",
+          "heartbeatAt": "2026-12-13T22:11:43.628Z",
+          "expiresAt": "2026-12-13T22:41:43.628Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
         "lastPushedSha": "8fb4a85ae4c13c5ed7d79a1c014584071fc6d3e6",
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Restored to blocked (bulk-scan reclaim in error; prior blocked handoff/proof stands — see lane REPORT.md in nextAction history). Do not re-claim until lead patch/blocker resolves.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
@@ -405369,29 +405376,53 @@
         "resources": [
           "owner:docs-coverage-refresh2"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:02:26.929Z",
-          "heartbeatAt": "2026-12-13T22:11:30.474Z",
-          "expiresAt": "2026-12-13T22:41:30.474Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "lastPushedSha": "f0efcf7393a92338ed079c8bacc013e01342ae3f",
-        "checks": [],
+        "implementedCommit": "c87e95fe1053a29b91e6cde1914f03196e267f07",
+        "lastPushedSha": "c87e95fe1053a29b91e6cde1914f03196e267f07",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/docs/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "c87e95fe1053a29b91e6cde1914f03196e267f07",
+            "residual": [],
+            "note": "R8W305 packet; see .scratch/dev/lanes/R8W305/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "c87e95fe1053a29b91e6cde1914f03196e267f07",
+            "note": "R8W305 packet; see .scratch/dev/lanes/R8W305/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/docs/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 0,
+            "after": 0,
+            "sourceSha": "c87e95fe1053a29b91e6cde1914f03196e267f07",
+            "residual": [],
+            "note": "R8W305 packet; see .scratch/dev/lanes/R8W305/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "c87e95fe1053a29b91e6cde1914f03196e267f07",
+            "note": "R8W305 packet; see .scratch/dev/lanes/R8W305/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Regen installed (R8W22): docs/ux-ui/standard-coverage.json regenerated clean at f069f (stale since e63225ea65), guard stale 1->0; residual guard exit-1 items pre-existing (9716 boundary, 104 frozen-missing, 18 retired-successor, 1 native-table). Lead commits json in Train R8-2 then checkpoints.",
+        "blocker": "handoff",
+        "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T20:19:41.522Z",
+          "at": "2026-12-13T22:11:33.379Z",
           "previousStatus": "integrating",
           "reason": "handoff",
-          "nextAction": "Regen installed (R8W22): docs/ux-ui/standard-coverage.json regenerated clean at f069f (stale since e63225ea65), guard stale 1->0; residual guard exit-1 items pre-existing (9716 boundary, 104 frozen-missing, 18 retired-successor, 1 native-table). Lead commits json in Train R8-2 then checkpoints."
+          "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet."
         }
       },
       {
@@ -411244,7 +411275,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:11:30.488Z",
+    "updatedAt": "2026-12-13T22:11:43.643Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
