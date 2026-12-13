@@ -32,8 +32,11 @@ describe('Inventory read-tail r15 parameterized-family dedupe', () => {
 
   test('each helper literal is defined exactly once in the canonical owner', () => {
     const shared = src('read-tail-sql.ts');
-    expect(shared.split('(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${table} ${alias} WHERE ${where})')).toHaveLength(2);
-    expect(shared.split('(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${table} ${alias} JOIN ${join} WHERE ${where})')).toHaveLength(2);
+    // fam1 (R8W285): both helpers delegate to the one shared head literal.
+    expect(shared.match(/\(SELECT jsonb_agg\(to_jsonb\(\$\{alias\}\) ORDER BY \$\{alias\}\.id\) FROM \$\{table\} \$\{alias\}/g)).toHaveLength(1);
+    expect(shared).toContain('const childJsonAggHeadSql=');
+    expect(shared.split('${childJsonAggHeadSql(table,alias)} WHERE ${where})')).toHaveLength(2);
+    expect(shared.split('${childJsonAggHeadSql(table,alias)} JOIN ${join} WHERE ${where})')).toHaveLength(2);
   });
 
   test('every child selector is composed, never inlined, in the named adapters', () => {

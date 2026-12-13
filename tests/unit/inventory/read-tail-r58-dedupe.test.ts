@@ -64,7 +64,7 @@ describe('Inventory read-tail r58 count-line stock head retirement', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(50);
+    expect(total).toBe(49);
     expect(total).toBeLessThan(294);
   });
 });

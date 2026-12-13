@@ -24,8 +24,9 @@ export const initialPhysicalCountJournalSql=(rows:string,tail:string)=>`SELECT s
  * scope vary per consumer; only the SQL text is shared. Every caller still
  * prepares its own statement with its own rows, binds and scope. r11-r14
  * helpers above are left untouched. */
-export const childJsonAggSql=(table:string,alias:string,where:string)=>`(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${table} ${alias} WHERE ${where})`;
-export const childJoinJsonAggSql=(table:string,alias:string,join:string,where:string)=>`(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${table} ${alias} JOIN ${join} WHERE ${where})`;
+const childJsonAggHeadSql=(table:string,alias:string)=>`(SELECT jsonb_agg(to_jsonb(${alias}) ORDER BY ${alias}.id) FROM ${table} ${alias}`;
+export const childJsonAggSql=(table:string,alias:string,where:string)=>`${childJsonAggHeadSql(table,alias)} WHERE ${where})`;
+export const childJoinJsonAggSql=(table:string,alias:string,join:string,where:string)=>`${childJsonAggHeadSql(table,alias)} JOIN ${join} WHERE ${where})`;
 /** r16: remaining parameterized EXISTS guard families. The terminal-receipt
  * match and the transit loss-decision guard are each byte-identical across
  * their consumers; only the rows, kind, alias and row expression vary. Every
