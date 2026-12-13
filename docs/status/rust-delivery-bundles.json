@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40395,
+    "revision": 40409,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T22:20:19.409Z",
-      "expiresAt": "2026-12-13T22:50:19.409Z",
+      "heartbeatAt": "2026-12-13T22:20:57.278Z",
+      "expiresAt": "2026-12-13T22:50:57.278Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19322,8 +19322,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:00.217Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -19468,8 +19468,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:10:12.260Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -44537,8 +44537,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:58.125Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": "29db97fd6f2bf6dbdca1faf5c9e3b0794daf6b65",
@@ -51847,8 +51847,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -119528,8 +119528,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:02.358Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -120855,8 +120855,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:15.403Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -121018,8 +121018,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:59.875Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "implementedCommit": null,
@@ -125337,8 +125337,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:45.443Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -242224,7 +242224,7 @@
         "owner": "identity_access",
         "title": "identity_access read slice",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -242236,21 +242236,423 @@
         "resources": [
           "owner:identity_access"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:09:47.881Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+        "lastPushedSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 32,
+            "after": 32,
+            "sourceSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+            "residual": [
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-messaging-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-social-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/directory-lookup.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/iam-probe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/organization-channel-assignment-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r36.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r37.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r48.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r49.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r50.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/record-source-authority.ts",
+                "writes": 4,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/public/native-session-list.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W333 packet; see .scratch/dev/lanes/R8W333/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+            "note": "R8W333 packet; see .scratch/dev/lanes/R8W333/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 32,
+            "after": 32,
+            "sourceSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+            "residual": [
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-messaging-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-social-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/directory-lookup.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/iam-probe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/organization-channel-assignment-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r36.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r37.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r48.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r49.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r50.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/record-source-authority.ts",
+                "writes": 4,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/public/native-session-list.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W333 packet; see .scratch/dev/lanes/R8W333/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+            "note": "R8W333 packet; see .scratch/dev/lanes/R8W333/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/identity-access/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 32,
+            "after": 32,
+            "sourceSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+            "residual": [
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-messaging-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/collaboration-social-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/directory-lookup.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/iam-probe-sql.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/organization-channel-assignment-projection.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/people-payroll-final-owner-projections.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/platform-owner-projection-sources.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/pms-source-authorization.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+                "writes": 3,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r34.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r35.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r36.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r37.ts",
+                "writes": 2,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r48.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r49.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/read-tail-family-r50.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/adapters/record-source-authority.ts",
+                "writes": 4,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/identity-access/server/src/public/native-session-list.ts",
+                "writes": 1,
+                "removalTaskId": "retire.identity_access.read-tail-r39",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W333 packet; see .scratch/dev/lanes/R8W333/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "6247dd109ac55cec22ab97d657993c30f8e63dd3",
+            "note": "R8W333 packet; see .scratch/dev/lanes/R8W333/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Residual round-specific SQL remains: modules/identity-access/server/src/adapters/read-tail-family-r38.ts (6 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
+        "nextAction": "Checkpointed Train R8-121.",
         "handoff": {
           "runId": "run-20261125-d",
           "agentId": "wH4n209",
@@ -243267,7 +243669,7 @@
         "owner": "identity_access",
         "title": "identity_access read slice",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -243279,13 +243681,20 @@
         "resources": [
           "owner:identity_access"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:21:10.898Z",
+          "heartbeatAt": "2026-12-13T22:21:10.898Z",
+          "expiresAt": "2026-12-13T22:51:10.898Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Residual round-specific SQL remains: modules/identity-access/server/src/adapters/read-tail-family-r39.ts (2 SELECT). Migrate to a native owner read, rewire callers, delete the TS SQL, verify, and hand off.",
         "handoff": {
           "runId": "run-20261125-d",
@@ -257527,8 +257936,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -265719,8 +266128,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:12:22.049Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -270706,8 +271115,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:05.625Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": "8622b31c2840a8fe7b358757ef5df21ee08cdb42",
@@ -279554,17 +279963,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:21:13.660Z",
+          "heartbeatAt": "2026-12-13T22:21:13.660Z",
+          "expiresAt": "2026-12-13T22:51:13.660Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -281949,31 +282365,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:12:24.032Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T21:08:59.358Z",
+          "at": "2026-12-13T22:20:57.932Z",
           "previousStatus": "in_progress",
           "reason": "handoff",
-          "nextAction": "Blocked-precondition (R8W141): same wall as fam5 — no fam6 commit exists; 19 kinds + 2 metric fragments pending plan-* (>500 unbounded or locked/caller-unit). Census SELECT 0 flat, audit 0, vitest 45/45, cargo 49/49. Re-block pending first plan-* precondition; never stamp fam4 as fam6."
+          "nextAction": "R8W338 BLOCKED-PRECONDITION same wall fam5/7/8/9: READ_EXECUTE_KINDS=29 since fam4 306fffa5c5; 19 standalone + 2 metric fragments plan-only behind 8 plan-* packets (calendar-facts blocked R8W155, 7 pending; unbounded >500 + locked/caller-unit cross-owner). Census 0 audit 0 vitest 45/45 cargo 49/49 at 4a61a79b5a. Next action: lead resolves plan-* preconditions (bounded pagination, locked-caller split), then re-claim one family at a time."
         },
         "scopeRefinementRequired": false,
         "id": "retire.sales.next-read-family-6",
@@ -281986,7 +282395,7 @@
         "resources": [
           "owner:sales"
         ],
-        "nextAction": "Blocked-precondition (R8W141): same wall as fam5 — no fam6 commit exists; 19 kinds + 2 metric fragments pending plan-* (>500 unbounded or locked/caller-unit). Census SELECT 0 flat, audit 0, vitest 45/45, cargo 49/49. Re-block pending first plan-* precondition; never stamp fam4 as fam6."
+        "nextAction": "R8W338 BLOCKED-PRECONDITION same wall fam5/7/8/9: READ_EXECUTE_KINDS=29 since fam4 306fffa5c5; 19 standalone + 2 metric fragments plan-only behind 8 plan-* packets (calendar-facts blocked R8W155, 7 pending; unbounded >500 + locked/caller-unit cross-owner). Census 0 audit 0 vitest 45/45 cargo 49/49 at 4a61a79b5a. Next action: lead resolves plan-* preconditions (bounded pagination, locked-caller split), then re-claim one family at a time."
       },
       {
         "goalId": "G4",
@@ -287348,8 +287757,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -288765,22 +289174,82 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:08:26.495Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "790f4a6a5c8da11fe3916d875b053725be594e05",
+        "lastPushedSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W326 packet; see .scratch/dev/lanes/R8W326/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+            "note": "R8W326 packet; see .scratch/dev/lanes/R8W326/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W326 packet; see .scratch/dev/lanes/R8W326/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+            "note": "R8W326 packet; see .scratch/dev/lanes/R8W326/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/legal/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 14,
+            "after": 14,
+            "sourceSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+            "residual": [
+              {
+                "path": "modules/legal/server/src/adapters/native-legal-read.ts",
+                "writes": 14,
+                "removalTaskId": "retire.legal.residual",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W326 packet; see .scratch/dev/lanes/R8W326/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "790f4a6a5c8da11fe3916d875b053725be594e05",
+            "note": "R8W326 packet; see .scratch/dev/lanes/R8W326/REPORT.md."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -288802,7 +289271,7 @@
         "resources": [
           "owner:legal"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Integrations 73->68; next legal family queued"
+        "nextAction": "Checkpointed Train R8-121."
       },
       {
         "goalId": "G4",
@@ -288815,8 +289284,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:20.599Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289583,17 +290052,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T22:21:15.449Z",
+          "heartbeatAt": "2026-12-13T22:21:15.449Z",
+          "expiresAt": "2026-12-13T22:51:15.449Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-legal",
@@ -294532,8 +295008,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:19:37.945Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -295208,8 +295684,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:13:01.692Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -316750,8 +317226,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:09.497Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": "ab77e98fbc99acd196b1967f655d9c91cb1e1fb5",
@@ -320311,8 +320787,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:19:39.538Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -320824,8 +321300,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:52.113Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "checks": [
@@ -333793,8 +334269,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:53.209Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -350002,8 +350478,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:54.140Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -350615,8 +351091,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:18:54.812Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -350823,8 +351299,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:14:23.595Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -350869,21 +351345,14 @@
       {
         "goalId": "G4",
         "owner": "operations",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T22:06:07.886Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": "88bf4590172a8058d8f3eee16e6335b1680d6365",
-        "lastPushedSha": "88bf4590172a8058d8f3eee16e6335b1680d6365",
+        "implementedCommit": "dbe0562458da24033efe4f96cf2de4d0fc21b811",
+        "lastPushedSha": "dbe0562458da24033efe4f96cf2de4d0fc21b811",
         "checks": [
           {
             "command": "rustfmt --edition 2024 --check on both scoped files",
@@ -350892,17 +351361,193 @@
           {
             "command": "cargo check -p erpx-platform-composition",
             "result": "blocked by files-server lane WIP at attachment_command_postgres.rs:478 (outside scope); module unregistered pending lead lib.rs line"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 177,
+            "after": 177,
+            "sourceSha": "dbe0562458da24033efe4f96cf2de4d0fc21b811",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/handover-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/people-evaluation-work-facts.ts",
+                "writes": 161,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W318 packet; see .scratch/dev/lanes/R8W318/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "dbe0562458da24033efe4f96cf2de4d0fc21b811",
+            "note": "R8W318 packet; see .scratch/dev/lanes/R8W318/REPORT.md."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/operations/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 177,
+            "after": 177,
+            "sourceSha": "dbe0562458da24033efe4f96cf2de4d0fc21b811",
+            "residual": [
+              {
+                "path": "modules/operations/server/src/adapters/handover-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/people-evaluation-work-facts.ts",
+                "writes": 161,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r55-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/read-tail-r58-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/staff-policy.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-approver-access-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-attachment-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/task-delegation-source.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-package-obligation-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/work-task-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/adapters/workforce-actor-scope-source.ts",
+                "writes": 5,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              },
+              {
+                "path": "modules/operations/server/src/public/field-outbox-predicate.generated.ts",
+                "writes": 2,
+                "removalTaskId": "retire.operations.guided-intake-ts-writer",
+                "removalCondition": "Retained probes removed when sibling closes; see lane packet."
+              }
+            ],
+            "note": "R8W318 packet; see .scratch/dev/lanes/R8W318/REPORT.md."
+          },
+          {
+            "command": "scoped tests pass (see note)",
+            "result": "passed",
+            "sourceSha": "dbe0562458da24033efe4f96cf2de4d0fc21b811",
+            "note": "R8W318 packet; see .scratch/dev/lanes/R8W318/REPORT.md."
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "handoff",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T20:35:56.606Z",
-          "previousStatus": "in_progress",
+          "at": "2026-12-13T22:21:00.562Z",
+          "previousStatus": "integrating",
           "reason": "handoff",
-          "nextAction": "Restored to blocked: R8W32 prereqs-met/D1-gated stands (registration applied f5e256e8f6; wiring patch in lane report gated D1). Re-claimed by bulk scan in error."
+          "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet."
         },
         "scopeRefinementRequired": false,
         "id": "ports.files.staff-task-origin-compose",
@@ -350915,7 +351560,7 @@
         "resources": [
           "lane:ports.files.staff-task-origin-compose"
         ],
-        "nextAction": "Restored to blocked: R8W32 prereqs-met/D1-gated stands (registration applied f5e256e8f6; wiring patch in lane report gated D1). Re-claimed by bulk scan in error."
+        "nextAction": "Lane evidence stands; gate rejected migrated — see lane packet."
       },
       {
         "goalId": "G4",
@@ -409479,8 +410124,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:09:11.215Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -411830,8 +412475,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:19:42.003Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -411951,8 +412596,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:19:42.678Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -413404,8 +414049,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -413435,8 +414080,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T22:10:23.103Z",
-          "heartbeatAt": "2026-12-13T22:20:19.409Z",
-          "expiresAt": "2026-12-13T22:50:19.409Z",
+          "heartbeatAt": "2026-12-13T22:20:57.278Z",
+          "expiresAt": "2026-12-13T22:50:57.278Z",
           "generation": 356
         },
         "baseSha": null,
@@ -413473,20 +414118,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3201,
+      "migratedPackets": 3203,
       "statusCounts": {
         "pending": 11,
         "in_progress": 24,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3201,
-        "blocked": 154,
+        "migrated": 3203,
+        "blocked": 152,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T22:20:19.422Z",
+    "updatedAt": "2026-12-13T22:21:15.462Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
