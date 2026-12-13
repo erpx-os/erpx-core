@@ -95,10 +95,10 @@ pub async fn submit<U: Unit + ?Sized>(
         .form(&request.form_id)
         .await?
         .ok_or_else(domain::missing)?;
-    let refs = match domain::refs(&form.configuration_json) {
-        Ok(refs) => refs,
-        Err(_) => return Err(domain::not_ready()),
-    };
+    if form.status != "active" {
+        return Err(domain::missing());
+    }
+    let refs = domain::refs(&form.configuration_json)?;
     if !refs.consent_required {
         return Err(domain::missing());
     }
@@ -398,5 +398,34 @@ mod tests {
             block_on(submit(&mut fake, &req, 0)).unwrap_err().code,
             "CAMPAIGN_UNKNOWN"
         );
+    }
+
+    #[test]
+    fn retired_form_answers_not_found_even_for_a_receipt_replay() {
+        let mut fake = Fake::new();
+        let form = fake.form.clone().unwrap();
+        let hash = format!("h{:?}", domain::hash_preimage(&form, &request().body));
+        fake.receipt = Some(StoredReceipt {
+            request_hash: hash,
+            candidate_id: "marketing-candidate-old".into(),
+        });
+        fake.form.as_mut().unwrap().status = "retired".into();
+        assert_eq!(
+            block_on(submit(&mut fake, &request(), 0)).unwrap_err().code,
+            "FORM_NOT_FOUND"
+        );
+        assert!(fake.writes.is_empty());
+    }
+
+    #[test]
+    fn malformed_presentation_references_keep_presentation_invalid() {
+        let mut fake = Fake::new();
+        fake.form.as_mut().unwrap().configuration_json =
+            "{\"consentRequired\":true,\"contentAssetId\":\"c1\"}".into();
+        assert_eq!(
+            block_on(submit(&mut fake, &request(), 0)).unwrap_err().code,
+            "MARKETING_PRESENTATION_INVALID"
+        );
+        assert!(fake.writes.is_empty());
     }
 }

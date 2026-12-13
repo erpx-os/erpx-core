@@ -25,7 +25,7 @@ fn stmt(kind: &str) -> Result<&'static str, E> {
 
 /// Active-form source read (retired `active-form-public`), plus status so
 /// the application can re-derive the current approved revision in-unit.
-const FORM_SQL: &str = "SELECT id::text AS id,company_id::text AS company_id,version::bigint AS version,status::text AS status,configuration_json::text AS configuration_json FROM marketing_assets WHERE id=$1 AND kind='form'";
+const FORM_SQL: &str = "SELECT id::text AS id,company_id::text AS company_id,version::bigint AS version,status::text AS status,configuration_json::text AS configuration_json FROM marketing_assets WHERE id=$1 AND kind='form' AND status='active'";
 
 /// Lane-40 public receipt: company comes from the joined candidate.
 const RECEIPT_SQL: &str = "SELECT (jsonb_build_object('request_hash',receipt.request_hash,'candidate_id',receipt.candidate_id,'company_id',candidate.company_id))::text AS value FROM marketing_public_receipts receipt JOIN marketing_lead_candidates candidate ON candidate.id=receipt.candidate_id WHERE receipt.key=$2 AND candidate.company_id=$1";
@@ -366,6 +366,7 @@ mod tests {
         assert_eq!(statement("marketing_stmt_3").unwrap().bind_count, 4);
         assert_eq!(statement("marketing_stmt_4").unwrap().bind_count, 4);
         assert!(FORM_SQL.contains("kind='form'"));
+        assert!(FORM_SQL.contains("status='active'"));
         assert!(RECEIPT_SQL.contains("candidate.company_id=$1"));
         assert!(MEDIA_SQL.contains("purpose_key='creative'"));
         assert!(BRANCH_SQL.contains("kind IN ('branch','headquarters')"));
