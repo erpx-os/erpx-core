@@ -13,7 +13,8 @@ import {NativeEngineeringEnrollmentError,nativeEnrollEngineeringVerification} fr
 import {nativeEngineeringActiveRead,nativeEngineeringPriorRead} from "./native-engineering-verification-read/client";
 import { selectOneSql } from "./native-owner-write";
 import { releaseTableExistsSql } from "./release-predicate";
-import {platformReadHeads} from "./platform-read-heads";
+import {fillReadHead,platformReadHeads} from "./platform-read-heads";
+import fenceContract from "./engineering-verification-sources.json" with { type: "json" };
 import { isEngineeringVerificationOrigin as acceptsOrigin, type EngineeringAttestation, type EngineeringAttestationFacts } from "../domain/engineering-verification";
 
 const manifestDigestKey=Symbol.for("erpx.engineering.manifestDigest");
@@ -103,11 +104,16 @@ function application(db?: SqlDatabase): ReturnType<typeof createEngineeringVerif
 } : undefined }); }
 export function engineeringVerificationContext(environment: NodeJS.ProcessEnv = process.env) { return application().engineeringVerificationContext(environment); }
 export function isEngineeringVerificationOrigin(url: URL, context: EngineeringAttestation | null = engineeringVerificationContext()) { return acceptsOrigin(url, context); }
-/** Exact roster members are restricted to Holding write databases. */
+/** Exact roster members are restricted to Holding write databases. The
+ * pg_catalog fence bytes live once in the Rust-owned
+ * `engineering-verification-sources.json` contract (bound into Rust by
+ * `engineering_verification.rs`); this generator only fills the roster
+ * postmaster stamp and allowed-write fragment into them. */
+const fenceTemplate=(fenceContract as {nativeEngineeringIdentityFence:string}).nativeEngineeringIdentityFence;
 function nativeEngineeringIdentityPredicate(roster:NativeEngineeringRoster){
  const writes=roster.entries.filter(e=>/^H00[1-3]_DB$/.test(e.binding));
  const allowed=writes.map(e=>`(d.datname='erpx_dev_rust_${e.token}' AND d.oid=${e.oid}::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:${e.token}')`).join(' OR ');
- return `/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=${roster.postmasterStartedMs} AND EXISTS(SELECT 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND (${allowed})))`;
+ return fillReadHead(fenceTemplate,{postmasterStartedMs:String(roster.postmasterStartedMs),allowed});
 }
 /** Code-owned expression and sealed hexadecimal context; guards remain inside the native transaction. */
 export function engineeringVerificationPredicate(companyExpression: string) {

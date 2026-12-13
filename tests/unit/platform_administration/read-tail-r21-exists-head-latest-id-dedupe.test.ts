@@ -64,7 +64,7 @@ describe('Platform Administration EXISTS-head and latest-id parameterized fold',
     expect(source('adapters/release-acceptance.ts')).toContain('nativePlatformLock(db,"pl_lock_release_row",[actor.companyId,id])');
     expect(source('adapters/pms-rollout-guards.ts')).toContain('nativePlatformLock(db,"pl_lock_release_acceptance_share",[release.release.id])');
     expect(source('adapters/collaboration-reply-rollout.ts')).toContain("nativePlatformLock(db,'pl_lock_engineering_reply',[company])");
-    expect(source('adapters/engineering-verification.ts')).toContain('/*erpx-native-engineering-fence*/');
+    expect(source('adapters/engineering-verification.ts')).toContain('engineering-verification-sources.json');expect(source('adapters/engineering-verification-sources.json')).toContain('/*erpx-native-engineering-fence*/');
     expect(source('adapters/company-release-attachment-read-sources.ts')).toContain('readNativeReleaseChildImage(actor,id)');
     expect(predicate).toContain('export function releaseAcceptanceRowSql');
     expect(predicate).toContain('function projectionSourceHeadSql');
@@ -82,7 +82,7 @@ describe('Platform Administration EXISTS-head and latest-id parameterized fold',
       }
     };
     walk(srcRoot);
-    expect(total).toBe(2);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(23);
   });
 });

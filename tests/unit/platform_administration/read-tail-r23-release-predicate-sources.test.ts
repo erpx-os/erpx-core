@@ -94,14 +94,17 @@ describe('Platform Administration release-predicate template contract family (r2
     expect(source('public/release_predicate.rs')).toContain('RELEASE_PREDICATE_SOURCES_JSON');
   });
 
-  test('the pg_catalog engineering fence is the only retained TS statement carrier', () => {
+  test('the pg_catalog engineering fence lives in the Rust-owned JSON contract', () => {
     const engineering = source('adapters/engineering-verification.ts');
-    expect(engineering).toContain('/*erpx-native-engineering-fence*/');
-    expect(engineering).toContain('pg_catalog.pg_database');
-    expect((engineering.match(/SELECT /g) ?? []).length).toBe(2);
+    expect(engineering).toContain('engineering-verification-sources.json');
+    expect((engineering.match(/SELECT /g) ?? []).length).toBe(0);
+    const fence = source('adapters/engineering-verification-sources.json');
+    expect(fence).toContain('/*erpx-native-engineering-fence*/');
+    expect(fence).toContain('pg_catalog.pg_database');
+    expect((fence.match(/SELECT /g) ?? []).length).toBe(2);
   });
 
-  test('retirement:ts-statements drops from the r22 6-token owner tail to 2', () => {
+  test('retirement:ts-statements drops from the r22 6-token owner tail to 0', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -111,7 +114,7 @@ describe('Platform Administration release-predicate template contract family (r2
       }
     };
     walk(srcRoot);
-    expect(total).toBe(2);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(6);
   });
 });

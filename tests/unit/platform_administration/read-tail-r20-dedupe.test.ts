@@ -92,8 +92,8 @@ describe('Platform Administration r20 derived-source EXISTS head fold', () => {
     expect(source('adapters/pms-rollout-guards.ts')).toContain('nativePlatformLock(db,"pl_lock_release_acceptance_share",[release.release.id])');
     expect(source('adapters/collaboration-reply-rollout.ts')).toContain("nativePlatformLock(db,'pl_lock_engineering_reply',[company])");
     expect(source('adapters/company-release-attachment-read-sources.ts')).toContain("nativePlatformLock(database,'pl_lock_release_attachment_sources')");
-    expect(source('adapters/engineering-verification.ts')).toContain('/*erpx-native-engineering-fence*/');
-    expect(source('adapters/engineering-verification.ts')).toContain('pg_catalog.pg_database');
+    expect(source('adapters/engineering-verification.ts')).toContain('engineering-verification-sources.json');expect(source('adapters/engineering-verification-sources.json')).toContain('/*erpx-native-engineering-fence*/');
+    expect(source('adapters/engineering-verification-sources.json')).toContain('pg_catalog.pg_database');
     expect(source('adapters/native-owner-write.ts')).toContain('const NATIVE_OWNER_WRITE_NOOP_SQL = selectOneSql();');
     expect(source('adapters/native-owner-write.ts')).not.toContain('export const NATIVE_OWNER_WRITE_NOOP_SQL');
     expect(source('adapters/native-owner-write.ts')).toContain('export function selectOneSql');
@@ -119,7 +119,7 @@ describe('Platform Administration r20 retirement check', () => {
       }
     };
     walk(srcRoot);
-    expect(total).toBe(2);
+    expect(total).toBe(0);
     expect(total).toBeLessThan(26);
   });
 });

@@ -26,7 +26,10 @@
 //!
 //! This module only renders strings and observes the attestation; the
 //! database-identity fence it renders is evaluated by PostgreSQL in
-//! the caller's transaction, and nothing here grants authority.
+//! the caller's transaction, and nothing here grants authority. The
+//! fence bytes live once in the Rust-owned
+//! `engineering-verification-sources.json` contract bound below; the
+//! retained TS generator fills the same template.
 
 use crate::adapters::legal_release::EngineeringReadConfiguration;
 use crate::adapters::native_roster_snapshot::capture_attested_native_roster_snapshot;
@@ -253,6 +256,34 @@ pub fn engineering_verification_predicate_with_context(
     )
 }
 
+/// Rust-owned pg_catalog fence template contract: the fence bytes formerly
+/// inlined in the TS generator live once in
+/// `engineering-verification-sources.json`; the retained TS generator fills
+/// the same template, so the byte-carrying text has a single owner.
+pub const ENGINEERING_VERIFICATION_SOURCES_JSON: &str =
+    include_str!("engineering-verification-sources.json");
+
+#[derive(serde::Deserialize)]
+struct EngineeringVerificationSources {
+    #[serde(rename = "nativeEngineeringIdentityFence")]
+    native_engineering_identity_fence: String,
+}
+
+static FENCE_TEMPLATE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The frozen pg_catalog identity fence template.
+pub fn native_engineering_identity_fence_template() -> &'static str {
+    FENCE_TEMPLATE
+        .get_or_init(|| {
+            serde_json::from_str::<EngineeringVerificationSources>(
+                ENGINEERING_VERIFICATION_SOURCES_JSON,
+            )
+            .expect("platform administration engineering fence contract must be valid JSON")
+            .native_engineering_identity_fence
+        })
+        .as_str()
+}
+
 /// `nativeEngineeringIdentityPredicate(roster)` from the TS adapter:
 /// only the H00[1-3] write bindings are admitted, in roster order.
 fn native_engineering_identity_predicate(roster: &NativeEngineeringRoster) -> String {
@@ -270,10 +301,9 @@ fn native_engineering_identity_predicate(roster: &NativeEngineeringRoster) -> St
         })
         .collect::<Vec<_>>()
         .join(" OR ");
-    format!(
-        "/*erpx-native-engineering-fence*/ (current_user='erpx_test_admin' AND session_user='erpx_test_admin' AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint={} AND EXISTS(SELECT 1 FROM pg_database d JOIN pg_roles role ON role.rolname=current_user WHERE d.datname=current_database() AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND NOT role.rolsuper AND NOT role.rolcreaterole AND NOT role.rolreplication AND NOT role.rolbypassrls AND role.rolcanlogin AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','UPDATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','DELETE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','INSERT') AND NOT has_table_privilege(current_user,'pg_catalog.pg_database','TRUNCATE') AND NOT has_table_privilege(current_user,'pg_catalog.pg_shdescription','TRUNCATE') AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) acl WHERE acl.grantee=0 AND acl.privilege_type='CONNECT') AND ({allowed})))",
-        roster.postmaster_started_ms()
-    )
+    native_engineering_identity_fence_template()
+        .replace("{postmasterStartedMs}", &roster.postmaster_started_ms().to_string())
+        .replace("{allowed}", &allowed)
 }
 
 fn is_write_binding(binding: &str) -> bool {

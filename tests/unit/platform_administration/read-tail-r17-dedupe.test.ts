@@ -46,12 +46,14 @@ describe('Platform Administration read-tail r17 native-prior proof', () => {
     const verification = source('adapters/engineering-verification.ts');
     expect(verification).toContain('nativeEngineeringPriorRead(companyId, run)');
     expect(verification).toContain('nativeEngineeringActiveRead(companyId');
-    // The only SELECT literals left in this file are the two fence probes
-    // inside the pinned pg_catalog identity predicate.
-    expect(verification.split('SELECT ').length - 1).toBe(2);
-    expect(verification.split('erpx-native-engineering-fence').length - 1).toBe(1);
-    expect(verification).toContain('SELECT 1 FROM pg_database d JOIN pg_roles role');
-    expect(verification).toContain('SELECT 1 FROM aclexplode(');
+    // No SELECT literals remain in this file: the two fence probes live in
+    // the Rust-owned JSON contract the generator fills.
+    expect(verification.split('SELECT ').length - 1).toBe(0);
+    expect(verification).toContain('engineering-verification-sources.json');
+    const fence = source('adapters/engineering-verification-sources.json');
+    expect(fence.split('erpx-native-engineering-fence').length - 1).toBe(1);
+    expect(fence).toContain('SELECT 1 FROM pg_database d JOIN pg_roles role');
+    expect(fence).toContain('SELECT 1 FROM aclexplode(');
 
     const http = source('adapters/native_engineering_verification_read_http.rs');
     expect(http).toContain('/api/v1/holdings/{holding_slug}/platform/engineering-verification/read/prior');

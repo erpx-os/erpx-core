@@ -230,8 +230,14 @@ mod tests {
         let engineering = include_str!("engineering-verification.ts");
         assert!(engineering.contains("platformReadHeads.databaseIdentityRead"));
         assert!(!engineering.contains("SELECT current_database() name"));
-        assert!(engineering.contains("/*erpx-native-engineering-fence*/"));
-        assert!(engineering.contains("pg_catalog.pg_database"));
+        // The pg_catalog fence bytes moved to the Rust-owned JSON contract
+        // (R8W335); the TS generator only fills that template.
+        assert!(engineering.contains("engineering-verification-sources.json"));
+        assert!(!engineering.contains("/*erpx-native-engineering-fence*/"));
+        assert!(!engineering.contains("SELECT "));
+        let fence = include_str!("engineering-verification-sources.json");
+        assert!(fence.contains("/*erpx-native-engineering-fence*/"));
+        assert!(fence.contains("pg_catalog.pg_database"));
 
         let predicate = include_str!("release-predicate.ts");
         assert!(predicate.contains("platformReadHeads.selectOneFromWhere"));

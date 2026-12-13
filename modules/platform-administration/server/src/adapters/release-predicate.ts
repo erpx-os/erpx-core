@@ -17,8 +17,8 @@ import predicateContract from "./release-predicate-sources.json" with { type: "j
  * `release-predicate-sources.json` (bound into Rust by
  * `release_predicate.rs`, which renders the same templates); this retained
  * TypeScript generator only fills owner-controlled fragments into them.
- * The pg_catalog engineering fence stays inline in
- * `engineering-verification.ts` by design. */
+ * The pg_catalog engineering fence likewise lives in the Rust-owned
+ * `engineering-verification-sources.json` contract. */
 const predicateTemplates = predicateContract as {
   readonly currencyPredicate: string;
   readonly acceptedPredicate: string;
