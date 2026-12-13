@@ -1004,7 +1004,7 @@ impl PgOwnerCommandEffects for SuggestionEffects<'_> {
         let mut repository = PgRecordContext::new(connection);
         let context = record_context_document(
             &mut repository,
-            &mut crate::records::RecordsContextGuardImpl,
+            &mut crate::records::RecordsContextGuardImpl::probe_less(),
             self.actor,
             self.module_id,
             self.record_id,
@@ -1342,6 +1342,7 @@ pub struct RecordsCommandService<C> {
     pub authorizer: Arc<HoldingWorkAuthorizer>,
     pub configuration: RecordsConfiguration,
     pub clock: Arc<C>,
+    pub pool: Option<DatabasePool>,
 }
 
 impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
@@ -1354,7 +1355,13 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
             authorizer,
             configuration,
             clock,
+            pool: None,
         }
+    }
+
+    pub fn with_holding_pool(mut self, pool: DatabasePool) -> Self {
+        self.pool = Some(pool);
+        self
     }
 
     fn access(module_id: &str) -> WorkAuthorizationRequest {
@@ -1900,6 +1907,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         let holding = self.configuration.holding_id().clone();
         let company = self.configuration.company().clone();
         let clock = self.clock.clone();
+        let pool = self.pool.clone();
         let key = match key {
             Some(key) => key,
             None => CommandKey::new(Ids.next().as_str())?,
@@ -1931,6 +1939,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let pool = pool.clone();
                     let module_id = module_id.clone();
                     let mention = mention.clone();
                     let request = request.clone();
@@ -1972,7 +1981,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                         .await?;
                         let data = record_context(
                             &mut PgRecordContext::new(connection),
-                            &mut crate::records::RecordsContextGuardImpl,
+                            &mut crate::records::RecordsContextGuardImpl::new(pool.clone()),
                             &actor,
                             &module_id,
                             &request.record_id,
@@ -2003,6 +2012,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
         let holding = self.configuration.holding_id().clone();
         let company = self.configuration.company().clone();
         let clock = self.clock.clone();
+        let pool = self.pool.clone();
         let key = match key {
             Some(key) => key,
             None => CommandKey::new(Ids.next().as_str())?,
@@ -2025,6 +2035,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let pool = pool.clone();
                     let module_id = module_id.clone();
                     let operation = operation.clone();
                     let request = request.clone();
@@ -2062,7 +2073,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsCommandService<C> {
                         .await?;
                         let data = record_context(
                             &mut PgRecordContext::new(connection),
-                            &mut crate::records::RecordsContextGuardImpl,
+                            &mut crate::records::RecordsContextGuardImpl::new(pool.clone()),
                             &actor,
                             &module_id,
                             &request.record_id,

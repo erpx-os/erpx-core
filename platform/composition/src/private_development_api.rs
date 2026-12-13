@@ -9316,7 +9316,8 @@ async fn assemble_checked(
                     authorizer.clone(),
                     records_configuration.clone(),
                     Arc::new(SharedClock(clock.clone())),
-                ));
+                )
+                .with_holding_pool(pools[i + 1].clone()));
                 let request_ai = Arc::new(
                     crate::records_request_ai::RequestAiService::new(
                         authorizer.clone(),
@@ -9333,11 +9334,14 @@ async fn assemble_checked(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
                     pools[0].clone(),
-                    Arc::new(crate::records::RecordsService::new(
-                        authorizer.clone(),
-                        records_configuration,
-                        Arc::new(SharedClock(clock.clone())),
-                    )),
+                    Arc::new(
+                        crate::records::RecordsService::new(
+                            authorizer.clone(),
+                            records_configuration,
+                            Arc::new(SharedClock(clock.clone())),
+                        )
+                        .with_holding_pool(pools[i + 1].clone()),
+                    ),
                     records_command,
                     request_ai,
                 ));

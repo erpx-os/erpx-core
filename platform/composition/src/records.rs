@@ -40,6 +40,10 @@ use erpx_records_server::public::record_registry_http::{
     RecordsRegistryHttpRequest, RecordsRegistryHttpResponse,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_field_service_server::public::record_purchases::{
+    PgFieldRecordPurchases, is_native_module, native_unit_required, record_probe_unavailable,
+    require_service_workspace_record_read,
+};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
@@ -135,8 +139,50 @@ fn known_module(module_id: &str) -> bool {
     .any(|id| id == module_id)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct RecordsContextGuardImpl;
+/// Field-service point-read gate (NV014 A21): the native module always
+/// fails closed with the retained 503 (no unit exists in this guard
+/// context); any other module runs the owner workspace probe once.
+/// Without a pool (read paths that cannot supply one yet, e.g.
+/// collaboration record resolution) only the native branch is decidable
+/// and the probe is skipped — the pre-1b behavior, documented at the
+/// construction site.
+async fn field_record_gate(
+    pool: &Option<DatabasePool>,
+    module_id: &str,
+    id: &str,
+) -> Result<(), BusinessError> {
+    if is_native_module(module_id) {
+        return Err(native_unit_required());
+    }
+    let Some(pool) = pool else {
+        return Ok(());
+    };
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| record_probe_unavailable())?;
+    let mut repository = PgFieldRecordPurchases::new(&mut connection);
+    require_service_workspace_record_read(&mut repository, module_id, id).await
+}
+
+/// Connection-carrying context guard: known-module 404 first (slice-1a),
+/// then module access, then per-owner point-read gates on the holding
+/// pool (slice-1b, field first).
+#[derive(Clone)]
+pub(crate) struct RecordsContextGuardImpl {
+    pool: Option<DatabasePool>,
+}
+
+impl RecordsContextGuardImpl {
+    pub(crate) fn new(pool: Option<DatabasePool>) -> Self {
+        Self { pool }
+    }
+
+    pub(crate) fn probe_less() -> Self {
+        Self { pool: None }
+    }
+}
 
 impl RecordContextGuard for RecordsContextGuardImpl {
     type Error = BusinessError;
@@ -145,16 +191,16 @@ impl RecordContextGuard for RecordsContextGuardImpl {
         &'a mut self,
         actor: &'a RecordContextActor,
         module_id: &'a str,
-        _: &'a str,
+        id: &'a str,
     ) -> erpx_records_server::public::record_context::RecordContextFuture<'a, (), Self::Error> {
         Box::pin(async move {
             if !known_module(module_id) {
-                Err(not_found())
-            } else if actor.permits_module(module_id) {
-                Ok(())
-            } else {
-                Err(module_forbidden())
+                return Err(not_found());
             }
+            if !actor.permits_module(module_id) {
+                return Err(module_forbidden());
+            }
+            field_record_gate(&self.pool, module_id, id).await
         })
     }
 
@@ -162,15 +208,33 @@ impl RecordContextGuard for RecordsContextGuardImpl {
         &'a mut self,
         actor: &'a RecordContextActor,
         module_id: &'a str,
-        _: &'a str,
+        id: &'a str,
     ) -> erpx_records_server::public::record_context::RecordContextFuture<'a, bool, Self::Error>
     {
-        Box::pin(async move { Ok(known_module(module_id) && actor.permits_module(module_id)) })
+        Box::pin(async move {
+            if !known_module(module_id) || !actor.permits_module(module_id) {
+                return Ok(false);
+            }
+            field_record_gate(&self.pool, module_id, id).await?;
+            Ok(true)
+        })
     }
 }
 
-#[derive(Clone, Copy)]
-struct RecordsRegistryGuardImpl;
+#[derive(Clone)]
+struct RecordsRegistryGuardImpl {
+    pool: Option<DatabasePool>,
+}
+
+impl RecordsRegistryGuardImpl {
+    fn new(pool: Option<DatabasePool>) -> Self {
+        Self { pool }
+    }
+
+    fn probe_less() -> Self {
+        Self { pool: None }
+    }
+}
 
 impl RecordRegistryGuard for RecordsRegistryGuardImpl {
     type Error = BusinessError;
@@ -199,7 +263,18 @@ impl RecordRegistryGuard for RecordsRegistryGuardImpl {
     ) -> erpx_records_server::public::record_registry::RecordRegistryFuture<'a, bool, Self::Error>
     {
         Box::pin(async move {
-            Ok(known_module(&row.module_id) && actor.permits_module(&row.module_id))
+            // Native-module rows have no unit in this read context: hide
+            // them (the search partition exclusion) instead of failing the
+            // whole page. Other rows run the field probe; a match fails
+            // the read closed per the trait contract.
+            if is_native_module(&row.module_id) {
+                return Ok(false);
+            }
+            if !known_module(&row.module_id) || !actor.permits_module(&row.module_id) {
+                return Ok(false);
+            }
+            field_record_gate(&self.pool, &row.module_id, &row.id).await?;
+            Ok(true)
         })
     }
 }
@@ -266,6 +341,7 @@ pub struct RecordsService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: RecordsConfiguration,
     clock: Arc<C>,
+    pool: Option<DatabasePool>,
 }
 
 impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
@@ -278,7 +354,15 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
             authorizer,
             configuration,
             clock,
+            pool: None,
         }
+    }
+
+    /// Holding pool for guard owner probes (slice-1b plumbing; without it
+    /// guards decide only the no-DB native-module branch).
+    pub fn with_holding_pool(mut self, pool: DatabasePool) -> Self {
+        self.pool = Some(pool);
+        self
     }
 
     pub fn company(&self) -> &CompanyId {
@@ -323,6 +407,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
         let clock = self.clock.clone();
         let module_id_task = module_id.clone();
         let record_id_task = record_id.clone();
+        let pool = self.pool.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -333,6 +418,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let clock = clock.clone();
+                    let pool = pool.clone();
                     let module_id = module_id_task.clone();
                     let record_id = record_id_task.clone();
                     Box::pin(async move {
@@ -343,7 +429,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                         let actor = records_actor(current)?;
                         let now = clock.now().get();
                         let mut repository = PgRecordContext::new(connection);
-                        let mut guard = RecordsContextGuardImpl;
+                        let mut guard = RecordsContextGuardImpl::new(pool);
                         let data = record_context(
                             &mut repository,
                             &mut guard,
@@ -377,6 +463,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
     {
         let holding = self.configuration.holding.clone();
         let clock = self.clock.clone();
+        let pool = self.pool.clone();
         let page_text = page.to_string();
         self.authorizer
             .execute_with_sources_deferred(
@@ -388,6 +475,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let clock = clock.clone();
+                    let pool = pool.clone();
                     let module_id = module_id.clone();
                     let record_id = record_id.clone();
                     let page_text = page_text.clone();
@@ -401,7 +489,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                         let query =
                             RecordDetailsQuery::new(&module_id, &record_id, Some(&page_text))?;
                         let mut repository = PgRecordContext::new(connection);
-                        let mut guard = RecordsContextGuardImpl;
+                        let mut guard = RecordsContextGuardImpl::new(pool);
                         let data = record_details(&mut repository, &mut guard, &actor, &query, now)
                             .await?;
                         Ok(RecordsDetailsHttpResponse {
@@ -426,6 +514,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
     {
         let holding = self.configuration.holding.clone();
         let clock = self.clock.clone();
+        let pool = self.pool.clone();
         let (is_page, module_id, section_id, q, cursor) = match command {
             RecordsRegistryHttpCommand::List {
                 module_id,
@@ -468,6 +557,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let clock = clock.clone();
+                    let pool = pool.clone();
                     let module_id = module_id.clone();
                     let section_id = section_id.clone();
                     let q = q.clone();
@@ -480,7 +570,7 @@ impl<C: Clock + Send + Sync + 'static> RecordsService<C> {
                         let actor = records_actor(current)?;
                         let now = clock.now().get();
                         let mut repository = PgRecordRegistry::in_authorized_work(connection);
-                        let mut guard = RecordsRegistryGuardImpl;
+                        let mut guard = RecordsRegistryGuardImpl::new(pool);
                         let data = if is_page {
                             let query = RegistryQuery::page(
                                 &module_id,
@@ -1249,7 +1339,7 @@ mod guard_tests {
     #[test]
     fn owner_module_guards_hide_foreign_references_and_rows() {
         let member = actor(&["projects"]);
-        let mut context = RecordsContextGuardImpl;
+        let mut context = RecordsContextGuardImpl::probe_less();
         assert!(block(context.authorize_source(&member, "projects", "record-1")).is_ok());
         assert!(block(context.authorize_source(&member, "finance", "record-1")).is_err());
         assert_eq!(
@@ -1260,7 +1350,7 @@ mod guard_tests {
             block(context.target_visible(&member, "finance", "record-1")).unwrap(),
             false
         );
-        let mut registry = RecordsRegistryGuardImpl;
+        let mut registry = RecordsRegistryGuardImpl::probe_less();
         assert!(block(registry.authorize_module(&member, "projects")).is_ok());
         assert!(block(registry.authorize_module(&member, "finance")).is_err());
         assert_eq!(
@@ -1294,6 +1384,27 @@ mod guard_tests {
         );
         assert_eq!(
             block(registry.row_visible(&stranger, &row("nope-not-a-module"))).unwrap(),
+            false
+        );
+
+        // Field-service native module (slice-1b): direct reads fail closed
+        // with the retained 503 even without a pool; registry rows for the
+        // native module are hidden instead of failing the page.
+        let field_actor = actor(&["field_service"]);
+        assert_eq!(
+            block(context.authorize_source(&field_actor, "field_service", "record-1"))
+                .unwrap_err()
+                .code,
+            "FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED"
+        );
+        assert_eq!(
+            block(context.target_visible(&field_actor, "field_service", "record-1"))
+                .unwrap_err()
+                .code,
+            "FIELD_RECORD_SOURCE_NATIVE_UNIT_REQUIRED"
+        );
+        assert_eq!(
+            block(registry.row_visible(&field_actor, &row("field_service"))).unwrap(),
             false
         );
     }

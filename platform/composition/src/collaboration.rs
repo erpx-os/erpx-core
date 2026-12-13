@@ -426,7 +426,7 @@ impl SocialRecordPort for SocialRecordsPort {
     ) -> SocialRecordFuture<'a> {
         Box::pin(async move {
             let mut repository = PgRecordContext::new(connection);
-            let mut guard = crate::records::RecordsContextGuardImpl;
+            let mut guard = crate::records::RecordsContextGuardImpl::probe_less();
             let document = record_context(
                 &mut repository,
                 &mut guard,
