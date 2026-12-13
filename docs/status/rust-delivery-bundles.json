@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 39541,
+    "revision": 39545,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-13T21:08:50.786Z",
-      "expiresAt": "2026-12-13T21:38:50.786Z",
+      "heartbeatAt": "2026-12-13T21:09:21.482Z",
+      "expiresAt": "2026-12-13T21:39:21.482Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -223948,8 +223948,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:55.327Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
+          "heartbeatAt": "2026-12-13T21:09:21.482Z",
+          "expiresAt": "2026-12-13T21:39:21.482Z",
           "generation": 356
         },
         "baseSha": null,
@@ -246236,8 +246236,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:52.713Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
+          "heartbeatAt": "2026-12-13T21:09:21.482Z",
+          "expiresAt": "2026-12-13T21:39:21.482Z",
           "generation": 356
         },
         "baseSha": null,
@@ -247624,22 +247624,82 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:03:51.430Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": "ccaff7355aa139009d2549801c1c287b95e195ab",
-        "checks": [],
+        "implementedCommit": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+        "lastPushedSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-360/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+            "residual": [
+              {
+                "path": "modules/customer-360/server/src/adapters/native-customer-360-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.customer_360.read-tail-r4",
+                "removalCondition": "Removed when the named sibling customer_360 retire packet closes this residual."
+              }
+            ],
+            "note": "W140: adapter+router present; lead provisioning already landed 6ed8ca459b (dev.ts:72-73, gateway-runtime:183-194, dev-container-start:39); ledger nextAction was stale."
+          },
+          {
+            "command": "cargo test native_360 (19/19); bun vitest customer_360 transport+retirement (36/36)",
+            "result": "passed",
+            "sourceSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+            "note": "R8W140 verify-only @1c3a1d8ae8."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-360/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+            "residual": [
+              {
+                "path": "modules/customer-360/server/src/adapters/native-customer-360-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.customer_360.read-tail-r4",
+                "removalCondition": "Removed when the named sibling customer_360 retire packet closes this residual."
+              }
+            ],
+            "note": "W140: adapter+router present; lead provisioning already landed 6ed8ca459b (dev.ts:72-73, gateway-runtime:183-194, dev-container-start:39); ledger nextAction was stale."
+          },
+          {
+            "command": "cargo test native_360 (19/19); bun vitest customer_360 transport+retirement (36/36)",
+            "result": "passed",
+            "sourceSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+            "note": "R8W140 verify-only @1c3a1d8ae8."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/customer-360/server/src/**/*.ts'",
+            "result": "passed",
+            "before": 1,
+            "after": 1,
+            "sourceSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+            "residual": [
+              {
+                "path": "modules/customer-360/server/src/adapters/native-customer-360-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.customer_360.read-tail-r4",
+                "removalCondition": "Removed when the named sibling customer_360 retire packet closes this residual."
+              }
+            ],
+            "note": "W140: adapter+router present; lead provisioning already landed 6ed8ca459b (dev.ts:72-73, gateway-runtime:183-194, dev-container-start:39); ledger nextAction was stale."
+          },
+          {
+            "command": "cargo test native_360 (19/19); bun vitest customer_360 transport+retirement (36/36)",
+            "result": "passed",
+            "sourceSha": "6ed8ca459b2a95ca3dad2566c6f1bf11b79d83ee",
+            "note": "R8W140 verify-only @1c3a1d8ae8."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -247661,7 +247721,7 @@
         "resources": [
           "owner:customer_360"
         ],
-        "nextAction": "Adapter landed ccaff7355aa139009d2549801c1c287b95e195ab. Lead: provision ERPX_NATIVE_CUSTOMER_360_READ_CONFIG in scripts/local/dev.ts (beside :66-69) + gateway child-env path (workspace-gateway-runtime.ts) per OCW953 next action."
+        "nextAction": "Checkpointed Train R8-23b: read-plan router + provisioning verified landed (6ed8ca459b); retained TS bridge recorded in R8W140 packet."
       },
       {
         "goalId": "G4",
@@ -265823,8 +265883,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
+          "heartbeatAt": "2026-12-13T21:09:21.482Z",
+          "expiresAt": "2026-12-13T21:39:21.482Z",
           "generation": 356
         },
         "baseSha": null,
@@ -268740,8 +268800,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:02:51.374Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
+          "heartbeatAt": "2026-12-13T21:09:21.482Z",
+          "expiresAt": "2026-12-13T21:39:21.482Z",
           "generation": 356
         },
         "baseSha": null,
@@ -285579,8 +285639,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:52.728Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
+          "heartbeatAt": "2026-12-13T21:09:21.482Z",
+          "expiresAt": "2026-12-13T21:39:21.482Z",
           "generation": 356
         },
         "baseSha": null,
@@ -363268,8 +363328,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:03:56.068Z",
-          "heartbeatAt": "2026-12-13T21:08:50.786Z",
-          "expiresAt": "2026-12-13T21:38:50.786Z",
+          "heartbeatAt": "2026-12-13T21:09:21.482Z",
+          "expiresAt": "2026-12-13T21:39:21.482Z",
           "generation": 356
         },
         "baseSha": null,
@@ -384466,20 +384526,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3393,
-      "migratedPackets": 3064,
+      "migratedPackets": 3065,
       "statusCounts": {
         "pending": 12,
-        "in_progress": 7,
+        "in_progress": 6,
         "ready_for_integration": 5,
         "integrating": 0,
-        "migrated": 3064,
+        "migrated": 3065,
         "blocked": 305,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-13T21:08:59.995Z",
+    "updatedAt": "2026-12-13T21:09:23.815Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
