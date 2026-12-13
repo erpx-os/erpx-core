@@ -26,7 +26,11 @@ pub trait PmsRefundProvider: Send + Sync {
     /// `pms_booking_payment_id` / `pms_booking_refund_id` metadata); the
     /// domain layer validates them against the approved request exactly as
     /// the retained TS settle path does, so the port must not pre-filter a
-    /// mismatch into a success.
+    /// mismatch into a success. `payment_id` is the
+    /// `pms_booking_payment_id` metadata value (the PMS booking payment row
+    /// id), never the Stripe PaymentIntent id: the retained settle match
+    /// compares that metadata to the booking payment id, so returning the
+    /// refund's `payment_intent` field here mismatches every real refund.
     fn provider_refund<'a>(
         &'a self,
         payment: &'a PmsRefundPayment,

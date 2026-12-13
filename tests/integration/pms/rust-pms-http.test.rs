@@ -563,26 +563,43 @@ async fn refund_command_rejects_unknown_targets_and_unbounded_bodies_before_the_
         r#"{{"action":"approve","id":"{}"}}"#,
         "x".repeat(257 * 1024)
     );
-    for (target, body, expected) in [
-        ("other", r#"{"action":"approve","id":"req-1"}"#, 404),
-        ("acme", "", 422),
-        ("acme", "not json", 422),
-        ("acme", r#"{"reason":"no id"}"#, 422),
-        ("acme", r#"{"action":123}"#, 422),
-        ("acme", r#"{"action":"destroy"}"#, 422),
-        ("acme", r#"{"action":"approve"}"#, 422),
+    for (target, body, expected, code) in [
+        ("other", r#"{"action":"approve","id":"req-1"}"#, 404, "NOT_FOUND"),
+        ("acme", "", 422, "PMS_REFUND_COMMAND_INVALID"),
+        ("acme", "not json", 422, "PMS_REFUND_COMMAND_INVALID"),
+        (
+            "acme",
+            r#"{"reason":"no id"}"#,
+            422,
+            "PMS_REFUND_COMMAND_INVALID",
+        ),
+        ("acme", r#"{"action":123}"#, 422, "PMS_REFUND_COMMAND_INVALID"),
+        (
+            "acme",
+            r#"{"action":"destroy"}"#,
+            422,
+            "PMS_REFUND_COMMAND_INVALID",
+        ),
+        (
+            "acme",
+            r#"{"action":"approve"}"#,
+            422,
+            "PMS_REFUND_COMMAND_INVALID",
+        ),
+        // Recovery reasons keep their retained TS entry-point codes.
         (
             "acme",
             r#"{"action":"retry","id":"req-1","reason":"ab"}"#,
             422,
+            "PMS_REFUND_RETRY_INPUT",
         ),
-        ("acme", oversized.as_str(), 422),
+        ("acme", oversized.as_str(), 422, "PMS_REFUND_COMMAND_INVALID"),
     ] {
         let path = path.replace("/holdings/acme/", &format!("/holdings/{target}/"));
         let (status, value, _) = call_post(address, &path, body).await;
         assert_eq!(status, expected, "{path} [{body}] returned {value}");
         if expected == 422 {
-            assert_eq!(value["error"]["code"], "PMS_REFUND_COMMAND_INVALID");
+            assert_eq!(value["error"]["code"], code);
         }
     }
     assert_eq!(backend.reads.load(Ordering::SeqCst), 0);
@@ -677,9 +694,7 @@ fn bounded_refund_command_parser_enforces_allow_list_and_body_limit() {
         &br#"{"action":"approve","id":""}"#[..],
         &br#"{"action":"settle"}"#[..],
         &br#"{"action":"settle","id":"req-1","now":-1}"#[..],
-        &br#"{"action":"retry","id":"req-1"}"#[..],
-        &br#"{"action":"retry","id":"req-1","reason":" x "}"#[..],
-        &br#"{"action":"recover-receipt","id":"req-1","reason":"ab"}"#[..],
+        &br#"{"action":"request","paymentId":"pay-1","propertyId":"prop-1","requestedBy":7,"reason":"Guest asked","wanted":[{"stayId":"stay-1","amount":1000}]}"#[..],
         &br#"{"action":"request","paymentId":"pay-1"}"#[..],
         &br#"{"action":"request","paymentId":"pay-1","propertyId":"prop-1","requestedBy":"user-1","reason":"Guest asked","wanted":[]}"#[..],
         &br#"{"action":"request","paymentId":"pay-1","propertyId":"prop-1","requestedBy":"user-1","reason":"Guest asked","wanted":[{"stayId":"stay-1","amount":0}]}"#[..],
@@ -692,6 +707,35 @@ fn bounded_refund_command_parser_enforces_allow_list_and_body_limit() {
             "{bad:?}"
         );
     }
+    // Recovery notes keep the retained TS entry-point codes at ingress.
+    for (bad, code) in [
+        (
+            &br#"{"action":"retry","id":"req-1"}"#[..],
+            "PMS_REFUND_RETRY_INPUT",
+        ),
+        (
+            &br#"{"action":"retry","id":"req-1","reason":" x "}"#[..],
+            "PMS_REFUND_RETRY_INPUT",
+        ),
+        (
+            &br#"{"action":"recover-receipt","id":"req-1","reason":"ab"}"#[..],
+            "PMS_RECEIPT_RECOVERY_INPUT",
+        ),
+        (
+            &br#"{"action":"recover-receipt","id":"req-1"}"#[..],
+            "PMS_RECEIPT_RECOVERY_INPUT",
+        ),
+    ] {
+        assert_eq!(parse_refund_command(bad).unwrap_err().code, code, "{bad:?}");
+    }
+    // `requestedBy` is session-derived in composition: absent is accepted,
+    // present-but-unbounded is not.
+    assert!(
+        parse_refund_command(
+            br#"{"action":"request","paymentId":"pay-1","propertyId":"prop-1","reason":"Guest asked","wanted":[{"stayId":"stay-1","amount":1000}]}"#
+        )
+        .is_ok()
+    );
     let oversized = format!(
         r#"{{"action":"approve","reason":"{}"}}"#,
         "x".repeat(257 * 1024)

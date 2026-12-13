@@ -805,6 +805,56 @@ mod tests {
         .execute(pool.raw())
         .await
         .unwrap();
+        // An approved sibling for the refundable/previous reads, plus a
+        // refund_review payment whose requested row awaits receipt
+        // recovery (the finance row must flag it for recovery).
+        sqlx::query(
+            "INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,provider_id,state,generation,created_at,updated_at) \
+             VALUES('req-2','pay-1',1000,'[]','Guest asked','user-1','re-9','approved',0,5,5)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) \
+             VALUES('pay-2','prop-1','res-1','co-1','acme','acct-1',false,7000,'THB','cs-2','https://pay.example/cs-2','refund_review',99,2,2)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,state,generation,created_at,updated_at) \
+             VALUES('req-3','pay-2',7000,'[]','Guest asked','user-1','requested',0,2,2)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        // Allocation sources inserted out of stay order: the read must
+        // still return them ordered by stay_id (retained read literal).
+        for (id, stay, account, entry, amount) in [
+            ("alloc-b", "stay-b", "ga-b", "entry-b", 3000),
+            ("alloc-a", "stay-a", "ga-a", "entry-a", 2000),
+        ] {
+            sqlx::query(
+                "INSERT INTO pms_booking_allocations(id,payment_id,stay_id,guest_account_id,entry_id,amount_minor,created_at) \
+                 VALUES($1,'pay-1',$2,$3,$4,$5,1)",
+            )
+            .bind(id)
+            .bind(stay)
+            .bind(account)
+            .bind(entry)
+            .bind(amount)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) \
+             VALUES('ga-1','prop-1','guest_account','{\"state\":\"open\",\"due\":0,\"advance\":5000,\"advanceTax\":0,\"deposit\":0,\"refundReserved\":0,\"depositRefundReserved\":0}',1,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
         // Two stays for one reservation: the LIMIT-1 read must take the
         // snapshot-order first row (`PMS_RD_BOOKING_RECORDS` orders by id,
         // like the retained `records(s,'stay').find(...)`), so updated_at
@@ -946,6 +996,157 @@ mod tests {
                 )
                 .await
                 .unwrap();
+
+            // Remaining SELECT tail parity (retained read literals):
+            // sources ordered by stay, previous by created_at, finance
+            // rows newest first with the recovery flag, refundable and
+            // approval/recovery joins company-scoped.
+            let sources = repository.sources("pay-1").await.unwrap();
+            assert_eq!(
+                sources
+                    .iter()
+                    .map(|source| source.stay_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["stay-a", "stay-b"]
+            );
+            let previous = repository.previous("pay-1").await.unwrap();
+            assert_eq!(
+                previous
+                    .iter()
+                    .map(|prior| prior.amount_minor)
+                    .collect::<Vec<_>>(),
+                [2000, 1000]
+            );
+            let finance = repository.finance_rows("co-1").await.unwrap();
+            assert_eq!(finance.len(), 3);
+            assert_eq!(finance[0].id, "req-2");
+            let recovery_row = finance.iter().find(|row| row.id == "req-3").unwrap();
+            assert!(recovery_row.needs_receipt_recovery);
+            assert_eq!(recovery_row.payment_id, "pay-2");
+            let refundable = repository.refundable_requests("pay-1").await.unwrap();
+            assert_eq!(
+                refundable.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                ["req-2"]
+            );
+            assert_eq!(
+                repository.approval_target("req-1", "co-1").await.unwrap(),
+                Some(("req-1".to_owned(), "prop-1".to_owned()))
+            );
+            assert_eq!(
+                repository.approval_target("pay-2", "co-1").await.unwrap(),
+                Some(("req-3".to_owned(), "prop-1".to_owned()))
+            );
+            assert_eq!(
+                repository.approval_target("req-1", "other-co").await.unwrap(),
+                None
+            );
+            assert_eq!(
+                repository
+                    .recovery_payment("req-3", "co-1")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                "pay-2"
+            );
+            assert_eq!(
+                repository.recovery_payment("req-1", "co-1").await.unwrap(),
+                None
+            );
+            let property = repository.property("prop-1").await.unwrap().unwrap();
+            assert_eq!(property.company_id, "co-1");
+            assert_eq!(property.branch_id, "br-1");
+            assert!(
+                repository
+                    .payment("pay-1", "other-prop")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            // Retained w015/w016: the first provider bind wins on the
+            // request (provider_id IS NULL guard); the payment mark is
+            // unconditional.
+            repository
+                .bind_provider_refund("req-1", "pay-1", "re-1", 3)
+                .await
+                .unwrap();
+            repository
+                .bind_provider_refund("req-1", "pay-1", "re-2", 4)
+                .await
+                .unwrap();
+            let bound = repository.request("req-1").await.unwrap().unwrap();
+            assert_eq!(bound.provider_id.as_deref(), Some("re-1"));
+            assert_eq!(bound.state, "processing");
+
+            // Retained w023 retry update: provider cleared, generation
+            // bumped, recovery note kept as last_error.
+            repository
+                .update_request(
+                    "req-2",
+                    "approved",
+                    None,
+                    None,
+                    Some("Recovery approved by user-2: provider timeout"),
+                    9,
+                )
+                .await
+                .unwrap();
+            let retried = repository.request("req-2").await.unwrap().unwrap();
+            assert_eq!(retried.provider_id, None);
+            assert_eq!(retried.generation, 1);
+            let note: Option<String> = sqlx::query_scalar(
+                "SELECT last_error FROM pms_booking_refund_requests WHERE id='req-2'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                note.as_deref(),
+                Some("Recovery approved by user-2: provider timeout")
+            );
+
+            // Retained w009 insert is conflict-safe: a replay with a
+            // different amount keeps the first row in place.
+            let mut replay = repository.request("req-1").await.unwrap().unwrap();
+            replay.amount_minor = 9999;
+            repository.insert_request(&replay, 9).await.unwrap();
+            assert_eq!(
+                repository.request("req-1").await.unwrap().unwrap().amount_minor,
+                2000
+            );
+
+            // Guest-account save is a one-step CAS: the first version-2
+            // save lands, a stale replay conflicts instead of overwriting.
+            let mut account = repository
+                .account("prop-1", "ga-1")
+                .await
+                .unwrap()
+                .unwrap();
+            account.version = 2;
+            account.data["due"] = serde_json::json!(5);
+            repository.save_account(&account).await.unwrap();
+            let stale = repository.save_account(&account).await.unwrap_err();
+            match stale {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.code, "PMS_REFUND_STATE");
+                }
+                PgTransactionError::Persistence(error) => {
+                    panic!("expected business error, got persistence error: {error:?}")
+                }
+            }
+
+            // Entry inserts are replay-safe (settle entry ids derive from
+            // request + source entry, so a retry re-inserts the same id).
+            let entry = PmsRecord {
+                id: "entry-new".to_owned(),
+                kind: "entry".to_owned(),
+                version: 1,
+                updated_at: 2,
+                data: serde_json::json!({"guestAccountId": "ga-1"}),
+            };
+            repository.insert_entry("prop-1", &entry).await.unwrap();
+            repository.insert_entry("prop-1", &entry).await.unwrap();
             drop(repository);
             let raw: String =
                 sqlx::query_scalar("SELECT data_json FROM pms_records WHERE id='res-1'")

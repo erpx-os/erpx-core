@@ -949,6 +949,33 @@ fn cmd_reason(value: &serde_json::Value, recovery: bool) -> Result<(), BusinessE
     Ok(())
 }
 
+/// Recovery-note bound for `retry` / `recover-receipt`, with the retained
+/// TS entry-point codes (the TS client and the domain layer emit the same
+/// codes, so a direct gateway caller gets the action-specific 422 instead
+/// of the generic command shape error).
+fn cmd_recovery_reason(value: &serde_json::Value, action: &str) -> Result<(), BusinessError> {
+    let (code, message) = if action == "retry" {
+        (
+            "PMS_REFUND_RETRY_INPUT",
+            "Use PMS and enter a recovery reason",
+        )
+    } else {
+        (
+            "PMS_RECEIPT_RECOVERY_INPUT",
+            "Use company Finance and enter a recovery reason",
+        )
+    };
+    let malformed = || BusinessError::invalid(code, message);
+    let raw = value
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(malformed)?;
+    if !valid_reason(raw) || cp_len(ecma_trim(raw)) < 3 {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
 fn cmd_now(value: &serde_json::Value) -> Result<(), BusinessError> {
     if let Some(now) = value.get("now") {
         match now.as_i64() {
@@ -972,7 +999,13 @@ fn validate_refund_command(action: &str, value: &serde_json::Value) -> Result<()
         "request" => {
             cmd_id(value, "paymentId")?;
             cmd_id(value, "propertyId")?;
-            cmd_id(value, "requestedBy")?;
+            // `requestedBy` is session-derived in composition (the actor,
+            // never the command), so ingress does not require it; a caller
+            // still sending the retained TS entry-point shape must send one
+            // bounded id, forwarded untouched for the backend to ignore.
+            if value.get("requestedBy").is_some() {
+                cmd_id(value, "requestedBy")?;
+            }
             if value.get("requestId").is_some() {
                 cmd_id(value, "requestId")?;
             }
@@ -1004,9 +1037,14 @@ fn validate_refund_command(action: &str, value: &serde_json::Value) -> Result<()
             cmd_id(value, "id")?;
             cmd_now(value)?;
         }
-        "retry" | "recover-receipt" => {
+        "retry" => {
             cmd_id(value, "id")?;
-            cmd_reason(value, true)?;
+            cmd_recovery_reason(value, action)?;
+            cmd_now(value)?;
+        }
+        "recover-receipt" => {
+            cmd_id(value, "id")?;
+            cmd_recovery_reason(value, action)?;
             cmd_now(value)?;
         }
         "finance" => cmd_now(value)?,
@@ -3215,6 +3253,20 @@ mod tests {
         let body = r#"{"action":"request","paymentId":"pay-1","propertyId":"prop-1","requestedBy":"user-1","reason":"Guest asked","wanted":[{"stayId":"stay-1","amount":99999999999}]}"#;
         let (action, _) = parse_refund_command(body.as_bytes()).expect("bounded request");
         assert_eq!(action, "request");
+        // `requestedBy` is session-derived in composition, so a command
+        // without it is accepted; a present one must still be bounded.
+        let body = r#"{"action":"request","paymentId":"pay-1","propertyId":"prop-1","reason":"Guest asked","wanted":[{"stayId":"stay-1","amount":100}]}"#;
+        let (action, _) = parse_refund_command(body.as_bytes()).expect("no requestedBy");
+        assert_eq!(action, "request");
+        let body = format!(
+            r#"{{"action":"request","paymentId":"pay-1","propertyId":"prop-1","requestedBy":"{}","reason":"Guest asked","wanted":[{{"stayId":"stay-1","amount":100}}]}}"#,
+            "x".repeat(201)
+        );
+        assert_eq!(
+            refund_err(body.as_bytes()),
+            "PMS_REFUND_COMMAND_INVALID",
+            "{body}"
+        );
     }
 
     #[test]
@@ -3223,7 +3275,6 @@ mod tests {
             r#"{"action":"settle","id":"req-1","now":-1}"#,
             r#"{"action":"settle","id":"req-1","now":1.5}"#,
             r#"{"action":"finance","now":"soon"}"#,
-            r#"{"action":"recover-receipt","id":"req-1","reason":"ab"}"#,
             r#"{"action":"approve","id":""}"#,
         ] {
             assert_eq!(
@@ -3231,6 +3282,28 @@ mod tests {
                 "PMS_REFUND_COMMAND_INVALID",
                 "{body}"
             );
+        }
+        // Recovery notes carry the retained TS entry-point codes, not the
+        // generic command shape (missing, blank and too-short alike).
+        for (body, code) in [
+            (
+                r#"{"action":"recover-receipt","id":"req-1","reason":"ab"}"#,
+                "PMS_RECEIPT_RECOVERY_INPUT",
+            ),
+            (
+                r#"{"action":"recover-receipt","id":"req-1"}"#,
+                "PMS_RECEIPT_RECOVERY_INPUT",
+            ),
+            (
+                r#"{"action":"retry","id":"req-1","reason":" x "}"#,
+                "PMS_REFUND_RETRY_INPUT",
+            ),
+            (
+                r#"{"action":"retry","id":"req-1"}"#,
+                "PMS_REFUND_RETRY_INPUT",
+            ),
+        ] {
+            assert_eq!(refund_err(body.as_bytes()), code, "{body}");
         }
         // Approve carries no reason in the retained TS route; an extra field
         // is forwarded untouched for the backend to ignore.

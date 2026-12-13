@@ -2422,6 +2422,36 @@ mod booking_refunds {
     }
 
     #[tokio::test]
+    async fn settle_refuses_a_provider_refund_carrying_the_payment_intent_id() {
+        // The provider port's `payment_id` is the `pms_booking_payment_id`
+        // metadata (the PMS booking payment row id), exactly as the retained
+        // TS settle match compared it. A provider that instead returns the
+        // Stripe PaymentIntent id (`pi_...`) can never match the booking
+        // payment row, so settlement must refuse it as a mismatch — never
+        // settle against the intent id.
+        let mut fake = Fake::new();
+        seed_request(
+            &fake,
+            "approved",
+            "user-1",
+            "[{\"stayId\":\"stay-1\",\"guestAccountId\":\"ga-1\",\"entryId\":\"entry-1\",\"amount\":2000}]",
+        );
+        {
+            let mut store = state(&fake.store);
+            let request = store.requests.get("req-1").expect("request").clone();
+            store.refundable = vec![request];
+        }
+        let mut provider = FakeProvider::ok();
+        provider.refund.payment_id = Some("pi_123".into());
+        let mail = Mail(Arc::new(Mutex::new(0)));
+        let error = settle_refund(&mut fake, &provider, &Guard, &mail, "req-1", 12)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PMS_REFUND_PROVIDER_MISMATCH");
+        assert_eq!(*mail.0.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn settle_refuses_a_missing_payment_as_provider_missing() {
         // Retained TS settle reads `payment?.checkout_id`: a request whose
         // payment row is gone hits the same provider-missing conflict as
