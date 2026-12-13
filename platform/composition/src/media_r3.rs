@@ -38,6 +38,9 @@ use erpx_files_server::public::native_media_publications::{
 use erpx_files_server::public::native_r3_media_commands::{
     CommandTarget, media_commands_router_for_holdings,
 };
+use erpx_files_server::public::native_r3_public_content::{
+    PublicContentTarget, public_content_router_per_target,
+};
 use erpx_files_server::public::native_r3_profile_media::{
     HeaderProfileMediaAuthority, MinioProfileMediaFileStore, PgProfileMediaRowStore,
     ProfileMediaFileStore, ProfileMediaRowStore, ProfileMediaTarget,
@@ -384,6 +387,63 @@ pub fn mount_publications(
         Router::new()
     };
     Ok(router.merge(publications))
+}
+
+/// Native public publication content
+/// (`GET /api/public/holdings/{holding_slug}/media-publications/{id}/content`),
+/// one router for every registered Holding (N491 prep).
+///
+/// Mirrors `mount_publications`: per-Holding `MinioPublicationFileStore`
+/// plus that Holding's pool, and any per-Holding MinIO/holding-id failure
+/// leaves the whole slice unmounted (boot continues, TS keeps serving).
+/// The owner module `native_r3_public_content` does not exist yet at this
+/// base; this compiles only once that handler lands. Never pin the gateway
+/// (patch 003) before this mount: the public URL is on the critical path of
+/// every published brand/product/campaign image, and a pin without a
+/// handler turns live image URLs into Rust 404s.
+pub fn mount_public_content(
+    router: Router,
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+) -> Result<Router, &'static str> {
+    if pools.len() != config.holdings.len() + 1 {
+        return Err("PRIVATE_API_MEDIA_PUBLIC_CONTENT_POOL_MISMATCH");
+    }
+    let specs = holdings(config);
+    validate_holdings(&specs)?;
+    let mut targets = Vec::new();
+    let mut ready = true;
+    for (index, spec) in specs.iter().enumerate() {
+        let holding = &config.holdings[index];
+        let Ok(parsed_holding_id) =
+            HoldingId::new(holding.registration.holding_id.clone())
+        else {
+            ready = false;
+            break;
+        };
+        let Ok(files) =
+            MinioPublicationFileStore::from_env(config.environment(), &parsed_holding_id)
+        else {
+            ready = false;
+            break;
+        };
+        let files: Arc<dyn PublicationFileStore> = Arc::new(files);
+        targets.push((
+            PublicContentTarget {
+                host: spec.host.clone(),
+                holding_slug: spec.slug.clone(),
+            },
+            pools[index + 1].clone(),
+            files,
+        ));
+    }
+    // Single registration for every Holding slug (see profile-media above).
+    let content = if ready {
+        public_content_router_per_target(targets).unwrap_or_default()
+    } else {
+        Router::new()
+    };
+    Ok(router.merge(content))
 }
 
 #[cfg(test)]

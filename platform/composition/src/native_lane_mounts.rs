@@ -2786,6 +2786,10 @@ pub fn mount(
     // fails closed unmounted when MinIO env is unavailable).
     router = crate::media_r3::mount_publications(router, config, pools)?;
 
+    // Files: public publication content bytes (N491 prep; fails closed
+    // unmounted when MinIO env is unavailable).
+    router = crate::media_r3::mount_public_content(router, config, pools)?;
+
     // Files R3: media commands + profile-media byte read + assistant GET.
     // Full-coverage assistant backends are registered in `assistant::mount`
     // (run above); without registration only the assistant GET stays
