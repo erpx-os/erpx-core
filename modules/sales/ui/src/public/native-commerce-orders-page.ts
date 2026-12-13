@@ -148,8 +148,11 @@ export async function nativeSalesEditorOptions(actor: WorkContext): Promise<Sale
 }
 
 /**
- * Quotation writes are owned by Commerce. Sales orders may still use the
- * retained command when the native service is not selected.
+ * Quotation and sales-order writes are owned by Commerce when the native
+ * service is selected. The native owner enforces the kind lock, the
+ * draft-only update and not-found on the locked row, so no TypeScript
+ * facts preflight selects the save path; an unset configuration returns
+ * undefined and the retained route fails closed instead of falling back.
  */
 export async function nativeCommerceOrderSave(
   actor: WorkContext,
@@ -160,20 +163,6 @@ export async function nativeCommerceOrderSave(
   const native = client();
   if (!native) return undefined;
   if (input.kind !== 'quote' && input.kind !== 'sales') return undefined;
-  if (id !== null && input.kind === 'sales') {
-    let facts: { kind: string; state: string } | null;
-    try {
-      const write = (await holdingResources(actor.holdingId)).write;
-      facts = await commerceEntrypointFacts(write).orderFacts(id, actor.companyId);
-    } catch {
-      throw new ApiError(
-        503,
-        'NATIVE_COMMERCE_ORDER_UNAVAILABLE',
-        'The native Commerce order service is unavailable.',
-      );
-    }
-    if (!facts || facts.kind === 'purchase' || facts.state !== 'draft') return undefined;
-  }
   try {
     const context = nativeCommerceOrdersPageContext(actor);
     return await native.save(await headers(), context, id, input, key, readInput(context));

@@ -1,13 +1,22 @@
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
+vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com'})}));
 const orderFacts = vi.hoisted(() => vi.fn());
+const saveStub = vi.hoisted(() => vi.fn());
 vi.mock('@erpx/commerce-server/public/entrypoint-facts', () => ({
   commerceEntrypointFacts: () => ({ orderFacts }),
 }));
 vi.mock('@erpx/platform-runtime-server/public/runtime', () => ({
   holdingResources: async () => ({ write: {} }),
 }));
-import { nativeCommerceOrderTransition } from '../../../modules/sales/ui/src/public/native-commerce-orders-page';
+vi.mock('@erpx/commerce-ui/public/native-commerce-orders', () => ({
+  NativeCommerceOrdersError: class extends Error {},
+  createNativeCommerceOrdersClient: () => ({ save: saveStub }),
+  nativeCommerceOrdersAvailable: () => true,
+  nativeCommerceOrdersConfiguration: (raw: string) => JSON.parse(raw),
+  nativeCommerceOrdersFailure: () => undefined,
+}));
+import { nativeCommerceOrderSave, nativeCommerceOrderTransition } from '../../../modules/sales/ui/src/public/native-commerce-orders-page';
 import { crmAcknowledgement, createCRMCommandFetch } from '../../../modules/crm/ui/src/lib/command-fetch';
 import { crmCommandTransport } from '../../../modules/crm/ui/src/lib/oasis-command-transport';
 import {
@@ -323,5 +332,61 @@ describe('native Sales document transport',()=>{
   delete process.env.ERPX_NATIVE_SALES_CANCELLATION_CONFIG;
   expect(nativeSalesOrderCancellationAvailable()).toBe(false);
   if(previous!==undefined)process.env.ERPX_NATIVE_SALES_CANCELLATION_CONFIG=previous;
+ });
+});
+
+describe('native Commerce order save selection',()=>{
+ const saveActor={userId:'user',holdingId:'h001',holdingSlug:'acme',companyId:'company',
+  branchId:null,departmentId:null,assignmentId:'assignment',role:'owner',
+  assignmentScope:'holding',scope:{kind:'holding'},
+  authority:{revision:7,assignmentVersion:3},
+  modules:['sales'],iam:{permissions:['commerce.read']}};
+ const salesInput={kind:'sales',partyId:'party-1',warehouseId:'wh-1',
+  orderDate:'2026-12-01',dueDate:'2026-12-10',note:'',
+  lines:[{productId:'prod-1',quantity:'1',price:'10',taxBps:0}],expectedVersion:3};
+ type SaveActor=Parameters<typeof nativeCommerceOrderSave>[0];
+
+ it('sends a non-draft sales edit to the native owner without a facts preflight',async()=>{
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_ORDER_CONFIG','{}');
+  try{
+   orderFacts.mockRejectedValue(new Error('preflight must not run'));
+   saveStub.mockResolvedValue({id:'order-1',version:4});
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,'order-1',salesInput,'key-1'))
+    .resolves.toEqual({id:'order-1',version:4});
+   expect(saveStub).toHaveBeenCalledTimes(1);
+   expect(orderFacts).not.toHaveBeenCalled();
+  }finally{orderFacts.mockReset();saveStub.mockReset();vi.unstubAllEnvs();}
+ });
+
+ it('keeps sales create and quote edit on the native save',async()=>{
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_ORDER_CONFIG','{}');
+  try{
+   saveStub.mockResolvedValue({id:'order-2',version:1});
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,null,salesInput,'key-2'))
+    .resolves.toEqual({id:'order-2',version:1});
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,'quote-1',
+    {...salesInput,kind:'quote' as const},'key-3')).resolves.toEqual({id:'order-2',version:1});
+   expect(saveStub).toHaveBeenCalledTimes(2);
+   expect(orderFacts).not.toHaveBeenCalled();
+  }finally{saveStub.mockReset();vi.unstubAllEnvs();}
+ });
+
+ it('retains the purchase kind outside the native save',async()=>{
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_ORDER_CONFIG','{}');
+  try{
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,null,
+    {...salesInput,kind:'purchase' as never},'key-4')).resolves.toBeUndefined();
+   expect(saveStub).not.toHaveBeenCalled();
+  }finally{vi.unstubAllEnvs();}
+ });
+
+ it('fails closed through the retained route when native is not configured',async()=>{
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_ORDER_CONFIG',undefined);
+  try{
+   await expect(nativeCommerceOrderSave(saveActor as SaveActor,'order-1',salesInput,'key-5'))
+    .resolves.toBeUndefined();
+   expect(saveStub).not.toHaveBeenCalled();
+   expect(orderFacts).not.toHaveBeenCalled();
+  }finally{orderFacts.mockReset();vi.unstubAllEnvs();}
  });
 });
