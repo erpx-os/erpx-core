@@ -84,19 +84,11 @@ fn social_visibility_sql(now: &str) -> String {
     )
 }
 
-/// Select published audience assignments for subsequent same-transaction
-/// source checks. This is only the audience/placement predicate. The caller
-/// must still check linked PMS and handover sources and purchased history.
-pub async fn staff_task_post_audience_assignments(
-    connection: &mut PgConnection,
-    company: &CompanyId,
-    user: &UserId,
-    selected: &AssignmentId,
-    post: &RecordId,
-    now: TimestampMillis,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"
+/// Audience-assignment statement for [`staff_task_post_audience_assignments`].
+/// Binds in order: `$1` post, `$2` company, `$3` user, `$4` selected
+/// assignment, `$5` now (epoch millis). The final clause is the PMS fence:
+/// a post with any `pms_record` source admits only the selected assignment.
+pub const STAFF_TASK_POST_AUDIENCE_SQL: &str = r#"
 SELECT a.id
 FROM social_posts p
 JOIN assignments a ON a.company_id = p.company_id AND a.user_id = $3
@@ -135,8 +127,20 @@ WHERE p.id = $1 AND p.company_id = $2 AND p.state = 'published'
     SELECT 1 FROM social_post_sources ps WHERE ps.post_id = p.id AND ps.source_kind = 'pms_record'
   ))
 ORDER BY a.id
-"#,
-    )
+"#;
+
+/// Select published audience assignments for subsequent same-transaction
+/// source checks. This is only the audience/placement predicate. The caller
+/// must still check linked PMS and handover sources and purchased history.
+pub async fn staff_task_post_audience_assignments(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    user: &UserId,
+    selected: &AssignmentId,
+    post: &RecordId,
+    now: TimestampMillis,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(STAFF_TASK_POST_AUDIENCE_SQL)
     .bind(post.as_str())
     .bind(company.as_str())
     .bind(user.as_str())
@@ -441,6 +445,28 @@ mod tests {
         let mut fields: Vec<&str> = STAFF_APPROVAL_QUEUE_FIELDS.to_vec();
         fields.sort_unstable();
         assert_eq!(keys, fields);
+    }
+
+    #[test]
+    fn staff_task_audience_sql_pins_pms_fence_and_current_assignment_window() {
+        // Published, same-Company post only; candidates are the user's own
+        // current (unrevoked, in-window) assignments in stable id order.
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("p.state = 'published'"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("p.company_id = $2"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("a.user_id = $3"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("a.revoked_at IS NULL"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("a.valid_from <= $5 AND a.valid_until > $5"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("ORDER BY a.id"));
+        // The PMS fence: a post with any pms_record source admits only the
+        // selected assignment ($4); every other post admits any candidate.
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains(
+            "AND (a.id = $4 OR NOT EXISTS (\n    SELECT 1 FROM social_post_sources ps WHERE ps.post_id = p.id AND ps.source_kind = 'pms_record'\n  ))"
+        ));
+        // Audience kinds resolve on their owner rows, keyed by the candidate
+        // assignment's user (a.user_id), never a bare $3 for participants.
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("sp.user_id = a.user_id"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("mm.user_id = a.user_id"));
+        assert!(STAFF_TASK_POST_AUDIENCE_SQL.contains("NOT mt.organization_managed"));
     }
 
     #[test]

@@ -205,3 +205,59 @@ async fn identifiers_are_validated_before_any_read() {
     })
     .await;
 }
+
+/// Owner gate composed by `staff_task_social_post_authority`: candidate
+/// enumeration beyond the messaging suite's matrix — participants audience,
+/// a valid holding assignment, a NULL audience kind, the PMS fence against
+/// an expired selected assignment, and a missing post. Denial is an empty
+/// candidate list, never an error.
+#[tokio::test]
+async fn staff_task_post_audience_covers_participants_holding_null_and_pms_fence() {
+    use erpx_collaboration_server::public::staff_facts::staff_task_post_audience_assignments;
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CompanyId, RecordId, TimestampMillis, UserId,
+    };
+
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut transaction = pool.raw().begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO social_posts(id,kind,author_id,author_name,company_id,branch_id,department_id,body,state,version,created_at,updated_at,audience_kind,audience_id) VALUES
+               ('audience-pms-post','team','author','Author','company',NULL,NULL,'PMS body','published',1,0,0,'company',NULL),
+               ('audience-null-post','team','author','Author','company',NULL,NULL,'Null body','published',1,0,0,NULL,NULL);
+             INSERT INTO social_post_sources(post_id,ordinal,source_kind,source_id) VALUES
+               ('audience-pms-post',0,'pms_record','pms-1')",
+        )
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+
+        let company = CompanyId::new("company").unwrap();
+        let now = TimestampMillis::new(1000);
+        for (user_id, post, selected, expected) in [
+            ("participant-user", "participants-post", "a-participant", &["a-participant"][..]),
+            ("holder", "participants-post", "a-holder", &[][..]),
+            ("holder", "branch-post", "a-holder", &["a-holder"][..]),
+            ("dept-user", "audience-null-post", "a-department", &["a-department"][..]),
+            ("branch-user", "audience-pms-post", "a-branch", &["a-branch"][..]),
+            ("branch-user", "audience-pms-post", "a-expired", &[][..]),
+            ("branch-user", "company-post", "a-expired", &["a-branch"][..]),
+            ("holder", "missing-post", "a-holder", &[][..]),
+        ] {
+            let user = UserId::new(user_id).unwrap();
+            let post_id = RecordId::new(post).unwrap();
+            let assignment = AssignmentId::new(selected).unwrap();
+            assert_eq!(
+                staff_task_post_audience_assignments(
+                    &mut transaction, &company, &user, &assignment, &post_id, now,
+                )
+                .await
+                .unwrap(),
+                expected,
+                "user {user_id}, post {post}, selected assignment {selected}"
+            );
+        }
+        transaction.rollback().await.unwrap();
+    })
+    .await;
+}

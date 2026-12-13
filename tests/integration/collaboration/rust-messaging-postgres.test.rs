@@ -32,6 +32,98 @@ async fn messaging_people_identity_sources_match_assignment_and_control_facts() 
     }).await;
 }
 
+/// Native-seeded picker SQL (`fetch_active_people`): the retained read returns
+/// active Company accounts ordered by resolved name, and a team-filtered read
+/// only returns members of a team the viewer can see (team member for a plain
+/// team, current Company-node member for an organization-managed team).
+#[tokio::test]
+async fn messaging_people_picker_reads_active_accounts_and_team_visibility() {
+    use erpx_collaboration_server::public::messaging_people::{
+        fetch_active_people, project_people,
+    };
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut c = pool.raw().acquire().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
+             VALUES ('company-node','company','company','Company',NULL,'company',NULL,'active'); \
+             INSERT INTO hr_people(id,user_id,company_id,legal_name,preferred_name,email,country_code,status,created_by,created_at,updated_at,merged_into_id) VALUES \
+               ('p-viewer','viewer','company','Viewer Legal','','viewer@example.test','US','active','system',0,0,NULL), \
+               ('p-ada','u-ada','company','Zulu Legal','Ada','ada@example.test','US','active','system',0,0,NULL), \
+               ('p-bob','u-bob','company','Bob',NULL,NULL,'US','active','system',0,0,NULL), \
+               ('p-mem','u-mem','company','Member',NULL,'mem@example.test','US','active','system',0,0,NULL), \
+               ('p-out','u-out','company','Outsider',NULL,'out@example.test','US','active','system',0,0,NULL), \
+               ('p-inactive','u-inactive','company','Inactive',NULL,'in@example.test','US','inactive','system',0,0,NULL), \
+               ('p-merged','u-merged','company','Merged',NULL,'mg@example.test','US','active','system',0,0,'p-ada'), \
+               ('p-nouser',NULL,'company','No User',NULL,'nu@example.test','US','active','system',0,0,NULL), \
+               ('p-revoked','u-revoked','company','Revoked',NULL,'rv@example.test','US','active','system',0,0,NULL), \
+               ('p-expired','u-expired','company','Expired',NULL,'ex@example.test','US','active','system',0,0,NULL), \
+               ('p-other','u-other','other','Other',NULL,'ot@example.test','US','active','system',0,0,NULL); \
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,revoked_at) VALUES \
+               ('a-viewer','viewer','employee','{}','company',0,9999999999999,NULL), \
+               ('a-ada','u-ada','employee','{}','company',0,9999999999999,NULL), \
+               ('a-bob','u-bob','employee','{}','company',0,9999999999999,NULL), \
+               ('a-mem','u-mem','employee','{}','company',0,9999999999999,NULL), \
+               ('a-out','u-out','employee','{}','company',0,9999999999999,NULL), \
+               ('a-inactive','u-inactive','employee','{}','company',0,9999999999999,NULL), \
+               ('a-merged','u-merged','employee','{}','company',0,9999999999999,NULL), \
+               ('a-revoked','u-revoked','employee','{}','company',0,9999999999999,1), \
+               ('a-expired','u-expired','employee','{}','company',0,10,NULL), \
+               ('a-other','u-other','employee','{}','other',0,9999999999999,NULL); \
+             INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,currency,job_title,version,created_by,created_at,updated_at) \
+               VALUES ('eng-viewer','p-viewer','company','employee','salaried','active','2000-01-01','USD','Dev',1,'system',0,0); \
+             INSERT INTO messaging_teams(id,company_id,name,owner_id,created_at,organization_managed) VALUES \
+               ('team-plain','company','Plain Team','viewer',0,false), \
+               ('team-managed','company','Managed Team','viewer',0,true); \
+             INSERT INTO messaging_team_members(team_id,user_id) VALUES \
+               ('team-plain','viewer'),('team-plain','u-mem'),('team-managed','u-mem');",
+        )
+        .execute(&mut *c)
+        .await
+        .unwrap();
+
+        let all = fetch_active_people(&mut c, "company", NOW, "viewer", None)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = all.iter().map(|r| r.user_id.as_str()).collect();
+        assert_eq!(ids, ["u-ada", "u-bob", "u-mem", "u-out", "viewer"]);
+        assert_eq!(all[0].name, "Ada");
+        assert_eq!(all[1].name, "Bob");
+        assert_eq!(all[1].email, "");
+        assert_eq!(all[4].name, "Viewer Legal");
+
+        let filtered = project_people(all, Some("ADA"), None).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "u-ada");
+
+        let plain = fetch_active_people(&mut c, "company", NOW, "viewer", Some("team-plain"))
+            .await
+            .unwrap();
+        let plain_ids: Vec<&str> = plain.iter().map(|r| r.user_id.as_str()).collect();
+        assert_eq!(plain_ids, ["u-mem", "viewer"]);
+
+        let plain_outsider =
+            fetch_active_people(&mut c, "company", NOW, "u-out", Some("team-plain"))
+                .await
+                .unwrap();
+        assert!(plain_outsider.is_empty());
+
+        let managed =
+            fetch_active_people(&mut c, "company", NOW, "viewer", Some("team-managed"))
+                .await
+                .unwrap();
+        let managed_ids: Vec<&str> = managed.iter().map(|r| r.user_id.as_str()).collect();
+        assert_eq!(managed_ids, ["u-mem"]);
+
+        let managed_outsider =
+            fetch_active_people(&mut c, "company", NOW, "u-out", Some("team-managed"))
+                .await
+                .unwrap();
+        assert!(managed_outsider.is_empty());
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn staff_task_post_audience_preserves_selected_pms_assignment() {
     use erpx_collaboration_server::public::staff_facts::staff_task_post_audience_assignments;
