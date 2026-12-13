@@ -9,14 +9,18 @@
 //! Organization owner's registered `ORG_NODES_SOURCE` so the planned SQL stays
 //! byte-identical to the retired owner literals.
 
+#[cfg(test)]
 use erpx_platform_runtime_server::public::http_support::serde_json::Value;
+#[cfg(test)]
 use erpx_platform_shared_server::public::BusinessError;
 
 /// Canonical active organization node projection (Organization owner source).
+#[cfg(test)]
 const ORG_NODES: &str = "SELECT \"id\",\"kind\",\"slug\",\"display_name\",\"parent_id\",\"company_id\",\"branch_id\",\"status\",\"hierarchy_revision\" FROM organization_nodes";
 
 /// A planned owner read. `sql` is the exact statement the retired TypeScript
 /// literal bound; `values` is the positional payload in bind order.
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BrandReadStatement {
     pub sql: String,
@@ -28,8 +32,10 @@ pub const RD_METRIC_PROFILES_LABEL: &str = "brand_rd_metric_profiles_label";
 pub const RD_METRIC_PROFILES_BRANCH: &str = "brand_rd_metric_profiles_branch";
 pub const RD_METRIC_UPDATES_MONTH: &str = "brand_rd_metric_updates_month";
 pub const RD_METRIC_UPDATES_BRANCH: &str = "brand_rd_metric_updates_branch";
+#[cfg(test)]
 pub const RD_EVIDENCE_SEARCH: &str = "brand_rd_evidence_search";
 
+#[cfg(test)]
 fn invalid() -> BusinessError {
     BusinessError::invalid(
         "BRAND_READ_PLAN_INVALID",
@@ -39,6 +45,7 @@ fn invalid() -> BusinessError {
 
 /// Optional evidence predicates. The caller declares which predicate families
 /// are active; the owner builds the matching SQL and consumes binds in order.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EvidenceFlags {
     pub range: bool,
@@ -46,12 +53,14 @@ pub struct EvidenceFlags {
     pub cursor: bool,
 }
 
+#[cfg(test)]
 fn number(value: &Value) -> Result<i64, BusinessError> {
     value.as_i64().ok_or_else(invalid)
 }
 
 /// Plan one registered Brand read. `values` is the caller's positional payload;
 /// `flags` only selects which owner-controlled predicate families are present.
+#[cfg(test)]
 pub fn plan_brand_read(
     kind: &str,
     values: &[Value],

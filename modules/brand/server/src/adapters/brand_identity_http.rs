@@ -12,7 +12,7 @@
 use erpx_platform_runtime_server::public::http_support::{
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response,
     Router, State, StatusCode,
 };

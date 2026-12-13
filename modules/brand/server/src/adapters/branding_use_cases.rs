@@ -15,10 +15,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::future::Future;
 
-fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
-    BusinessError::new(FailureKind::Unavailable, code, message)
-}
-
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
@@ -564,17 +560,6 @@ pub async fn read_branding_workspace<P: BrandingPorts>(
         storefront,
         published_identity: published,
     })
-}
-
-pub fn branding_version(now: i64) -> Result<i64, BusinessError> {
-    if (0..=9_007_199_254_740_991).contains(&now) {
-        Ok(now)
-    } else {
-        Err(unavailable(
-            "BRAND_VERSION_INVALID",
-            "The Branding version is unavailable.",
-        ))
-    }
 }
 
 fn company_required() -> BusinessError {

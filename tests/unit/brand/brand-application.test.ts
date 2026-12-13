@@ -357,7 +357,10 @@ describe("native Brand pure-read cutover", () => {
     const ports = await import("../../../modules/brand/server/src/adapters/native-brand-read-ports");
     // Retired: the exported BRAND_RD_* discriminators had no consumer outside
     // this owner; the platform metrics consumer inlines the literals. Successor:
-    // native_read_sql.rs RD_METRIC_* (re-exported via public/brand_read_ports.rs).
+    // native_read_sql.rs RD_METRIC_* as a crate-internal byte-parity oracle
+    // (pinned by the metric/evidence postgres tests); the zero-consumer public
+    // brand_read_ports facade that re-exported the planner is retired too.
+    await expect(readFile(new URL("../../../modules/brand/server/src/public/brand_read_ports.rs", import.meta.url), "utf8")).rejects.toThrow();
     const rust = await readFile(new URL("../../../modules/brand/server/src/adapters/native_read_sql.rs", import.meta.url), "utf8");
     for (const kind of ["brand_rd_metric_profiles_label", "brand_rd_metric_profiles_branch",
       "brand_rd_metric_updates_month", "brand_rd_metric_updates_branch"]) {
