@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
 vi.mock('next/headers',()=>({headers:async()=>new Headers()}));
 vi.mock('server-only',()=>({}));
 vi.mock('@erpx/operations-server/adapters/record-purchases',()=>({
@@ -277,6 +277,36 @@ describe('native Operations work task alert source read plan',()=>{
     expect(source).toContain('READ_WORK_TASK_ALERT_RECIPIENT_FRAG2,');
     expect(source).toContain('bind_count: 3');
     expect(source.split('__ERPX_PREFIX_FRAGMENT__').length-1).toBeGreaterThanOrEqual(2);
+    expect(source).toContain('assembled_fragment2_read');
+  });
+  it('deletes the TypeScript alert fallback with no package export or TS reference',()=>{
+    const root=new URL('../../../modules/operations/server/src/',import.meta.url);
+    const at=(rel:string)=>new URL(rel,root);
+    expect(existsSync(at('adapters/work-task-alert-purchases.ts'))).toBe(false);
+    expect(existsSync(at('public/work-task-alert-purchases.ts'))).toBe(false);
+    const walk=(dir:URL):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(entry=>{
+      const path=new URL(entry.name,dir.href.endsWith('/')?dir.href:`${dir.href}/`);
+      return entry.isDirectory()?walk(path):entry.name.endsWith('.ts')?[readFileSync(path,'utf8')]:[];
+    });
+    for(const source of walk(root)) expect(source).not.toContain('work-task-alert-purchases');
+    const pkg=readFileSync(new URL('../../../modules/operations/server/package.json',import.meta.url),'utf8');
+    expect(pkg).not.toContain('work-task-alert-purchases');
+    const fixture=readFileSync(new URL('../../../tests/support/operations/staff-task-alert-fixture.ts',import.meta.url),'utf8');
+    expect(fixture).toContain('staff_task_alert_worker_fixture');
+    expect(fixture).not.toContain('work-task-alert-purchases');
+    const jobs=readFileSync(new URL('../../../platform/runtime/server/src/adapters/runtime/jobs.ts',import.meta.url),'utf8');
+    expect(jobs).toContain('staff_task_alert_worker');
+    expect(jobs).not.toContain('work-task-alert-purchases');
+  });
+  it('keeps every native alert successor kind in the registry',()=>{
+    const source=readFileSync(new URL('../../../modules/operations/server/src/adapters/native_operations_read_sql.rs',import.meta.url),'utf8');
+    for(const kind of [
+      'operations_rd_work_task_alert_source',
+      'operations_rd_work_task_alert_image',
+      'operations_rd_work_task_alert_recipient',
+      'operations_rd_work_task_alert_recipient_project',
+      'operations_rd_work_task_alert_recipient_frag2',
+    ]) expect(source).toContain(kind);
     expect(source).toContain('assembled_fragment2_read');
   });
 });
