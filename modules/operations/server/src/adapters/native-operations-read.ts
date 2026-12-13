@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import { executeNativeBatch } from '@erpx/platform-runtime-server/public/native-plan';
+import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 /**
@@ -13,7 +14,9 @@ import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtim
  * statement on the caller's already-open unit so the read observes uncommitted
  * effects in the caller's serializable transaction. Read kinds carry no
  * receipt/audit/outbox ledger. Missing configuration or any configured failure
- * fails closed with no TypeScript fallback.
+ * fails closed with no TypeScript fallback. Planning uses `nativeRequest`
+ * (node:http): Node `fetch` forbids overriding `Host`, so a fetch would silently
+ * reach the PDA loopback boundary as loopback instead of the exact Holding target.
  */
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>;
 type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly Holding[] }>;
@@ -64,7 +67,7 @@ async function plan(kind: string, values: readonly unknown[], runtimePredicate?:
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/operations/command-plan`, config.privateBaseUrl);
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await nativeRequest(url, {
       method: 'POST',
       headers: {
         host: new URL(holding.origin).host,
@@ -76,13 +79,9 @@ async function plan(kind: string, values: readonly unknown[], runtimePredicate?:
         'x-erpx-context-company': holding.companyId,
       },
       body: JSON.stringify({ kind, values, now: Date.now(), ...(runtimePredicate !== undefined ? { runtimePredicate } : {}), ...(runtimePrefix !== undefined ? { runtimePrefix, runtimeScheduled } : {}) }),
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(config.timeoutMs),
-    });
+    }, config.timeoutMs);
   } catch { return unavailable(); }
   if (response.status !== 200) {
-    void response.body?.cancel().catch(() => undefined);
     const payload = await response.json().catch((): unknown => null);
     const err = record(payload) ? (payload as { error?: { code?: string; message?: string } }).error : undefined;
     if (response.status >= 400 && response.status < 500) {
