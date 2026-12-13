@@ -84,7 +84,7 @@ describe('POS read-tail r43 scope head dedupe', () => {
     expect(sha(metricSql)).toBe(METRIC_SQL_SHA);
     expect(selects(metricSql)).toBe(3);
     expect(binds(metricSql)).toBe(6);
-    expect(registry).toContain('SQL_STARTUP_ENTRY_PROD_BRANCH_TEMPLATE');
+    expect(registry).toContain('fn startup_prod_branch_template()');
     expect(registry).toContain('pub fn dynamic_statement(kind: &str, values: &[Value])');
     expect(registry).toContain('pub const STARTUP_ENTRY_AUTO_BRANCH: &str = "pos_read_startup_entry_auto_branch";');
     expect(registry).toContain('pub const STARTUP_ENTRY_AUTO_NONBRANCH: &str = "pos_read_startup_entry_auto_nonbranch";');
