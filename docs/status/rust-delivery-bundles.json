@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 37928,
+    "revision": 37931,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -20689,18 +20689,11 @@
         "resources": [
           "owner:organization"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r6",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T07:08:58.929Z",
-          "heartbeatAt": "2026-12-13T07:32:46.655Z",
-          "expiresAt": "2026-12-13T08:02:46.655Z",
-          "generation": 354
-        },
+        "status": "ready_for_integration",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
+        "implementedCommit": "baaa5b15ec8216e6279dd2cb3c7e1ff62d52bb18",
+        "lastPushedSha": "baaa5b15ec8216e6279dd2cb3c7e1ff62d52bb18",
         "checks": [
           {
             "command": "cargo check -p erpx-server-organization --offline",
@@ -20729,15 +20722,15 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Checkpoint 58dac1c709. Next: position-moves consumer cutover to native apply; re-census deletable TS.",
+        "blocker": "released with work preserved",
+        "nextAction": "zero-residual verified; cargo position_moves 16 + postgres 5 pass; TS drain retired c3f3f32982",
         "handoff": {
-          "runId": "run-20261211-g5-lead-r16",
-          "agentId": "g5-lead",
-          "at": "2026-12-11T17:02:19.015Z",
-          "previousStatus": "in_progress",
-          "reason": "handoff",
-          "nextAction": "Checkpoint 58dac1c709. Next: position-moves consumer cutover to native apply; re-census deletable TS."
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "at": "2026-12-13T07:33:01.058Z",
+          "previousStatus": "ready_for_integration",
+          "reason": "released with work preserved",
+          "nextAction": "zero-residual verified; cargo position_moves 16 + postgres 5 pass; TS drain retired c3f3f32982"
         },
         "procedureRef": "executionPlan.sliceProcedure",
         "registeredPackage": "erpx-organization-server",
@@ -363915,8 +363908,15 @@
         "resources": [
           "owner:organization-sqlvalues"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r6",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-13T07:33:01.691Z",
+          "heartbeatAt": "2026-12-13T07:33:01.691Z",
+          "expiresAt": "2026-12-13T08:03:01.691Z",
+          "generation": 354
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -364009,9 +364009,9 @@
       "totalPackets": 3361,
       "migratedPackets": 2869,
       "statusCounts": {
-        "pending": 10,
+        "pending": 9,
         "in_progress": 3,
-        "ready_for_integration": 113,
+        "ready_for_integration": 114,
         "integrating": 0,
         "migrated": 2869,
         "blocked": 366,
@@ -364020,7 +364020,7 @@
       }
     },
     "lastCoordinatorGeneration": 354,
-    "updatedAt": "2026-12-13T07:32:52.746Z",
+    "updatedAt": "2026-12-13T07:33:01.698Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
