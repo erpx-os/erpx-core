@@ -70,7 +70,9 @@ function configuration(): Settings {
 function selectedHolding(config: Settings, actor: WorkContext) {
   const holding = (actor.holdingId && actor.holdingSlug)
     ? config.holdings.find(h => h.holdingId === actor.holdingId && h.holdingSlug === actor.holdingSlug)
-    : config.holdings.find(h => h.companyId === actor.companyId);
+      ?? config.holdings.find(h => h.holdingId === actor.holdingId)
+    : config.holdings.find(h => h.holdingId === actor.holdingId)
+      ?? config.holdings.find(h => h.companyId === actor.companyId);
   if (!holding) throw new ApiError(503, 'NATIVE_LEGAL_COMMAND_UNAVAILABLE', 'The native Legal service is unavailable.');
   return holding;
 }

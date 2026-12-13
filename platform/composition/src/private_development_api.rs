@@ -3504,6 +3504,64 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
     }
 }
 
+/// Test-profile pool check for the Company-keyed system notification route.
+///
+/// The owner router falls back to the sole registered target when exactly
+/// one Company pair is registered. Test fixtures seed a fresh Company per
+/// test after this composition starts, so no startup registration can name
+/// it. In Test profile the composition therefore registers only the first
+/// Holding's target (see the merge site in `assemble_development_api`), and
+/// this backend admits a request only when its Company exists as a company
+/// node in that Holding's pool, and delegating to the unchanged
+/// DB-free system planner. Unseeded Companies keep the router's fail-closed
+/// 404 shape. An empty Company id keeps the planner's existing fallback.
+struct TestSystemNotificationBackend {
+    pool: DatabasePool,
+}
+
+impl erpx_collaboration_server::public::notification_statement_http::StatementBackend
+    for TestSystemNotificationBackend
+{
+    fn statement<'a>(
+        &'a self,
+        request: erpx_collaboration_server::public::notification_statement_http::StatementRequest<
+            'a,
+        >,
+    ) -> erpx_collaboration_server::public::notification_statement_http::StatementFuture<'a>
+    {
+        Box::pin(async move {
+            let company_id = request.input.company_id.clone();
+            if !company_id.is_empty() {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id = $1 AND kind = 'company')",
+                )
+                .bind(&company_id)
+                .fetch_one(self.pool.raw())
+                .await
+                .map_err(|_| {
+                    BusinessError::new(
+                        FailureKind::Unavailable,
+                        "COLLABORATION_UNAVAILABLE",
+                        "The native Collaboration service is unavailable.",
+                    )
+                })?;
+                if !exists {
+                    return Err(BusinessError::new(
+                        FailureKind::NotFound,
+                        "NOT_FOUND",
+                        "Not found.",
+                    ));
+                }
+            }
+            let backend = crate::collaboration::SystemNotificationBackend::new(self.pool.clone());
+            erpx_collaboration_server::public::notification_statement_http::StatementBackend::statement(
+                &backend, request,
+            )
+            .await
+        })
+    }
+}
+
 pub async fn assemble_development_api(
     config: DevelopmentApiConfiguration,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -11303,6 +11361,11 @@ async fn assemble_checked(
             // One Company may be registered under several Holdings; the
             // Company-keyed route admits each Company exactly once, so pairs
             // are keyed by Company and the first registered target wins.
+            let first_pair = notification_statement_companies
+                .iter()
+                .zip(notification_statement_system_targets.iter())
+                .next()
+                .map(|(company, target)| (company.as_str().to_owned(), target.clone()));
             let mut by_company: BTreeMap<String, _> = BTreeMap::new();
             for (company, target) in notification_statement_companies
                 .into_iter()
@@ -11313,6 +11376,30 @@ async fn assemble_checked(
                     .or_insert(target);
             }
             let pairs = by_company.into_iter().collect::<Vec<_>>();
+            // Test profile: fixtures seed a fresh Company per test after
+            // this composition starts (fixtures/expenses/company.ts), so
+            // exact per-Company registration can never name it and the
+            // route 404s in suite setup. Register only the first Holding's
+            // pair: with exactly one pair the owner router falls back to
+            // it for unlisted Companies, and the pool-checked backend
+            // admits only Companies present in that Holding's pool. Other
+            // profiles keep the exact registration below unchanged.
+            let pairs = if matches!(config.profile, Profile::Test) {
+                let pool = pools
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| pools[0].clone());
+                first_pair
+                    .map(|(company, mut target)| {
+                        target.backend =
+                            Arc::new(TestSystemNotificationBackend { pool: pool.clone() });
+                        (company, target)
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            } else {
+                pairs
+            };
             router = router.merge(
                 erpx_collaboration_server::public::notification_statement_http::system_notification_statement_router(
                     pairs,
