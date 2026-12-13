@@ -1,11 +1,13 @@
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {describe, expect, test} from 'vitest';
 
 const adapters = resolve(__dirname, '../../../modules/talent/server/src/adapters');
 const src = (name: string) => readFileSync(resolve(adapters, name), 'utf8');
-const srcRecords = (name: string) => readFileSync(resolve(__dirname, '../../../modules/records/server/src/adapters', name), 'utf8');
+const recordsAdapters = resolve(__dirname, '../../../modules/records/server/src/adapters');
+const srcRecords = (name: string) => readFileSync(resolve(recordsAdapters, name), 'utf8');
+const platformComposition = resolve(__dirname, '../../../platform/composition/src');
 const registry = src('native_talent_read_sql.rs');
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -85,12 +87,32 @@ describe('Talent read-tail follow-up native guard variants', () => {
   });
 
   test('routes the workspace-record guard and the current actor scope through native kinds', () => {
-    const records = srcRecords('records.ts');
+    // Shim deletion (W331 section 1, r22/r31/r41 precedent):
+    // adapters/records.ts is gone; the talent point read is Rust-owned
+    // by the records_rd_talent_workspace_record_* kinds in
+    // talent_record_scope.rs, consumed by the composition gate.
+    expect(existsSync(resolve(recordsAdapters, 'records.ts'))).toBe(false);
+    const records = srcRecords('talent_record_scope.rs');
     expect(records).not.toMatch(/database\.prepare/);
     expect(records).not.toContain('talentExistsSelect');
-    expect(records).toContain('permitted ? RECORDS_RD_TALENT_WORKSPACE_RECORD_READ : RECORDS_RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED');
-    expect(records).toContain('RECORDS_RD_TALENT_WORKSPACE_RECORD_SOURCE');
-    expect(records).toContain('[id, actor.companyId, actor.branchId, actor.departmentId, actor.assignmentId, actor.userId, actor.role, actor.assignmentId, actor.userId, actor.role]');
+    expect(records).toContain('RD_TALENT_WORKSPACE_RECORD_READ');
+    expect(records).toContain('"records_rd_talent_workspace_record_read"');
+    expect(records).toContain('RD_TALENT_WORKSPACE_RECORD_READ => true,');
+    expect(records).toContain('RD_TALENT_WORKSPACE_RECORD_READ_UNPERMITTED => false,');
+    expect(records).toContain('RD_TALENT_WORKSPACE_RECORD_SOURCE');
+    expect(records).toContain('"records_rd_talent_workspace_record_source"');
+    expect(records).toContain('pub fn talent_workspace_record_read_sql(');
+    expect(records).toContain('pub fn talent_workspace_record_source_sql()');
+    expect(records).toContain('TALENT_WORKSPACE_RECORD_SOURCE_BIND_COUNT: usize = 1');
+    expect(records).toContain('TALENT_WORKSPACE_RECORD_READ_BIND_COUNT: usize = 10');
+    expect(records).toContain('[id, company, branch, department, assignment, user, role, assignment,');
+    const composition = readFileSync(resolve(platformComposition, 'records.rs'), 'utf8');
+    expect(composition).toContain('async fn talent_point_gate(');
+    expect(composition).toContain('let probe_sql = renumber(&talent_workspace_record_source_sql());');
+    expect(composition).toContain('let read_sql = renumber(&talent_workspace_record_read_sql(&scope_actor, permitted));');
+    expect(composition).toContain('.bind(actor.company_id.as_str())');
+    expect(composition).toContain('.bind(actor.branch_id.as_deref())');
+    expect(composition).toContain('.bind(actor.department_id.as_deref())');
 
     const attachment = src('attachment-read.ts');
     expect(attachment).not.toMatch(/database\.prepare/);
