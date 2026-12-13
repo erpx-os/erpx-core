@@ -20,6 +20,9 @@ use crate::application::finance_attachment_command::FinanceAttachmentVersionPort
 use crate::application::generic_attachment_bind::{
     GenericBindAuthorizePort, GenericBindResult, GenericBindVersionPort,
 };
+use crate::application::portal_collaboration_policy::PortalCollaborationVersionPort;
+use crate::application::remaining_operational_policy::RemainingOperationalVersionPort;
+use crate::application::sensitive_policy::SensitiveVersionPort;
 use crate::domain::attachment_command::{
     WithdrawalDecision, has_native_owner_command, normalize_withdrawal_reason, valid_command_key,
     withdrawal_event_id,
@@ -380,31 +383,66 @@ fn version_fresh(actual: i64, expected: i64) -> Result<(), BusinessError> {
     Ok(())
 }
 
+/// Which landed family version-step port owns one target type, in the
+/// retained specials order (portal collaboration, sensitive, then
+/// remaining-operational). `None` is a main-chain family with no landed
+/// Rust version-step port yet; its step stays fail-closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepOwner {
+    Portal,
+    Sensitive,
+    Remaining,
+}
+
+fn step_owner(target_type: &str, purpose_key: &str) -> Option<StepOwner> {
+    if crate::domain::portal_collaboration_policy::owns_version_step(target_type) {
+        Some(StepOwner::Portal)
+    } else if crate::domain::sensitive_policy::target_kind(target_type).is_some() {
+        Some(StepOwner::Sensitive)
+    } else if crate::domain::remaining_operational_policy::target_kind(target_type, purpose_key)
+        .is_some()
+    {
+        Some(StepOwner::Remaining)
+    } else {
+        None
+    }
+}
+
 /// Authorization-backed generic owner versions. `assert_version` and
 /// `retain_version` re-prove bind authority through the dispatcher port
 /// and compare the live owner version with the expected one (retained
 /// `ATTACHMENT_TARGET_CHANGED` on mismatch). The executor calls
 /// `bump_version` only for record documents; publication-source binds
 /// never step the owner version, so they execute natively through this
-/// port. Record-document steps stay fail-closed here: the per-owner CAS
-/// write is composition-owned SQL and must be supplied by the mounted
-/// composition port instead of being fabricated in Files.
-pub struct AuthorizeGenericBindVersions<'a, Z> {
+/// port. The step re-proves authority and freshness, then dispatches to
+/// the owning family's version-step port (composition-owned per-owner
+/// CAS SQL on this connection); a target no landed family owns stays
+/// fail-closed with the retained terminal refusal.
+pub struct AuthorizeGenericBindVersions<'a, Z, P, S, R> {
     authorize: &'a Z,
+    portal_versions: &'a P,
+    sensitive_versions: &'a S,
+    remaining_versions: &'a R,
     catalogue: &'a [&'a str],
     role_modules: &'a [String],
     now: i64,
 }
 
-impl<'a, Z> AuthorizeGenericBindVersions<'a, Z> {
+impl<'a, Z, P, S, R> AuthorizeGenericBindVersions<'a, Z, P, S, R> {
     pub fn new(
         authorize: &'a Z,
+        portal_versions: &'a P,
+        sensitive_versions: &'a S,
+        remaining_versions: &'a R,
         catalogue: &'a [&'a str],
         role_modules: &'a [String],
         now: i64,
     ) -> Self {
         Self {
             authorize,
+            portal_versions,
+            sensitive_versions,
+            remaining_versions,
             catalogue,
             role_modules,
             now,
@@ -412,7 +450,13 @@ impl<'a, Z> AuthorizeGenericBindVersions<'a, Z> {
     }
 }
 
-impl<Z: GenericBindAuthorizePort> GenericBindVersionPort for AuthorizeGenericBindVersions<'_, Z> {
+impl<Z, P, S, R> GenericBindVersionPort for AuthorizeGenericBindVersions<'_, Z, P, S, R>
+where
+    Z: GenericBindAuthorizePort,
+    P: PortalCollaborationVersionPort,
+    S: SensitiveVersionPort,
+    R: RemainingOperationalVersionPort,
+{
     fn assert_version<'a>(
         &'a self,
         c: &'a mut PgConnection,
@@ -443,15 +487,53 @@ impl<Z: GenericBindAuthorizePort> GenericBindVersionPort for AuthorizeGenericBin
     #[allow(clippy::too_many_arguments)]
     fn bump_version<'a>(
         &'a self,
-        _c: &'a mut PgConnection,
-        _actor: &'a AttachmentDispatchActor,
-        _set: &'a FieldBindSet,
-        _expected_version: i64,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        expected_version: i64,
         _next_version: i64,
-        _now: i64,
+        now: i64,
         _command_id: &'a str,
     ) -> PgWorkFuture<'a, (), BusinessError> {
-        Box::pin(async move { Err(step_unavailable().into()) })
+        Box::pin(async move {
+            // Authority and freshness are re-proved before the CAS: a
+            // grant that moved or a stale expected version never steps.
+            // The stepped version itself is re-verified by the executor's
+            // retain phase, so `_next_version` is not compared here.
+            let scope = self
+                .authorize
+                .authorize(
+                    c,
+                    actor,
+                    &set.target_type,
+                    &set.purpose_key,
+                    &set.target_id,
+                    Operation::Bind,
+                    self.now,
+                    self.catalogue,
+                    self.role_modules,
+                )
+                .await?;
+            version_fresh(scope.version, expected_version).map_err(PgTransactionError::from)?;
+            match step_owner(&set.target_type, &set.purpose_key) {
+                Some(StepOwner::Portal) => {
+                    self.portal_versions
+                        .version_step(c, &set.target_type, &set.target_id, expected_version, now)
+                        .await
+                }
+                Some(StepOwner::Sensitive) => {
+                    self.sensitive_versions
+                        .version_step(c, &set.target_type, &set.target_id, expected_version, now)
+                        .await
+                }
+                Some(StepOwner::Remaining) => {
+                    self.remaining_versions
+                        .version_step(c, &set.target_type, &set.target_id, expected_version, now)
+                        .await
+                }
+                None => Err(step_unavailable().into()),
+            }
+        })
     }
 
     fn retain_version<'a>(
@@ -553,9 +635,47 @@ mod tests {
     }
 
     #[test]
+    fn step_owner_routes_only_landed_families() {
+        // Portal collaboration: the step is the social_post step only;
+        // the guard-only portal targets have no step.
+        assert_eq!(step_owner("social_post", "manual"), Some(StepOwner::Portal));
+        assert_eq!(step_owner("support_incident", "manual"), None);
+        assert_eq!(step_owner("customer_access_binding", "manual"), None);
+        // Sensitive family: routed by target type alone.
+        assert_eq!(
+            step_owner("hr_person", "manual"),
+            Some(StepOwner::Sensitive)
+        );
+        assert_eq!(
+            step_owner("payroll_run", "manual"),
+            Some(StepOwner::Sensitive)
+        );
+        assert_eq!(
+            step_owner("benefit_election", "manual"),
+            Some(StepOwner::Sensitive)
+        );
+        // Remaining-operational family: routed by target type and purpose.
+        assert_eq!(step_owner("asset", "manual"), Some(StepOwner::Remaining));
+        assert_eq!(
+            step_owner("ecommerce_listing", "manual"),
+            Some(StepOwner::Remaining)
+        );
+        assert_eq!(
+            step_owner("inventory_transfer", "direct_receipt_evidence"),
+            Some(StepOwner::Remaining)
+        );
+        assert_eq!(step_owner("inventory_transfer", "manual"), None);
+        // Main-chain families without a landed Rust version-step port,
+        // and unknown targets, stay fail-closed.
+        assert_eq!(step_owner("legal_item", "manual"), None);
+        assert_eq!(step_owner("crm_account", "manual"), None);
+        assert_eq!(step_owner("unknown", "manual"), None);
+    }
+
+    #[test]
     fn record_step_stays_fail_closed_with_the_retained_terminal() {
-        // Publication-source binds never call the step; record
-        // documents refuse until composition supplies per-owner CAS.
+        // Publication-source binds never call the step; record documents
+        // no landed family owns refuse with this retained terminal.
         let error = step_unavailable();
         assert_eq!(error.code, "RECORD_ATTACHMENT_BIND_UNSUPPORTED");
         assert_eq!(error.kind, FailureKind::InvalidInput);
