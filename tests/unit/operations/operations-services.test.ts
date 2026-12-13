@@ -77,16 +77,19 @@ describe('App upload task state native read',()=>{
   const db={prepare,batch} as unknown as SqlDatabase;
   process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company'}]});
   const plannedSql='SELECT state FROM staff_tasks WHERE id=? AND company_id=?';
-  const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({data:{statements:[{sql:plannedSql,values:['task','company']}]}}),{status:200,headers:{'content-type':'application/json'}}));
+  const transport=await import('@erpx/platform-runtime-server/public/native-http');
+  const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(new Response(JSON.stringify({data:{statements:[{sql:plannedSql,values:['task','company']}]}}),{status:200,headers:{'content-type':'application/json'}}));
   try{
    const {appUploadTaskState}=await import('@erpx/operations-server/adapters/app-upload-task-source');
    await expect(appUploadTaskState(db,'task','company')).resolves.toMatchObject({state:'ready'});
-   const call=fetchMock.mock.calls[0]!;
+   const call=request.mock.calls[0]!;
    expect(String(call[0])).toContain('/operations/command-plan');
    expect(JSON.parse(String(call[1]!.body))).toMatchObject({kind:'operations_rd_app_upload_task_state',values:['task','company']});
+   expect(call[1]!.headers).toMatchObject({host:'acme.jesadakorn.com'});
+   expect(call[2]).toBe(1000);
    expect(prepare).toHaveBeenCalledWith(plannedSql);
   }finally{
-   fetchMock.mockRestore();
+   request.mockRestore();
    delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
   }
  });
@@ -98,18 +101,21 @@ describe('Collaboration home task state native read dedupe',()=>{
   const db={prepare,batch} as unknown as SqlDatabase;
   process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company'}]});
   const plannedSql='SELECT state FROM staff_tasks WHERE id=? AND company_id=?';
-  const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({data:{statements:[{sql:plannedSql,values:['task','company']}]}}),{status:200,headers:{'content-type':'application/json'}}));
+  const transport=await import('@erpx/platform-runtime-server/public/native-http');
+  const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(new Response(JSON.stringify({data:{statements:[{sql:plannedSql,values:['task','company']}]}}),{status:200,headers:{'content-type':'application/json'}}));
   try{
    const {collaborationHomeSources}=await import('@erpx/operations-server/adapters/collaboration-home-sources');
    await expect(collaborationHomeSources(db).trackingState('task','company')).resolves.toBe('ready');
-   expect(fetchMock).toHaveBeenCalledTimes(1);
-   const call=fetchMock.mock.calls[0]!;
+   expect(request).toHaveBeenCalledTimes(1);
+   const call=request.mock.calls[0]!;
    expect(String(call[0])).toContain('/operations/command-plan');
    expect(JSON.parse(String(call[1]!.body))).toMatchObject({kind:'operations_rd_app_upload_task_state',values:['task','company']});
+   expect(call[1]!.headers).toMatchObject({host:'acme.jesadakorn.com'});
+   expect(call[2]).toBe(1000);
    expect(prepare).toHaveBeenCalledWith(plannedSql);
    expect(prepare).toHaveBeenCalledTimes(1);
   }finally{
-   fetchMock.mockRestore();
+   request.mockRestore();
    delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
   }
  });
@@ -121,17 +127,20 @@ describe('Flow routing delegation native read',()=>{
    const db={prepare,batch} as unknown as SqlDatabase;
    process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG=JSON.stringify({privateBaseUrl:'http://127.0.0.1:3999',timeoutMs:1000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h1',companyId:'company'}]});
    const plannedSql="SELECT delegate_user_id FROM staff_task_delegations WHERE company_id=? AND task_id=? AND status='active' AND starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint ORDER BY created_at DESC,id DESC LIMIT 1";
-   const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({data:{statements:[{sql:plannedSql,values:['company','task']}]}}),{status:200,headers:{'content-type':'application/json'}}));
+   const transport=await import('@erpx/platform-runtime-server/public/native-http');
+   const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(new Response(JSON.stringify({data:{statements:[{sql:plannedSql,values:['company','task']}]}}),{status:200,headers:{'content-type':'application/json'}}));
    try{
     const {createFlowRoutingSourceRepository}=await import('@erpx/operations-server/adapters/workflow-flow-routing-facts');
     const repo=createFlowRoutingSourceRepository(db);
     await expect(repo.readDefinitionsDelegation('company','task')).resolves.toMatchObject({delegate_user_id:'delegate'});
-    const call=fetchMock.mock.calls[0]!;
+    const call=request.mock.calls[0]!;
     expect(String(call[0])).toContain('/operations/command-plan');
     expect(JSON.parse(String(call[1]!.body))).toMatchObject({kind:'operations_rd_flow_definitions_delegation',values:['company','task']});
+    expect(call[1]!.headers).toMatchObject({host:'acme.jesadakorn.com'});
+    expect(call[2]).toBe(1000);
     expect(prepare).toHaveBeenCalledWith(plannedSql);
    }finally{
-    fetchMock.mockRestore();
+    request.mockRestore();
     delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
    }
   });
@@ -204,39 +213,47 @@ describe('Field command owner native reads',()=>{
  const restore=()=>{vi.doUnmock('@erpx/platform-runtime-server/public/runtime');vi.resetModules();delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;};
  test('exception routing delegates to the native owner plan and keeps no local SQL',async()=>{
   const {prepare}=harness([{source_kind:'field_service_order'}]);
-  const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(plan(exceptionSql,['ex','company']));
+  const transport=await import('@erpx/platform-runtime-server/public/native-http');
+  const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(plan(exceptionSql,['ex','company']));
   try{
    const {nativeFieldException}=await import('../../../modules/operations/server/src/adapters/field-command-owner');
    await expect(nativeFieldException(fieldActor,'ex')).resolves.toBe(true);
-   expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toMatchObject({kind:'operations_rd_field_exception',values:['ex','company']});
+   expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({kind:'operations_rd_field_exception',values:['ex','company']});
+   expect(request.mock.calls[0]![1]!.headers).toMatchObject({host:'acme.jesadakorn.com'});
+   expect(request.mock.calls[0]![2]).toBe(1000);
    expect(prepare).toHaveBeenCalledWith(exceptionSql);
-  }finally{fetchMock.mockRestore();restore();}
+  }finally{request.mockRestore();restore();}
  });
  test('a non-field exception returns false under the native plan',async()=>{
   harness([{source_kind:'staff_task'}]);
-  const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(plan(exceptionSql,['ex','company']));
+  const transport=await import('@erpx/platform-runtime-server/public/native-http');
+  const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(plan(exceptionSql,['ex','company']));
   try{
    const {nativeFieldException}=await import('../../../modules/operations/server/src/adapters/field-command-owner');
    await expect(nativeFieldException(fieldActor,'ex')).resolves.toBe(false);
-  }finally{fetchMock.mockRestore();restore();}
+  }finally{request.mockRestore();restore();}
  });
  test('policy routing delegates to the native owner plan and keeps field-only semantics',async()=>{
   const {prepare}=harness([{source_kinds_json:'["field_service_order"]'}]);
-  const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(plan(policySql,['pol','company']));
+  const transport=await import('@erpx/platform-runtime-server/public/native-http');
+  const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(plan(policySql,['pol','company']));
   try{
    const {nativeFieldPolicy}=await import('../../../modules/operations/server/src/adapters/field-command-owner');
    await expect(nativeFieldPolicy(fieldActor,'pol')).resolves.toBe(true);
-   expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body))).toMatchObject({kind:'operations_rd_field_policy',values:['pol','company']});
+   expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({kind:'operations_rd_field_policy',values:['pol','company']});
+   expect(request.mock.calls[0]![1]!.headers).toMatchObject({host:'acme.jesadakorn.com'});
+   expect(request.mock.calls[0]![2]).toBe(1000);
    expect(prepare).toHaveBeenCalledWith(policySql);
-  }finally{fetchMock.mockRestore();restore();}
+  }finally{request.mockRestore();restore();}
  });
  test('a missing policy row returns false without a local SQL fallback',async()=>{
   harness([]);
-  const fetchMock=vi.spyOn(globalThis,'fetch').mockResolvedValue(plan(policySql,['pol','company']));
+  const transport=await import('@erpx/platform-runtime-server/public/native-http');
+  const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(plan(policySql,['pol','company']));
   try{
    const {nativeFieldPolicy}=await import('../../../modules/operations/server/src/adapters/field-command-owner');
    await expect(nativeFieldPolicy(fieldActor,'pol')).resolves.toBe(false);
-  }finally{fetchMock.mockRestore();restore();}
+  }finally{request.mockRestore();restore();}
  });
 });
 describe('Legacy routine access retirement (Rust-owned)',()=>{
@@ -249,9 +266,8 @@ describe('Legacy routine access retirement (Rust-owned)',()=>{
   const native=read('native_operations_read_sql.rs');
   expect(native).toContain('"operations_rd_legacy_routine_templates"');
   expect(native).toContain('SELECT t.* FROM routine_templates t WHERE t.company_id=? AND t.project_id IS NULL AND (t.published=1 OR t.creator_user_id=? OR ?=1) ORDER BY t.id');
-  const plan=read('native_operations_plan_sql.rs');
-  expect(plan).toContain('operations_lock_legacy_routine_sources');
-  expect(plan).toContain('LOCK TABLE routine_templates IN SHARE MODE');
+  const plan=read('operations-caller-unit-plans.json');
+  expect(plan).toContain('"operations_lock_legacy_routine_sources": "LOCK TABLE routine_templates IN SHARE MODE"');
  });
 });
 describe('Operations exceptions native reads',()=>{
@@ -290,6 +306,8 @@ describe('Operations exceptions native reads',()=>{
   };
   test('workspace candidates come from the native sqlx owner and policies from the native plan',async()=>{
    harness([{area:'a'}],[]);
+   const transport=await import('@erpx/platform-runtime-server/public/native-http');
+   const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(plan(policiesSql,['company']));
    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(input:RequestInfo|URL)=>
      String(input).includes('exception-candidates') ? candidates() : plan(policiesSql,['company']));
    try{
@@ -297,14 +315,16 @@ describe('Operations exceptions native reads',()=>{
     const result=await operationsWorkspace(actor);
     expect(result.policies).toHaveLength(1);
     expect(result.exceptions).toHaveLength(1);
-    const kinds=fetchMock.mock.calls.map(call=>String(call[0]));
+    const kinds=[...fetchMock.mock.calls.map(call=>String(call[0])),...request.mock.calls.map(call=>String(call[0]))];
     expect(kinds.some(url=>url.includes('/operations/lane28/exception-candidates'))).toBe(true);
     expect(kinds.some(url=>url.includes('/operations/command-plan'))).toBe(true);
-    expect(fetchMock.mock.calls.some(call=>JSON.parse(String(call[1]?.body??'{}')).kind==='operations_rd_operations_queue_policies')).toBe(true);
-   }finally{fetchMock.mockRestore();restore();}
+    expect(request.mock.calls.some(call=>JSON.parse(String(call[1]!.body)).kind==='operations_rd_operations_queue_policies')).toBe(true);
+   }finally{request.mockRestore();fetchMock.mockRestore();restore();}
   });
   test('workspace queue policies delegate to the native owner plan without local SQL',async()=>{
    harness([{area:'a'}],[]);
+   const transport=await import('@erpx/platform-runtime-server/public/native-http');
+   const request=vi.spyOn(transport,'nativeRequest').mockResolvedValue(plan(policiesSql,['company']));
    const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(input:RequestInfo|URL)=>
      String(input).includes('exception-candidates') ? candidates() : plan(policiesSql,['company']));
    try{
@@ -312,30 +332,34 @@ describe('Operations exceptions native reads',()=>{
     const result=await operationsWorkspace(actor);
     expect(result.policies).toHaveLength(1);
     expect(result.exceptions).toHaveLength(1);
-    const kinds=fetchMock.mock.calls.map(call=>String(call[0]));
+    const kinds=[...fetchMock.mock.calls.map(call=>String(call[0])),...request.mock.calls.map(call=>String(call[0]))];
     expect(kinds.some(url=>url.includes('/operations/lane28/exception-candidates'))).toBe(true);
     expect(kinds.some(url=>url.includes('/operations/command-plan'))).toBe(true);
-    expect(fetchMock.mock.calls.some(call=>JSON.parse(String(call[1]?.body??'{}')).kind==='operations_rd_operations_queue_policies')).toBe(true);
-   }finally{fetchMock.mockRestore();restore();}
+    expect(request.mock.calls.some(call=>JSON.parse(String(call[1]!.body)).kind==='operations_rd_operations_queue_policies')).toBe(true);
+   }finally{request.mockRestore();fetchMock.mockRestore();restore();}
   });
   test('exception detail history delegates to the native owner plan without local SQL',async()=>{
    harness([],[{version:1,action:'open'}]);
-   const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(input:RequestInfo|URL,init?:RequestInit)=>{
-    if(String(input).includes('exception-candidates'))return candidates();
-    const kind=JSON.parse(String(init?.body)).kind;
+   const transport=await import('@erpx/platform-runtime-server/public/native-http');
+   const request=vi.spyOn(transport,'nativeRequest').mockImplementation(async(_url:URL,init:{body?:string|Uint8Array})=>{
+    const kind=JSON.parse(String(init.body)).kind;
     return plan(kind==='operations_rd_operations_exception_events'?eventsSql:policiesSql,['ex']);
+   });
+   const fetchMock=vi.spyOn(globalThis,'fetch').mockImplementation(async(input:RequestInfo|URL)=>{
+    if(String(input).includes('exception-candidates'))return candidates();
+    return plan(policiesSql,['ex']);
    });
    try{
     const {operationsExceptionDetail}=await import('../../../modules/operations/server/src/adapters/operations-exceptions');
     const result=await operationsExceptionDetail(actor,'ex');
     expect(result.history).toHaveLength(1);
-    const kinds=fetchMock.mock.calls.flatMap(call=>{
+    const kinds=request.mock.calls.flatMap(call=>{
       const body=call[1]?.body;
       if(typeof body!=='string')return [];
       try{return [String(JSON.parse(body).kind)];}catch{return [];}
     });
     expect(kinds).toContain('operations_rd_operations_exception_events');
-   }finally{fetchMock.mockRestore();restore();}
+   }finally{request.mockRestore();fetchMock.mockRestore();restore();}
   });
  });
 describe('Handover source and colleague constraints',()=>{

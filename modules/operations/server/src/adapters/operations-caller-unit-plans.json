@@ -1,5 +1,6 @@
 {
   "lock": {
+    "operations_lock_legacy_routine_sources": "LOCK TABLE routine_templates IN SHARE MODE",
     "operations_lock_project_task_source": "LOCK TABLE staff_tasks IN SHARE ROW EXCLUSIVE MODE",
     "operations_lock_project_settlement_sources": "LOCK TABLE staff_tasks,routine_templates,routine_schedules IN SHARE MODE",
     "operations_lock_work_settlement_sources": "LOCK TABLE staff_tasks,routine_templates,routine_schedules,routine_schedule_pauses,staff_task_delegations,operations_exceptions,operations_queue_policies,operations_exception_events IN SHARE MODE",
