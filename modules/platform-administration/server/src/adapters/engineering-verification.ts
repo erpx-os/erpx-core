@@ -10,7 +10,7 @@ import {validateNativeEngineeringRoster,type NativeEngineeringRoster} from "@erp
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { createEngineeringVerificationApplication } from "../application/engineering-verification";
 import {NativeEngineeringEnrollmentError,nativeEnrollEngineeringVerification} from "./native-engineering-enrollment-command";
-import {nativeEngineeringPriorRead} from "./native-engineering-verification-read/client";
+import {nativeEngineeringActiveRead,nativeEngineeringPriorRead} from "./native-engineering-verification-read/client";
 import { selectOneSql } from "./native-owner-write";
 import { releaseTableExistsSql } from "./release-predicate";
 import {platformReadHeads} from "./platform-read-heads";
@@ -118,7 +118,25 @@ export function engineeringVerificationPredicate(companyExpression: string) {
   // head; the database-identity fence above stays in this caller's own SQL.
   return `(${identity} AND ${releaseTableExistsSql('engineering_verification_contexts engineering', `engineering.company_id=${companyExpression} AND engineering.run_id='${context.run}' AND engineering.source_fingerprint='${context.sourceFingerprint}' AND engineering.software_version='${context.softwareVersion}' AND engineering.release_manifest_sha256='${context.fileManifestSha256}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint`)})`;
 }
-export async function isolatedEngineeringVerification(db: SqlDatabase, companyId: string) { const predicate = engineeringVerificationPredicate("?"); return predicate !== "FALSE" && !!await executeNativeFirst(db,{sql:selectOneSql(` WHERE ${predicate}`),values:[companyId]}); }
+export async function isolatedEngineeringVerification(db: SqlDatabase, companyId: string) {
+  const context = engineeringVerificationContext();
+  if (!context) return false;
+  // Roster mode keeps the transactional pg_catalog fence on the caller's own
+  // transaction: the native active route carries no database identity and
+  // cannot hold the caller's fence session, so it cannot replace this path.
+  if (context.nativeRoster) {
+    const predicate = engineeringVerificationPredicate("?");
+    return predicate !== "FALSE" && !!await executeNativeFirst(db,{sql:selectOneSql(` WHERE ${predicate}`),values:[companyId]});
+  }
+  if (!companyId || companyId.length > 200) return false;
+  // Plain mode: database identity stays on the caller's database (the same
+  // expected-name membership the rendered predicate carried); only the
+  // persisted-context sub-read moves to the native active route.
+  const identity = await executeNativeFirst<{ name: string }>(db,{sql:`${platformReadHeads.databaseIdentityRead}false native_match`,values:[]});
+  const expected = [`erpx_browser_${context.run}_h001_db`, `erpx_browser_${context.run}_h002_db`, `erpx_browser_${context.run}_h003_db`];
+  if (!identity || !expected.includes(identity.name)) return false;
+  return nativeEngineeringActiveRead(companyId, { run: context.run, sourceFingerprint: context.sourceFingerprint, softwareVersion: context.softwareVersion, fileManifestSha256: context.fileManifestSha256 });
+}
 export function enrollEngineeringVerification(db: SqlDatabase, raw: unknown) {
   if(engineeringVerificationContext()?.nativeRoster){const fenced=db as SqlDatabase & {hasNativeEngineeringFence?:()=>boolean;transaction?:<T>(action:(tx:SqlDatabase)=>Promise<T>)=>Promise<T>};if(typeof fenced.hasNativeEngineeringFence!=='function'||!fenced.hasNativeEngineeringFence()||typeof fenced.transaction!=='function')throw new Error('NATIVE_ENGINEERING_FENCE_REQUIRED');return fenced.transaction(tx=>application(tx).enrollEngineeringVerification(raw));}
   return application(db).enrollEngineeringVerification(raw);

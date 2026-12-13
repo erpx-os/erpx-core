@@ -5,10 +5,12 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 
 /**
  * Strict private transport for the owner-local native engineering verification
- * read port. The axum owner executes the `prior` statement against its own
- * transaction and owns the response. This bridge emits no SQL, accepts no SQL
- * from callers and keeps no fallback: missing configuration, an unregistered
- * target, a transport failure or an incomplete reply fails closed.
+ * read port. The axum owner executes the `prior` statement and the `active`
+ * persisted-context sub-read against its own transaction and owns the
+ * response. This bridge emits no SQL, accepts no SQL from callers and keeps
+ * no fallback: missing configuration, an unregistered target, a transport
+ * failure or an incomplete reply fails closed. The database-identity fence
+ * is not part of this port; it stays on the caller's own database.
  *
  * It shares the enrollment command's registered target configuration so the
  * lead mount only has to add the read router, not a second env contract.
@@ -25,6 +27,13 @@ type EngineeringPrior = Readonly<{
   source_fingerprint: string;
   software_version: string;
   release_manifest_sha256: string;
+}>;
+
+export type EngineeringActiveQuery = Readonly<{
+  run: string;
+  sourceFingerprint: string;
+  softwareVersion: string;
+  fileManifestSha256: string;
 }>;
 
 const ENV = "ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG";
@@ -129,23 +138,17 @@ function parsePrior(value: unknown): EngineeringPrior | null {
   };
 }
 
-export async function nativeEngineeringPriorRead(
-  companyId: string,
-  run: string,
-  environment: NodeJS.ProcessEnv = process.env,
-): Promise<EngineeringPrior | null> {
-  if (
-    typeof companyId !== "string" || !companyId || companyId.length > 200 ||
-    typeof run !== "string" || !/^[a-f0-9]{12}$/.test(run)
-  )
-    return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_INPUT_INVALID");
-  const config = parseNativeEngineeringReadConfig(environment[ENV]);
+async function postRead(
+  config: NativeEngineeringReadConfig,
+  path: string,
+  body: Record<string, string>,
+): Promise<unknown> {
   const url = new URL(
-    `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/platform/engineering-verification/read/prior`,
+    `/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}${path}`,
     config.privateBaseUrl,
   );
-  const body = JSON.stringify({ companyId, run });
-  if (new TextEncoder().encode(body).length > 16 * 1024) return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_INPUT_INVALID");
+  const encoded = JSON.stringify(body);
+  if (new TextEncoder().encode(encoded).length > 16 * 1024) return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_INPUT_INVALID");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   try {
@@ -159,7 +162,7 @@ export async function nativeEngineeringPriorRead(
         "cache-control": "no-cache",
         "x-erpx-context-company": config.holdingId,
       },
-      body,
+      encoded,
       controller.signal,
     );
     if (response.status !== 200 || response.text.length > 64 * 1024)
@@ -167,11 +170,49 @@ export async function nativeEngineeringPriorRead(
     const payload: unknown = JSON.parse(response.text);
     if (!record(payload) || !("data" in payload))
       return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_RESPONSE_INVALID");
-    return parsePrior(payload.data);
+    return payload.data;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     return unavailable();
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function nativeEngineeringPriorRead(
+  companyId: string,
+  run: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<EngineeringPrior | null> {
+  if (
+    typeof companyId !== "string" || !companyId || companyId.length > 200 ||
+    typeof run !== "string" || !/^[a-f0-9]{12}$/.test(run)
+  )
+    return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_INPUT_INVALID");
+  const config = parseNativeEngineeringReadConfig(environment[ENV]);
+  return parsePrior(await postRead(config, "/platform/engineering-verification/read/prior", { companyId, run }));
+}
+
+export async function nativeEngineeringActiveRead(
+  companyId: string,
+  query: EngineeringActiveQuery,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  if (
+    typeof companyId !== "string" || !companyId || companyId.length > 200 ||
+    !hex64(query?.sourceFingerprint) || !hex64(query?.fileManifestSha256) ||
+    !/^[a-f0-9]{12}$/.test(query?.run ?? "") ||
+    query?.softwareVersion !== `release-${query.sourceFingerprint}`
+  )
+    return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_INPUT_INVALID");
+  const config = parseNativeEngineeringReadConfig(environment[ENV]);
+  const data = await postRead(config, "/platform/engineering-verification/read/active", {
+    companyId,
+    run: query.run,
+    sourceFingerprint: query.sourceFingerprint,
+    softwareVersion: query.softwareVersion,
+    fileManifestSha256: query.fileManifestSha256,
+  });
+  if (typeof data !== "boolean") return unavailable("NATIVE_PLATFORM_ENGINEERING_READ_RESPONSE_INVALID");
+  return data;
 }
