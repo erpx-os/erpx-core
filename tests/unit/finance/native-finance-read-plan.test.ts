@@ -2938,6 +2938,20 @@ describe('finance native collection, payroll, commerce, refund and document read
   });
 });
 
+// Flipped OCW609 blocker pin: withFinanceSourceDocuments must never hand
+// descriptor effects (maintenance lock, workflow assertion) to the platform
+// batch, which throws CROSS_DATABASE_TRANSACTION on non-Statement effects.
+// Every batch site routes through executeWithNativeEffects on the caller
+// transaction at the same position, with the same company scope.
+describe('finance document-purchases batch routing', () => {
+  it('routes read locks and both owner fences via executeWithNativeEffects', async () => {
+    const adapter = await readFile(new URL('../../../modules/finance/server/src/adapters/document-purchases.ts', import.meta.url), 'utf8');
+    expect(adapter).toContain('await executeWithNativeEffects(transaction,financeSourceDocumentReadLocks(transaction,actor.companyId),{db:transaction,companyId:actor.companyId})');
+    expect(adapter.split('await executeWithNativeEffects(transaction,await fence(),{db:transaction,companyId:actor.companyId})').length - 1).toBe(2);
+    expect(adapter).not.toContain('transaction.batch(');
+  });
+});
+
 describe('finance native caller-unit lock plan', () => {
   const lockKinds = (source: string) =>
     [...source.matchAll(/pub const (FINANCE_LOCK_[A-Z0-9_]+): &str = "([^"]+)";/g)].map(([, name, kind]) => ({ name, kind }));

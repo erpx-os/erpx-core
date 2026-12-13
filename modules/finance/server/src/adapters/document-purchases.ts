@@ -200,11 +200,11 @@ export async function withFinanceSourceDocuments<Result>(actor:WorkContext,targe
   }
   const capability=sources[0]?.capability??"finance.banking",key=`finance-source-post:${crypto.randomUUID()}`;
   const fence=async()=>{const steps=[];for(const [index,target] of sources.entries())steps.push(...(target.capability===command.baseCapability?[]:await financeDocumentSourceGuards(transaction,actor,target.kind,target.id,target.capability,`${key}:${index}`,target.commerceProof)),clearWorkflowCommandAssertions(transaction,`${key}:${index}`));return steps;};
-  await transaction.batch(await fence());
+  await executeWithNativeEffects(transaction,await fence(),{db:transaction,companyId:actor.companyId});
   const result=await withFinancePurchasedCommand(actor,{...command,purpose:"settle-existing",capability,companyPurchases:async()=>[...sources.slice(1).map(target=>({companyId:actor.companyId,capability:target.capability,purpose})),...sources.flatMap(target=>(target.additionalCapabilities??[]).map(capability=>({companyId:actor.companyId,capability,purpose})))]},run,transaction);
   // The normal Finance boundary has flushed complete deferred money/book
   // effects and checked current authority before this final owner fence.
-  await transaction.batch(await fence());return result;
+  await executeWithNativeEffects(transaction,await fence(),{db:transaction,companyId:actor.companyId});return result;
  };
  try{if(owned){const ownership=owner as SqlDatabase&{assertActiveTransaction?:(database:SqlDatabase)=>void};if(!ownership.assertActiveTransaction)throw new ApiError(503,"TRANSACTION_OWNERSHIP_REQUIRED","Finance requires its original owned Holding transaction.");ownership.assertActiveTransaction(owned);return await execute(owned);}return await owner.transaction(execute);}catch(error){if((error as {code?:string}).code==="23514"&&String((error as {detail?:string}).detail).includes("finance-document-owner"))throw new ApiError(409,"FINANCE_DOCUMENT_SOURCE_CHANGED","The original Finance document source changed before posting committed. Refresh its owner workflow.");throw error;}
 }
