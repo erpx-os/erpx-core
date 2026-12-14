@@ -73,7 +73,7 @@ describe('Collaboration read-tail r39 call sites and binds', () => {
     expect(readPolicy).toContain("'social_purchase_actor_cte_head'");
     expect(readPolicy).toContain('args:[actor.userId,actor.assignmentId,actor.role,actor.companyId,actor.companyId,actor.branchId,actor.departmentId,...current.args] as SqlValue[]');
     expect(readPolicy).toContain('args:[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null] as SqlValue[]');
-    expect(purchases).toContain('const predicate=predicateHead+questionSource+predicateExists+cteHead+actor+actorUser+actor+actorAssignment+actor+actorRole+now+nowWhere+queuedSocialReplyAuthorityPredicate()+cteClose+featureHead+runtime+accessAnd+access+predicateClose;');
+    expect(purchases).toContain('const predicate=predicateHead+questionSource+predicateExists+cteHead+actor+actorUser+actor+actorAssignment+actor+actorRole+now+nowWhere+await queuedSocialReplyAuthorityPredicate()+cteClose+featureHead+runtime+accessAnd+access+predicateClose;');
     expect(readPolicy).not.toContain('prefix:`WITH social_purchase_actor AS MATERIALIZED(SELECT');
     expect(purchases).not.toContain('EXISTS(WITH social_purchase_actor AS MATERIALIZED(SELECT');
     expect(purchases).not.toContain('socialPurchaseActorCte');
@@ -96,7 +96,7 @@ describe('Collaboration read-tail r39 isolation of protected SQL', () => {
     // The Messaging purchase image moved to the native owner registry kinds
     // (messaging_purchase_image_team/_company/_room), pinned byte-for-byte in
     // native-read-family-3.test.ts; this adapter now plans that read in Rust.
-    expect(sha(fixed('adapters/messaging-purchases.ts'))).toBe('9c31565b617743941e27b31eee9f88655dff896d8693bab1b82b97ce1168b879');
+    expect(sha(fixed('adapters/messaging-purchases.ts'))).toBe('8cb901aa6fb99571a08805e91907527685d9953dd3ee7de1beafdfb7867b1cb3');
     expect(fixed('adapters/messaging-purchases.ts')).toContain("nativeOwnerReadFirst<string>(database,companyId,kind,[id,companyId,id,id,companyId],'image')");
     expect(fixed('adapters/messaging-purchases.ts')).not.toMatch(/messagingTeamImage|messagingTeamMembersAgg|messagingRoomMembersAgg|messagingRoomTeamId/);
     expect(sha(fixed('public/field_outbox_quarantine.sql'))).toBe('3bb9c3517a1b4c416df1313c5c195b92fc48f2f911d326e2d18b6c2eca782769');
