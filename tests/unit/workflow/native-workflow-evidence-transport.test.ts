@@ -1003,9 +1003,9 @@ describe('workflow flow-defaults/steps read tail (r42 native read plan)', () => 
     expect(source).not.toContain('SELECT revision,step_key,primary_user_id FROM flow_defaults');
     expect(source).not.toContain('SELECT steps_json FROM flow_routes WHERE company_id=?');
     expect(source).not.toContain('${flowDefaultsMaxRevisionSql} revision FROM flow_defaults');
-    // Kept for guard25 (r24-r41 untouched); the literal now lives in the owner contract.
-    expect(source).toContain('const flowDefaultsMaxRevisionSql = contract.flowDefaultsMaxRevision;');
-    expect(source).toContain('(${flowDefaultsMaxRevisionSql} FROM flow_defaults WHERE company_id=?)=?');
+    // guard25 stages through its whole-guard native kind (fam6 widened stamp).
+    expect(source).toContain("'wf_native_guard_flow_defaults'");
+    expect(source).not.toContain('flowDefaultsMaxRevisionSql');
   });
 
   it('plans the flow-defaults list/revision reads through the mounted native read with no local SQL', async () => {

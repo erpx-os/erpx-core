@@ -2,18 +2,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import {
-  COMMERCE_FULFILLMENT_EVIDENCE_SQL,
-  COMMERCE_FULFILLMENT_LINES_SQL,
-  COMMERCE_FULFILLMENTS_SQL,
-  COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL,
-  COMMERCE_ORDER_LINES_SQL,
-  COMMERCE_ORDERS_SQL,
-  COMMERCE_PRODUCTS_SQL,
-  COMMERCE_RETURNS_SQL,
-  COMMERCE_SETTINGS_SQL,
-  COMMERCE_WAREHOUSES_SQL,
-} from '../../../modules/commerce/server/src/adapters/projection-source-dedupe-sql';
+// Family-22 successor (retire.commerce.next-read-family-22): the closed
+// projection texts are owned by the native `commerce_rd_dedupe_*` fragment
+// kinds; this suite extracts the Rust constants verbatim for byte parity.
 
 const root = resolve(import.meta.dirname ?? process.cwd(), '../../..');
 const adapters = resolve(root, 'modules/commerce/server/src/adapters');
@@ -43,11 +34,29 @@ const textCopies = (needle: string): number => {
   return total;
 };
 
+const rustText = readFileSync(resolve(adapters, 'native_commerce_read_sql.rs'), 'utf8');
+const rustSql = (name: string): string => {
+  const match = rustText.match(new RegExp(`const SQL_DEDUPE_${name}: &str = r#"(.*?)"#;`));
+  if (!match) throw new Error(`SQL_DEDUPE_${name} missing from native registry`);
+  return match[1];
+};
+const COMMERCE_ORDERS_SQL = rustSql('ORDERS');
+const COMMERCE_PRODUCTS_SQL = rustSql('PRODUCTS');
+const COMMERCE_RETURNS_SQL = rustSql('RETURNS');
+const COMMERCE_FULFILLMENT_LINES_SQL = rustSql('FULFILLMENT_LINES');
+const COMMERCE_SETTINGS_SQL = rustSql('SETTINGS');
+const COMMERCE_WAREHOUSES_SQL = rustSql('WAREHOUSES');
+const COMMERCE_FULFILLMENTS_SQL = rustSql('FULFILLMENTS');
+const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = rustSql('FULFILLMENTS_WITH_COMPLETION');
+const COMMERCE_FULFILLMENT_EVIDENCE_SQL = rustSql('FULFILLMENT_EVIDENCE');
+const COMMERCE_ORDER_LINES_SQL = rustSql('ORDER_LINES');
+
 /** r31 family (retire.commerce.next-read-family-19): the Finance owned-snapshot
  * facts and the workflow-final fulfillment projection re-declared inner
  * projections byte-identical to the canonical projection-source-dedupe-sql
- * texts. They now compose those helpers verbatim; every render stays
- * byte-identical to its retired literal (oracles captured pre-fold). */
+ * texts. Family-22 successor: those texts are owned by the native
+ * `commerce_rd_dedupe_*` kinds and planned by each consumer; every render
+ * stays byte-identical to its retired literal (oracles captured pre-fold). */
 const INNER_SHA = {
   orders: 'c5252f07fdcef67b1422d4353b3e028b7056f5994e268446ce595fc249ba64fa',
   products: '8f508829cb9dd4d2016ab9a0cd88735945b16209bbb954d40c63a1f43f90c819',
@@ -88,10 +97,11 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
   test('consumers compose from the helper; each inner text lives in one file only', () => {
     const snap = read('finance-owned-snapshot-sources.ts');
     const workflow = read('workflow-final-owner-projections.ts');
-    expect(snap).toContain('COMMERCE_ORDERS_SQL');
-    expect(snap).toContain('COMMERCE_RETURNS_SQL');
-    expect(snap).toContain('COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(workflow).toContain('COMMERCE_FULFILLMENTS_SQL');
+    expect(snap).toContain('"commerce_rd_dedupe_orders"');
+    expect(snap).toContain('"commerce_rd_dedupe_returns"');
+    expect(snap).toContain('"commerce_rd_dedupe_fulfillments_with_completion"');
+    expect(workflow).toContain('"commerce_rd_dedupe_fulfillments"');
+    expect(snap).not.toContain('COMMERCE_ORDERS_SQL');
     expect(snap).not.toContain('SELECT ');
     expect(workflow).not.toContain('SELECT ');
     for (const inner of [
@@ -102,22 +112,24 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
       COMMERCE_SETTINGS_SQL,
       COMMERCE_WAREHOUSES_SQL,
     ]) expect(textCopies(inner)).toBe(0);
-    // Hub completion (family-6): every closed inner now composes through the
-    // single closedProjectionHead literal; the fulfillmentsHead builder is gone.
+    // Hub completion (family-6) retired by family-22: every closed inner is
+    // owned by a native `commerce_rd_dedupe_*` kind; the TS dedupe helper
+    // file is a comment-only stub kept for the Rust authority include.
     const dedupe = read('projection-source-dedupe-sql.ts');
     for (const inner of [COMMERCE_FULFILLMENTS_SQL, COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL])
       expect(textCopies(inner)).toBe(0);
     expect(dedupe).not.toContain('fulfillmentsHead');
-    expect(dedupe).toContain('export const COMMERCE_FULFILLMENTS_SQL = closedProjectionHead(');
-    expect(dedupe).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL = closedProjectionHead(');
-    for (const name of [
-      'COMMERCE_ORDERS_SQL',
-      'COMMERCE_PRODUCTS_SQL',
-      'COMMERCE_RETURNS_SQL',
-      'COMMERCE_SETTINGS_SQL',
-      'COMMERCE_WAREHOUSES_SQL',
-      'COMMERCE_FULFILLMENT_LINES_SQL',
-    ]) expect(dedupe).toContain(`export const ${name} = closedProjectionHead(`);
+    expect(dedupe).not.toContain('closedProjectionHead');
+    expect(dedupe).not.toContain('export const');
+    expect(dedupe).toContain('commerce_rd_dedupe_*');
+    for (const wire of [
+      'commerce_rd_dedupe_orders',
+      'commerce_rd_dedupe_products',
+      'commerce_rd_dedupe_returns',
+      'commerce_rd_dedupe_settings',
+      'commerce_rd_dedupe_warehouses',
+      'commerce_rd_dedupe_fulfillment_lines',
+    ]) expect(rustText, wire).toContain(`"${wire}"`);
   });
 
   test('finance record reversal-union and supplier-batch heads live once', () => {
@@ -157,7 +169,7 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
       }
     }
     expect(rust).toContain('fn finance_record_source_fragments_keep_their_exact_literals()');
-    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 46);');
+    expect(rust).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 57);');
     expect(finance).toContain('export function commerceFinanceSourceReadLocks');
     expect((finance.match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('finance-sales-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
@@ -176,24 +188,28 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     const dedupe = read('projection-source-dedupe-sql.ts');
     const hospitality = read('hospitality-owner-projection-sources.ts');
     const platform = read('platform-owner-projection-sources.ts');
-    expect(textCopies('`SELECT ${columns} FROM ${table}`')).toBe(1);
+    expect(textCopies('`SELECT ${columns} FROM ${table}`')).toBe(0);
     expect(textCopies('SELECT "fulfillment_id","attachment_id","linked_by","linked_at" FROM commerce_fulfillment_evidence')).toBe(0);
     expect(textCopies('SELECT "id","order_id","product_id","description","quantity_milli","fulfilled_milli","price_minor","tax_bps","subtotal_minor","tax_minor","ordinal","list_price_minor","discount_bps" FROM commerce_order_lines')).toBe(0);
     expect(sha(COMMERCE_FULFILLMENT_EVIDENCE_SQL)).toBe('971d10a8e73be458f3da3c303b5e996a411359a5575472ad0d5b8c212f7aa286');
     expect(sha(COMMERCE_ORDER_LINES_SQL)).toBe('5c9dda705f1b4e5d3825561dbce6fe6c40d92a5454924070e92d52fb8ce0b4b9');
-    expect(dedupe).toContain('const closedProjectionHead = (columns: string, table: string) => `SELECT ${columns} FROM ${table}`;');
-    expect(dedupe).toContain("COMMERCE_FULFILLMENT_EVIDENCE_SQL = closedProjectionHead(");
-    expect(dedupe).toContain("COMMERCE_ORDER_LINES_SQL = closedProjectionHead(");
-    expect(hospitality).toContain('COMMERCE_FULFILLMENT_EVIDENCE_SQL');
-    expect(platform).toContain('COMMERCE_ORDER_LINES_SQL');
+    expect(dedupe).not.toContain('closedProjectionHead');
+    expect(dedupe).not.toContain('COMMERCE_FULFILLMENT_EVIDENCE_SQL =');
+    expect(dedupe).not.toContain('COMMERCE_ORDER_LINES_SQL =');
+    // Family-22 successor widening: the commerce hospitality adapter now
+    // plans the native dedupe kind like the stamped platform projection.
+    expect(hospitality).toContain('export async function hospitalityOwnerProjectionSources');
+    expect(hospitality).toContain('"commerce_rd_dedupe_fulfillment_evidence"');
+    expect(hospitality).not.toContain('COMMERCE_FULFILLMENT_EVIDENCE_SQL');
+    expect(platform).toContain('"commerce_rd_dedupe_order_lines"');
     expect(hospitality).not.toContain('SELECT ');
     expect(platform).not.toContain('SELECT ');
   });
 
   test('exports and SELECT census are preserved at the deduped total', () => {
-    expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
-    expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
-    expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(26);
+    expect(read('finance-owned-snapshot-sources.ts')).toContain('export async function financeOwnedSnapshotSources');
+    expect(read('workflow-final-owner-projections.ts')).toContain('export async function workflowFinalOwnerProjections');
+    expect(read('projection-source-dedupe-sql.ts')).not.toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
+    expect(count(src, /SELECT /g)).toBe(24);
   });
 });

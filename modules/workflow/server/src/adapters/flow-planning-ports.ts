@@ -1,16 +1,12 @@
 import { workflowFinalOwnerProjections as commerceFinalOwnerProjections } from '@erpx/commerce-server/public/workflow-final-owner-projections';
 import {workflowWave3Statement} from './native-workflow-wave3';
-import {nativeWorkflowReadAll,nativeWorkflowReadFirst} from './native-workflow-read';
-import {tableExistsGuardSql} from './closed-projection-sources';
-import contract from '../workflow-read-fragments-sql.json' with { type: 'json' };
+import {nativeWorkflowFragmentSql,nativeWorkflowReadAll,nativeWorkflowReadFirst} from './native-workflow-read';
+import {nativeWorkflowWrite} from './native-workflow-write';
 import flowAdvanceContract from '../flow-advance-sql.json' with { type: 'json' };
 import { workflowFinalOwnerProjections as financeFinalOwnerProjections } from '@erpx/finance-server/public/workflow-final-owner-projections';
 import { workflowFinalOwnerProjections as peoplepayrollFinalOwnerProjections } from '@erpx/people-payroll-server/public/workflow-final-owner-projections';
-const commerceFinalSources=commerceFinalOwnerProjections(),peoplepayrollFinalSources=peoplepayrollFinalOwnerProjections();
-/** Byte-identical span shared by the order flow's stock_gl and invoicing branches; emitted SQL is unchanged. */
-const orderFulfilledExistsSql = contract.orderFulfilledExists.split('{from}').join(commerceFinalSources.flow_routing_commerce_fulfillments_f_from);
-/** Byte-identical span shared by the flow-defaults revision read and the route-version guard; emitted SQL is unchanged. */
-const flowDefaultsMaxRevisionSql = contract.flowDefaultsMaxRevision;
+/** Final-owner spans resolve lazily inside flowRecipientSql: Commerce plans
+ * natively (async), People Payroll stays sync, Finance plans in flowAfterEffects. */
 const flowAdvanceSql: Readonly<Partial<Record<string,string>>> = flowAdvanceContract;
 function flowAdvanceStatement(kind:FlowKind):string{const sql=flowAdvanceSql[kind];if(!sql)throw new Error(`FLOW_ADVANCE_SQL_MISSING:${kind}`);return sql;}
 
@@ -38,7 +34,6 @@ import { nativeStatement } from '@erpx/platform-runtime-server/public/native-pla
 import { nativeOwnerWriteStatement } from '@erpx/platform-runtime-server/public/native/owner-write';
 import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { FlowKind } from "@erpx/platform-shared-ui/lib/flow";
-import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 import { companyAuthority, authorityGuard, notification, type StaffActor } from "@erpx/operations-server/public/staff-policy";
 import { expenseRoleUsers, expenseRoute, expensePoolCandidates, expenseAuthoritySnapshot, spendingStepCandidates, spendingUsers } from "@erpx/people-payroll-server/public/expense-routing";
 import type {ApprovalInstance,ApprovalStep} from '@erpx/workflow-server/domain/approvals';
@@ -51,16 +46,20 @@ import type { Route, DefaultRow, FlowHistoryRow } from '@erpx/workflow-server/do
 import type { FlowPlanningPorts, FlowRoutingRepository } from '@erpx/workflow-server/application/flow-routing';
 /** Byte-identical recipient CASE assembly, extracted as the seam for the
  * Rust successor in domain/flow_advance.rs; emitted SQL is unchanged. */
-function flowRecipientSql(kind: FlowKind, financeJoin: string): string {
+async function flowRecipientSql(kind: FlowKind, financeJoin: string): Promise<string> {
     const stateColumn = ["leave", "staff_task", "request", "order"].includes(kind) ? "state" : "status";
-    const approvalIndex = contract.approvalIndex;
-    const state = kind === "expense" ? `CASE WHEN d.workflow_stage='department_approval' AND ${contract.expensePolicyExists.split('{index}').join(approvalIndex)} THEN 'department_approval_' || (${approvalIndex})::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END` : kind === "leave" ? `CASE WHEN d.state='pending_approval' THEN 'approval_' || (${approvalIndex})::text ELSE d.state END` : kind === "staff_task" ? `CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || (${approvalIndex})::text WHEN d.state='completion_approval' THEN 'completion_' || (${approvalIndex})::text ELSE d.state END` : kind === "request" ? "CASE WHEN d.state IN ('resolved','fulfilled') THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END" : kind === "invoice" ? "CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END" : kind === "order" ? `CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' ${orderFulfilledExistsSql}${financeJoin} ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' ${orderFulfilledExistsSql}WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END` : kind === "payroll" ? `CASE WHEN d.status='posted' THEN COALESCE(${contract.payrollPaymentBatch.split('{from}').join(peoplepayrollFinalSources.flow_routing_hr_payment_batches_from)}WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END` : `d.${stateColumn}`;
+    const approvalIndex = ["expense", "leave", "staff_task"].includes(kind) ? await nativeWorkflowFragmentSql('wf_native_frag_approval_index') : "";
+    const expensePolicyExists = kind === "expense" ? await nativeWorkflowFragmentSql('wf_native_frag_expense_policy_exists') : "";
+    const orderFulfilledExistsSql = kind === "order" ? `${await nativeWorkflowFragmentSql('wf_native_frag_order_fulfilled_head')}${(await commerceFinalOwnerProjections()).flow_routing_commerce_fulfillments_f_from} ` : "";
+    const payrollPaymentBatchHead = kind === "payroll" ? await nativeWorkflowFragmentSql('wf_native_frag_payroll_payment_batch_head') : "";
+    const payrollFrom = kind === "payroll" ? peoplepayrollFinalOwnerProjections().flow_routing_hr_payment_batches_from : "";
+    const state = kind === "expense" ? `CASE WHEN d.workflow_stage='department_approval' AND ${expensePolicyExists} THEN 'department_approval_' || (${approvalIndex})::text WHEN d.workflow_version=2 THEN d.workflow_stage ELSE CASE d.status WHEN 'in_review' THEN 'department_approval' WHEN 'approved' THEN 'gl_posting' WHEN 'posted' THEN 'payment' WHEN 'rejected' THEN 'draft' ELSE d.status END END` : kind === "leave" ? `CASE WHEN d.state='pending_approval' THEN 'approval_' || (${approvalIndex})::text ELSE d.state END` : kind === "staff_task" ? `CASE WHEN d.state IN ('ready','in_progress','rework') THEN 'work' WHEN d.state='start_approval' THEN 'start_' || (${approvalIndex})::text WHEN d.state='completion_approval' THEN 'completion_' || (${approvalIndex})::text ELSE d.state END` : kind === "request" ? "CASE WHEN d.state IN ('resolved','fulfilled') THEN 'confirm' WHEN d.state='returned' THEN 'draft' WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,departmentPolicyVersion}' IS NOT NULL THEN 'purchase_' || COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0)::text WHEN d.state='awaiting_approval' AND d.approval_json::jsonb #>> '{route,steps,0,snapshot,spendingPolicy}' IS NOT NULL THEN 'purchase_' || (d.approval_json::jsonb #> '{route,steps}' -> COALESCE((d.approval_json::jsonb ->> 'currentStep')::int,0) ->> 'stage') ELSE d.state END" : kind === "invoice" ? "CASE WHEN d.status='partially_paid' THEN 'posted' ELSE d.status END" : kind === "order" ? `CASE WHEN d.state='partially_fulfilled' THEN 'confirmed' ${orderFulfilledExistsSql}${financeJoin} ON j.id=f.journal_id WHERE f.order_id=d.id AND j.status IN ('draft','in_review')) THEN 'stock_gl' ${orderFulfilledExistsSql}WHERE f.order_id=d.id AND f.invoice_id IS NULL) THEN 'invoicing' ELSE d.state END` : kind === "payroll" ? `CASE WHEN d.status='posted' THEN COALESCE(${payrollPaymentBatchHead}${payrollFrom} WHERE company_id=d.company_id AND source_type='payroll' AND source_id=d.id AND status<>'cancelled' ORDER BY created_at DESC,id DESC LIMIT 1),'posted') ELSE d.status END` : `d.${stateColumn}`;
     return kind === "request" ? `CASE WHEN d.state='in_progress' THEN d.assignee_user_id ELSE r.steps_json::jsonb -> (${state}) ->> 'primaryUserId' END` : `r.steps_json::jsonb -> (${state}) ->> 'primaryUserId'`;
 }
 async function flowAfterEffects(db: SqlDatabase, actor: StaffActor, key: string, kind: FlowKind, id: string): Promise<SqlStatement[]> {
     /** Finance projections plan natively (async); resolve lazily only for the order branch, never at import. */
     const financeJoin = kind === "order" ? (await financeFinalOwnerProjections()).flow_routing_finance_journals_j_join : "";
-    const after = [await stageWorkflowNotification(db, actor as WorkContext, { id: crypto.randomUUID(), kind, now: Date.now(), companyId: actor.companyId, recordId: id, actorId: actor.userId, documentTable: tables[kind], recipientSql: flowRecipientSql(kind, financeJoin) })];
+    const after = [await stageWorkflowNotification(db, actor as WorkContext, { id: crypto.randomUUID(), kind, now: Date.now(), companyId: actor.companyId, recordId: id, actorId: actor.userId, documentTable: tables[kind], recipientSql: await flowRecipientSql(kind, financeJoin) })];
     // Rust owns the per-kind statement; this adapter only binds it.
     after.push(nativeStatement(db, { sql: flowAdvanceStatement(kind), values: [kind, key, actor.companyId, id] }));
     if (kind === 'journal')
@@ -70,13 +69,8 @@ async function flowAfterEffects(db: SqlDatabase, actor: StaffActor, key: string,
     return after;
 }
 const tables: Record<FlowKind, string> = { expense: "finance_expenses", leave: "leave_requests", staff_task: "staff_tasks", request: "employee_requests", stock_count: "inventory_counts", transfer: "inventory_transfers", order: "commerce_orders", invoice: "finance_invoices", journal: "finance_journals", payroll: "hr_payroll_runs", record: "workspace_records" };
-/** Byte-identical company-scoped version-guard family: the closed target selects
- * only the source table and key predicate; emitted SQL and bind order stay exact. */
-const flowVersionGuardSql = (target: 'route' | FlowKind): string => {
-    const table = target === 'route' ? 'flow_routes' : tables[target];
-    const key = target === 'route' ? 'kind=? AND record_id=?' : 'id=?';
-    return tableExistsGuardSql(table, `company_id=? AND ${key} AND version=?)`);
-};
+/** Flow version guards stage through their whole-guard native kinds; the
+ * Rust planner renders each complete condition from its closed selector. */
 export function nativeFlowPlanningPorts(database: SqlDatabase): FlowPlanningPorts<SqlStatement> {
     const repository: FlowRoutingRepository<SqlStatement> = { async readFlowRecordRow(companyId: string, id: string, kind: FlowKind) { const row = await workflowRecord(database, kind, companyId, id); if (row && kind === "order") return { ...row, has_service_lines: await commerce_flow_routing(database).readServiceOrder(companyId,id) ? 1 : 0 }; return row; },
         readWorkFulfillmentsRows(companyId: string) { return commerce_flow_routing(database).readWorkFulfillmentsRows(companyId); },
@@ -126,8 +120,8 @@ export function nativeFlowPlanningPorts(database: SqlDatabase): FlowPlanningPort
             reason: string;
             step_key: string;
         }>('wf_native_flow_events_record_history', [companyId, kind, id], companyId, database)}; },
-        guard24(key: string, value: string, args: string[], version: number) { return assertionPlan(database, key, value, { sql: flowVersionGuardSql('route'), values: [...args, version] }); },
-        guard25(key: string, value: string, companyId: string, revision: number) { return assertionPlan(database, key, value, { sql: `(${flowDefaultsMaxRevisionSql} FROM flow_defaults WHERE company_id=?)=?`, values: [companyId, revision] }); },
+        guard24(key: string, value: string, args: string[], version: number) { return nativeWorkflowWrite('wf_native_guard_flow_route', [key, value, ...args, version]); },
+        guard25(key: string, value: string, companyId: string, revision: number) { return nativeWorkflowWrite('wf_native_guard_flow_defaults', [key, value, companyId, revision]); },
         async stageRouteStatementsEffect(args: string[], revision: number, value: string, now: number) {
             return workflowWave3Statement(database, {kind:'system'}, 'wf_flow_stageroutestatementseffect', [...args, revision, value, now], String(now).slice(0,180), now); },
         readPrepareFlowCommandPerson(companyId: string, userId: string) { return people_payroll_flow_routing(database).readPrepareFlowCommandPerson(companyId, userId); },
@@ -141,7 +135,7 @@ export function nativeFlowPlanningPorts(database: SqlDatabase): FlowPlanningPort
         async stageAssignFlowPrimaryEffect(userId: string, companyId: string, order_id: string) {
             return workflowWave3Statement(database, {kind:'system'}, 'wf_flow_stageassignflowprimaryeffect', [userId, companyId, order_id], String(companyId).slice(0,180), Date.now()); },
         readAssignFlowPrimaryAdministrator(companyId: string, userId: string) { return people_payroll_flow_routing(database).readAssignFlowPrimaryAdministrator(companyId, userId); },
-        guard34(key: string, value: "flow-document-version", companyId: string, id: string, recordVersion: number, kind: FlowKind) { return assertionPlan(database, key, value, { sql: flowVersionGuardSql(kind), values: [companyId, id, recordVersion] }); },
+        guard34(key: string, value: "flow-document-version", companyId: string, id: string, recordVersion: number, kind: FlowKind) { return nativeWorkflowWrite('wf_native_guard_flow_document', [key, value, kind, companyId, id, recordVersion]); },
         async stageAssignFlowPrimaryEffect2(value: string, companyId: string, kind: "expense" | "leave" | "staff_task" | "request" | "stock_count" | "transfer" | "order" | "invoice" | "journal" | "payroll" | "record", id: string) {
             return workflowWave3Statement(database, {kind:'system'}, 'wf_flow_stageassignflowprimaryeffect2', [value, companyId, kind, id], String(companyId).slice(0,180), Date.now()); },
         async stageAssignFlowPrimaryEffect3(companyId: string, kind: "expense" | "leave" | "staff_task" | "request" | "stock_count" | "transfer" | "order" | "invoice" | "journal" | "payroll" | "record", key: string, branch_id: string | null, department_id: string | null, userId: string, userId2: string, reason: string, now: number) {

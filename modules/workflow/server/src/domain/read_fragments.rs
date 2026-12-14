@@ -2,10 +2,10 @@
 //!
 //! The remaining Workflow TypeScript statement tokens were fixed assertion,
 //! shared-renderer and cross-owner projection fragments, not standalone caller
-//! reads. Their exact bytes live in this owner's JSON contract, are bound into
-//! Rust with `include_str!`, and are read by every TypeScript consumer. Every
-//! statement still prepares, binds and executes in its original caller unit;
-//! no owner TypeScript statement literal remains.
+//! reads. Their exact bytes live in this owner's consts and builders below;
+//! the TypeScript consumers keep the same exported consts and builders with
+//! identical bytes. Every statement still prepares, binds and executes in
+//! its original caller unit.
 //!
 //! Trusted substitutions (never SQL statements):
 //! - `{table}` / `{tail}`: closed table choice and caller-owned predicate for
@@ -34,17 +34,102 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-/// Native-owned Workflow read-fragment contract.
-pub const WORKFLOW_READ_FRAGMENTS_SQL: &str =
-    include_str!("../workflow-read-fragments-sql.json");
+/// Closed read fragments, byte-identical to the retired JSON contract.
+pub const SELECT_HEAD: &str = "SELECT ";
+pub const APPROVAL_INSTANCES: &str = r#"SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances"#;
+pub const APPROVAL_STEPS: &str = r#"SELECT "id","instance_id","ordinal","approver_user_id","authority","state","approver_pool_json","required_role","stage","route_snapshot_json" FROM approval_steps"#;
+pub const AUDIT_EVENTS: &str = r#"SELECT "id","command_id","actor_id","assignment_id","action","record_type","record_id","record_version","purpose","created_at","authority_json" FROM audit_events"#;
+pub const APPROVAL_DECISIONS: &str = r#"SELECT "id","instance_id","step_id","action","actor_user_id","previous_approver_user_id","approver_user_id","reason","reviewed_version","command_id","created_at","authority_json","insertion_order" FROM approval_decisions"#;
+pub const APPROVAL_INSTANCE_STATE_PREFIX: &str = "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='";
+pub const PENDING_INSTANCE_AND_STEP: &str = "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND ";
+pub const NO_APPROVAL_STEP_EXISTS: &str = "NOT EXISTS(SELECT 1 FROM approval_steps";
+pub const FLOW_DEFAULTS_MAX_REVISION: &str = "SELECT COALESCE(MAX(revision),0)";
+pub const APPROVAL_INDEX: &str = "(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1)";
+pub const FINANCE_SOURCE_REVISION: &str = "(SELECT count(*) FROM command_receipts WHERE authority_json::jsonb->>'companyId'=? AND (operation LIKE 'finance.%' OR operation LIKE 'commerce.%' OR operation LIKE 'expense.%' OR operation LIKE 'pms.%' OR operation LIKE 'people.payroll.%') AND operation NOT LIKE 'finance.ai.%' AND operation NOT LIKE 'expense.ai.%')";
+pub const PAYROLL_CANCELLATION_FLOW_ROUTES_FROM: &str = r#"FROM (SELECT "company_id","kind","record_id","version","defaults_revision","steps_json","created_at" FROM flow_routes) f"#;
+pub const PEOPLE_LIFECYCLE_COMMAND_RECEIPTS_FROM: &str = r#"FROM (SELECT "command_id","operation","actor_id","request_hash","record_id","result_json","created_at","authority_json" FROM command_receipts) command_receipts"#;
 
-/// Every fixed Workflow read fragment, keyed exactly as the TypeScript contract
-/// import reads it.
+/// Placeholder templates for the builder fragments, byte-identical to the
+/// retired JSON contract values.
+pub const TABLE_EXISTS_GUARD: &str = "EXISTS(SELECT 1 FROM {table} WHERE {tail}";
+pub const JSON_EACH: &str = "SELECT value FROM erpx_json_each({expr})";
+pub const PARTICIPANT: &str = "EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='{kind}' AND ai.record_id={alias}.id AND ai.company_id={alias}.company_id AND EXISTS(SELECT 1 FROM ({union}) participant WHERE iam_same_person(participant.user_id,{user},ai.company_id)){role})";
+pub const PARTICIPANT_ROLE_CHECK: &str = " AND (ast.state IN ('approved','rejected') OR ast.stage='department_approval' AND jsonb_exists(ast.route_snapshot_json::jsonb,'departmentPolicyVersion') OR ast.stage='hr_approval' AND ast.route_snapshot_json::jsonb->>'appointedPersonId' IS NOT NULL OR EXISTS(SELECT 1 {from} WHERE aa.id={active} AND iam_role_allows(aa.role,aa.company_id,'workflow.'||COALESCE(ast.required_role,CASE WHEN ast.authority IN ('named','department') THEN 'people_manager' ELSE ast.authority END)) AND aa.company_id=ai.company_id AND (aa.scope_kind='holding' OR aa.scope_kind='branch' AND aa.scope_node_id=ai.branch_id OR aa.scope_kind='department' AND aa.scope_node_id=ai.department_id)))";
+pub const ORDER_FULFILLED_EXISTS: &str = "WHEN d.state='fulfilled' AND EXISTS(SELECT 1 {from} ";
+pub const EXPENSE_POLICY_EXISTS: &str = "EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal={index} AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion'))";
+pub const PAYROLL_PAYMENT_BATCH: &str = "(SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END {from} ";
+
+/// Render the shared table-exists guard for a closed table and caller tail.
+pub fn table_exists_guard(table: &str, tail: &str) -> String {
+    TABLE_EXISTS_GUARD.replace("{table}", table).replace("{tail}", tail)
+}
+
+/// Render the closed `erpx_json_each` expansion for a caller expression.
+pub fn json_each(expr: &str) -> String {
+    JSON_EACH.replace("{expr}", expr)
+}
+
+/// Render the participant EXISTS span; `role` is the role-check span or empty.
+pub fn participant(kind: &str, alias: &str, user: &str, union: &str, role: &str) -> String {
+    PARTICIPANT
+        .replace("{kind}", kind)
+        .replace("{alias}", alias)
+        .replace("{user}", user)
+        .replace("{union}", union)
+        .replace("{role}", role)
+}
+
+/// Render the participant role-check span for a cross-owner `from` span.
+pub fn participant_role_check(from: &str, active: &str) -> String {
+    PARTICIPANT_ROLE_CHECK.replace("{from}", from).replace("{active}", active)
+}
+
+/// Render the order-fulfilled EXISTS head for a cross-owner `from` span.
+pub fn order_fulfilled_exists(from: &str) -> String {
+    ORDER_FULFILLED_EXISTS.replace("{from}", from)
+}
+
+/// Render the expense-policy EXISTS span for the fixed approval-index span.
+pub fn expense_policy_exists(index: &str) -> String {
+    EXPENSE_POLICY_EXISTS.replace("{index}", index)
+}
+
+/// Render the payroll payment-batch subquery head for a cross-owner `from`.
+pub fn payroll_payment_batch(from: &str) -> String {
+    PAYROLL_PAYMENT_BATCH.replace("{from}", from)
+}
+
+/// Every fixed Workflow read fragment, keyed exactly as the retired JSON
+/// contract import read it. Closed keys serve their const; placeholder keys
+/// serve their template so existing lookup callers substitute as before.
 pub fn fragments() -> &'static BTreeMap<String, String> {
     static FRAGMENTS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     FRAGMENTS.get_or_init(|| {
-        serde_json::from_str(WORKFLOW_READ_FRAGMENTS_SQL)
-            .expect("workflow read-fragment SQL contract must be valid JSON")
+        [
+            ("selectHead", SELECT_HEAD),
+            ("tableExistsGuard", TABLE_EXISTS_GUARD),
+            ("jsonEach", JSON_EACH),
+            ("approvalInstances", APPROVAL_INSTANCES),
+            ("approvalSteps", APPROVAL_STEPS),
+            ("auditEvents", AUDIT_EVENTS),
+            ("approvalDecisions", APPROVAL_DECISIONS),
+            ("approvalInstanceStatePrefix", APPROVAL_INSTANCE_STATE_PREFIX),
+            ("pendingInstanceAndStep", PENDING_INSTANCE_AND_STEP),
+            ("noApprovalStepExists", NO_APPROVAL_STEP_EXISTS),
+            ("participant", PARTICIPANT),
+            ("participantRoleCheck", PARTICIPANT_ROLE_CHECK),
+            ("orderFulfilledExists", ORDER_FULFILLED_EXISTS),
+            ("flowDefaultsMaxRevision", FLOW_DEFAULTS_MAX_REVISION),
+            ("approvalIndex", APPROVAL_INDEX),
+            ("expensePolicyExists", EXPENSE_POLICY_EXISTS),
+            ("payrollPaymentBatch", PAYROLL_PAYMENT_BATCH),
+            ("financeSourceRevision", FINANCE_SOURCE_REVISION),
+            ("payrollCancellationFlowRoutesFrom", PAYROLL_CANCELLATION_FLOW_ROUTES_FROM),
+            ("peopleLifecycleCommandReceiptsFrom", PEOPLE_LIFECYCLE_COMMAND_RECEIPTS_FROM),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
     })
 }
 
@@ -157,12 +242,59 @@ mod tests {
             r#"FROM (SELECT "id","company_id","actor_id""#,
         ] {
             assert!(
-                !WORKFLOW_READ_FRAGMENTS_SQL.contains(copied),
+                !fragments().values().any(|value| value.contains(copied)),
                 "contract copied a cross-owner projection: {copied}"
             );
         }
         assert!(fragment("participant").expect("participant").contains("{union}"));
         assert!(fragment("participant").expect("participant").contains("{role}"));
         assert!(fragment("expensePolicyExists").expect("expense").contains("{index}"));
+    }
+
+    /// Builders render their templates byte-identically for the same inputs
+    /// the retired split-and-join chains supplied, in brace order.
+    #[test]
+    fn builders_render_the_templates() {
+        assert_eq!(
+            table_exists_guard("{table}", "{tail}"),
+            TABLE_EXISTS_GUARD
+        );
+        assert_eq!(json_each("{expr}"), JSON_EACH);
+        assert_eq!(
+            participant("{kind}", "{alias}", "{user}", "{union}", "{role}"),
+            PARTICIPANT
+        );
+        assert_eq!(
+            participant_role_check("{from}", "{active}"),
+            PARTICIPANT_ROLE_CHECK
+        );
+        assert_eq!(order_fulfilled_exists("{from}"), ORDER_FULFILLED_EXISTS);
+        assert_eq!(
+            expense_policy_exists("{index}"),
+            EXPENSE_POLICY_EXISTS
+        );
+        assert_eq!(payroll_payment_batch("{from}"), PAYROLL_PAYMENT_BATCH);
+        assert_eq!(
+            table_exists_guard("flow_routes", "company_id=? AND version=?)"),
+            "EXISTS(SELECT 1 FROM flow_routes WHERE company_id=? AND version=?)"
+        );
+        // Real caller inputs render in brace order (kind, alias, user, union, role).
+        assert_eq!(
+            participant(
+                "leave",
+                "d",
+                "?",
+                "ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))",
+                "",
+            ),
+            "EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='leave' AND ai.record_id=d.id AND ai.company_id=d.company_id AND EXISTS(SELECT 1 FROM (ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,?,ai.company_id)))"
+        );
+        assert_eq!(
+            expense_policy_exists(APPROVAL_INDEX),
+            EXPENSE_POLICY_EXISTS.replace("{index}", APPROVAL_INDEX)
+        );
+        assert!(
+            payroll_payment_batch("FROM hr_payment_batches").ends_with("END FROM hr_payment_batches ")
+        );
     }
 }

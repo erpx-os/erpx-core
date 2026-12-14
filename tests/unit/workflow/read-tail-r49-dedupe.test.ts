@@ -23,43 +23,47 @@ describe('command-receipt read-tail dedupe (r49)', () => {
     expect(exportReceiptResultSql).toBe(exportResultOracle);
   });
 
-  it('retires the literal SELECT head and adds no writes, locks or native kinds', async () => {
+  it('keeps only the two closed heads in closed-projection-sources and adds no writes, locks or native kinds', async () => {
     const shared = await src('adapters/closed-projection-sources.ts');
     expect(shared.match(/SELECT /g) ?? []).toHaveLength(0);
+    expect(shared).toContain("'wf_native_frag_select_head'");
+    expect(shared).toContain("'wf_native_frag_table_exists_guard'");
     expect(shared.match(/export const commandReceiptsProjectionSql =/g) ?? []).toHaveLength(0);
     expect(shared).not.toContain('commandReceiptsProjectionSql');
     expect(exportReceiptResultSql).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory|nativeWorkflow/i);
   });
 
   it('anchors the remaining floor singles (no byte-identical r1-r48 helper partner)', async () => {
-    const [flow, inbox, hospitality, worker, aiRevision, contract] = await Promise.all([
+    const [flow, inbox, hospitality, worker, aiRevision] = await Promise.all([
       src('adapters/flow-planning-ports.ts'),
       src('adapters/collaboration-inbox-sources.ts'),
       src('adapters/hospitality-owner-projection-sources.ts'),
       src('adapters/project-worker-startup-evidence.ts'),
       src('adapters/finance-ai-revision-sources.ts'),
-      src('workflow-read-fragments-sql.json'),
     ]);
-    // approvalIndex + expense/payroll subqueries now render from the native contract.
-    expect(flow).toContain('const approvalIndex = contract.approvalIndex');
-    expect(flow).toContain('contract.expensePolicyExists');
-    expect(flow).toContain('contract.payrollPaymentBatch');
+    // approvalIndex + expense/payroll subqueries now render from fam6 fragment kinds.
+    expect(flow).toContain("'wf_native_frag_approval_index'");
+    expect(flow).toContain("'wf_native_frag_expense_policy_exists'");
+    expect(flow).toContain("'wf_native_frag_payroll_payment_batch_head'");
+    expect(flow).not.toContain('contract.');
     // Collaboration dead-letter count moved to the lane-32 native reader; the
     // switched owner adapter now carries no SQL. Finance request-AI month head
-    // and the hospitality decision projection render from the native contract.
+    // and the hospitality decision projection render from the fam6 successors.
     expect(inbox).not.toContain('SELECT count(*)::int count FROM outbox_events');
     expect(inbox).toContain("from './native-lane-32/client'");
-    expect((JSON.parse(contract) as Record<string, string>).financeAiRequestUsage).toBeUndefined();
-    expect(hospitality).toContain('approval_decisions: contract.approvalDecisions');
+    expect(aiRevision).not.toContain('financeAiRequestUsage');
+    expect(hospitality).toContain('approvalDecisionsSql()');
     // Inventory history head moved to the native read in r39; the pin-only
     // project-worker evidence const is retired and finance source revision
-    // renders from the contract.
+    // renders from the fam6 successor.
     expect(worker).not.toContain('contract.projectWorkerAudit');
     expect(worker).not.toContain('contract.projectWorkerOutbox');
-    expect(aiRevision).toContain('contract.financeSourceRevision');
+    expect(aiRevision).toContain('export const financeSourceRevisionSql = (): Promise<string>');
+    expect(aiRevision).toContain("'wf_native_frag_finance_source_revision'");
+    expect(aiRevision).not.toContain('contract.');
   });
 
-  it('pins the per-file SELECT-head distribution after the r55 consumer move and lane586 literalization', async () => {
+  it('pins the per-file SELECT-head distribution after the fam6 fragment-successor move', async () => {
     const seen: Record<string, number> = {};
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -73,11 +77,13 @@ describe('command-receipt read-tail dedupe (r49)', () => {
       }
     };
     await walk(srcRoot);
+    // fam6 widened stamp: every fragment plans through a Rust kind, so no
+    // owner TS file carries a statement head.
     expect(seen).toEqual({});
     expect(Object.keys(seen)).toHaveLength(0);
   });
 
-  it('retirement:ts-statements is 0 after the r55 consumer move', async () => {
+  it('retirement:ts-statements is 0 after the fam6 fragment-kind move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -88,6 +94,7 @@ describe('command-receipt read-tail dedupe (r49)', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(30);
+    // fam6: one statement head per fragment definition (see r38).
     expect(total).toBe(0);
   });
 });

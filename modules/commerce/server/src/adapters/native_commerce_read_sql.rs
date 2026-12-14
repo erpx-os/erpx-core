@@ -807,6 +807,61 @@ const READ_FINANCE_RECORD_PURCHASE_REFUND: NativeCommerceReadStatement = NativeC
 pub const RD_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH: &str = "commerce_rd_finance_record_purchase_supplier_batch";
 const SQL_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH: &str = r#"SELECT b.company_id,b.id FROM finance_supplier_batches b WHERE EXISTS(SELECT 1 FROM finance_supplier_instructions item WHERE item.batch_id=b.id) AND NOT EXISTS(SELECT 1 FROM finance_supplier_instructions item WHERE item.batch_id=b.id AND NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice WHERE owned_invoice.id=item.invoice_id AND owned_invoice.company_id=b.company_id))"#;
 const READ_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH, sql: SQL_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH, bind_count: 0 };
+/// Native authority for the Commerce closed projection texts formerly in
+/// `projection-source-dedupe-sql.ts` (retire.commerce.next-read-family-22):
+/// the exact `closedProjectionHead` renders byte-for-byte, plus the shared
+/// sales-fulfillment FROM/WHERE tail. Zero binds; resolved on the validated
+/// fragment channel outside the standalone-read registry. The dedupe
+/// products/order-lines renders differ from `RD_PROJECTION_*` by the extra
+/// `item_type` column there, so they are not reused.
+pub const RD_DEDUPE_FULFILLMENTS: &str = "commerce_rd_dedupe_fulfillments";
+const SQL_DEDUPE_FULFILLMENTS: &str = r#"SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments"#;
+const READ_DEDUPE_FULFILLMENTS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_FULFILLMENTS, sql: SQL_DEDUPE_FULFILLMENTS, bind_count: 0 };
+pub const RD_DEDUPE_ORDERS: &str = "commerce_rd_dedupe_orders";
+const SQL_DEDUPE_ORDERS: &str = r#"SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders"#;
+const READ_DEDUPE_ORDERS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_ORDERS, sql: SQL_DEDUPE_ORDERS, bind_count: 0 };
+pub const RD_DEDUPE_PRODUCTS: &str = "commerce_rd_dedupe_products";
+const SQL_DEDUPE_PRODUCTS: &str = r#"SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products"#;
+const READ_DEDUPE_PRODUCTS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_PRODUCTS, sql: SQL_DEDUPE_PRODUCTS, bind_count: 0 };
+pub const RD_DEDUPE_RETURNS: &str = "commerce_rd_dedupe_returns";
+const SQL_DEDUPE_RETURNS: &str = r#"SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns"#;
+const READ_DEDUPE_RETURNS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_RETURNS, sql: SQL_DEDUPE_RETURNS, bind_count: 0 };
+pub const RD_DEDUPE_SETTINGS: &str = "commerce_rd_dedupe_settings";
+const SQL_DEDUPE_SETTINGS: &str = r#"SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings"#;
+const READ_DEDUPE_SETTINGS: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_SETTINGS, sql: SQL_DEDUPE_SETTINGS, bind_count: 0 };
+pub const RD_DEDUPE_WAREHOUSES: &str = "commerce_rd_dedupe_warehouses";
+const SQL_DEDUPE_WAREHOUSES: &str = r#"SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses"#;
+const READ_DEDUPE_WAREHOUSES: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_WAREHOUSES, sql: SQL_DEDUPE_WAREHOUSES, bind_count: 0 };
+pub const RD_DEDUPE_FULFILLMENT_LINES: &str = "commerce_rd_dedupe_fulfillment_lines";
+const SQL_DEDUPE_FULFILLMENT_LINES: &str = r#"SELECT "id","fulfillment_id","order_line_id","quantity_milli","value_minor","subtotal_minor","tax_minor","stock_currency" FROM commerce_fulfillment_lines"#;
+const READ_DEDUPE_FULFILLMENT_LINES: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_FULFILLMENT_LINES, sql: SQL_DEDUPE_FULFILLMENT_LINES, bind_count: 0 };
+pub const RD_DEDUPE_FULFILLMENT_EVIDENCE: &str = "commerce_rd_dedupe_fulfillment_evidence";
+const SQL_DEDUPE_FULFILLMENT_EVIDENCE: &str = r#"SELECT "fulfillment_id","attachment_id","linked_by","linked_at" FROM commerce_fulfillment_evidence"#;
+const READ_DEDUPE_FULFILLMENT_EVIDENCE: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_FULFILLMENT_EVIDENCE, sql: SQL_DEDUPE_FULFILLMENT_EVIDENCE, bind_count: 0 };
+pub const RD_DEDUPE_ORDER_LINES: &str = "commerce_rd_dedupe_order_lines";
+const SQL_DEDUPE_ORDER_LINES: &str = r#"SELECT "id","order_id","product_id","description","quantity_milli","fulfilled_milli","price_minor","tax_bps","subtotal_minor","tax_minor","ordinal","list_price_minor","discount_bps" FROM commerce_order_lines"#;
+const READ_DEDUPE_ORDER_LINES: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_ORDER_LINES, sql: SQL_DEDUPE_ORDER_LINES, bind_count: 0 };
+pub const RD_DEDUPE_FULFILLMENTS_WITH_COMPLETION: &str = "commerce_rd_dedupe_fulfillments_with_completion";
+const SQL_DEDUPE_FULFILLMENTS_WITH_COMPLETION: &str = r#"SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note","completion_kind","completion_note" FROM commerce_fulfillments"#;
+const READ_DEDUPE_FULFILLMENTS_WITH_COMPLETION: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_FULFILLMENTS_WITH_COMPLETION, sql: SQL_DEDUPE_FULFILLMENTS_WITH_COMPLETION, bind_count: 0 };
+pub const RD_DEDUPE_SALES_FULFILLMENT_FROM: &str = "commerce_rd_dedupe_sales_fulfillment_from";
+const SQL_DEDUPE_SALES_FULFILLMENT_FROM: &str = "FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales'";
+const READ_DEDUPE_SALES_FULFILLMENT_FROM: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_DEDUPE_SALES_FULFILLMENT_FROM, sql: SQL_DEDUPE_SALES_FULFILLMENT_FROM, bind_count: 0 };
+/// Native successor of the production `commerceReturnsPointSql('COUNT(*)', …)`
+/// render formerly in `guarded-source-dedupe-sql.ts`
+/// (retire.commerce.next-read-family-22). The caller binds
+/// `[company_id, end_date]`; registered in `STATEMENTS` (not the zero-bind
+/// fragment channel) with its exact two binds.
+pub const RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT: &str =
+    "commerce_rd_dedupe_returns_pending_refund_count";
+const SQL_DEDUPE_RETURNS_PENDING_REFUND_COUNT: &str =
+    "SELECT COUNT(*) FROM commerce_returns WHERE company_id=? AND status='approved' AND return_date<=?";
+const READ_DEDUPE_RETURNS_PENDING_REFUND_COUNT: NativeCommerceReadStatement =
+    NativeCommerceReadStatement {
+        kind: RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT,
+        sql: SQL_DEDUPE_RETURNS_PENDING_REFUND_COUNT,
+        bind_count: 2,
+    };
 /// r25 composite-query source fragments are owner-authorised SQL text, not
 /// standalone scoped reads: cross-owner package witnesses embed them in larger
 /// statements. They live outside `STATEMENTS` (registry census unchanged) but
@@ -862,6 +917,17 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_FINANCE_RECORD_PURCHASE_PAYMENT,
     READ_FINANCE_RECORD_PURCHASE_REFUND,
     READ_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH,
+    READ_DEDUPE_FULFILLMENTS,
+    READ_DEDUPE_ORDERS,
+    READ_DEDUPE_PRODUCTS,
+    READ_DEDUPE_RETURNS,
+    READ_DEDUPE_SETTINGS,
+    READ_DEDUPE_WAREHOUSES,
+    READ_DEDUPE_FULFILLMENT_LINES,
+    READ_DEDUPE_FULFILLMENT_EVIDENCE,
+    READ_DEDUPE_ORDER_LINES,
+    READ_DEDUPE_FULFILLMENTS_WITH_COMPLETION,
+    READ_DEDUPE_SALES_FULFILLMENT_FROM,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -3533,6 +3599,7 @@ const STATEMENTS: &[NativeCommerceReadStatement] = &[
     READ_EXEC_METRIC_OPEN_PO_RECEIPTS_BRANCH,
     READ_POSTING_SETUP_PRODUCT_ENTRY_SCHEDULED,
     READ_SERVICE_PARTS_POSTING_ENTRY_SCHEDULED,
+    READ_DEDUPE_RETURNS_PENDING_REFUND_COUNT,
 ];
 
 /// Resolve an allow-listed owner read kind. Any unregistered kind fails closed.
@@ -4919,7 +4986,7 @@ mod tests {
             );
             assert_eq!(sql.matches('?').count(), bind_count);
         }
-        assert_eq!(STATEMENTS.len(), 244);
+        assert_eq!(STATEMENTS.len(), 245);
     }
 
     /// The posting and flow replay receipts and the posting-absence guard keep
@@ -5490,7 +5557,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 46);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5635,7 +5702,7 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 46);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
         assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
         assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
     }
@@ -5668,7 +5735,53 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 46);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
+    }
+
+    /// Dedupe closed projections, sales tail and guarded production render
+    /// keep the retired TypeScript texts byte-for-byte
+    /// (retire.commerce.next-read-family-22): sha256 pins are the r30/r31
+    /// pre-cutover oracles. Zero binds on the validated fragment channel;
+    /// the guarded render carries its exact two binds in `STATEMENTS`.
+    #[test]
+    fn dedupe_projection_fragments_keep_their_exact_literals() {
+        for (kind, sql, len, digest) in [
+            (RD_DEDUPE_FULFILLMENTS, SQL_DEDUPE_FULFILLMENTS, 155usize, "213bec0706570309aa8c974f265f437e6dde94921d271e15ba49207a3764a049"),
+            (RD_DEDUPE_ORDERS, SQL_DEDUPE_ORDERS, 399usize, "c5252f07fdcef67b1422d4353b3e028b7056f5994e268446ce595fc249ba64fa"),
+            (RD_DEDUPE_PRODUCTS, SQL_DEDUPE_PRODUCTS, 126usize, "8f508829cb9dd4d2016ab9a0cd88735945b16209bbb954d40c63a1f43f90c819"),
+            (RD_DEDUPE_RETURNS, SQL_DEDUPE_RETURNS, 426usize, "872274038cdf09046c16f73660b6c5e6f6ef1d9b20e2bf2e766fe874460ef7e4"),
+            (RD_DEDUPE_SETTINGS, SQL_DEDUPE_SETTINGS, 258usize, "e57c0e7e49dbe7f8eeb491e2fed08427394e3305053a9abeb022628072925e69"),
+            (RD_DEDUPE_WAREHOUSES, SQL_DEDUPE_WAREHOUSES, 94usize, "9135b6953a5925a4f5a9a188c4cd40f5b94a5a4a95b87545abddf70b896f15f9"),
+            (RD_DEDUPE_FULFILLMENT_LINES, SQL_DEDUPE_FULFILLMENT_LINES, 153usize, "879557cb95bce08bc41147c0c97abe4c8c238ecf9311ef3468aff3e6d7538695"),
+            (RD_DEDUPE_FULFILLMENT_EVIDENCE, SQL_DEDUPE_FULFILLMENT_EVIDENCE, 98usize, "971d10a8e73be458f3da3c303b5e996a411359a5575472ad0d5b8c212f7aa286"),
+            (RD_DEDUPE_ORDER_LINES, SQL_DEDUPE_ORDER_LINES, 207usize, "5c9dda705f1b4e5d3825561dbce6fe6c40d92a5454924070e92d52fb8ce0b4b9"),
+            (RD_DEDUPE_FULFILLMENTS_WITH_COMPLETION, SQL_DEDUPE_FULFILLMENTS_WITH_COMPLETION, 191usize, "e06e79d6c108f51bc50a6060657c5966a93f12b179f5217167bac54219652794"),
+            (RD_DEDUPE_SALES_FULFILLMENT_FROM, SQL_DEDUPE_SALES_FULFILLMENT_FROM, 91usize, "c700cfe2aad01d3feea47df3d5beaaa6338e8f25280ff668852f9f7140b4efa3"),
+        ] {
+            let fragment = source_fragment(kind).expect("dedupe fragment");
+            assert_eq!(fragment.sql, sql, "{kind}");
+            assert_eq!(fragment.bind_count, 0, "{kind}");
+            assert_eq!(sql.len(), len, "{kind}");
+            assert!(!sql.contains(';'), "{kind}");
+            assert!(!sql.contains('?'), "{kind}");
+            assert_eq!(format!("{:x}", Sha256::digest(sql.as_bytes())), digest, "{kind}");
+            let routed = read_statement(kind).expect("fragment route");
+            assert_eq!(routed.sql, sql, "{kind}");
+            assert_eq!(routed.bind_count, 0, "{kind}");
+        }
+        assert_eq!(SOURCE_FRAGMENTS.len(), 57);
+        assert_ne!(SQL_DEDUPE_PRODUCTS, SQL_PROJECTION_PRODUCTS);
+        assert_ne!(SQL_DEDUPE_ORDER_LINES, SQL_PROJECTION_ORDER_LINES);
+        let guarded = read_statement(RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT).expect("guarded read");
+        assert_eq!(guarded.sql, SQL_DEDUPE_RETURNS_PENDING_REFUND_COUNT);
+        assert_eq!(guarded.bind_count, 2);
+        assert!(source_fragment(RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT).is_none());
+        assert_eq!(SQL_DEDUPE_RETURNS_PENDING_REFUND_COUNT.len(), 97);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(SQL_DEDUPE_RETURNS_PENDING_REFUND_COUNT.as_bytes())),
+            "4e4f2f7adfe6c45df23c6b68197af016e729bd6ce49bd68d81ed9c4d717842c0"
+        );
+        assert_eq!(STATEMENTS.len(), 245);
     }
 
     /// The four inline Inventory/executive projection fragments are owned
@@ -6178,7 +6291,7 @@ mod tests {
             assert_eq!(statement.sql.matches('?').count(), binds, "{kind}");
             assert!(!statement.sql.contains(';'), "{kind}");
         }
-        assert_eq!(STATEMENTS.len(), 244);
+        assert_eq!(STATEMENTS.len(), 245);
     }
     /// The commerce fix wave attachment version-step writes keep their exact
     /// literals (census `.scratch/dev/render/comfix-census.ts`) in the

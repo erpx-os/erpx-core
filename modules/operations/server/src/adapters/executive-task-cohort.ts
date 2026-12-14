@@ -35,7 +35,7 @@ export async function operationsTaskVisibility(actor: WorkContext, referenceAt =
     OR ${operationsProjectSourceExists(projectsProjectionSources.staff_project_members,'pm','pm.project_id=t.project_id AND pm.user_id=?')}
     OR ${nativeOperationsFragment(OPERATIONS_FRAGMENT_TASK_START_APPROVER)}
     OR ${nativeOperationsFragment(OPERATIONS_FRAGMENT_TASK_COMPLETION_APPROVER)}
-    OR ${participantSql("task", "t")}
+    OR ${await participantSql("task", "t")}
   )`;
   return {
     sql: `t.company_id=? AND (?::text IS NULL OR t.branch_id=?) AND (?::text IS NULL OR t.department_id=?)

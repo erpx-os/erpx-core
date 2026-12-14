@@ -9,8 +9,7 @@ vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', ()
   nativeWorkflowReadFirst: vi.fn(async () => null),
 }));
 import { nativeWorkflowReadAll } from '../../../modules/workflow/server/src/adapters/native-workflow-read';
-import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
-const jsonEachSql = (expr: string) => fragments.jsonEach.split('{expr}').join(expr);
+const jsonEachSql = (expr: string) => `SELECT value FROM erpx_json_each(${expr})`;
 const jsonEachApproverPoolSql = (poolExpr: string) => jsonEachSql(`COALESCE(${poolExpr},'[]')`);
 import { expenseApprovalReadBatch } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -64,7 +63,8 @@ describe('erpx_json_each value generator family (r37)', () => {
       readFile(new URL('../../../modules/workflow/server/src/adapters/approval-planning.ts', import.meta.url), 'utf8'),
     ]);
     expect(shared.match(/export const jsonEachSql/g) ?? []).toHaveLength(0);
-    expect(shared.match(/const jsonEachSql =/g) ?? []).toHaveLength(1);
+    expect(shared.match(/const jsonEachSql =/g) ?? []).toHaveLength(0);
+    expect(shared).toContain("'wf_native_frag_approver_union'");
     expect(planning).not.toContain('SELECT value FROM erpx_json_each');
     expect(planning).toContain("'wf_native_expense_batch_instances'");
   });

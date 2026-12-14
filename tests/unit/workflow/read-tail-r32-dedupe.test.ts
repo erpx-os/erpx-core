@@ -35,7 +35,7 @@ describe('flow-defaults revision span dedupe (r32)', () => {
     const { db, calls } = capture();
     const repo = nativeFlowPlanningPorts(db).repository as unknown as {
       readReadFlowDefaultsRevision: (companyId: string) => Promise<unknown>;
-      guard25: (key: string, value: string, companyId: string, revision: number) => { values: unknown[] };
+      guard25: (key: string, value: string, companyId: string, revision: number) => { kind: string; values: unknown[] };
     };
     // The revision read is now the mounted native read (pinned by the r42
     // native-workflow-evidence-transport test); it emits no local SQL.
@@ -43,17 +43,15 @@ describe('flow-defaults revision span dedupe (r32)', () => {
     expect(calls).toEqual([]);
 
     const guard = repo.guard25('key', 'route-version', 'co-2', 7);
-    expect(guard.values).toEqual(['key', 'route-version', 'co-2', 7, `(${maxRevision} FROM flow_defaults WHERE company_id=?)=?`]);
+    expect(guard.kind).toBe('wf_native_guard_flow_defaults');
+    expect(guard.values).toEqual(['key', 'route-version', 'co-2', 7]);
   });
 
-  it('keeps the revision span in the native contract only', async () => {
-    const [src, contract] = await Promise.all([
-      readFile(new URL('../../../modules/workflow/server/src/adapters/flow-planning-ports.ts', import.meta.url), 'utf8'),
-      readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8'),
-    ]);
-    expect(src).not.toMatch(/SELECT COALESCE\(MAX\(revision\),0\)/);
-    expect(src).toContain('contract.flowDefaultsMaxRevision');
-    expect((JSON.parse(contract) as Record<string, string>).flowDefaultsMaxRevision).toBe(maxRevision);
+  it('keeps the revision span in the flow-planning successor only', async () => {
+    const src = await readFile(new URL('../../../modules/workflow/server/src/adapters/flow-planning-ports.ts', import.meta.url), 'utf8');
+    expect(src).toContain("'wf_native_guard_flow_defaults'");
+    expect(src).not.toContain('flowDefaultsMaxRevisionSql');
+    expect(src).not.toContain('contract.');
   });
 });
 
@@ -78,13 +76,10 @@ describe('approval-instance star-where prefix dedupe (r32)', () => {
   });
 
   it('keeps one byte-identical prefix in the native contract', async () => {
-    const [src, contract] = await Promise.all([
-      readFile(new URL('../../../modules/workflow/server/src/adapters/approval-projection-sources.ts', import.meta.url), 'utf8'),
-      readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8'),
-    ]);
+    const src = await readFile(new URL('../../../modules/workflow/server/src/adapters/approval-projection-sources.ts', import.meta.url), 'utf8');
     expect(src).not.toMatch(/SELECT \* FROM approval_instances WHERE /);
     expect(src).not.toContain('approvalInstancesStarWhere');
-    expect((JSON.parse(contract) as Record<string, string>).approvalInstancesStarWhere).toBeUndefined();
+    await expect(readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8')).rejects.toThrow();
   });
 });
 
@@ -96,15 +91,13 @@ describe('approval-steps star projection span dedupe (r33)', () => {
   });
 
   it('keeps no star-projection contract entry and no consumer literal', async () => {
-    const [projectionSrc, settlementSrc, contract] = await Promise.all([
+    const [projectionSrc, settlementSrc] = await Promise.all([
       readFile(new URL('../../../modules/workflow/server/src/adapters/approval-projection-sources.ts', import.meta.url), 'utf8'),
       readFile(new URL('../../../modules/workflow/server/src/adapters/work-package-obligation-sources.ts', import.meta.url), 'utf8'),
-      readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8'),
     ]);
     expect(projectionSrc).not.toMatch(/SELECT \* FROM approval_steps/);
     expect(projectionSrc).not.toContain('approvalStepsStar');
     expect(settlementSrc).not.toContain('SELECT * FROM approval_steps');
-    const fragments = JSON.parse(contract) as Record<string, string>;
-    expect(Object.values(fragments).filter(value => value === 'SELECT * FROM approval_steps')).toHaveLength(0);
+    await expect(readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8')).rejects.toThrow();
   });
 });

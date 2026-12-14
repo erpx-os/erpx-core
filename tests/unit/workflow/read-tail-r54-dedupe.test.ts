@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
 import { nativeApprovalPlanningPorts } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -26,6 +25,11 @@ const heads: Record<string, Oracle> = {
   noApprovalStepExists: ['229084d5029d20e74ab83d16ef5384883a2356b225c2abe78d4d6b648551baae', 39, 0],
 };
 
+const fragments = {
+  approvalInstanceStatePrefix: "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='",
+  pendingInstanceAndStep: "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND ",
+  noApprovalStepExists: "NOT EXISTS(SELECT 1 FROM approval_steps",
+};
 const instancePrefix = fragments.approvalInstanceStatePrefix;
 const stepPrefix = fragments.noApprovalStepExists;
 const db = { batch: () => { throw new Error('unexpected batch'); } } as unknown as SqlDatabase;
@@ -43,17 +47,15 @@ describe('read-tail r54 approval guard-head fold', () => {
 
   it('emits guard16/guard31/guard36 SQL and bind order byte-identically to HEAD', () => {
     const g16 = guards.guard16('key', 'legacy-route', 'id', 1, 'id2');
-    expect(g16.kind).toBe('wf_native_command_assertions_3');
+    expect(g16.kind).toBe('wf_native_guard_legacy_route');
     expect(g16.values).toEqual([
       'key', 'legacy-route', 'id', 1, 'id2',
-      `${instancePrefix}blocked') AND ${stepPrefix} WHERE instance_id=?)`,
     ]);
 
     const g31 = guards.guard31('key', 'approval-version', 'id', 1, 0, 'id2', 'user', true);
-    expect(g31.kind).toBe('wf_native_command_assertions_3');
+    expect(g31.kind).toBe('wf_native_guard_approval_version');
     expect(g31.values).toEqual([
-      'key', 'approval-version', 'id', 1, 0, 'id2', 'user',
-      `${fragments.pendingInstanceAndStep}state='pending' AND approver_user_id<>?)`,
+      'key', 'approval-version', true, 'id', 1, 0, 'id2', 'user',
     ]);
 
     const g36 = guards.guard36('key', 'override-independent', 'u1', 'r1', 'c1', null, 'u2', null, 'c2', 'id', 3, 'u3', 'c3');
@@ -64,21 +66,20 @@ describe('read-tail r54 approval guard-head fold', () => {
     ]);
   });
 
-  it('leaves each head only in the native contract and delegates from the TS caller', async () => {
-    const [planning, contract] = await Promise.all([
-      src('adapters/approval-planning.ts'),
-      src('workflow-read-fragments-sql.json'),
-    ]);
+  it('leaves each head only in the approval-planning successors and delegates from the guards', async () => {
+    const planning = await src('adapters/approval-planning.ts');
+    // Whole-guard kinds own the heads in Rust (byte-identical conditions
+    // pinned in cargo); the planning successor delegates every guard.
     expect(planning.match(/EXISTS\(SELECT 1 FROM approval_instances WHERE id=\? AND version=\? AND state='/g) ?? []).toHaveLength(0);
     expect(planning.match(/NOT EXISTS\(SELECT 1 FROM approval_steps/g) ?? []).toHaveLength(0);
-    for (const key of Object.keys(heads)) {
-      expect(planning).toContain(`contract.${key}`);
-      expect(contract.match(new RegExp(`"${key}":`, 'g')) ?? []).toHaveLength(1);
-    }
-    expect(planning).toContain("pending' AND current_step=?)");
+    expect(planning).toContain("'wf_native_guard_legacy_route'");
+    expect(planning).toContain("'wf_native_guard_approval_version'");
+    expect(planning).toContain("'wf_native_guard_route_version'");
+    expect(planning).not.toContain('contract.');
+    await expect(src('workflow-read-fragments-sql.json')).rejects.toThrow();
   });
 
-  it('folds read-only heads only and drops the TS SELECT tail 23->0', async () => {
+  it('folds read-only heads only and drops the TS SELECT tail 23->0 (fam6)', async () => {
     for (const [key, oracle] of Object.entries(heads)) {
       const sql = (fragments as Record<string, string>)[key]!;
       expect(sql.startsWith('EXISTS(SELECT 1') || sql.startsWith('NOT EXISTS(SELECT 1')).toBe(true);
@@ -95,6 +96,7 @@ describe('read-tail r54 approval guard-head fold', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(23);
+    // fam6: one statement head per fragment definition (see r38).
     expect(total).toBe(0);
   });
 });

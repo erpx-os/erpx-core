@@ -106,7 +106,7 @@ describe('calendar-index and record-details native cutover (r47)', () => {
     expect(adapter).toContain('readCommerceMasterDetailHistory(...args) { return RecordDetailsWorkflowOwnedFacts(database).readCommerceMasterDetailHistory(...args); }');
   });
 
-  it('retirement:ts-statements is 0 after the r55 fragment-contract move', async () => {
+  it('retirement:ts-statements is 0 after the fam6 fragment-kind move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -117,6 +117,7 @@ describe('calendar-index and record-details native cutover (r47)', () => {
     };
     await walk(srcRoot);
     expect(total).toBeLessThan(41);
+    // fam6: one statement head per fragment definition (see r38).
     expect(total).toBe(0);
   });
 });

@@ -158,6 +158,68 @@ async function planSystem(kind: string, values: readonly unknown[], head: RegExp
 }
 
 /**
+ * Plan one owner-owned read fragment through the system-scope wave3 route
+ * and return its exact SQL text for splicing into the caller's statement.
+ * Fragment kinds carry no binds: zero-input kinds ride the wire with their
+ * self-selector, input kinds carry only closed selector values and trusted
+ * owner spans. Literal placeholders inside a fragment stay for the caller's
+ * own binds. Zero-input fragments are planned once and cached; a rejected
+ * plan evicts so the next call retries.
+ */
+async function planFragment(kind: string, values: readonly unknown[]): Promise<string> {
+  if (!/^wf_native_frag_[a-z0-9_]{3,64}$/.test(kind) || values.length > 64) return unavailable();
+  const config = configuration();
+  const holdingId = config.systemHoldingId;
+  const holding = holdingId ? config.holdings?.find(item => item.holdingId === holdingId) : undefined;
+  if (!holdingId || holdingId.length > 200 || !holding) return unavailable();
+  const wireValues = values.length ? values : [kind];
+  const url = `${config.privateBaseUrl}/api/v1/holdings/${encodeURIComponent(holdingId)}/workflow/wave3-command-by-holding`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'cache-control': 'no-cache',
+        'idempotency-key': randomUUID(),
+        'x-erpx-context-holding': holdingId,
+      },
+      body: JSON.stringify({ kind, values: wireValues, now: Date.now() }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+  } catch { return unavailable(); }
+  if (response.status !== 200) {
+    void response.body?.cancel().catch(() => undefined);
+    return unavailable();
+  }
+  const payload = await response.json().catch((): unknown => null);
+  const data = record(payload) && record(payload.data) ? payload.data : null;
+  if (!data || typeof data.sql !== 'string' || !Array.isArray(data.values) || data.values.length !== 0) return unavailable();
+  const planned = data.sql as string;
+  if (!planned || planned.length > 65536 || /;\s*\S/.test(planned)) return unavailable();
+  return planned;
+}
+
+const fragmentCache = new Map<string, Promise<string>>();
+
+/** Planned fragment SQL for one `wf_native_frag_*` kind; zero-input and
+ * single-selector kinds are cached per kind plus selector. */
+export function nativeWorkflowFragmentSql(kind: string, values: readonly unknown[] = []): Promise<string> {
+  const cacheable = values.length === 0 || (values.length === 1 && typeof values[0] === 'string');
+  if (!cacheable) return planFragment(kind, values);
+  const cacheKey = values.length ? `${kind}:${values[0] as string}` : kind;
+  let planned = fragmentCache.get(cacheKey);
+  if (!planned) {
+    planned = planFragment(kind, values);
+    planned.catch(() => fragmentCache.delete(cacheKey));
+    fragmentCache.set(cacheKey, planned);
+  }
+  return planned;
+}
+
+/**
  * Db-bound planned statement: planning is lazy on first use, then the fixed
  * owner statement executes on the bound caller connection. This preserves
  * the synchronous statement shape of the retired JSON-contract reads (callers

@@ -10,16 +10,70 @@ vi.mock('@erpx/collaboration-server/adapters/native-workflow-notification', () =
     return { sql: 'SELECT native-notification', values: [] };
   }),
 }));
+// Fragment planner stub: renders each wf_native_frag_* kind from the same
+// bytes the Rust owner consts carry (proven byte-identical in cargo), so TS
+// assembly and cross-owner splices stay under test without a live planner.
+async function stubFragmentSql(kind: string, values: readonly unknown[] = []): Promise<string> {
+  // Self-contained on purpose: adapters may plan at import time (module-level
+  // final-owner snapshots) before this test file's consts initialize.
+  const literals: Record<string, string> = {
+    wf_native_frag_select_head: 'SELECT ',
+    wf_native_frag_finance_source_revision: "(SELECT count(*) FROM command_receipts WHERE authority_json::jsonb->>'companyId'=? AND (operation LIKE 'finance.%' OR operation LIKE 'commerce.%' OR operation LIKE 'expense.%' OR operation LIKE 'pms.%' OR operation LIKE 'people.payroll.%') AND operation NOT LIKE 'finance.ai.%' AND operation NOT LIKE 'expense.ai.%')",
+    wf_native_frag_approval_index: '(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1)',
+    wf_native_frag_order_fulfilled_head: "WHEN d.state='fulfilled' AND EXISTS(SELECT 1 ",
+    wf_native_frag_payroll_payment_batch_head: "(SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END ",
+    wf_native_frag_payroll_cancellation_from: 'FROM (SELECT "company_id","kind","record_id","version","defaults_revision","steps_json","created_at" FROM flow_routes) f',
+    wf_native_frag_people_lifecycle_from: 'FROM (SELECT "command_id","operation","actor_id","request_hash","record_id","result_json","created_at","authority_json" FROM command_receipts) command_receipts',
+  };
+  const projections: Record<string, string> = {
+    approval_decisions: 'SELECT "id","instance_id","step_id","action","actor_user_id","previous_approver_user_id","approver_user_id","reason","reviewed_version","command_id","created_at","authority_json","insertion_order" FROM approval_decisions',
+    approval_instances: 'SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances',
+    approval_steps: 'SELECT "id","instance_id","ordinal","approver_user_id","authority","state","approver_pool_json","required_role","stage","route_snapshot_json" FROM approval_steps',
+    audit_events: 'SELECT "id","command_id","actor_id","assignment_id","action","record_type","record_id","record_version","purpose","created_at","authority_json" FROM audit_events',
+  };
+  const [a, b, c, d, e] = values as string[];
+  switch (kind) {
+    case 'wf_native_frag_projection': return projections[a];
+    case 'wf_native_frag_approver_union': return a === 'step'
+      ? "SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))"
+      : "SELECT approver_user_id UNION SELECT value FROM erpx_json_each(COALESCE(approver_pool_json,'[]'))";
+    case 'wf_native_frag_table_exists_guard': return `EXISTS(SELECT 1 FROM ${a} WHERE ${b}`;
+    case 'wf_native_frag_expense_policy_exists': return `EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=${literals.wf_native_frag_approval_index} AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion'))`;
+    case 'wf_native_frag_participant': return `EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='${a}' AND ai.record_id=${b}.id AND ai.company_id=${b}.company_id AND EXISTS(SELECT 1 FROM (${d}) participant WHERE iam_same_person(participant.user_id,${c},ai.company_id))${e})`;
+    case 'wf_native_frag_participant_role_check': return ` AND (ast.state IN ('approved','rejected') OR ast.stage='department_approval' AND jsonb_exists(ast.route_snapshot_json::jsonb,'departmentPolicyVersion') OR ast.stage='hr_approval' AND ast.route_snapshot_json::jsonb->>'appointedPersonId' IS NOT NULL OR EXISTS(SELECT 1 ${a} WHERE aa.id=${b} AND iam_role_allows(aa.role,aa.company_id,'workflow.'||COALESCE(ast.required_role,CASE WHEN ast.authority IN ('named','department') THEN 'people_manager' ELSE ast.authority END)) AND aa.company_id=ai.company_id AND (aa.scope_kind='holding' OR aa.scope_kind='branch' AND aa.scope_node_id=ai.branch_id OR aa.scope_kind='department' AND aa.scope_node_id=ai.department_id)))`;
+    default: {
+      const literal = literals[kind];
+      if (!literal) throw new Error(`unstubbed fragment kind ${kind}`);
+      return literal;
+    }
+  }
+}
+vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../modules/workflow/server/src/adapters/native-workflow-read')>();
+  return { ...actual, nativeWorkflowFragmentSql: stubFragmentSql };
+});
+const IDENTITY_ASSIGNMENTS_FROM = 'FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments)';
+vi.mock('@erpx/identity-access-server/public/workflow-final-owner-projections', () => ({
+  workflowFinalOwnerProjections: async () => ({
+    approval_participant_projection_assignments_aa_from: `${IDENTITY_ASSIGNMENTS_FROM} aa`,
+    work_role_audit_assignments_from: `${IDENTITY_ASSIGNMENTS_FROM} assignments`,
+  }),
+}));
+vi.mock('@erpx/commerce-server/public/workflow-final-owner-projections', () => ({
+  workflowFinalOwnerProjections: async () => ({
+    flow_routing_commerce_fulfillments_f_from: 'FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments) f',
+  }),
+}));
 import { workflowFinalOwnerProjections as identityaccess } from '@erpx/identity-access-server/public/workflow-final-owner-projections';
 import { workflowFinalOwnerProjections as commerce } from '@erpx/commerce-server/public/workflow-final-owner-projections';
 import { workflowFinalOwnerProjections as peoplepayroll } from '@erpx/people-payroll-server/public/workflow-final-owner-projections';
-import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
-import { selectHeadSql } from '../../../modules/workflow/server/src/adapters/closed-projection-sources';
+import { selectHeadSql, tableExistsGuardSql } from '../../../modules/workflow/server/src/adapters/closed-projection-sources';
+import { approvalDecisionsSql, approvalInstancesSql, approvalStepsSql, auditEventsSql } from '../../../modules/workflow/server/src/adapters/approval-projection-sources';
 import { approverUnionProjectionSql } from '../../../modules/workflow/server/src/adapters/json-each-sources';
-const jsonEachSql = (expr: string) => fragments.jsonEach.split('{expr}').join(expr);
+const jsonEachSql = (expr: string) => `SELECT value FROM erpx_json_each(${expr})`;
 const jsonEachApproverPoolSql = (poolExpr: string) => jsonEachSql(`COALESCE(${poolExpr},'[]')`);
 const approvalStepsByInstanceSql = 'SELECT * FROM approval_steps WHERE instance_id=? ORDER BY ordinal';
-const approvalStepByOrdinalSql = (columns: string) => `${selectHeadSql}${columns} FROM approval_steps WHERE instance_id=? AND ordinal=?`;
+const approvalStepByOrdinalSql = async (columns: string) => `${await selectHeadSql()}${columns} FROM approval_steps WHERE instance_id=? AND ordinal=?`;
 import { participantSql } from '../../../modules/workflow/server/src/adapters/approval-participant-projection';
 import { lockWorkApprovalSettlementSources, workTaskApprovalSourceLocks } from '../../../modules/workflow/server/src/adapters/work-package-obligation-sources';
 import { expenseNativeEffects } from '../../../modules/workflow/server/src/adapters/expense-native-effects';
@@ -38,6 +92,35 @@ const check = (sql: string, [digest, length, binds]: Oracle) => {
   expect(sha(sql)).toBe(digest);
   expect(sql.length).toBe(length);
   expect((sql.match(/\?/g) ?? []).length).toBe(binds);
+};
+
+// Fragment values from the production successors: planned fragment kinds
+// where the adapters export them, template literals for the module-private
+// heads now rendered inside the Rust whole-guard kinds.
+const fragmentsOf = async () => {
+  const peoplePayroll = await peoplePayrollFinalOwnerProjections();
+  return {
+  selectHead: await selectHeadSql(),
+  tableExistsGuard: await tableExistsGuardSql('{table}', '{tail}'),
+  jsonEach: jsonEachSql('{expr}'),
+  approvalInstances: await approvalInstancesSql(),
+  approvalSteps: await approvalStepsSql(),
+  auditEvents: await auditEventsSql(),
+  approvalDecisions: await approvalDecisionsSql(),
+  approvalInstanceStatePrefix: "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='",
+  pendingInstanceAndStep: "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND ",
+  noApprovalStepExists: "NOT EXISTS(SELECT 1 FROM approval_steps",
+  participant: "EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='{kind}' AND ai.record_id={alias}.id AND ai.company_id={alias}.company_id AND EXISTS(SELECT 1 FROM ({union}) participant WHERE iam_same_person(participant.user_id,{user},ai.company_id)){role})",
+  participantRoleCheck: " AND (ast.state IN ('approved','rejected') OR ast.stage='department_approval' AND jsonb_exists(ast.route_snapshot_json::jsonb,'departmentPolicyVersion') OR ast.stage='hr_approval' AND ast.route_snapshot_json::jsonb->>'appointedPersonId' IS NOT NULL OR EXISTS(SELECT 1 {from} WHERE aa.id={active} AND iam_role_allows(aa.role,aa.company_id,'workflow.'||COALESCE(ast.required_role,CASE WHEN ast.authority IN ('named','department') THEN 'people_manager' ELSE ast.authority END)) AND aa.company_id=ai.company_id AND (aa.scope_kind='holding' OR aa.scope_kind='branch' AND aa.scope_node_id=ai.branch_id OR aa.scope_kind='department' AND aa.scope_node_id=ai.department_id)))",
+  orderFulfilledExists: "WHEN d.state='fulfilled' AND EXISTS(SELECT 1 {from} ",
+  flowDefaultsMaxRevision: "SELECT COALESCE(MAX(revision),0)",
+  approvalIndex: "(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1)",
+  expensePolicyExists: "EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal={index} AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion'))",
+  payrollPaymentBatch: "(SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END {from} ",
+  financeSourceRevision: await financeSourceRevisionSql(),
+  payrollCancellationFlowRoutesFrom: peoplePayroll.payroll_cancellation_flow_routes_f_from,
+  peopleLifecycleCommandReceiptsFrom: peoplePayroll.people_lifecycle_command_receipts_from,
+  };
 };
 
 // Oracles captured from the retired TypeScript literals at HEAD 2c31e013 and
@@ -102,7 +185,8 @@ const db = {
 const actor = { companyId: 'co', userId: 'u', role: 'staff', assignmentId: 'a', holdingSlug: 'h', holdingId: 'i' };
 
 describe('r55 owner-tail read-fragment contract consumers', () => {
-  it('pins every contract fragment byte-identically to the retired TypeScript literals', () => {
+  it('pins every contract fragment byte-identically to the retired TypeScript literals', async () => {
+    const fragments = await fragmentsOf();
     expect(Object.keys(fragments)).toHaveLength(Object.keys(contractOracles).length);
     for (const [key, oracle] of Object.entries(contractOracles)) {
       const sql = (fragments as Record<string, string>)[key];
@@ -113,7 +197,8 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
     expect(fragments.jsonEach).toBe('SELECT value FROM erpx_json_each({expr})');
   });
 
-  it('keeps every retired fragment read-only and placeholder-closed', () => {
+  it('keeps every retired fragment read-only and placeholder-closed', async () => {
+    const fragments = await fragmentsOf();
     const allowed = ['{table}', '{tail}', '{expr}', '{kind}', '{alias}', '{union}', '{user}', '{role}', '{from}', '{active}', '{index}'];
     for (const [key, sql] of Object.entries(fragments)) {
       expect(sql, key).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|RETURNING|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory|;/i);
@@ -121,22 +206,27 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
     }
   });
 
-  it('keeps consumers on the contract and removes all owner TS statement literals', async () => {
-    const consumers: Record<string, string[]> = {
-      'adapters/approval-projection-sources.ts': ['auditEvents'],
-      'adapters/hospitality-owner-projection-sources.ts': ['approvalDecisions'],
-      'adapters/json-each-sources.ts': ['jsonEach'],
-      'adapters/approval-participant-projection.ts': ['participant', 'participantRoleCheck'],
-      'adapters/flow-planning-ports.ts': ['orderFulfilledExists', 'flowDefaultsMaxRevision', 'approvalIndex', 'expensePolicyExists', 'payrollPaymentBatch'],
-      'adapters/finance-ai-revision-sources.ts': ['financeSourceRevision'],
-    };
-    for (const [file, keys] of Object.entries(consumers)) {
+  it('keeps consumers off the retired JSON contract with byte-identical successors', async () => {
+    const consumers = [
+      'adapters/approval-projection-sources.ts',
+      'adapters/hospitality-owner-projection-sources.ts',
+      'adapters/json-each-sources.ts',
+      'adapters/approval-participant-projection.ts',
+      'adapters/flow-planning-ports.ts',
+      'adapters/finance-ai-revision-sources.ts',
+      'adapters/closed-projection-sources.ts',
+      'adapters/people-payroll-final-owner-projections.ts',
+      'adapters/approval-planning.ts',
+    ];
+    for (const file of consumers) {
       const text = await src(file);
-      for (const key of keys) expect(text, `${file}:${key}`).toContain(`contract.${key}`);
+      expect(text, file).not.toContain('contract.');
+      expect(text, file).not.toContain('workflow-read-fragments-sql.json');
     }
     const flowText = await src('adapters/flow-planning-ports.ts');
     expect(flowText).toContain('await financeFinalOwnerProjections()');
     expect(flowText).not.toContain('financeFinalSources');
+    await expect(src('workflow-read-fragments-sql.json')).rejects.toThrow();
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -146,42 +236,48 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
       }
     };
     await walk(srcRoot);
+    // fam6 widened stamp: every fragment is planned by a Rust kind, so
+    // owner TS carries no statement head at all (0 split SELECT).
     expect(total).toBe(0);
   });
 
-  it('emits the rendered fragment family byte-identically', () => {
+  it('emits the rendered fragment family byte-identically', async () => {
+    const hospitality = await hospitalityOwnerProjectionSources();
+    const peoplePayroll = await peoplePayrollFinalOwnerProjections();
     const rows: [keyof typeof renderedOracles, string][] = [
       ['approvalStepsByInstance', approvalStepsByInstanceSql],
       ['jsonEachStep', jsonEachSql("COALESCE(ast.approver_pool_json,'[]')")],
       ['jsonEachPlain', jsonEachApproverPoolSql('approver_pool_json')],
-      ['approverUnionStep', approverUnionProjectionSql('step')],
-      ['approverUnionPlain', approverUnionProjectionSql('plain')],
-      ['participantPlain', participantSql('leave', 'd')],
-      ['participantRole', participantSql('leave', 'd', '?', 'aa1')],
-      ['hospitalityDecisions', hospitalityOwnerProjectionSources.approval_decisions],
-      ['financeSourceRevision', financeSourceRevisionSql],
-      ['workflowApprovalsStepsFrom', peoplePayrollFinalOwnerProjections().workflow_approvals_facts_approval_steps_from],
-      ['workflowApprovalsInstancesFrom', peoplePayrollFinalOwnerProjections().workflow_approvals_facts_approval_instances_from],
+      ['approverUnionStep', await approverUnionProjectionSql('step')],
+      ['approverUnionPlain', await approverUnionProjectionSql('plain')],
+      ['participantPlain', await participantSql('leave', 'd')],
+      ['participantRole', await participantSql('leave', 'd', '?', 'aa1')],
+      ['hospitalityDecisions', hospitality.approval_decisions],
+      ['financeSourceRevision', await financeSourceRevisionSql()],
+      ['workflowApprovalsStepsFrom', peoplePayroll.workflow_approvals_facts_approval_steps_from],
+      ['workflowApprovalsInstancesFrom', peoplePayroll.workflow_approvals_facts_approval_instances_from],
     ];
     for (const [key, sql] of rows) check(sql, renderedOracles[key]);
   });
 
   it('records genuine cross-owner projections instead of copying them', async () => {
-    const contract = await src('workflow-read-fragments-sql.json');
+    const contract = await src('domain/read_fragments.rs');
+    const fragments = await fragmentsOf();
     for (const key of ['participantRoleCheck', 'orderFulfilledExists', 'payrollPaymentBatch']) {
       expect(fragments[key as keyof typeof fragments], key).toContain('{from}');
     }
-    expect(participantSql('leave', 'd', '?', 'aa1')).toContain(identityaccess().approval_participant_projection_assignments_aa_from);
-    expect(participantSql('leave', 'd', '?', 'aa1')).toContain('FROM assignments) aa');
+    expect(await participantSql('leave', 'd', '?', 'aa1')).toContain((await identityaccess()).approval_participant_projection_assignments_aa_from);
+    expect(await participantSql('leave', 'd', '?', 'aa1')).toContain('FROM assignments) aa');
+    const contractProd = contract.split('#[cfg(test)]')[0];
     for (const copied of [
       'FROM (SELECT "id","user_id","role"',
       'FROM (SELECT "id","order_id"',
       'FROM (SELECT "id","company_id","source_type"',
       'FROM (SELECT "id","company_id","actor_id"',
     ]) {
-      expect(contract).not.toContain(copied);
+      expect(contractProd).not.toContain(copied);
     }
-    expect(commerce().flow_routing_commerce_fulfillments_f_from).toContain('FROM commerce_fulfillments');
+    expect((await commerce()).flow_routing_commerce_fulfillments_f_from).toContain('FROM commerce_fulfillments');
     expect(peoplepayroll().flow_routing_hr_payment_batches_from).toContain('FROM hr_payment_batches');
   });
 
@@ -268,8 +364,8 @@ describe('native read-source planner consumers (retire.workflow.next-read-family
 
   it('pins planner-kind bytes to the retired generators and the override-independent condition literal', async () => {
     check(approvalStepsByInstanceSql, renderedOracles.approvalStepsByInstance);
-    check(approvalStepByOrdinalSql('*'), ['486aaec0293b28eb016fb3a8901ba98c001005bfb64ad76d8e195aa3b4297d1c', 62, 2]);
-    check(approvalStepByOrdinalSql('approver_user_id'), ['79304a2a36a5065f6ddcc8776269d468a556948fe1043efe16e69d62ee112204', 77, 2]);
+    check(await approvalStepByOrdinalSql('*'), ['486aaec0293b28eb016fb3a8901ba98c001005bfb64ad76d8e195aa3b4297d1c', 62, 2]);
+    check(await approvalStepByOrdinalSql('approver_user_id'), ['79304a2a36a5065f6ddcc8776269d468a556948fe1043efe16e69d62ee112204', 77, 2]);
     check(overrideIndependentCondition, ['fff7b1f0a451b59c51edf63cac7f2aaab30b05d7536d803aa455f7146828a3d0', 234, 11]);
     const [legal, planning] = await Promise.all([
       src('adapters/legal-approval-facts.ts'),

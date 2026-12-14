@@ -102,7 +102,7 @@ describe('Commerce r26 order-source image family native cutover', () => {
       expect(plans).toContain(`kind: ${constant},`);
     }
     expect(sha(FAMILY.map((site) => site.sql).join('\n'))).toBe('5649861c056454b2df0d2d659ce6588aff74ff279566966d4db525ae194981c7');
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
     expect(plans).toContain('fn attachment_order_source_images_keep_their_exact_literals()');
     // Near-miss image heads are not this family and stay untouched.
     expect(read('expense-posting-setup.ts')).not.toContain('SELECT to_jsonb(s)::text image FROM commerce_settings s WHERE s.company_id=?');
@@ -126,7 +126,7 @@ describe('Commerce r26 order-source image family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(26);
+    expect(count(src, /SELECT /g)).toBe(24);
     expect((read('crm-attachment-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('support-attachment-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('sales-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);

@@ -212,13 +212,16 @@ describe('native Commerce lane 14 workflow order reads', () => {
     // Recounted over adapters/*.ts SELECT-space after wave15 commerce cuts.
     // -1 since retire.commerce.read-tail-followup: the POS active-product
     // count in pos-facts.ts now executes through its native read kind.
+    // -2 since retire.commerce.next-read-family-22: the closedProjectionHead
+    // in projection-source-dedupe-sql.ts and the returns point renderer in
+    // guarded-source-dedupe-sql.ts now resolve through native dedupe kinds.
     const dir = path.join(root, 'modules/commerce/server/src/adapters');
     const files = fs.readdirSync(dir).filter(name => name.endsWith('.ts'));
     let count = 0;
     for (const file of files) {
       count += fs.readFileSync(path.join(dir, file), 'utf8').split('SELECT ').length - 1;
     }
-    expect(count).toBe(26);
+    expect(count).toBe(24);
   });
 
   it('composes executive metrics from registered kinds and the C360 timeline planner', () => {

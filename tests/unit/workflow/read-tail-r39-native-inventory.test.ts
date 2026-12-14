@@ -90,7 +90,7 @@ describe('workflow inventory audit-history read tail (r39 native read cutover)',
     }
   });
 
-  it('retirement:ts-statements is 0 after the r55 fragment-contract move (r54 fold 23->20)', async () => {
+  it('retirement:ts-statements is 0 after the fam6 fragment-kind move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -100,6 +100,7 @@ describe('workflow inventory audit-history read tail (r39 native read cutover)',
       }
     };
     await walk(srcRoot);
+    // fam6: one statement head per fragment definition (see r38).
     expect(total).toBe(0);
   });
 });

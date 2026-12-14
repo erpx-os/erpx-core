@@ -9,7 +9,7 @@ import { legacyApprovalRecord, stageLegacyApprovalScope, stagePeopleApprovalRevi
 import {departmentRoute} from '@erpx/organization-server/public/department-authority-reads';
 import { personIdentityIds, currentPersonPrincipals } from "@erpx/identity-access-server/public/iam-person";
 import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
-import {assertionPlan,routeCheckAssertion} from "@erpx/workflow-server/public/command-assertions";
+import {routeCheckAssertion} from "@erpx/workflow-server/public/command-assertions";
 import {appointedHrEligible,departmentStepEligible} from '@erpx/organization-server/public/department-authority-reads';
 import {organizationGuard} from '@erpx/organization-server/public/organization-graph-guard';
 import { expensePoolCandidates, expenseAuthoritySnapshot, legacyExpenseRoute } from "@erpx/people-payroll-server/public/expense-routing";
@@ -24,18 +24,9 @@ import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import {createApprovalPlanningApplication,type ApprovalPlanningPorts}from '@erpx/workflow-server/application/approvals';
 import {workflowWave3Statement} from './native-workflow-wave3';
 import {nativeWorkflowReadAll,nativeWorkflowReadFirst} from './native-workflow-read';
-import {approverUnionProjectionSql} from './json-each-sources';
-import {tableExistsGuardSql} from './closed-projection-sources';
-import contract from '../workflow-read-fragments-sql.json' with { type: 'json' };
-/** Native-owned heads shared by the approval guards; callers keep their exact state tails and bind order. */
-const approvalInstanceStateExistsPrefix = contract.approvalInstanceStatePrefix;
-const pendingInstanceExistsSql = `${approvalInstanceStateExistsPrefix}pending' AND current_step=?)`;
-const pendingInstanceAndStepSql = contract.pendingInstanceAndStep;
-const noApprovalStepExistsPrefix = contract.noApprovalStepExists;
-/** Byte-identical record/version EXISTS prefix shared by the legacy-record (guard17)
- * and route-version (guard49) guards; emitted SQL and bind order stay unchanged. */
-const approvalRecordVersionExists = (table: string, column: string, versionFirst = false) =>
-    tableExistsGuardSql(table, `id=? AND company_id=? AND ${versionFirst ? `version=? AND ${column}=?` : `${column}=? AND version=?`})`);
+/** Approval guards stage through their whole-guard native kinds; the Rust
+ * planner renders each complete condition from closed selectors, so no
+ * guard SQL is composed here and bind order stays exact. */
 type ApprovalReadOverrides = Partial<Pick<ApprovalsRepository<SqlStatement>, "readCurrentApprovalEffect" | "readStepsForEffect" | "readApprovalViewHistory">>;
 export function nativeApprovalPlanningPorts(database: SqlDatabase, readOverrides?: ApprovalReadOverrides): ApprovalPlanningPorts<SqlStatement> {
     const repository: ApprovalsRepository<SqlStatement> = { readCanOverrideStaffStepAppointed(companyId: string, person_id: string, now: number) { return organization_approvals(database).readCanOverrideStaffStepAppointed(companyId, person_id, now); },
@@ -67,11 +58,10 @@ export function nativeApprovalPlanningPorts(database: SqlDatabase, readOverrides
         readInitializeLegacyApprovalExpense(record_id: string, company_id: string) { return people_payroll_approvals(database).readInitializeLegacyApprovalExpense(record_id, company_id); },
         readInitializeLegacyApprovalRecord(recordId: string, companyId: string, pendingState: 'pending_approval' | 'in_review', kind: ApprovalKind) { return legacyApprovalRecord(database, kind, recordId, companyId, pendingState); },
         guard16(key: string, value: "legacy-route", id: string, version: number, id2: string) {
-            return assertionPlan(database, key, value, { sql: `${approvalInstanceStateExistsPrefix}blocked') AND ${noApprovalStepExistsPrefix} WHERE instance_id=?)`, values: [id, version, id2] });
+            return nativeWorkflowWrite('wf_native_guard_legacy_route', [key, value, id, version, id2]);
         },
         guard17(key: string, value: "legacy-record", record_id: string, company_id: string, pendingState: "pending_approval" | "in_review", version: number, kind: ApprovalKind) {
-            const { table, column } = nativeApprovalRecord(kind);
-            return assertionPlan(database, key, value, { sql: approvalRecordVersionExists(table, column), values: [record_id, company_id, pendingState, version] });
+            return nativeWorkflowWrite('wf_native_guard_legacy_record', [key, value, kind, record_id, company_id, pendingState, version]);
         },
         guard18(key: string, value: string, check: NonNullable<ApprovalRoute["checks"]>[number]) { return routeCheckAssertion(database, key, value, check); },
         async stageInitializeLegacyApprovalEffect(value: string, id: string, ordinal: number, userId: string, authority: "named" | "department" | "hr_admin" | "holding_owner" | "people_manager") {
@@ -99,9 +89,7 @@ export function nativeApprovalPlanningPorts(database: SqlDatabase, readOverrides
         readExpenseDecisionEvidenceAssignmentsreceiptsperson(company_id: string, assignmentId: string, now: number, now2: number) { return identity_access_approvals(database).readExpenseDecisionEvidenceAssignmentsreceiptsperson(company_id, assignmentId, now, now2); },
         readExpenseDecisionEvidenceAssignmentsreceiptsperson2(record_id: string) { return files_approvals(database).readExpenseDecisionEvidenceAssignmentsreceiptsperson2(record_id); },
         guard31(key: string, value: "approval-version", id: string, version: number, ordinal: number, id2: string, userId: string, override: boolean) {
-            return assertionPlan(database, key, value, { sql: override
-                ? `${pendingInstanceAndStepSql}state='pending' AND approver_user_id<>?)`
-                : `${pendingInstanceAndStepSql}? IN (${approverUnionProjectionSql('plain')}) AND state='pending')`, values: [id, version, ordinal, id2, userId] });
+            return nativeWorkflowWrite('wf_native_guard_approval_version', [key, value, override, id, version, ordinal, id2, userId]);
         },
         guard32(key: string, value: "override-authority", assignmentId: string, companyId: string, userId: string, branch_id: string | null, department_id: string | null) { return identity_access_approvals(database).guard32(key, value, assignmentId, companyId, userId, branch_id, department_id); },
         guard33(key: string, value: "appointed-approval-current", value2: (string | null)[], policyStep: boolean) { return organization_approvals(database).guard33(key, value, value2, policyStep); },
@@ -135,16 +123,7 @@ export function nativeApprovalPlanningPorts(database: SqlDatabase, readOverrides
             return workflowWave3Statement(database, {kind:'system'}, 'wf_rerouteapproval', [value, approverUserId, companyId, value2, record_id], String(value).slice(0,180), Date.now());
         },
         guard49(key: string, value: "route-version", id: string, instanceVersion: number, current_step: number, record_id: string, companyId: string, expectedVersion: number, state: "approved" | "pending_approval" | "in_review" | "pending_authorization" | "pending_hr" | "pending_verification" | "start_approval" | "completion_approval", kind: ApprovalKind) {
-            const { table, column } = nativeApprovalRecord(kind);
-            return assertionPlan(database, key, value, { sql: `${pendingInstanceExistsSql} AND ${approvalRecordVersionExists(table, column, true)}`, values: [
-                id,
-                instanceVersion,
-                current_step,
-                record_id,
-                companyId,
-                expectedVersion,
-                state,
-            ] });
+            return nativeWorkflowWrite('wf_native_guard_route_version', [key, value, kind, id, instanceVersion, current_step, record_id, companyId, expectedVersion, state]);
         },
         async stageRerouteApprovalEffect2(approverUserId: string, value: string | null, authority: "named" | "department" | "hr_admin" | "holding_owner" | "people_manager", value2: string | null, id: string) {
             return workflowWave3Statement(database, {kind:'system'}, 'wf_rerouteapproval2', [approverUserId, value, authority, value2, id], String(approverUserId).slice(0,180), Date.now());
@@ -256,4 +235,3 @@ export async function prepareDecision(db: SqlDatabase, actor: StaffActor, key: s
     next: ApprovalStep | undefined;
 }> { return invoke(() => application(db).prepareDecision(actor, key, kind, id, approve, reason, version, override)); }
 export function closeApprovals(db: SqlDatabase, key: string, kind: ApprovalKind, id: string, actorId: string, action: "cancel" | "revise", reason: string, version: number) { return invokeSync(() => application(db).closeApprovals(key, kind, id, actorId, action, reason, version)); }
-function nativeApprovalRecord(kind: ApprovalKind) { return { table: kind === "leave" || kind === "leave_cancellation" ? "leave_requests" : kind === "overtime" ? "overtime_requests" : kind === "task" ? "staff_tasks" : "finance_expenses", column: kind === "expense" ? "status" : "state" }; }

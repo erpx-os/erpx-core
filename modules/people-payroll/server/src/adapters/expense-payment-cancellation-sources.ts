@@ -13,9 +13,8 @@ function render(template:string,subs:readonly (readonly [string,string])[]){
 export const expensePaymentCancellations=render(contract.expensePaymentCancellations,[['steps',recordAttachmentVersionSteps]]);
 /** Current Treasury permission/scope and original independence, correlated to
  * one owner Expense row. The two bind arguments are assignmentId and userId. */
-export function expensePaymentTreasurySql(alias:'x'|'e'){
+export async function expensePaymentTreasurySql(alias:'x'|'e'){
  if(alias!=='x'&&alias!=='e')throw Error('EXPENSE_OWNER_ALIAS_REQUIRED');
- // The identity assignments owner seam is function-valued; coercing here keeps
- // the retired template coercion byte-identical without changing the sync shape.
- return render(contract.expensePaymentTreasury,[['alias',alias],['assignments',String(identitySources.assignments)],['instances',workflowSources.approval_instances],['steps',workflowSources.approval_steps]]);
+ const [assignments,workflow]=await Promise.all([identitySources.assignments(),workflowSources()]);
+ return render(contract.expensePaymentTreasury,[['alias',alias],['assignments',assignments],['instances',workflow.approval_instances],['steps',workflow.approval_steps]]);
 }

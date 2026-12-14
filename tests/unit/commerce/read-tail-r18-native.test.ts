@@ -46,7 +46,7 @@ describe('commerce read-tail r18 native settings kinds', () => {
     }
     // r18 added these 3 settings kinds; r19 added 6 product kinds and r20
     // added 5 warehouse kinds, so the mounted registry now holds 20.
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
     expect(plans).toContain('READ_SETTINGS_BY_COMPANY,');
     expect(plans).toContain('READ_CURRENCY_BY_COMPANY,');
     expect(plans).toContain('READ_POSTING_MAPPING_STATE,');
@@ -146,7 +146,7 @@ describe('commerce read-tail r18 native settings kinds', () => {
       }
     };
     walk(src);
-    expect(total).toBe(26);
+    expect(total).toBe(24);
     expect(authority.match(/SELECT /g) ?? []).toHaveLength(0);
   });
 });

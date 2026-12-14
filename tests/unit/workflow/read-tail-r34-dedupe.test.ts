@@ -18,28 +18,26 @@ const blocked = prefix + "blocked') AND NOT EXISTS(SELECT 1 FROM approval_steps 
 describe('instance-state guard prefix dedupe (r34)', () => {
   it('guard16 emits byte-identical blocked-state SQL and bind order', () => {
     const stmt = guards.guard16('key', 'legacy-route', 'id', 1, 'id2');
-    expect(stmt.kind).toBe('wf_native_command_assertions_3');
-    expect(stmt.values).toEqual(['key', 'legacy-route', 'id', 1, 'id2', blocked]);
+    expect(stmt.kind).toBe('wf_native_guard_legacy_route');
+    expect(stmt.values).toEqual(['key', 'legacy-route', 'id', 1, 'id2']);
   });
 
   it('guard31 still emits unchanged pending-state SQL (r25 span preserved)', () => {
     const stmt = guards.guard31('key', 'approval-version', 'id', 1, 0, 'id2', 'user', true);
-    expect(stmt.kind).toBe('wf_native_command_assertions_3');
+    expect(stmt.kind).toBe('wf_native_guard_approval_version');
     expect(stmt.values).toEqual([
-      'key', 'approval-version', 'id', 1, 0, 'id2', 'user',
-      pending + ' AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND state=\'pending\' AND approver_user_id<>?)',
+      'key', 'approval-version', true, 'id', 1, 0, 'id2', 'user',
     ]);
   });
 
-  it('keeps the byte-identical shared prefix head in the native contract, not the caller', async () => {
-    const [caller, contract] = await Promise.all([
-      readFile(new URL('../../../modules/workflow/server/src/adapters/approval-planning.ts', import.meta.url), 'utf8'),
-      readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8'),
-    ]);
+  it('keeps the byte-identical shared prefix head in the approval-planning successor, not inline in guards', async () => {
+    const caller = await readFile(new URL('../../../modules/workflow/server/src/adapters/approval-planning.ts', import.meta.url), 'utf8');
     const head = /EXISTS\(SELECT 1 FROM approval_instances WHERE id=\? AND version=\? AND state='/g;
+    // Whole-guard kinds now own the head in Rust (byte-identical conditions
+    // pinned in cargo); no TS guard body inlines it.
     expect(caller.match(head) ?? []).toHaveLength(0);
-    expect(contract.match(/"approvalInstanceStatePrefix":/g) ?? []).toHaveLength(1);
-    expect(JSON.parse(contract).approvalInstanceStatePrefix).toMatch(head);
-    expect(caller).toContain('contract.approvalInstanceStatePrefix');
+    expect(caller).toContain("'wf_native_guard_legacy_route'");
+    expect(caller).toContain("'wf_native_guard_approval_version'");
+    expect(caller).not.toContain('contract.');
   });
 });

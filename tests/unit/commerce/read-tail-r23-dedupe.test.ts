@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
-import { commerceReturnsPointSql } from '../../../modules/commerce/server/src/adapters/guarded-source-dedupe-sql';
+// Family-22 successor (retire.commerce.next-read-family-22): the returns
+// point renderer retired from TS; the guarded production render is owned by
+// the native `commerce_rd_dedupe_returns_pending_refund_count` kind.
 
 const root = resolve(import.meta.dirname ?? process.cwd(), '../../..');
 const adapters = resolve(root, 'modules/commerce/server/src/adapters');
@@ -29,9 +31,10 @@ type Site = {
 
 /** The retained r23 head renderers and their call sites. The receipt heads,
  * the posting-absence guard and the three fulfillment heads moved to mounted
- * native command-plan kinds; the returns point renderer stays in TS for its
- * live finance-close caller. Fulfillment `after` values below are the retired
- * literals as test-local oracles, pinned against the Rust registry in the
+ * native command-plan kinds; family-22 moved the returns point renderer's
+ * production output to the native pending-refund-count kind. All `after`
+ * values below are the retired literals as test-local oracles, pinned
+ * against the Rust registry in the
  * first test. */
 const SITES: Site[] = [
   {
@@ -55,31 +58,31 @@ const SITES: Site[] = [
   {
     id: 'f2-tax-read', file: 'finance-tax-source-version.ts',
     before: `SELECT version FROM commerce_returns WHERE ${TAX_READ}`,
-    after: commerceReturnsPointSql('version', TAX_READ),
+    after: `SELECT version FROM commerce_returns WHERE ${TAX_READ}`,
     call: `nativeCommerceReadFirst<{version:number}>('commerce_rd_return_version_by_company',[id,companyId],db)`,
   },
   {
     id: 'f2-tax-guard', file: 'finance-tax-source-version.ts',
     before: `EXISTS(SELECT 1 FROM commerce_returns WHERE ${TAX_GUARD})`,
-    after: `EXISTS(${commerceReturnsPointSql('1', TAX_GUARD)})`,
+    after: `EXISTS(SELECT 1 FROM commerce_returns WHERE ${TAX_GUARD})`,
     call: `nativeCommerceGuard(db,key,label,'commerce_rd_guard_return_version',[id,companyId,version])`,
   },
   {
     id: 'f2-close-guard', file: 'finance-close-source.ts',
     before: `NOT EXISTS(SELECT 1 FROM commerce_returns WHERE ${CLOSE})`,
-    after: `NOT EXISTS(${commerceReturnsPointSql('1', CLOSE)})`,
+    after: `NOT EXISTS(SELECT 1 FROM commerce_returns WHERE ${CLOSE})`,
     call: `nativeCommerceGuard(db,key,"unfinished-returns",'commerce_rd_guard_return_pending_approved',[companyId,endDate])`,
   },
   {
     id: 'f2-close-count', file: 'finance-close-source.ts',
     before: `SELECT COUNT(*) FROM commerce_returns WHERE ${CLOSE}`,
-    after: commerceReturnsPointSql('COUNT(*)', CLOSE),
-    call: `pendingRefundCount:commerceReturnsPointSql('COUNT(*)',"${CLOSE}")`,
+    after: `SELECT COUNT(*) FROM commerce_returns WHERE ${CLOSE}`,
+    call: `pendingRefundCount:(companyId:string,endDate:string|number|null)=>nativeCommerceReadPlan('commerce_rd_dedupe_returns_pending_refund_count',[companyId,endDate]).then(plan=>plan.sql)`,
   },
   {
     id: 'f2-refund', file: 'finance-refund-source.ts',
     before: `SELECT 1 FROM commerce_returns WHERE ${REFUND}`,
-    after: commerceReturnsPointSql('1', REFUND),
+    after: `SELECT 1 FROM commerce_returns WHERE ${REFUND}`,
     call: `nativeCommerceReadFirst<Record<string, unknown>>('commerce_rd_billing_correction_external_credit', [invoiceId], db)`,
   },
 ];
@@ -91,7 +94,9 @@ describe('Commerce read-tail r23 head-dedupe retirement', () => {
       expect(sha(site.after), site.id).toBe(sha(site.before));
       expect((site.after.match(/SELECT /g) ?? []).length, site.id).toBe(1);
     }
-    expect(commerceReturnsPointSql('1', 'x')).not.toBe(commerceReturnsPointSql('version', 'x'));
+    expect(read('guarded-source-dedupe-sql.ts')).not.toContain('commerceReturnsPointSql');
+    expect(read('native_commerce_read_sql.rs')).toContain('"SELECT COUNT(*) FROM commerce_returns WHERE company_id=? AND status=\'approved\' AND return_date<=?"');
+    expect(read('native_commerce_read_sql.rs')).toContain('pub const RD_DEDUPE_RETURNS_PENDING_REFUND_COUNT');
     // The three retired fulfillment heads are owned byte-for-byte by their
     // mounted native kinds in the Rust registry.
     const plans = read('native_commerce_read_sql.rs');
@@ -196,10 +201,10 @@ describe('Commerce read-tail r23 head-dedupe retirement', () => {
     walk(src);
     expect(receipts).toBe(0);
     expect(fulfillments).toBe(0);
-    expect(returns).toBe(1);
+    expect(returns).toBe(0);
     const guards = read('guarded-source-dedupe-sql.ts');
     expect(guards.split('`SELECT 1 FROM commerce_fulfillments WHERE ${tail}`').length - 1).toBe(0);
-    expect(guards.split('`SELECT ${columns} FROM commerce_returns WHERE ${tail}`').length - 1).toBe(1);
+    expect(guards.split('`SELECT ${columns} FROM commerce_returns WHERE ${tail}`').length - 1).toBe(0);
   });
 
   test('protected r18-r22 families, locks and native kinds stay untouched', () => {
@@ -207,7 +212,7 @@ describe('Commerce read-tail r23 head-dedupe retirement', () => {
     expect(read('commerce.ts')).toContain("COMMERCE_LOCK_RETURN_UPDATE");
     expect(read('commerce-goods-accounting.ts')).toContain('COMMERCE_LOCK_FULFILLMENT_UPDATE');
     // r18-r22 native kinds, order renderer and noop constant are unchanged.
-    expect(read('native_commerce_read_sql.rs')).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(read('native_commerce_read_sql.rs')).toContain('assert_eq!(STATEMENTS.len(), 245);');
     expect(existsSync(resolve(adapters, 'read-tail-r21-dedupe-sql.ts'))).toBe(false);
     expect(read('native-owner-write.ts')).not.toContain('COMMERCE_OWNER_WRITE_NOOP_SQL');
     expect(read('commerce.ts').split('db.prepare(COMMERCE_OWNER_WRITE_NOOP_SQL)').length - 1).toBe(0);
@@ -224,6 +229,6 @@ describe('Commerce read-tail r23 head-dedupe retirement', () => {
       }
     };
     walk(src);
-    expect(total).toBe(26);
+    expect(total).toBe(24);
   });
 });

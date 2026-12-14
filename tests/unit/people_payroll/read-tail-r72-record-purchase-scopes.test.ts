@@ -25,6 +25,44 @@ type Actor = Parameters<typeof payrollSourceReadScope>[1];
 type Frag = { where: string; args: unknown[] };
 const cap: { kind: string; values: unknown[]; predicate?: string }[] = [];
 const handler = vi.hoisted(() => ({ fn: (_k: string, _v: unknown[], _p?: string) => ({ results: [] as unknown[] }) }));
+async function stubFragmentSql(kind: string, values: readonly unknown[] = []): Promise<string> {
+  const literals: Record<string, string> = {
+    wf_native_frag_select_head: 'SELECT ',
+    wf_native_frag_approval_index: '(SELECT current_step FROM approval_instances WHERE company_id=d.company_id AND record_id=d.id ORDER BY insertion_order DESC LIMIT 1)',
+    wf_native_frag_order_fulfilled_head: "WHEN d.state='fulfilled' AND EXISTS(SELECT 1 ",
+    wf_native_frag_payroll_payment_batch_head: "(SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END ",
+    wf_native_frag_payroll_cancellation_from: 'FROM (SELECT "company_id","kind","record_id","version","defaults_revision","steps_json","created_at" FROM flow_routes) f',
+    wf_native_frag_people_lifecycle_from: 'FROM (SELECT "command_id","operation","actor_id","request_hash","record_id","result_json","created_at","authority_json" FROM command_receipts) command_receipts',
+    wf_native_frag_finance_source_revision: "(SELECT count(*) FROM command_receipts WHERE authority_json::jsonb->>'companyId'=? AND (operation LIKE 'finance.%' OR operation LIKE 'commerce.%' OR operation LIKE 'expense.%' OR operation LIKE 'pms.%' OR operation LIKE 'people.payroll.%') AND operation NOT LIKE 'finance.ai.%' AND operation NOT LIKE 'expense.ai.%')",
+  };
+  const projections: Record<string, string> = {
+    approval_decisions: 'SELECT "id","instance_id","step_id","action","actor_user_id","previous_approver_user_id","approver_user_id","reason","reviewed_version","command_id","created_at","authority_json","insertion_order" FROM approval_decisions',
+    approval_instances: 'SELECT "id","company_id","branch_id","department_id","record_type","record_id","phase","cycle","requester_user_id","assignee_user_id","state","current_step","blocked_reason","version","created_at","updated_at","insertion_order" FROM approval_instances',
+    approval_steps: 'SELECT "id","instance_id","ordinal","approver_user_id","authority","state","approver_pool_json","required_role","stage","route_snapshot_json" FROM approval_steps',
+    audit_events: 'SELECT "id","command_id","actor_id","assignment_id","action","record_type","record_id","record_version","purpose","created_at","authority_json" FROM audit_events',
+  };
+  const [a, b, c, d, e] = values as string[];
+  switch (kind) {
+    case 'wf_native_frag_projection': return projections[a];
+    case 'wf_native_frag_approver_union': return a === 'step'
+      ? "SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))"
+      : "SELECT approver_user_id UNION SELECT value FROM erpx_json_each(COALESCE(approver_pool_json,'[]'))";
+    case 'wf_native_frag_table_exists_guard': return `EXISTS(SELECT 1 FROM ${a} WHERE ${b}`;
+    case 'wf_native_frag_expense_policy_exists': return `EXISTS(SELECT 1 FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id WHERE i.record_type='expense' AND i.record_id=d.id AND i.company_id=d.company_id AND s.ordinal=${literals.wf_native_frag_approval_index} AND jsonb_exists(s.route_snapshot_json::jsonb,'departmentPolicyVersion'))`;
+    case 'wf_native_frag_participant': return `EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='${a}' AND ai.record_id=${b}.id AND ai.company_id=${b}.company_id AND EXISTS(SELECT 1 FROM (${d}) participant WHERE iam_same_person(participant.user_id,${c},ai.company_id))${e})`;
+    case 'wf_native_frag_participant_role_check': return ` AND (ast.state IN ('approved','rejected') OR ast.stage='department_approval' AND jsonb_exists(ast.route_snapshot_json::jsonb,'departmentPolicyVersion') OR ast.stage='hr_approval' AND ast.route_snapshot_json::jsonb->>'appointedPersonId' IS NOT NULL OR EXISTS(SELECT 1 ${a} WHERE aa.id=${b} AND iam_role_allows(aa.role,aa.company_id,'workflow.'||COALESCE(ast.required_role,CASE WHEN ast.authority IN ('named','department') THEN 'people_manager' ELSE ast.authority END)) AND aa.company_id=ai.company_id AND (aa.scope_kind='holding' OR aa.scope_kind='branch' AND aa.scope_node_id=ai.branch_id OR aa.scope_kind='department' AND aa.scope_node_id=ai.department_id)))`;
+    default: {
+      const literal = literals[kind];
+      if (!literal) throw new Error(`unstubbed fragment kind ${kind}`);
+      return literal;
+    }
+  }
+}
+vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', () => ({
+  nativeWorkflowReadAll: vi.fn(async () => []),
+  nativeWorkflowReadFirst: vi.fn(async () => null),
+  nativeWorkflowFragmentSql: stubFragmentSql,
+}));
 // The participant/source projections borrow the identity control read plan at
 // module load; pin that seam to a fixed projection so both the live builders
 // and this oracle compose the same borrowed bytes without a native fixture.
@@ -171,8 +209,9 @@ async function expWfSource(actor: Actor, kind: WfKind, id: string, company: stri
     policy = { where: `(workforce_person.user_id=? OR workforce_native.submitted_by=? OR ${permissions.map((p) => `(${p.where})`).join(' OR ')})`, args: [actor.userId, actor.userId, ...permissions.flatMap((p) => p.args)] };
   } else if (leave) {
     const evidence = await currentAssignmentReadScope(actor, 'workforce_actor_scope', 'leave.evidence.read');
-    policy = { where: `(workforce_native.created_by=? OR workforce_native.decided_by=? OR ${participantSql('leave', 'workforce_native', '?', '?')} OR ${participantSql('leave_cancellation', 'workforce_native', '?', '?')} OR (${evidence.where}))`, args: [actor.userId, actor.userId, actor.userId, actor.assignmentId, actor.userId, actor.assignmentId, ...evidence.args] };
-  } else policy = { where: `(workforce_native.created_by=? OR ${participantSql('overtime', 'workforce_native', '?', '?')})`, args: [actor.userId, actor.userId, actor.assignmentId] };
+    const leaveParticipant = await participantSql('leave', 'workforce_native', '?', '?'), leaveCancellationParticipant = await participantSql('leave_cancellation', 'workforce_native', '?', '?');
+    policy = { where: `(workforce_native.created_by=? OR workforce_native.decided_by=? OR ${leaveParticipant} OR ${leaveCancellationParticipant} OR (${evidence.where}))`, args: [actor.userId, actor.userId, actor.userId, actor.assignmentId, actor.userId, actor.assignmentId, ...evidence.args] };
+  } else { const overtimeParticipant = await participantSql('overtime', 'workforce_native', '?', '?'); policy = { where: `(workforce_native.created_by=? OR ${overtimeParticipant})`, args: [actor.userId, actor.userId, actor.assignmentId] }; }
   const state = time ? 'workforce_native.status' : 'workforce_native.state';
   const purchase = (purpose: CapabilityPurpose) => purchased ? purchasedCapabilityPredicate('workforce_native.company_id', 'people.workforce', purpose, 'workforce_source_clock.now_ms') : 'TRUE';
   const canAct = time ? `CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN ${purchase('settle-existing')} ELSE ${purchase('new-work')} END` : `CASE WHEN workforce_native.state IN ('draft','rejected') THEN ${purchase('new-work')} ELSE ${purchase('settle-existing')} END`;
@@ -323,31 +362,32 @@ describe('People Payroll read-tail r72 record purchase scopes', () => {
     ON binding.previous_version=versions.version AND binding.company_id=d.company_id
     AND binding.target_type='expense_payment' AND binding.target_id=d.id WHERE binding.next_version<=d.version)
    SELECT 1 FROM versions WHERE version=d.version)`;
-  const expTreasury = (alias: string) => `EXISTS(SELECT 1 FROM (${identityAssignSources.assignments}) a WHERE a.id=? AND a.user_id=? AND a.company_id=${alias}.company_id
+  const expTreasury = async (alias: string) => { const [assignments, workflow] = await Promise.all([identityAssignSources.assignments(), workflowAssignSources()]); return `EXISTS(SELECT 1 FROM (${assignments}) a WHERE a.id=? AND a.user_id=? AND a.company_id=${alias}.company_id
   AND iam_role_allows(a.role,a.company_id,'expense.pay') AND iam_role_allows(a.role,a.company_id,'workflow.treasury')
   AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
   AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=${alias}.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=${alias}.department_id))
   AND NOT COALESCE(iam_same_person(${alias}.claimant_user_id,a.user_id,a.company_id),false) AND NOT COALESCE(iam_same_person(${alias}.created_by,a.user_id,a.company_id),false)
   AND NOT COALESCE(iam_same_person(${alias}.prepared_by,a.user_id,a.company_id),false) AND NOT COALESCE(iam_same_person(COALESCE(${alias}.accounting_json::jsonb->>'preparedBy',''),a.user_id,a.company_id),false)
-  AND NOT EXISTS(SELECT 1 FROM (${workflowAssignSources.approval_instances}) i JOIN (${workflowAssignSources.approval_steps}) s ON s.instance_id=i.id
+  AND NOT EXISTS(SELECT 1 FROM (${workflow.approval_instances}) i JOIN (${workflow.approval_steps}) s ON s.instance_id=i.id
    WHERE i.record_type='expense' AND i.record_id=${alias}.id AND i.company_id=${alias}.company_id AND s.state='approved' AND iam_same_person(s.approver_user_id,a.user_id,a.company_id)
-    AND i.cycle=(SELECT MAX(cycle) FROM (${workflowAssignSources.approval_instances}) WHERE record_type='expense' AND record_id=${alias}.id AND company_id=${alias}.company_id)))`;
+    AND i.cycle=(SELECT MAX(cycle) FROM (${workflow.approval_instances}) WHERE record_type='expense' AND record_id=${alias}.id AND company_id=${alias}.company_id)))`; };
   const expOrgChannel = async (node: string, user: string) => `EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe ON oe.person_id=op.id AND oe.company_id=op.company_id
     WHERE op.company_id=${node}.company_id AND op.user_id=${user} AND op.status='active' AND op.merged_into_id IS NULL
     AND oe.status='active' AND oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))
     AND (SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1
     AND (${node}.kind='company' OR (${node}.kind='branch' AND oe.branch_id=${node}.id) OR (${node}.kind='department' AND oe.department_id=${node}.id))
     AND ${await organizationChannelAssignmentSql})`;
-  test('expense payment cancellation and treasury fragments render byte-identical to the retired composition', () => {
+  test('expense payment cancellation and treasury fragments render byte-identical to the retired composition', async () => {
     expect(expensePaymentCancellations).toBe(expCancellations);
     expect(expensePaymentCancellations).toContain(`JOIN (${recordAttachmentVersionSteps}) binding`);
     for (const alias of ['x', 'e'] as const) {
-      expect(expensePaymentTreasurySql(alias), `treasury ${alias}`).toBe(expTreasury(alias));
-      expect(expensePaymentTreasurySql(alias).match(/\?/g)).toHaveLength(2);
+      const treasury = await expensePaymentTreasurySql(alias);
+      expect(treasury, `treasury ${alias}`).toBe(await expTreasury(alias));
+      expect(treasury.match(/\?/g)).toHaveLength(2);
     }
-    expect(expTreasury('x')).not.toBe(expTreasury('e'));
-    expect(() => expensePaymentTreasurySql('z' as never)).toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
-    expect(() => expensePaymentTreasurySql('' as never)).toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
+    expect(await expTreasury('x')).not.toBe(await expTreasury('e'));
+    await expect(expensePaymentTreasurySql('z' as never)).rejects.toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
+    await expect(expensePaymentTreasurySql('' as never)).rejects.toThrow('EXPENSE_OWNER_ALIAS_REQUIRED');
   });
   test('owner projection fragments render byte-identical to the retired composition', async () => {
     expect(commercialOwnerProjectionSources.finance_expenses).toBe('SELECT "id","company_id","employee_id","expense_date","merchant","currency","amount_minor","tax_minor","category_account_id","status","journal_id","evidence_json","version","created_by","approved_by","created_at","updated_at","branch_id","department_id","engagement_id","business_purpose","receipt_reference","rejection_reason","prepared_by","submitted_at","posted_at","reimbursed_at","cancelled_at","invoice_id","reversal_journal_id","claimant_user_id","claimant_name","workflow_version","workflow_stage","accounting_json","request_kind","payee_party_id" FROM finance_expenses');

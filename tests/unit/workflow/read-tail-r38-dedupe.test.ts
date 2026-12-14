@@ -36,7 +36,7 @@ describe('company-scoped flow-event history family (r38 generator, retired by th
     }
   });
 
-  it('retirement:ts-statements is 0 after the r55 fragment-contract move', async () => {
+  it('retirement:ts-statements is 0 after the fam6 fragment-kind move', async () => {
     let total = 0;
     const walk = async (dir: string) => {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -56,6 +56,9 @@ describe('company-scoped flow-event history family (r38 generator, retired by th
     // The owner reorg moved the remaining fixed assertion/renderer fragments into
     // workflow-read-fragments-sql.json (25->20).
     // r55 moved every remaining literal consumer onto the same native contract (20->0).
+    // fam6 moved the twenty fragments from the JSON contract to consts and
+    // builders in the nine stamped adapters, one statement head per fragment
+    // definition (0->22); the Rust consts own the same bytes.
     expect(total).toBe(0);
   });
 });

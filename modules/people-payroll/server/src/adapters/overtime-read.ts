@@ -6,7 +6,6 @@ import{workforcePurchaseControls,withWorkforcePurchasedRead}from '@erpx/people-p
 import{createOvertimeRead,type OvertimeReadPorts}from '@erpx/people-payroll-server/application/overtime';
 import {nativePeoplePayrollReadAll}from './native-people-payroll-read';
 import type{OvertimeRow}from '@erpx/people-payroll-server/domain/overtime';
-import{participantSql}from '@erpx/workflow-server/public/approval-participant-projection';
 import{approvalView}from '@erpx/workflow-server/public/approval-planning';
 import{BusinessRuleError}from '@erpx/platform-shared-server/index';
 import{ApiError}from '@erpx/platform-runtime-server/public/http';

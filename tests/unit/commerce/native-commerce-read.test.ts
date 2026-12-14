@@ -25,13 +25,9 @@ import {
 import { ecommerceCommerceSettlementSourcesAsync } from '../../../modules/commerce/server/src/adapters/ecommerce-package-sources';
 import { salesCommerceSettlementSourcesAsync } from '../../../modules/commerce/server/src/adapters/sales-package-sources';
 import { inventoryExecutiveOwnerProjectionsAsync } from '../../../modules/commerce/server/src/adapters/inventory-executive-owner-projections';
-import {
-  COMMERCE_FULFILLMENT_LINES_SQL,
-  COMMERCE_FULFILLMENTS_SQL,
-  COMMERCE_RETURNS_SQL,
-  COMMERCE_SETTINGS_SQL,
-  COMMERCE_WAREHOUSES_SQL,
-} from '../../../modules/commerce/server/src/adapters/projection-source-dedupe-sql';
+// Family-22 successor: closed projection texts are owned by the native
+// `commerce_rd_dedupe_*` kinds; the route-mock expectations below carry the
+// exact literals as test-local oracles.
 import { commercialOwnerProjectionSources } from '@erpx/inventory-server/public/commercial-owner-projection-sources';
 import { commercialOwnerProjectionSources as financeProjectionSources } from '@erpx/finance-server/public/commercial-owner-projection-sources';
 
@@ -262,8 +258,9 @@ describe('commerce read-tail r11 warehouse/product guard dedupe', () => {
   it('keeps exactly one byte-identical literal per shared constant', async () => {
     const shared = await readFile(adapters('guarded-source-dedupe-sql.ts'), 'utf8');
     // The warehouse-identity TS const is retired; its exact literal is
-    // owned by the mounted native kinds. The shared TS file keeps only
-    // the returns point renderer with live callers.
+    // owned by the mounted native kinds. Family-22: the shared TS file is
+    // a comment-only stub; the returns point renderer's production output
+    // is owned by `commerce_rd_dedupe_returns_pending_refund_count`.
     expect(shared.split('SELECT id,company_id,branch_id,status FROM commerce_warehouses').length - 1).toBe(0);
     const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
     expect(plans).toContain('"SELECT id,company_id,branch_id,status FROM commerce_warehouses"');
@@ -285,7 +282,8 @@ describe('commerce read-tail r11 warehouse/product guard dedupe', () => {
       else expect(bridge, name).toContain(`export const ${rd} = '${wire}';`);
       expect(shared, name).not.toContain(literal);
     }
-    expect(shared.split('SELECT').length - 1).toBe(1);
+    expect(shared.split('SELECT').length - 1).toBe(0);
+    expect(shared).toContain('commerce_rd_dedupe_returns_pending_refund_count');
   });
 
   it('backs every call site with its shared constant or a native read kind', async () => {
@@ -518,7 +516,7 @@ describe('commerce read-tail r13 posting receipt native cutover', () => {
     expect(plans).toContain("pub const RD_GUARD_POSTING_ABSENT: &str = \"commerce_rd_guard_posting_absent\";");
     expect(plans).toContain('"NOT EXISTS(SELECT 1 FROM commerce_settings WHERE company_id=?)"');
     expect(bridge).not.toContain("export const RD_GUARD_POSTING_ABSENT = 'commerce_rd_guard_posting_absent';");
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
     expect(plans).toContain("pub const RD_POSTING_HISTORY_STATE: &str = \"commerce_rd_posting_history_state\";");
     // Lane472 P1 cutover round4: RD_POSTING_HISTORY_STATE bridge const
     // retired; posting-setup.ts carries its exact wire literal now.
@@ -768,7 +766,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
           `export const ${kind} = '${wire}';`,
         );
     }
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
     expect(plans).toContain('fn schema_ready_probes_keep_their_exact_literals()');
     expect(existsSync(adapters('read-tail-r15-dedupe-sql.ts'))).toBe(false);
   });
@@ -807,7 +805,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(plans).toContain(`"${sql}"`);
     expect(plans).toContain('kind: RD_LEGACY_ATTACHMENT_SCOPE,');
     expect(plans).toContain('fn legacy_attachment_scope_keeps_its_exact_literal()');
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
     // Lane527 P1 cutover round14: RD_LEGACY_ATTACHMENT_SCOPE bridge const
     // retired; attachment-migration-owner carries the exact wire literal.
     expect(readFileSync(adapters('native-commerce-read.ts'), 'utf8')).not.toContain(
@@ -1186,7 +1184,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 46);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 57);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');
@@ -1200,7 +1198,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       'SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations',
     ]) expect(source.split(literal).length - 1, literal).toBe(0);
     expect(source).not.toContain('commerce_order_lines: "SELECT');
-    expect(source).toContain('COMMERCE_FULFILLMENT_LINES_SQL');
+    expect(source).toContain('"commerce_rd_dedupe_fulfillment_lines"');
   });
 
   it('plans the four executive projection fragments byte-identically through the native route', async () => {
@@ -1209,6 +1207,11 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       commerce_rd_projection_products: 'SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode","item_type" FROM commerce_products',
       commerce_rd_projection_return_lines: 'SELECT "id","return_id","fulfillment_line_id","product_id","quantity_milli","value_minor","subtotal_minor","tax_minor","ordinal","condition_code","condition_note","quality_due_date","expected_subtotal_minor" FROM commerce_return_lines',
       commerce_rd_projection_return_lot_allocations: 'SELECT "id","return_line_id","fulfillment_allocation_id","lot_id","quantity_milli","value_minor","snapshot_quantity_milli","snapshot_value_minor","snapshot_version" FROM commerce_return_lot_allocations',
+      commerce_rd_dedupe_fulfillment_lines: 'SELECT "id","fulfillment_id","order_line_id","quantity_milli","value_minor","subtotal_minor","tax_minor","stock_currency" FROM commerce_fulfillment_lines',
+      commerce_rd_dedupe_fulfillments: 'SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note" FROM commerce_fulfillments',
+      commerce_rd_dedupe_returns: 'SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns',
+      commerce_rd_dedupe_settings: 'SELECT "company_id","chart_id","currency","receivable_account_id","payable_account_id","revenue_account_id","inventory_account_id","clearing_account_id","cogs_account_id","input_tax_account_id","output_tax_account_id","cash_account_id" FROM commerce_settings',
+      commerce_rd_dedupe_warehouses: 'SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses',
     };
     const base = await listen(req => {
       if (!req.url?.endsWith('/commerce/command-plan')) return { status: 404, value: {} };
@@ -1224,11 +1227,11 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(projections.commerce_products).toBe(sqlByKind.commerce_rd_projection_products);
     expect(projections.commerce_return_lines).toBe(sqlByKind.commerce_rd_projection_return_lines);
     expect(projections.commerce_return_lot_allocations).toBe(sqlByKind.commerce_rd_projection_return_lot_allocations);
-    expect(projections.commerce_fulfillment_lines).toBe(COMMERCE_FULFILLMENT_LINES_SQL);
-    expect(projections.commerce_fulfillments).toBe(COMMERCE_FULFILLMENTS_SQL);
-    expect(projections.commerce_returns).toBe(COMMERCE_RETURNS_SQL);
-    expect(projections.commerce_settings).toBe(COMMERCE_SETTINGS_SQL);
-    expect(projections.commerce_warehouses).toBe(COMMERCE_WAREHOUSES_SQL);
+    expect(projections.commerce_fulfillment_lines).toBe(sqlByKind.commerce_rd_dedupe_fulfillment_lines);
+    expect(projections.commerce_fulfillments).toBe(sqlByKind.commerce_rd_dedupe_fulfillments);
+    expect(projections.commerce_returns).toBe(sqlByKind.commerce_rd_dedupe_returns);
+    expect(projections.commerce_settings).toBe(sqlByKind.commerce_rd_dedupe_settings);
+    expect(projections.commerce_warehouses).toBe(sqlByKind.commerce_rd_dedupe_warehouses);
     expect(Object.isFrozen(projections)).toBe(true);
   });
 
@@ -1442,7 +1445,7 @@ describe('Commerce guards and probes are native command-plan kinds', () => {
       if (retiredBridgeGuards.has(kind)) expect(literalConsumers, kind).toContain(`'${wire}'`);
       else expect(bridge).toContain(`export const ${kind} = '${wire}';`);
     }
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
     expect(plans).not.toContain('assert_eq!(STATEMENTS.len(), 83);');
     expect(bridge).toContain('export function nativeCommerceGuard(');
     expect(bridge).toContain('assertionPlan(context?.db ?? db, context?.key ?? key, step, { sql: statement.sql, values: statement.values })');
@@ -1625,7 +1628,7 @@ describe('Commerce r32 source witnesses are native command-plan kinds', () => {
       else expect(bridge).not.toContain(`export const ${kind} = '${wire}';`);
     }
     expect(plans).toContain('fn order_attachment_return_and_service_sources_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 244);');
+    expect(plans).toContain('assert_eq!(STATEMENTS.len(), 245);');
   });
 
   it('rewires every caller and deletes the owner SQL literal', () => {

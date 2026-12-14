@@ -327,6 +327,70 @@ pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =
     "UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?";
 pub const ASSET_FINANCIAL_PHYSICAL_LOCK_SQL: &str =
     "LOCK TABLE operational_assets,operational_asset_events,operational_asset_finance_links,maintenance_work_orders IN SHARE MODE";
+/// Owner-authored read-fragment kinds (fam6 widened stamp). Each kind renders
+/// one complete fragment from the Rust-owned `read_fragments` consts and
+/// builders and returns zero binds; caller placeholders stay literal in the
+/// fragment and bind in the caller's own statement. Zero-input kinds ride
+/// the wire with their single self-selector value (the kind string), the
+/// same convention as the zero-bind physical lock. Unknown selectors,
+/// malformed identifiers and unbounded spans fail closed.
+pub const WF_NATIVE_FRAG_SELECT_HEAD: &str = "wf_native_frag_select_head";
+pub const WF_NATIVE_FRAG_PROJECTION: &str = "wf_native_frag_projection";
+pub const WF_NATIVE_FRAG_FINANCE_SOURCE_REVISION: &str =
+    "wf_native_frag_finance_source_revision";
+pub const WF_NATIVE_FRAG_TABLE_EXISTS_GUARD: &str = "wf_native_frag_table_exists_guard";
+pub const WF_NATIVE_FRAG_APPROVER_UNION: &str = "wf_native_frag_approver_union";
+pub const WF_NATIVE_FRAG_APPROVAL_INDEX: &str = "wf_native_frag_approval_index";
+pub const WF_NATIVE_FRAG_EXPENSE_POLICY_EXISTS: &str =
+    "wf_native_frag_expense_policy_exists";
+pub const WF_NATIVE_FRAG_ORDER_FULFILLED_HEAD: &str = "wf_native_frag_order_fulfilled_head";
+pub const WF_NATIVE_FRAG_PAYROLL_PAYMENT_BATCH_HEAD: &str =
+    "wf_native_frag_payroll_payment_batch_head";
+pub const WF_NATIVE_FRAG_PARTICIPANT: &str = "wf_native_frag_participant";
+pub const WF_NATIVE_FRAG_PARTICIPANT_ROLE_CHECK: &str =
+    "wf_native_frag_participant_role_check";
+pub const WF_NATIVE_FRAG_PAYROLL_CANCELLATION_FROM: &str =
+    "wf_native_frag_payroll_cancellation_from";
+pub const WF_NATIVE_FRAG_PEOPLE_LIFECYCLE_FROM: &str =
+    "wf_native_frag_people_lifecycle_from";
+pub const FRAG_KINDS: &[&str] = &[
+    WF_NATIVE_FRAG_SELECT_HEAD,
+    WF_NATIVE_FRAG_PROJECTION,
+    WF_NATIVE_FRAG_FINANCE_SOURCE_REVISION,
+    WF_NATIVE_FRAG_TABLE_EXISTS_GUARD,
+    WF_NATIVE_FRAG_APPROVER_UNION,
+    WF_NATIVE_FRAG_APPROVAL_INDEX,
+    WF_NATIVE_FRAG_EXPENSE_POLICY_EXISTS,
+    WF_NATIVE_FRAG_ORDER_FULFILLED_HEAD,
+    WF_NATIVE_FRAG_PAYROLL_PAYMENT_BATCH_HEAD,
+    WF_NATIVE_FRAG_PARTICIPANT,
+    WF_NATIVE_FRAG_PARTICIPANT_ROLE_CHECK,
+    WF_NATIVE_FRAG_PAYROLL_CANCELLATION_FROM,
+    WF_NATIVE_FRAG_PEOPLE_LIFECYCLE_FROM,
+];
+/// Owner-authored whole-guard assertion kinds (fam6 widened stamp). The
+/// caller supplies the command id, step, closed selector values and the
+/// positional binds; the planner renders the complete guard condition from
+/// the Rust-owned fragment consts, so no guard SQL is composed in
+/// TypeScript. Unknown selectors, states or arities fail closed.
+pub const WF_NATIVE_GUARD_LEGACY_ROUTE: &str = "wf_native_guard_legacy_route";
+pub const WF_NATIVE_GUARD_LEGACY_RECORD: &str = "wf_native_guard_legacy_record";
+pub const WF_NATIVE_GUARD_APPROVAL_VERSION: &str = "wf_native_guard_approval_version";
+pub const WF_NATIVE_GUARD_ROUTE_VERSION: &str = "wf_native_guard_route_version";
+pub const WF_NATIVE_GUARD_FLOW_ROUTE: &str = "wf_native_guard_flow_route";
+pub const WF_NATIVE_GUARD_FLOW_DEFAULTS: &str = "wf_native_guard_flow_defaults";
+pub const WF_NATIVE_GUARD_FLOW_DOCUMENT: &str = "wf_native_guard_flow_document";
+pub const GUARD_KINDS: &[&str] = &[
+    WF_NATIVE_GUARD_LEGACY_ROUTE,
+    WF_NATIVE_GUARD_LEGACY_RECORD,
+    WF_NATIVE_GUARD_APPROVAL_VERSION,
+    WF_NATIVE_GUARD_ROUTE_VERSION,
+    WF_NATIVE_GUARD_FLOW_ROUTE,
+    WF_NATIVE_GUARD_FLOW_DEFAULTS,
+    WF_NATIVE_GUARD_FLOW_DOCUMENT,
+];
+const ASSERTION_GUARD_TEMPLATE: &str =
+    "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)";
 pub const KINDS: &[&str] = &[
     WF_OPENAPPROVAL,
     WF_OPENAPPROVAL2,
@@ -772,7 +836,347 @@ _ => return None,
 }
 
 pub fn supported(kind: &str) -> bool {
-    statement(kind).is_some()
+    statement(kind).is_some() || FRAG_KINDS.contains(&kind) || GUARD_KINDS.contains(&kind)
+}
+
+fn frag_span_ok(span: &str) -> bool {
+    !span.trim().is_empty()
+        && span.len() <= 32768
+        && !span.contains(';')
+        && !span.contains("--")
+        && !span.contains("/*")
+        && !span.contains("*/")
+}
+
+fn ident_ok(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn expr_ok(value: &str) -> bool {
+    value == "?"
+        || value.split('.').all(|part| {
+            let mut chars = part.chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+fn approver_union(variant: &str) -> Option<String> {
+    use crate::domain::read_fragments::{json_each, SELECT_HEAD};
+    match variant {
+        "step" => Some(format!(
+            "{}ast.approver_user_id user_id UNION {}",
+            SELECT_HEAD,
+            json_each("COALESCE(ast.approver_pool_json,'[]')")
+        )),
+        "plain" => Some(format!(
+            "{}approver_user_id UNION {}",
+            SELECT_HEAD,
+            json_each("COALESCE(approver_pool_json,'[]')")
+        )),
+        _ => None,
+    }
+}
+
+fn record_table(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "expense" | "legal" => Some(("finance_expenses", "status")),
+        "leave" | "leave_cancellation" => Some(("leave_requests", "state")),
+        "overtime" => Some(("overtime_requests", "state")),
+        "task" => Some(("staff_tasks", "state")),
+        _ => None,
+    }
+}
+
+fn flow_table(kind: &str) -> Option<&'static str> {
+    match kind {
+        "expense" => Some("finance_expenses"),
+        "leave" => Some("leave_requests"),
+        "staff_task" => Some("staff_tasks"),
+        "request" => Some("employee_requests"),
+        "stock_count" => Some("inventory_counts"),
+        "transfer" => Some("inventory_transfers"),
+        "order" => Some("commerce_orders"),
+        "invoice" => Some("finance_invoices"),
+        "journal" => Some("finance_journals"),
+        "payroll" => Some("hr_payroll_runs"),
+        "record" => Some("workspace_records"),
+        _ => None,
+    }
+}
+
+fn plan_fragment(
+    kind: &str,
+    values: &[Value],
+) -> Result<Option<WorkflowWave3Statement>, BusinessError> {
+    use crate::domain::read_fragments as fragments;
+    if !FRAG_KINDS.contains(&kind) {
+        return Ok(None);
+    }
+    let text = |index: usize| -> Result<&str, BusinessError> {
+        values
+            .get(index)
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)
+    };
+    let zero_input = |sql: String| -> Result<WorkflowWave3Statement, BusinessError> {
+        if values.len() == 1 && values.first().and_then(Value::as_str) == Some(kind) {
+            Ok(WorkflowWave3Statement {
+                sql,
+                values: vec![],
+            })
+        } else {
+            Err(invalid())
+        }
+    };
+    let rendered = match kind {
+        WF_NATIVE_FRAG_SELECT_HEAD => zero_input(fragments::SELECT_HEAD.to_owned())?,
+        WF_NATIVE_FRAG_FINANCE_SOURCE_REVISION => {
+            zero_input(fragments::FINANCE_SOURCE_REVISION.to_owned())?
+        }
+        WF_NATIVE_FRAG_APPROVAL_INDEX => zero_input(fragments::APPROVAL_INDEX.to_owned())?,
+        WF_NATIVE_FRAG_EXPENSE_POLICY_EXISTS => zero_input(
+            fragments::expense_policy_exists(fragments::APPROVAL_INDEX),
+        )?,
+        WF_NATIVE_FRAG_ORDER_FULFILLED_HEAD => zero_input(
+            fragments::ORDER_FULFILLED_EXISTS
+                .split_once("{from}")
+                .map(|(head, _)| head.to_owned())
+                .ok_or_else(invalid)?,
+        )?,
+        WF_NATIVE_FRAG_PAYROLL_PAYMENT_BATCH_HEAD => zero_input(
+            fragments::PAYROLL_PAYMENT_BATCH
+                .split_once("{from}")
+                .map(|(head, _)| head.to_owned())
+                .ok_or_else(invalid)?,
+        )?,
+        WF_NATIVE_FRAG_PAYROLL_CANCELLATION_FROM => {
+            zero_input(fragments::PAYROLL_CANCELLATION_FLOW_ROUTES_FROM.to_owned())?
+        }
+        WF_NATIVE_FRAG_PEOPLE_LIFECYCLE_FROM => {
+            zero_input(fragments::PEOPLE_LIFECYCLE_COMMAND_RECEIPTS_FROM.to_owned())?
+        }
+        WF_NATIVE_FRAG_PROJECTION => {
+            if values.len() != 1 {
+                return Err(invalid());
+            }
+            let sql = match text(0)? {
+                "approval_decisions" => fragments::APPROVAL_DECISIONS,
+                "approval_instances" => fragments::APPROVAL_INSTANCES,
+                "approval_steps" => fragments::APPROVAL_STEPS,
+                "audit_events" => fragments::AUDIT_EVENTS,
+                _ => return Err(invalid()),
+            };
+            WorkflowWave3Statement {
+                sql: sql.to_owned(),
+                values: vec![],
+            }
+        }
+        WF_NATIVE_FRAG_APPROVER_UNION => {
+            if values.len() != 1 {
+                return Err(invalid());
+            }
+            WorkflowWave3Statement {
+                sql: approver_union(text(0)?).ok_or_else(invalid)?,
+                values: vec![],
+            }
+        }
+        WF_NATIVE_FRAG_TABLE_EXISTS_GUARD => {
+            if values.len() != 2 {
+                return Err(invalid());
+            }
+            let (table, tail) = (text(0)?, text(1)?);
+            if !ident_ok(table) || !frag_span_ok(tail) {
+                return Err(invalid());
+            }
+            WorkflowWave3Statement {
+                sql: fragments::table_exists_guard(table, tail),
+                values: vec![],
+            }
+        }
+        WF_NATIVE_FRAG_PARTICIPANT => {
+            if values.len() != 5 {
+                return Err(invalid());
+            }
+            let (kind_in, alias, user, union, role) =
+                (text(0)?, text(1)?, text(2)?, text(3)?, text(4)?);
+            if record_table(kind_in).is_none()
+                || !ident_ok(alias)
+                || !expr_ok(user)
+                || !frag_span_ok(union)
+                || !(role.is_empty() || frag_span_ok(role))
+            {
+                return Err(invalid());
+            }
+            WorkflowWave3Statement {
+                sql: fragments::participant(kind_in, alias, user, union, role),
+                values: vec![],
+            }
+        }
+        WF_NATIVE_FRAG_PARTICIPANT_ROLE_CHECK => {
+            if values.len() != 2 {
+                return Err(invalid());
+            }
+            let (from, active) = (text(0)?, text(1)?);
+            if !frag_span_ok(from) || !expr_ok(active) {
+                return Err(invalid());
+            }
+            WorkflowWave3Statement {
+                sql: fragments::participant_role_check(from, active),
+                values: vec![],
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(rendered))
+}
+
+fn plan_guard(
+    kind: &str,
+    values: Vec<Value>,
+) -> Result<Option<WorkflowWave3Statement>, BusinessError> {
+    use crate::domain::read_fragments as fragments;
+    if !GUARD_KINDS.contains(&kind) {
+        return Ok(None);
+    }
+    if values.len() < 3 || values.len() > 64 {
+        return Err(invalid());
+    }
+    let text = |index: usize| -> Result<&str, BusinessError> {
+        values
+            .get(index)
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)
+    };
+    let (condition, binds): (String, Vec<Value>) = match kind {
+        WF_NATIVE_GUARD_LEGACY_ROUTE => {
+            if values.len() != 5 {
+                return Err(invalid());
+            }
+            (
+                format!(
+                    "{}blocked') AND {} WHERE instance_id=?)",
+                    fragments::APPROVAL_INSTANCE_STATE_PREFIX,
+                    fragments::NO_APPROVAL_STEP_EXISTS
+                ),
+                values[2..].to_vec(),
+            )
+        }
+        WF_NATIVE_GUARD_LEGACY_RECORD => {
+            if values.len() != 7 {
+                return Err(invalid());
+            }
+            let (table, column) = record_table(text(2)?).ok_or_else(invalid)?;
+            if !matches!(text(5)?, "pending_approval" | "in_review") {
+                return Err(invalid());
+            }
+            (
+                fragments::table_exists_guard(
+                    table,
+                    &format!("id=? AND company_id=? AND {column}=? AND version=?)"),
+                ),
+                vec![
+                    values[3].clone(),
+                    values[4].clone(),
+                    values[5].clone(),
+                    values[6].clone(),
+                ],
+            )
+        }
+        WF_NATIVE_GUARD_APPROVAL_VERSION => {
+            if values.len() != 8 {
+                return Err(invalid());
+            }
+            let override_flag = values[2].as_bool().ok_or_else(invalid)?;
+            let condition = if override_flag {
+                format!(
+                    "{}state='pending' AND approver_user_id<>?)",
+                    fragments::PENDING_INSTANCE_AND_STEP
+                )
+            } else {
+                format!(
+                    "{}? IN ({}) AND state='pending')",
+                    fragments::PENDING_INSTANCE_AND_STEP,
+                    approver_union("plain").ok_or_else(invalid)?
+                )
+            };
+            (condition, values[3..].to_vec())
+        }
+        WF_NATIVE_GUARD_ROUTE_VERSION => {
+            if values.len() != 10 {
+                return Err(invalid());
+            }
+            let (table, column) = record_table(text(2)?).ok_or_else(invalid)?;
+            if !matches!(
+                text(9)?,
+                "approved"
+                    | "pending_approval"
+                    | "in_review"
+                    | "pending_authorization"
+                    | "pending_hr"
+                    | "pending_verification"
+                    | "start_approval"
+                    | "completion_approval"
+            ) {
+                return Err(invalid());
+            }
+            (
+                format!(
+                    "{}pending' AND current_step=?) AND {}",
+                    fragments::APPROVAL_INSTANCE_STATE_PREFIX,
+                    fragments::table_exists_guard(
+                        table,
+                        &format!("id=? AND company_id=? AND version=? AND {column}=?)"),
+                    )
+                ),
+                values[3..].to_vec(),
+            )
+        }
+        WF_NATIVE_GUARD_FLOW_ROUTE => {
+            if values.len() != 6 {
+                return Err(invalid());
+            }
+            (
+                fragments::table_exists_guard(
+                    "flow_routes",
+                    "company_id=? AND kind=? AND record_id=? AND version=?)",
+                ),
+                values[2..].to_vec(),
+            )
+        }
+        WF_NATIVE_GUARD_FLOW_DEFAULTS => {
+            if values.len() != 4 {
+                return Err(invalid());
+            }
+            (
+                format!(
+                    "({} FROM flow_defaults WHERE company_id=?)=?",
+                    fragments::FLOW_DEFAULTS_MAX_REVISION
+                ),
+                values[2..].to_vec(),
+            )
+        }
+        WF_NATIVE_GUARD_FLOW_DOCUMENT => {
+            if values.len() != 6 {
+                return Err(invalid());
+            }
+            let table = flow_table(text(2)?).ok_or_else(invalid)?;
+            (
+                fragments::table_exists_guard(table, "company_id=? AND id=? AND version=?)"),
+                vec![values[3].clone(), values[4].clone(), values[5].clone()],
+            )
+        }
+        _ => return Ok(None),
+    };
+    let mut out_values = vec![values[0].clone(), values[1].clone()];
+    out_values.extend(binds);
+    let sql = ASSERTION_GUARD_TEMPLATE.replace("%ASSERTION_CONDITION%", &condition);
+    if sql.matches('?').count() != out_values.len() {
+        return Err(invalid());
+    }
+    Ok(Some(WorkflowWave3Statement { sql, values: out_values }))
 }
 
 fn invalid() -> BusinessError {
@@ -858,6 +1262,12 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
             values: vec![],
         });
     }
+    if let Some(planned) = plan_fragment(kind, &values)? {
+        return Ok(planned);
+    }
+    if let Some(planned) = plan_guard(kind, values.clone())? {
+        return Ok(planned);
+    }
     let (sql, expected) = statement(kind).ok_or_else(invalid)?;
     if values.len() > 64 || values.len() != expected {
         return Err(invalid());
@@ -889,6 +1299,237 @@ mod tests {
     fn planner_rejects_mismatch_and_unknown_kinds() {
         assert!(plan(COMMAND_RECEIPT, vec![json!(1)]).is_err());
         assert!(plan("unknown", vec![json!(1)]).is_err());
+    }
+
+    fn frag(kind: &str, values: Vec<Value>) -> String {
+        let planned = plan(kind, values).expect("fragment kind must plan");
+        assert!(planned.values.is_empty(), "{kind} must return zero binds");
+        planned.sql
+    }
+
+    #[test]
+    fn fragment_kinds_render_byte_identical_fragments() {
+        use crate::domain::read_fragments as fragments;
+        for kind in FRAG_KINDS {
+            assert!(supported(kind), "{kind}");
+        }
+        assert_eq!(frag(WF_NATIVE_FRAG_SELECT_HEAD, vec![json!(WF_NATIVE_FRAG_SELECT_HEAD)]), "SELECT ");
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_FINANCE_SOURCE_REVISION, vec![json!(WF_NATIVE_FRAG_FINANCE_SOURCE_REVISION)]),
+            fragments::FINANCE_SOURCE_REVISION
+        );
+        assert_eq!(frag(WF_NATIVE_FRAG_APPROVAL_INDEX, vec![json!(WF_NATIVE_FRAG_APPROVAL_INDEX)]), fragments::APPROVAL_INDEX);
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_EXPENSE_POLICY_EXISTS, vec![json!(WF_NATIVE_FRAG_EXPENSE_POLICY_EXISTS)]),
+            fragments::expense_policy_exists(fragments::APPROVAL_INDEX)
+        );
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_ORDER_FULFILLED_HEAD, vec![json!(WF_NATIVE_FRAG_ORDER_FULFILLED_HEAD)]),
+            "WHEN d.state='fulfilled' AND EXISTS(SELECT 1 "
+        );
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_PAYROLL_PAYMENT_BATCH_HEAD, vec![json!(WF_NATIVE_FRAG_PAYROLL_PAYMENT_BATCH_HEAD)]),
+            "(SELECT CASE status WHEN 'draft' THEN 'payment_draft' WHEN 'approved' THEN 'payment_approved' WHEN 'exported' THEN 'payment_exported' WHEN 'partially_settled' THEN 'payment_partially_settled' WHEN 'settled' THEN 'payment_settled' ELSE 'posted' END "
+        );
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_PAYROLL_CANCELLATION_FROM, vec![json!(WF_NATIVE_FRAG_PAYROLL_CANCELLATION_FROM)]),
+            fragments::PAYROLL_CANCELLATION_FLOW_ROUTES_FROM
+        );
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_PEOPLE_LIFECYCLE_FROM, vec![json!(WF_NATIVE_FRAG_PEOPLE_LIFECYCLE_FROM)]),
+            fragments::PEOPLE_LIFECYCLE_COMMAND_RECEIPTS_FROM
+        );
+        for (selector, expected) in [
+            ("approval_decisions", fragments::APPROVAL_DECISIONS),
+            ("approval_instances", fragments::APPROVAL_INSTANCES),
+            ("approval_steps", fragments::APPROVAL_STEPS),
+            ("audit_events", fragments::AUDIT_EVENTS),
+        ] {
+            assert_eq!(frag(WF_NATIVE_FRAG_PROJECTION, vec![json!(selector)]), expected);
+        }
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_APPROVER_UNION, vec![json!("step")]),
+            "SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))"
+        );
+        assert_eq!(
+            frag(WF_NATIVE_FRAG_APPROVER_UNION, vec![json!("plain")]),
+            "SELECT approver_user_id UNION SELECT value FROM erpx_json_each(COALESCE(approver_pool_json,'[]'))"
+        );
+        assert_eq!(
+            frag(
+                WF_NATIVE_FRAG_TABLE_EXISTS_GUARD,
+                vec![json!("flow_routes"), json!("company_id=? AND kind=? AND record_id=? AND version=?)")]
+            ),
+            "EXISTS(SELECT 1 FROM flow_routes WHERE company_id=? AND kind=? AND record_id=? AND version=?)"
+        );
+        let union = frag(WF_NATIVE_FRAG_APPROVER_UNION, vec![json!("step")]);
+        assert_eq!(
+            frag(
+                WF_NATIVE_FRAG_PARTICIPANT,
+                vec![json!("leave"), json!("d"), json!("?"), json!(union.clone()), json!("")]
+            ),
+            "EXISTS(SELECT 1 FROM approval_instances ai JOIN approval_steps ast ON ast.instance_id=ai.id WHERE ai.record_type='leave' AND ai.record_id=d.id AND ai.company_id=d.company_id AND EXISTS(SELECT 1 FROM (SELECT ast.approver_user_id user_id UNION SELECT value FROM erpx_json_each(COALESCE(ast.approver_pool_json,'[]'))) participant WHERE iam_same_person(participant.user_id,?,ai.company_id)))"
+        );
+        let role = frag(
+            WF_NATIVE_FRAG_PARTICIPANT_ROLE_CHECK,
+            vec![json!("FROM (SELECT \"id\" FROM assignments) aa"), json!("?")],
+        );
+        assert!(role.contains("WHERE aa.id=? AND iam_role_allows"), "{role}");
+        assert_eq!(
+            frag(
+                WF_NATIVE_FRAG_PARTICIPANT,
+                vec![json!("task"), json!("t"), json!("a.user_id"), json!(union), json!(role)]
+            ),
+            fragments::participant("task", "t", "a.user_id", &frag(WF_NATIVE_FRAG_APPROVER_UNION, vec![json!("step")]), &frag(WF_NATIVE_FRAG_PARTICIPANT_ROLE_CHECK, vec![json!("FROM (SELECT \"id\" FROM assignments) aa"), json!("?")]))
+        );
+    }
+
+    #[test]
+    fn fragment_kinds_fail_closed() {
+        assert!(plan(WF_NATIVE_FRAG_SELECT_HEAD, vec![]).is_err());
+        assert!(plan(WF_NATIVE_FRAG_SELECT_HEAD, vec![json!("nope")]).is_err());
+        assert!(plan(WF_NATIVE_FRAG_PROJECTION, vec![json!("approval_users")]).is_err());
+        assert!(plan(WF_NATIVE_FRAG_APPROVER_UNION, vec![json!("bogus")]).is_err());
+        assert!(plan(
+            WF_NATIVE_FRAG_TABLE_EXISTS_GUARD,
+            vec![json!("flow_routes; DROP TABLE x"), json!("id=?")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_FRAG_TABLE_EXISTS_GUARD,
+            vec![json!("flow_routes"), json!("id=?; SELECT 1")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_FRAG_PARTICIPANT,
+            vec![json!("bogus"), json!("d"), json!("?"), json!("SELECT 1"), json!("")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_FRAG_PARTICIPANT,
+            vec![json!("leave"), json!("d;--"), json!("?"), json!("SELECT 1"), json!("")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_FRAG_PARTICIPANT,
+            vec![json!("leave"), json!("d"), json!("?; SELECT 1"), json!("SELECT 1"), json!("")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_FRAG_PARTICIPANT_ROLE_CHECK,
+            vec![json!("FROM t; SELECT 1"), json!("?")]
+        )
+        .is_err());
+    }
+
+    fn guard_condition(kind: &str, values: Vec<Value>) -> (String, Vec<Value>) {
+        let planned = plan(kind, values).expect("guard kind must plan");
+        let condition = planned
+            .sql
+            .strip_prefix("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (")
+            .and_then(|rest| rest.strip_suffix(") THEN 1 ELSE 0 END)"))
+            .expect("guard template shape");
+        (condition.to_owned(), planned.values)
+    }
+
+    #[test]
+    fn guard_kinds_render_byte_identical_conditions() {
+        for kind in GUARD_KINDS {
+            assert!(supported(kind), "{kind}");
+        }
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_LEGACY_ROUTE,
+            vec![json!("key"), json!("legacy-route"), json!("id"), json!(1), json!("id2")],
+        );
+        assert_eq!(
+            condition,
+            "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='blocked') AND NOT EXISTS(SELECT 1 FROM approval_steps WHERE instance_id=?)"
+        );
+        assert_eq!(values, vec![json!("key"), json!("legacy-route"), json!("id"), json!(1), json!("id2")]);
+
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_LEGACY_RECORD,
+            vec![json!("key"), json!("legacy-record"), json!("expense"), json!("rec"), json!("co"), json!("pending_approval"), json!(3)],
+        );
+        assert_eq!(condition, "EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND status=? AND version=?)");
+        assert_eq!(values, vec![json!("key"), json!("legacy-record"), json!("rec"), json!("co"), json!("pending_approval"), json!(3)]);
+
+        let pending = "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM approval_steps WHERE id=? AND ";
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_APPROVAL_VERSION,
+            vec![json!("key"), json!("approval-version"), json!(true), json!("id"), json!(1), json!(0), json!("id2"), json!("user")],
+        );
+        assert_eq!(condition, format!("{pending}state='pending' AND approver_user_id<>?)"));
+        assert_eq!(values, vec![json!("key"), json!("approval-version"), json!("id"), json!(1), json!(0), json!("id2"), json!("user")]);
+        let (condition, _) = guard_condition(
+            WF_NATIVE_GUARD_APPROVAL_VERSION,
+            vec![json!("key"), json!("approval-version"), json!(false), json!("id"), json!(1), json!(0), json!("id2"), json!("user")],
+        );
+        assert_eq!(
+            condition,
+            format!("{pending}? IN (SELECT approver_user_id UNION SELECT value FROM erpx_json_each(COALESCE(approver_pool_json,'[]'))) AND state='pending')")
+        );
+
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_ROUTE_VERSION,
+            vec![json!("key"), json!("route-version"), json!("expense"), json!("inst"), json!(5), json!(2), json!("rec"), json!("co"), json!(9), json!("pending_approval")],
+        );
+        assert_eq!(
+            condition,
+            "EXISTS(SELECT 1 FROM approval_instances WHERE id=? AND version=? AND state='pending' AND current_step=?) AND EXISTS(SELECT 1 FROM finance_expenses WHERE id=? AND company_id=? AND version=? AND status=?)"
+        );
+        assert_eq!(values.len(), 9);
+
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_FLOW_ROUTE,
+            vec![json!("key"), json!("flow-version-leave"), json!("co"), json!("leave"), json!("rec"), json!(7)],
+        );
+        assert_eq!(condition, "EXISTS(SELECT 1 FROM flow_routes WHERE company_id=? AND kind=? AND record_id=? AND version=?)");
+        assert_eq!(values, vec![json!("key"), json!("flow-version-leave"), json!("co"), json!("leave"), json!("rec"), json!(7)]);
+
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_FLOW_DEFAULTS,
+            vec![json!("key"), json!("flow-defaults-version-leave"), json!("co"), json!(7)],
+        );
+        assert_eq!(condition, "(SELECT COALESCE(MAX(revision),0) FROM flow_defaults WHERE company_id=?)=?");
+        assert_eq!(values.len(), 4);
+
+        let (condition, values) = guard_condition(
+            WF_NATIVE_GUARD_FLOW_DOCUMENT,
+            vec![json!("key"), json!("flow-document-version"), json!("order"), json!("co"), json!("rec"), json!(7)],
+        );
+        assert_eq!(condition, "EXISTS(SELECT 1 FROM commerce_orders WHERE company_id=? AND id=? AND version=?)");
+        assert_eq!(values, vec![json!("key"), json!("flow-document-version"), json!("co"), json!("rec"), json!(7)]);
+    }
+
+    #[test]
+    fn guard_kinds_fail_closed() {
+        assert!(plan(
+            WF_NATIVE_GUARD_LEGACY_RECORD,
+            vec![json!("k"), json!("s"), json!("bogus"), json!("r"), json!("c"), json!("pending_approval"), json!(1)]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_GUARD_LEGACY_RECORD,
+            vec![json!("k"), json!("s"), json!("expense"), json!("r"), json!("c"), json!("bogus"), json!(1)]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_GUARD_APPROVAL_VERSION,
+            vec![json!("k"), json!("s"), json!("yes"), json!("i"), json!(1), json!(0), json!("i2"), json!("u")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_GUARD_ROUTE_VERSION,
+            vec![json!("k"), json!("s"), json!("expense"), json!("i"), json!(1), json!(0), json!("r"), json!("c"), json!(1), json!("bogus")]
+        )
+        .is_err());
+        assert!(plan(
+            WF_NATIVE_GUARD_FLOW_DOCUMENT,
+            vec![json!("k"), json!("s"), json!("bogus"), json!("c"), json!("r"), json!(1)]
+        )
+        .is_err());
+        assert!(plan(WF_NATIVE_GUARD_FLOW_DEFAULTS, vec![json!("k"), json!("s")]).is_err());
     }
 
     /// The assertion-condition bound admits the legitimate two-Company

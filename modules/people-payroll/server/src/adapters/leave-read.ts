@@ -10,7 +10,6 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {peopleRequestRoute} from '@erpx/organization-server/public/department-authority-reads';
 
 import { approvalView } from '@erpx/workflow-server/public/approval-planning';
-import {participantSql} from '@erpx/workflow-server/public/approval-participant-projection';
 
 import type { SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';

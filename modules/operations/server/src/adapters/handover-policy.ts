@@ -21,7 +21,7 @@ async function handoverTaskAccessSql(task: string, user: string) {
     OR ${taskMember}
     OR ${approverJsonExistsSql(task,'start',user)}
     OR ${approverJsonExistsSql(task,'completion',user)}
-    OR ${participantSql("task",task,user)})`;
+    OR ${await participantSql("task",task,user)})`;
 }
 
 /** Closed post aliases for the staff-task head, planned by the native

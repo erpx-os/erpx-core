@@ -18,10 +18,9 @@ const guards = (nativeApprovalPlanningPorts(db).repository as unknown as {
 describe('approval-step negative-existence prefix dedupe (r36)', () => {
   it('guard16 emits byte-identical blocked-state SQL and bind order', () => {
     const stmt = guards.guard16('key', 'legacy-route', 'id', 1, 'id2');
-    expect(stmt.kind).toBe('wf_native_command_assertions_3');
+    expect(stmt.kind).toBe('wf_native_guard_legacy_route');
     expect(stmt.values).toEqual([
       'key', 'legacy-route', 'id', 1, 'id2',
-      instancePrefix + "blocked') AND NOT EXISTS(SELECT 1 FROM approval_steps WHERE instance_id=?)",
     ]);
   });
 
@@ -34,17 +33,14 @@ describe('approval-step negative-existence prefix dedupe (r36)', () => {
     ]);
   });
 
-  it('keeps one shared prefix head in the native contract and no inline duplicates in callers', async () => {
-    const [caller, contract] = await Promise.all([
-      readFile(new URL('../../../modules/workflow/server/src/adapters/approval-planning.ts', import.meta.url), 'utf8'),
-      readFile(new URL('../../../modules/workflow/server/src/workflow-read-fragments-sql.json', import.meta.url), 'utf8'),
-    ]);
+  it('keeps one shared prefix head in the approval-planning successor and no inline duplicates in guards', async () => {
+    const caller = await readFile(new URL('../../../modules/workflow/server/src/adapters/approval-planning.ts', import.meta.url), 'utf8');
     const head = /NOT EXISTS\(SELECT 1 FROM approval_steps/g;
     expect(caller.match(head) ?? []).toHaveLength(0);
-    expect(contract.match(head) ?? []).toHaveLength(1);
     expect(caller).not.toContain("blocked') AND NOT EXISTS(SELECT 1 FROM approval_steps WHERE instance_id=?)");
     expect(caller).not.toContain("AND NOT EXISTS(SELECT 1 FROM approval_steps s WHERE");
-    expect(caller).toContain('contract.noApprovalStepExists');
+    expect(caller).toContain("'wf_native_guard_legacy_route'");
+    expect(caller).not.toContain('contract.');
   });
 
   it('retirement:ts-statements is strictly lower than the recorded 57 r35 baseline', async () => {
