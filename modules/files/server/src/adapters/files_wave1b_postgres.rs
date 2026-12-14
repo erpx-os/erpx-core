@@ -89,7 +89,10 @@ pub fn plan(
             serde_json::Value::String(operation.to_owned()),
         ];
         values.extend(input.values.iter().cloned());
-        return Ok(vec![PlannedStatement { sql: statement, values }]);
+        return Ok(vec![PlannedStatement {
+            sql: statement,
+            values,
+        }]);
     }
     if input.kind == RD_FILES_ORPHAN_REFERENCE {
         // A pair enumerated by RD_FILES_ORPHAN_COLUMNS selects the exact
@@ -104,7 +107,10 @@ pub fn plan(
         let statement = orphan_reference_sql(table, column).ok_or_else(invalid)?;
         let (statement, values) =
             question_placeholders(&statement, &[Value::String(keys.to_owned())])?;
-        return Ok(vec![PlannedStatement { sql: statement, values }]);
+        return Ok(vec![PlannedStatement {
+            sql: statement,
+            values,
+        }]);
     }
     validate(input)?;
     let statement = sql(&input.kind).ok_or_else(invalid)?;
@@ -113,7 +119,10 @@ pub fn plan(
     // caller's already-open unit, whose read scope is the authority. Returning
     // receipt/audit/outbox here would turn a pure read into a write.
     if crate::domain::files_wave1b::is_read(&input.kind) {
-        return Ok(vec![PlannedStatement { sql: statement, values: statement_values }]);
+        return Ok(vec![PlannedStatement {
+            sql: statement,
+            values: statement_values,
+        }]);
     }
     if input.has_envelope() {
         return plan_envelope(
@@ -162,10 +171,22 @@ pub fn plan(
         input.now,
     );
     Ok(vec![
-        PlannedStatement { sql: statement, values: statement_values },
-        PlannedStatement { sql: receipt, values: vec![] },
-        PlannedStatement { sql: audit, values: vec![] },
-        PlannedStatement { sql: outbox, values: vec![] },
+        PlannedStatement {
+            sql: statement,
+            values: statement_values,
+        },
+        PlannedStatement {
+            sql: receipt,
+            values: vec![],
+        },
+        PlannedStatement {
+            sql: audit,
+            values: vec![],
+        },
+        PlannedStatement {
+            sql: outbox,
+            values: vec![],
+        },
     ])
 }
 
@@ -191,7 +212,12 @@ fn plan_envelope(
         .and_then(Value::as_i64)
         .filter(|value| *value >= 1)
         .unwrap_or(1);
-    let record_type = receipt.operation.split('.').take(2).collect::<Vec<_>>().join("_");
+    let record_type = receipt
+        .operation
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("_");
     let command_receipt = format!(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
          VALUES({}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id",
@@ -231,10 +257,22 @@ fn plan_envelope(
         input.now,
     );
     Ok(vec![
-        PlannedStatement { sql: statement, values: statement_values },
-        PlannedStatement { sql: command_receipt, values: vec![] },
-        PlannedStatement { sql: audit, values: vec![] },
-        PlannedStatement { sql: outbox, values: vec![] },
+        PlannedStatement {
+            sql: statement,
+            values: statement_values,
+        },
+        PlannedStatement {
+            sql: command_receipt,
+            values: vec![],
+        },
+        PlannedStatement {
+            sql: audit,
+            values: vec![],
+        },
+        PlannedStatement {
+            sql: outbox,
+            values: vec![],
+        },
     ])
 }
 
@@ -256,10 +294,12 @@ impl PostgresFilesCommandPort {
                 .await?
                 != "serializable"
         {
-            return Err(erpx_platform_runtime_server::public::postgres::PersistenceError::new(
-                "FILES_COMMAND_UNIT_REQUIRED",
-            )
-            .into());
+            return Err(
+                erpx_platform_runtime_server::public::postgres::PersistenceError::new(
+                    "FILES_COMMAND_UNIT_REQUIRED",
+                )
+                .into(),
+            );
         }
         let statement = sql(kind).ok_or_else(invalid)?;
         let mut query = sqlx::query(statement);
@@ -274,21 +314,23 @@ impl PostgresFilesCommandPort {
                 .first()
                 .and_then(|row| row.try_get::<String, _>(0).ok())
                 .unwrap_or_else(|| "[]".to_owned());
-            let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| Value::Array(Vec::new()));
-            let count = parsed.as_array().map(|items| items.len() as u64).unwrap_or(0);
+            let parsed: Value =
+                serde_json::from_str(&text).unwrap_or_else(|_| Value::Array(Vec::new()));
+            let count = parsed
+                .as_array()
+                .map(|items| items.len() as u64)
+                .unwrap_or(0);
             (count, None, Some(parsed))
         } else {
             let result = query.execute(&mut *connection).await?;
             let rows = result.rows_affected();
             let returning = statement.contains("RETURNING");
             let row = if returning {
-                sqlx::query_scalar::<_, String>(
-                    "SELECT company_id FROM attachments WHERE id=$1",
-                )
-                .bind(values.first().and_then(|v| v.as_str()).unwrap_or_default())
-                .fetch_optional(&mut *connection)
-                .await?
-                .map(|company_id| serde_json::json!({"company_id": company_id}))
+                sqlx::query_scalar::<_, String>("SELECT company_id FROM attachments WHERE id=$1")
+                    .bind(values.first().and_then(|v| v.as_str()).unwrap_or_default())
+                    .fetch_optional(&mut *connection)
+                    .await?
+                    .map(|company_id| serde_json::json!({"company_id": company_id}))
             } else {
                 None
             };
@@ -454,28 +496,35 @@ mod tests {
             statements[0].sql,
             "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text(?::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 GROUP BY candidate.key"
         );
-        assert_eq!(statements[0].values, vec![Value::String("[\"key\"]".into())]);
-        assert!(plan(
-            &company,
-            "user",
-            "assignment",
-            "orphan",
-            &input(
-                RD_FILES_ORPHAN_REFERENCE,
-                vec![
-                    Value::String("attachments;drop".into()),
-                    Value::String("object_key".into()),
-                    Value::String("[]".into()),
-                ],
-            ),
-        )
-        .is_err());
+        assert_eq!(
+            statements[0].values,
+            vec![Value::String("[\"key\"]".into())]
+        );
+        assert!(
+            plan(
+                &company,
+                "user",
+                "assignment",
+                "orphan",
+                &input(
+                    RD_FILES_ORPHAN_REFERENCE,
+                    vec![
+                        Value::String("attachments;drop".into()),
+                        Value::String("object_key".into()),
+                        Value::String("[]".into()),
+                    ],
+                ),
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn beta_management_storage_plan_binds_six_company_values_without_ledger() {
         let company = CompanyId::new("company").unwrap();
-        let values: Vec<Value> = (1..=6).map(|n| serde_json::json!(format!("c{n}"))).collect();
+        let values: Vec<Value> = (1..=6)
+            .map(|n| serde_json::json!(format!("c{n}")))
+            .collect();
         let statements = plan(
             &company,
             "user",

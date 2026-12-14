@@ -35,7 +35,8 @@ const SQL_SR_015: &str = "INSERT INTO attachment_access_events(id,company_id,att
 pub const SR_016: &str = "SR_016";
 const SQL_SR_016: &str = "INSERT INTO attachment_events(id,company_id,set_id,actor_id,action,details_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)"; // binds=7
 pub const SR_017: &str = "SR_017";
-const SQL_SR_017: &str = "UPDATE attachment_sets SET updated_at=$1 WHERE id=$2 AND company_id=$3 AND state='draft'"; // binds=3
+const SQL_SR_017: &str =
+    "UPDATE attachment_sets SET updated_at=$1 WHERE id=$2 AND company_id=$3 AND state='draft'"; // binds=3
 pub const SR_018: &str = "SR_018";
 const SQL_SR_018: &str = "INSERT INTO attachment_links(id,set_id,attachment_id,caption,state,created_by,created_at,expires_at) VALUES($1,$2,$3,$4,'draft',$5,$6,$7)"; // binds=7
 pub const SR_019: &str = "SR_019";
@@ -57,7 +58,8 @@ const SQL_SR_026: &str = "UPDATE attachment_publications SET state='revoked',rev
 pub const SR_027: &str = "SR_027";
 const SQL_SR_027: &str = "INSERT INTO attachment_events(id,company_id,link_id,actor_id,action,details_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING"; // binds=7
 pub const SR_028: &str = "SR_028";
-const SQL_SR_028: &str = "UPDATE attachment_publications SET ordinal=$1 WHERE id=$2 AND company_id=$3"; // binds=3
+const SQL_SR_028: &str =
+    "UPDATE attachment_publications SET ordinal=$1 WHERE id=$2 AND company_id=$3"; // binds=3
 pub const SR_029: &str = "SR_029";
 const SQL_SR_029: &str = "INSERT INTO attachment_publication_orders(company_id,target_type,target_id,version,updated_by,updated_at) VALUES($1,$2,$3,2,$4,$5) ON CONFLICT(company_id,target_type,target_id) DO UPDATE SET version=attachment_publication_orders.version+1,updated_by=excluded.updated_by,updated_at=excluded.updated_at WHERE attachment_publication_orders.version=$6"; // binds=6
 pub const SR_030: &str = "SR_030";
@@ -81,7 +83,8 @@ const SQL_SR_038: &str = "UPDATE attachments SET source_state='available',detect
 pub const SR_039: &str = "SR_039";
 const SQL_SR_039: &str = "UPDATE upload_intents SET status='ready',updated_at=$1 WHERE id=$2"; // binds=2
 pub const SR_040: &str = "SR_040";
-const SQL_SR_040: &str = "UPDATE attachment_links SET expires_at=$1 WHERE upload_intent_id=$2 AND state='draft'"; // binds=2
+const SQL_SR_040: &str =
+    "UPDATE attachment_links SET expires_at=$1 WHERE upload_intent_id=$2 AND state='draft'"; // binds=2
 pub const SR_041: &str = "SR_041";
 const SQL_SR_041: &str = "INSERT INTO attachment_events(id,company_id,attachment_id,actor_id,action,details_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)"; // binds=7
 pub const SR_042: &str = "SR_042";
@@ -143,11 +146,13 @@ const SQL_MIG_002: &str = "INSERT INTO attachment_links(id,set_id,state,created_
 pub const MIG_003: &str = "MIG_003";
 const SQL_MIG_003: &str = "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,revision,status,created_by,expires_at,created_at,updated_at,owner_version,attachment_set_id,attachment_link_id,company_id,quarantine_key)         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, 'uploaded',$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT(id) DO NOTHING"; // binds=21
 pub const MIG_004: &str = "MIG_004";
-const SQL_MIG_004: &str = "UPDATE attachment_links SET upload_intent_id=$1 WHERE id=$2 AND upload_intent_id IS NULL"; // binds=2
+const SQL_MIG_004: &str =
+    "UPDATE attachment_links SET upload_intent_id=$1 WHERE id=$2 AND upload_intent_id IS NULL"; // binds=2
 pub const MIG_005: &str = "MIG_005";
 const SQL_MIG_005: &str = "INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,legal_hold,created_at,company_id,source_state)         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, $14,$15,'quarantined') ON CONFLICT(id) DO NOTHING"; // binds=15
 pub const MIG_006: &str = "MIG_006";
-const SQL_MIG_006: &str = "UPDATE attachment_links SET attachment_id=$1 WHERE id=$2 AND attachment_id IS NULL"; // binds=2
+const SQL_MIG_006: &str =
+    "UPDATE attachment_links SET attachment_id=$1 WHERE id=$2 AND attachment_id IS NULL"; // binds=2
 pub const MIG_007: &str = "MIG_007";
 const SQL_MIG_007: &str = "INSERT INTO attachment_scan_attempts(id,attachment_id,attempt,state,created_at) VALUES($1,$2,1,'pending',$3) ON CONFLICT(attachment_id,attempt) DO NOTHING"; // binds=3
 pub const MIG_008: &str = "MIG_008";
@@ -197,7 +202,6 @@ const SQL_MIG_024: &str = "INSERT INTO attachment_storage_ledger(id,company_id,a
 pub const COMMAND_RECEIPT_KIND: &str = "files_command_receipt";
 const SQL_COMMAND_RECEIPT: &str = "SELECT $1::text AS operation,$2::text AS record_id,$3::text AS request_hash,$4::text AS result,$5::text AS authority,$6::text AS version,$7::text AS actor,$8::text AS key"; // binds=8
 
-
 /// Social-draft revoke writers (were the last 3 Files owner TS writes).
 pub const SF_EXPIRE_POST_UPLOADS: &str = "SF_EXPIRE_POST_UPLOADS";
 const SQL_SF_EXPIRE_POST_UPLOADS: &str = "UPDATE upload_intents u SET status='expired',updated_at=$1 WHERE u.owner_type='social_draft' AND u.status='ready' AND u.owner_id IN (SELECT id FROM (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) drafts WHERE published_post_id=$2 OR edit_post_id=$3) AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.upload_id=u.id AND a.revoked_at IS NULL)"; // binds=3
@@ -231,13 +235,15 @@ const SQL_BRAND_PUB_74: &str = "UPDATE storefront_app_brands SET logo_publicatio
 /// native successor of the retired TypeScript project-attachment selector. It
 /// carries no write ledger: the caller's unit already holds the read scope.
 pub const RD_PROJECT_ATTACHMENT_TARGET: &str = "RD_PROJECT_ATTACHMENT_TARGET";
-const SQL_RD_PROJECT_ATTACHMENT_TARGET: &str = "SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
+const SQL_RD_PROJECT_ATTACHMENT_TARGET: &str =
+    "SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
 
 /// Owner-owned read: the Support ticket attachment-set routing fact. Native
 /// successor of the retired TypeScript `supportAttachmentSetTarget` selector.
 /// It carries no write ledger: the caller's unit already holds the read scope.
 pub const RD_SUPPORT_ATTACHMENT_TARGET: &str = "RD_SUPPORT_ATTACHMENT_TARGET";
-const SQL_RD_SUPPORT_ATTACHMENT_TARGET: &str = "SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
+const SQL_RD_SUPPORT_ATTACHMENT_TARGET: &str =
+    "SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
 
 /// Owner-owned read: the PMS front attachment-link -> set fact. Native
 /// successor of the retired TypeScript `pmsFrontAttachmentFacts.linkSet`
@@ -369,7 +375,8 @@ const SQL_RD_FILES_FIELD_WRITER_ATTACHMENT: &str = "SELECT erpx_files_field_atta
 pub const RD_FILES_FIELD_TARGET_MARKER: &str = "RD_FILES_FIELD_TARGET_MARKER";
 const SQL_RD_FILES_FIELD_TARGET_MARKER: &str = "SELECT EXISTS(SELECT 1 FROM attachment_sets s WHERE s.company_id=$1 AND s.target_type=$2 AND s.target_id=$3 AND (s.target_type='field_service_visit' OR EXISTS(SELECT 1 FROM attachment_links l LEFT JOIN upload_intents u ON u.id=l.upload_intent_id LEFT JOIN attachment_sets us ON us.id=u.attachment_set_id WHERE l.set_id=s.id AND (u.owner_type='field_service_visit' OR us.target_type='field_service_visit' OR erpx_files_field_attachment_owned(l.attachment_id))) OR EXISTS(SELECT 1 FROM upload_intents u WHERE u.attachment_set_id=s.id AND (u.owner_type='field_service_visit' OR EXISTS(SELECT 1 FROM attachments a WHERE a.upload_id=u.id AND erpx_files_field_attachment_owned(a.id)))))) marker"; // binds=3
 
-const SQL_RD_FILES_PUBLICATION_IMAGE: &str = "SELECT to_jsonb(publication)::text image FROM attachment_publications publication WHERE id=$1"; // binds=1
+const SQL_RD_FILES_PUBLICATION_IMAGE: &str =
+    "SELECT to_jsonb(publication)::text image FROM attachment_publications publication WHERE id=$1"; // binds=1
 pub const RD_FILES_PMS_APPROVED_PUBLICATION: &str = "RD_FILES_PMS_APPROVED_PUBLICATION";
 const SQL_RD_FILES_PMS_APPROVED_PUBLICATION: &str = "SELECT id FROM attachment_publications WHERE id=$1 AND company_id=$2 AND target_type=$3 AND target_id=$4 AND state='approved'"; // binds=4
 pub const RD_FILES_AGENT_LEGACY_POST_IMAGES: &str = "RD_FILES_AGENT_LEGACY_POST_IMAGES";
@@ -384,7 +391,8 @@ const SQL_RD_FILES_PORTAL_SHARED_FILE_ROWS: &str = "SELECT b.company_id,b.id AS 
 pub const RD_FILES_PORTAL_PREVIEW_ROW: &str = "RD_FILES_PORTAL_PREVIEW_ROW";
 const SQL_RD_FILES_PORTAL_PREVIEW_ROW: &str = "SELECT s.company_id,l.id AS link_id,a.id AS attachment_id,\n      a.preview_object_key,a.preview_media_type\n    FROM attachment_links l\n    JOIN attachment_sets s ON s.id=l.set_id AND s.target_type='support_ticket'\n      AND s.purpose_key='customer_shareable' AND s.state='bound'\n    JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id\n      AND a.source_state='available' AND a.preview_object_key IS NOT NULL\n    JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"order_id\",\"customer_id\",\"title\",\"issue\",\"owner_id\",\"due_date\",\"status\",\"blocked_reason\",\"resolution\",\"resolved_by\",\"resolved_at\",\"confirmation_note_id\",\"confirmation_note_version\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"sla_policy_id\",\"sla_policy_version\",\"sla_clock_json\",\"source_kind\",\"confirmed_by\",\"confirmed_at\",\"confirmation_reason\",\"source_record_json\" FROM support_tickets) t ON t.id=s.target_id AND t.company_id=s.company_id AND t.source_kind='sales_order'\n    JOIN (SELECT \"id\",\"company_id\",\"order_id\",\"customer_id\",\"email\",\"expires_at\",\"status\",\"reason\",\"created_by\",\"approved_by\",\"reviewed_at\",\"version\",\"created_at\",\"updated_at\" FROM customer_access_bindings) b ON b.order_id=t.order_id AND b.company_id=t.company_id\n      AND b.email=$1 AND b.status='approved' AND b.expires_at>$2\n    JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders) o ON o.id=b.order_id AND o.company_id=b.company_id AND o.party_id=b.customer_id\n      AND o.kind IN ('sales','quote') AND o.state IN ('confirmed','converted','partially_fulfilled','fulfilled')\n    JOIN (SELECT \"binding_id\",\"user_id\",\"email\",\"bound_at\" FROM customer_access_identities) i ON i.binding_id=b.id AND i.user_id=$3 AND i.email=$4\n    WHERE l.id=$5 AND l.state='bound' AND TRUE"; // binds=5
 pub const RD_FILES_COLLABORATION_MESSAGE_SOURCE: &str = "RD_FILES_COLLABORATION_MESSAGE_SOURCE";
-const SQL_RD_FILES_COLLABORATION_MESSAGE_SOURCE: &str = "SELECT object_key,checksum_sha256 FROM attachments WHERE id=$1 AND company_id=$2"; // binds=2
+const SQL_RD_FILES_COLLABORATION_MESSAGE_SOURCE: &str =
+    "SELECT object_key,checksum_sha256 FROM attachments WHERE id=$1 AND company_id=$2"; // binds=2
 pub const RD_FILES_PORTAL_DENIED_READ_AUDITS: &str = "RD_FILES_PORTAL_DENIED_READ_AUDITS";
 const SQL_RD_FILES_PORTAL_DENIED_READ_AUDITS: &str = "SELECT event.id,event.reason,to_jsonb(event)::text witness FROM attachment_access_events event JOIN attachment_links link ON link.id=event.link_id AND link.attachment_id=event.attachment_id JOIN attachment_sets native_set ON native_set.id=link.set_id AND native_set.company_id=event.company_id WHERE event.company_id=$1 AND event.actor_id=$2 AND event.link_id=$3 AND event.outcome='denied' AND event.variant IN ('original','preview') ORDER BY event.id"; // binds=3
 pub const RD_FILES_LEGAL_PORTAL_READABLE: &str = "RD_FILES_LEGAL_PORTAL_READABLE";
@@ -392,13 +400,16 @@ const SQL_RD_FILES_LEGAL_PORTAL_READABLE: &str = "SELECT l.id AS link_id,l.attac
 pub const RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK: &str = "RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK";
 const SQL_RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK: &str = "LOCK TABLE attachments,upload_intents,attachment_links,attachment_sets,attachment_scan_attempts,attachment_storage_ledger,attachment_publications,attachment_orphan_preservations IN SHARE ROW EXCLUSIVE MODE"; // binds=0
 pub const RD_FILES_CLAIM_LEGACY_SCAN: &str = "RD_FILES_CLAIM_LEGACY_SCAN";
-const SQL_RD_FILES_CLAIM_LEGACY_SCAN: &str = "SELECT * FROM erpx_files_claim_legacy_scan($1,$2,$3,$4)"; // binds=4
+const SQL_RD_FILES_CLAIM_LEGACY_SCAN: &str =
+    "SELECT * FROM erpx_files_claim_legacy_scan($1,$2,$3,$4)"; // binds=4
 pub const RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE: &str = "RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE";
 const SQL_RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE: &str = "SELECT s.company_id,t.id ticket_id,t.order_id,\n jsonb_build_array(to_jsonb(l),to_jsonb(s),to_jsonb(a),to_jsonb(u),to_jsonb(t),to_jsonb(o),\n (SELECT jsonb_agg(to_jsonb(scan) ORDER BY scan.id) FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id),\n (SELECT jsonb_agg(jsonb_build_array(to_jsonb(b),to_jsonb(i)) ORDER BY b.id,i.user_id)\n FROM (SELECT \"id\",\"company_id\",\"order_id\",\"customer_id\",\"email\",\"expires_at\",\"status\",\"reason\",\"created_by\",\"approved_by\",\"reviewed_at\",\"version\",\"created_at\",\"updated_at\" FROM customer_access_bindings) b JOIN (SELECT \"binding_id\",\"user_id\",\"email\",\"bound_at\" FROM customer_access_identities) i ON i.binding_id=b.id\n WHERE b.company_id=t.company_id AND b.order_id=t.order_id AND b.customer_id=o.party_id AND b.email=$1 AND i.user_id=$2 AND i.email=$3))::text image\n FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id AND s.target_type='support_ticket' AND s.purpose_key='customer_shareable'\n LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id LEFT JOIN upload_intents u ON u.id=coalesce(l.upload_intent_id,a.upload_id) AND u.company_id=s.company_id\n JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"order_id\",\"customer_id\",\"title\",\"issue\",\"owner_id\",\"due_date\",\"status\",\"blocked_reason\",\"resolution\",\"resolved_by\",\"resolved_at\",\"confirmation_note_id\",\"confirmation_note_version\",\"version\",\"created_by\",\"created_at\",\"updated_at\",\"sla_policy_id\",\"sla_policy_version\",\"sla_clock_json\",\"source_kind\",\"confirmed_by\",\"confirmed_at\",\"confirmation_reason\",\"source_record_json\" FROM support_tickets) t ON t.id=s.target_id AND t.company_id=s.company_id AND t.source_kind='sales_order'\n JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders) o ON o.id=t.order_id AND o.company_id=t.company_id\n WHERE l.id=$4"; // binds=4
 pub const RD_FILES_SET_TARGET_TYPE: &str = "RD_FILES_SET_TARGET_TYPE";
-const SQL_RD_FILES_SET_TARGET_TYPE: &str = "SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
+const SQL_RD_FILES_SET_TARGET_TYPE: &str =
+    "SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
 pub const RD_FILES_PUBLICATION_CONTENT_LOCK: &str = "RD_FILES_PUBLICATION_CONTENT_LOCK";
-const SQL_RD_FILES_PUBLICATION_CONTENT_LOCK: &str = "LOCK TABLE attachment_publications IN SHARE ROW EXCLUSIVE MODE"; // binds=0
+const SQL_RD_FILES_PUBLICATION_CONTENT_LOCK: &str =
+    "LOCK TABLE attachment_publications IN SHARE ROW EXCLUSIVE MODE"; // binds=0
 pub const RD_FILES_SET_PURPOSES: &str = "RD_FILES_SET_PURPOSES";
 const SQL_RD_FILES_SET_PURPOSES: &str = "SELECT id,purpose_key,component_kind,component_ref FROM attachment_sets WHERE company_id=$1 AND id = ANY(ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))"; // binds=2
 
@@ -422,9 +433,11 @@ const SQL_RD_FILES_ECOMMERCE_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::
 const SQL_RD_FILES_AGENT_IMAGE_SOURCE: &str = "SELECT a.object_key,a.checksum_sha256,a.media_type,a.bytes FROM attachments a JOIN social_post_drafts d ON d.id=a.owner_id WHERE a.id=$1 AND d.company_id=$2 AND a.owner_type='social_draft' AND (d.published_post_id=$3 OR (d.edit_post_id=$4 AND d.edit_saved_version IS NOT NULL) OR (d.comment_parent_post_id=$5 AND d.published_comment_id=$6)) AND a.revoked_at IS NULL AND a.media_type IN ('image/jpeg','image/png','image/webp')"; // binds=6
 
 pub const RD_FILES_FINANCE_FIELD_JOURNAL_OWNED: &str = "RD_FILES_FINANCE_FIELD_JOURNAL_OWNED";
-const SQL_RD_FILES_FINANCE_FIELD_JOURNAL_OWNED: &str = "SELECT erpx_finance_field_journal_owned($1,NULL) marker"; // binds=1
+const SQL_RD_FILES_FINANCE_FIELD_JOURNAL_OWNED: &str =
+    "SELECT erpx_finance_field_journal_owned($1,NULL) marker"; // binds=1
 pub const RD_FILES_FINANCE_FIELD_PAYMENT_OWNED: &str = "RD_FILES_FINANCE_FIELD_PAYMENT_OWNED";
-const SQL_RD_FILES_FINANCE_FIELD_PAYMENT_OWNED: &str = "SELECT erpx_finance_field_payment_owned($1) marker"; // binds=1
+const SQL_RD_FILES_FINANCE_FIELD_PAYMENT_OWNED: &str =
+    "SELECT erpx_finance_field_payment_owned($1) marker"; // binds=1
 
 const SQL_RD_FILES_PORTAL_TARGET_SET: &str = "SELECT s.target_id,s.target_type,s.purpose_key FROM attachment_sets s WHERE s.id=$1 AND s.target_type='customer_access_binding' AND s.purpose_key='customer_support_evidence'"; // binds=1
 pub const RD_FILES_PORTAL_TARGET_LINK: &str = "RD_FILES_PORTAL_TARGET_LINK";
@@ -434,13 +447,15 @@ const SQL_RD_FILES_PORTAL_TARGET_UPLOAD: &str = "SELECT s.target_id,s.target_typ
 pub const RD_FILES_PORTAL_PREVIEW_AUDITS: &str = "RD_FILES_PORTAL_PREVIEW_AUDITS";
 const SQL_RD_FILES_PORTAL_PREVIEW_AUDITS: &str = "SELECT event.id,to_jsonb(event)::text image FROM attachment_access_events event WHERE event.link_id=$1 AND event.actor_id=$2 AND event.variant='preview' AND event.outcome='allowed' ORDER BY event.id"; // binds=2
 
-const SQL_RD_FILES_LEGACY_SOURCE_ALLOWED: &str = "SELECT erpx_files_legacy_cleanup_source_allowed($1) AS allowed"; // binds=1
+const SQL_RD_FILES_LEGACY_SOURCE_ALLOWED: &str =
+    "SELECT erpx_files_legacy_cleanup_source_allowed($1) AS allowed"; // binds=1
 pub const RD_FILES_LEGACY_OBJECT_ALLOWED: &str = "RD_FILES_LEGACY_OBJECT_ALLOWED";
 const SQL_RD_FILES_LEGACY_OBJECT_ALLOWED: &str = "SELECT erpx_files_legacy_cleanup_object_allowed($1,$2) AND NOT EXISTS(SELECT 1 FROM field_upload_publication_pins WHERE company_id=$3 AND object_key=$4 AND state='active') AND NOT EXISTS(SELECT 1 FROM field_upload_object_cleanup_claims WHERE company_id=$5 AND object_key=$6) AND NOT EXISTS(SELECT 1 FROM upload_intents u LEFT JOIN attachment_sets s ON s.id=u.attachment_set_id WHERE u.company_id=$7 AND $8 IN (u.staging_key,u.quarantine_key,u.final_key) AND (erpx_files_native_target_owned(u.owner_type,u.owner_id) OR erpx_files_native_target_owned(s.target_type,s.target_id))) AS allowed"; // binds=8
 pub const RD_FILES_UPLOAD_OBJECT_REFERENCED: &str = "RD_FILES_UPLOAD_OBJECT_REFERENCED";
 const SQL_RD_FILES_UPLOAD_OBJECT_REFERENCED: &str = "SELECT 1 WHERE EXISTS(SELECT 1 FROM attachments WHERE company_id=$1 AND (object_key=$2 OR preview_object_key=$3)) OR EXISTS(SELECT 1 FROM attachment_storage_ledger WHERE company_id=$4 AND object_key=$5) OR EXISTS(SELECT 1 FROM upload_intents WHERE company_id=$6 AND id<>$7 AND $8 IN (staging_key,quarantine_key,final_key))"; // binds=8
 pub const RD_FILES_FIELD_ATTACHMENT_OWNED: &str = "RD_FILES_FIELD_ATTACHMENT_OWNED";
-const SQL_RD_FILES_FIELD_ATTACHMENT_OWNED: &str = "SELECT erpx_files_field_attachment_owned($1) AS owned"; // binds=1
+const SQL_RD_FILES_FIELD_ATTACHMENT_OWNED: &str =
+    "SELECT erpx_files_field_attachment_owned($1) AS owned"; // binds=1
 
 const SQL_RD_FILES_ORPHAN_PENDING: &str = "SELECT 1 FROM attachment_orphan_preservations p WHERE p.object_key=$1 AND NOT EXISTS(SELECT 1 FROM attachment_orphan_preservation_events e WHERE e.preservation_id=p.id AND e.event_kind='restored')"; // binds=1
 pub const RD_FILES_TASK_PRIVATE_SOURCE: &str = "RD_FILES_TASK_PRIVATE_SOURCE";
@@ -477,10 +492,6 @@ pub const RD_FILES_MARKETING_IMAGE: &str = "RD_FILES_MARKETING_IMAGE";
 const SQL_RD_FILES_MARKETING_IMAGE: &str = "SELECT jsonb_build_array(to_jsonb(p),to_jsonb(l),to_jsonb(s),to_jsonb(a))::text image FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id WHERE p.id=$1 AND p.company_id=$2 AND p.target_type='marketing_asset' AND p.target_id=$3 AND s.company_id=p.company_id AND a.company_id=p.company_id"; // binds=3
 
 const SQL_RD_FILES_SUPPORT_SHARED: &str = "SELECT link.id \"linkId\",COALESCE(NULLIF(link.caption,''),'Shared support document') label,true \"previewAvailable\" FROM attachment_sets evidence_set JOIN attachment_links link ON link.set_id=evidence_set.id AND link.state='bound' JOIN attachments attachment ON attachment.id=link.attachment_id AND attachment.company_id=evidence_set.company_id WHERE evidence_set.company_id=$1 AND evidence_set.target_type='support_ticket' AND evidence_set.target_id=$2 AND evidence_set.purpose_key='customer_shareable' AND evidence_set.state='bound' AND attachment.source_state='available' AND attachment.revoked_at IS NULL AND attachment.preview_object_key IS NOT NULL ORDER BY link.bound_at,link.id"; // binds=2
-pub const RD_FILES_SUPPORT_PREVIEW: &str = "RD_FILES_SUPPORT_PREVIEW";
-const SQL_RD_FILES_SUPPORT_PREVIEW: &str = "SELECT attachment.id \"attachmentId\",attachment.preview_object_key \"objectKey\",attachment.preview_media_type \"mediaType\",jsonb_build_array(to_jsonb(evidence_set),to_jsonb(link),to_jsonb(attachment),to_jsonb(intent),(SELECT jsonb_agg(to_jsonb(scan) ORDER BY scan.id) FROM attachment_scan_attempts scan WHERE scan.attachment_id=attachment.id))::text witness FROM attachment_sets evidence_set JOIN attachment_links link ON link.set_id=evidence_set.id AND link.state='bound' JOIN attachments attachment ON attachment.id=link.attachment_id AND attachment.company_id=evidence_set.company_id LEFT JOIN upload_intents intent ON intent.id=COALESCE(link.upload_intent_id,attachment.upload_id) AND intent.company_id=evidence_set.company_id WHERE evidence_set.company_id=$1 AND evidence_set.target_type='support_ticket' AND evidence_set.target_id=$2 AND evidence_set.purpose_key='customer_shareable' AND evidence_set.state='bound' AND attachment.source_state='available' AND attachment.revoked_at IS NULL AND attachment.preview_object_key IS NOT NULL AND link.id=$3"; // binds=3
-pub const RD_FILES_SUPPORT_ACCESS_IMAGE: &str = "RD_FILES_SUPPORT_ACCESS_IMAGE";
-const SQL_RD_FILES_SUPPORT_ACCESS_IMAGE: &str = "SELECT to_jsonb(event)::text image FROM attachment_access_events event WHERE id=$1"; // binds=1
 pub const RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS: &str = "RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS";
 const SQL_RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS: &str = "SELECT ia.inspection_id,ia.ordinal,a.id,a.original_name,a.media_type,a.bytes,a.checksum_sha256 FROM (SELECT \"inspection_id\",\"attachment_id\",\"ordinal\" FROM inventory_quality_inspection_attachments) ia JOIN (SELECT \"id\",\"hold_id\",\"reviewed_version\",\"result\",\"evidence\",\"inspected_by\",\"created_at\",\"spec_id\",\"spec_version\" FROM inventory_quality_inspections) i ON i.id=ia.inspection_id JOIN attachments a ON a.id=ia.attachment_id AND a.revoked_at IS NULL WHERE i.hold_id=$1 ORDER BY i.created_at,ia.ordinal"; // binds=1
 
@@ -493,7 +504,8 @@ const SQL_RD_FILES_BETA_MANAGEMENT_STORAGE: &str = "SELECT COALESCE(SUM(a.bytes)
 pub const RD_FILES_ORPHAN_SEALED: &str = "RD_FILES_ORPHAN_SEALED";
 const SQL_RD_FILES_ORPHAN_SEALED: &str = "SELECT id,object_sha256,manifest_sha256,bytes,preservation_mode FROM attachment_orphan_preservations WHERE object_key=$1"; // binds=1
 pub const RD_FILES_ORPHAN_PRIOR: &str = "RD_FILES_ORPHAN_PRIOR";
-const SQL_RD_FILES_ORPHAN_PRIOR: &str = "SELECT * FROM attachment_orphan_preservations WHERE object_key=$1"; // binds=1
+const SQL_RD_FILES_ORPHAN_PRIOR: &str =
+    "SELECT * FROM attachment_orphan_preservations WHERE object_key=$1"; // binds=1
 pub const RD_FILES_ORPHAN_RESTORED: &str = "RD_FILES_ORPHAN_RESTORED";
 const SQL_RD_FILES_ORPHAN_RESTORED: &str = "SELECT 1 FROM attachment_orphan_preservation_events WHERE preservation_id=$1 AND event_kind='restored'"; // binds=1
 
@@ -553,7 +565,8 @@ const SQL_RD_FILES_RECONCILE_PUBLICATIONS: &str = "SELECT publication.id FROM at
 pub const RD_FILES_RECONCILE_STORED_LEDGER: &str = "RD_FILES_RECONCILE_STORED_LEDGER";
 const SQL_RD_FILES_RECONCILE_STORED_LEDGER: &str = "SELECT 1 FROM attachment_storage_ledger WHERE company_id=$1 AND attachment_id=$2 AND variant=$3 AND object_key=$4 AND bytes=$5 AND state='stored'"; // binds=5
 pub const RD_FILES_ORPHAN_PRESENT: &str = "RD_FILES_ORPHAN_PRESENT";
-const SQL_RD_FILES_ORPHAN_PRESENT: &str = "SELECT to_regclass('attachment_orphan_preservations') present"; // binds=0
+const SQL_RD_FILES_ORPHAN_PRESENT: &str =
+    "SELECT to_regclass('attachment_orphan_preservations') present"; // binds=0
 pub const RD_FILES_ORPHAN_PRESERVED: &str = "RD_FILES_ORPHAN_PRESERVED";
 const SQL_RD_FILES_ORPHAN_PRESERVED: &str = "SELECT p.* FROM attachment_orphan_preservations p WHERE EXISTS(SELECT 1 FROM attachment_orphan_preservation_events e WHERE e.preservation_id=p.id AND e.event_kind='preserved') AND NOT EXISTS(SELECT 1 FROM attachment_orphan_preservation_events e WHERE e.preservation_id=p.id AND e.event_kind='restored')"; // binds=0
 pub const RD_FILES_RECONCILE_PUBLICATION_ROWS: &str = "RD_FILES_RECONCILE_PUBLICATION_ROWS";
@@ -563,7 +576,8 @@ const SQL_RD_FILES_RECONCILE_DERIVATIVE_ROWS: &str = "SELECT derivative.id,deriv
 pub const RD_FILES_RECONCILE_UPLOAD_INTENTS: &str = "RD_FILES_RECONCILE_UPLOAD_INTENTS";
 const SQL_RD_FILES_RECONCILE_UPLOAD_INTENTS: &str = "SELECT staging_key,quarantine_key,final_key FROM upload_intents WHERE status IN ('pending','uploaded')"; // binds=0
 pub const RD_FILES_LEDGER_STORED_BYTES: &str = "RD_FILES_LEDGER_STORED_BYTES";
-const SQL_RD_FILES_LEDGER_STORED_BYTES: &str = "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE state='stored'"; // binds=0
+const SQL_RD_FILES_LEDGER_STORED_BYTES: &str =
+    "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE state='stored'"; // binds=0
 pub const RD_FILES_LEDGER_DUPLICATE_KEYS: &str = "RD_FILES_LEDGER_DUPLICATE_KEYS";
 const SQL_RD_FILES_LEDGER_DUPLICATE_KEYS: &str = "SELECT count(*) AS count FROM (SELECT object_key FROM attachment_storage_ledger WHERE state='stored' GROUP BY object_key HAVING count(*)>1) duplicates"; // binds=0
 
@@ -575,23 +589,28 @@ const SQL_RD_FILES_SETS_OWN: &str = "SELECT * FROM attachment_sets WHERE company
 
 const SQL_RD_FILES_SOURCE_STATE: &str = "SELECT source_state FROM attachments WHERE id=$1"; // binds=1
 pub const RD_FILES_SOURCE_STATE_HOLD: &str = "RD_FILES_SOURCE_STATE_HOLD";
-const SQL_RD_FILES_SOURCE_STATE_HOLD: &str = "SELECT source_state,legal_hold FROM attachments WHERE id=$1"; // binds=1
+const SQL_RD_FILES_SOURCE_STATE_HOLD: &str =
+    "SELECT source_state,legal_hold FROM attachments WHERE id=$1"; // binds=1
 pub const RD_FILES_LINK_RETENTION: &str = "RD_FILES_LINK_RETENTION";
 const SQL_RD_FILES_LINK_RETENTION: &str = "SELECT count(*) FILTER(WHERE l.state IN ('draft','bound')) active_links, count(*) FILTER(WHERE l.state IN ('expired','withdrawn') AND l.expires_at<=$1) closed_due_links, count(*) FILTER(WHERE s.retention_policy_key IS NOT NULL AND (s.destruction_mode IS DISTINCT FROM 'automatic' OR s.retain_until IS NULL)) review_obligations, max(s.retain_until) FILTER(WHERE s.retention_policy_key IS NOT NULL) retain_until FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.attachment_id=$2"; // binds=2
 pub const RD_FILES_DRAFT_SET_TARGETS: &str = "RD_FILES_DRAFT_SET_TARGETS";
 const SQL_RD_FILES_DRAFT_SET_TARGETS: &str = "SELECT DISTINCT set_row.company_id,set_row.target_id FROM attachment_sets set_row WHERE set_row.target_type='leave_request' AND set_row.state='draft' AND (EXISTS(SELECT 1 FROM attachment_links link WHERE link.set_id=set_row.id AND link.state='draft' AND link.expires_at<=$1) OR (NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.set_id=set_row.id) AND set_row.created_at<=$2)) ORDER BY set_row.company_id,set_row.target_id"; // binds=2
 pub const RD_FILES_LEGAL_ADVISORY: &str = "RD_FILES_LEGAL_ADVISORY";
-const SQL_RD_FILES_LEGAL_ADVISORY: &str = "SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))"; // binds=0
+const SQL_RD_FILES_LEGAL_ADVISORY: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))"; // binds=0
 pub const RD_FILES_ATTACHMENT_AVAILABLE_LOCK: &str = "RD_FILES_ATTACHMENT_AVAILABLE_LOCK";
-const SQL_RD_FILES_ATTACHMENT_AVAILABLE_LOCK: &str = "SELECT id FROM attachments WHERE id=$1 AND source_state='available' FOR UPDATE"; // binds=1
+const SQL_RD_FILES_ATTACHMENT_AVAILABLE_LOCK: &str =
+    "SELECT id FROM attachments WHERE id=$1 AND source_state='available' FOR UPDATE"; // binds=1
 pub const RD_FILES_ATTACHMENT_OBJECT_KEYS: &str = "RD_FILES_ATTACHMENT_OBJECT_KEYS";
 const SQL_RD_FILES_ATTACHMENT_OBJECT_KEYS: &str = "SELECT a.id,a.company_id,a.object_key,a.preview_object_key FROM attachments a WHERE a.source_state='destroyed' AND a.legal_hold=0 AND NOT erpx_files_field_attachment_owned(a.id) AND NOT EXISTS(SELECT 1 FROM attachment_events e WHERE e.attachment_id=a.id AND e.action='source.bytes_deleted') ORDER BY a.destroyed_at,a.id LIMIT 100"; // binds=0
 pub const RD_FILES_ATTACHMENT_LOCK: &str = "RD_FILES_ATTACHMENT_LOCK";
 const SQL_RD_FILES_ATTACHMENT_LOCK: &str = "SELECT company_id,object_key,preview_object_key,source_state,legal_hold FROM attachments WHERE id=$1 FOR UPDATE"; // binds=1
 pub const RD_FILES_SOURCE_BYTES_DELETED: &str = "RD_FILES_SOURCE_BYTES_DELETED";
-const SQL_RD_FILES_SOURCE_BYTES_DELETED: &str = "SELECT 1 FROM attachment_events WHERE attachment_id=$1 AND action='source.bytes_deleted'"; // binds=1
+const SQL_RD_FILES_SOURCE_BYTES_DELETED: &str =
+    "SELECT 1 FROM attachment_events WHERE attachment_id=$1 AND action='source.bytes_deleted'"; // binds=1
 pub const RD_FILES_LEDGER_OBJECT_KEYS: &str = "RD_FILES_LEDGER_OBJECT_KEYS";
-const SQL_RD_FILES_LEDGER_OBJECT_KEYS: &str = "SELECT object_key FROM attachment_storage_ledger WHERE attachment_id=$1"; // binds=1
+const SQL_RD_FILES_LEDGER_OBJECT_KEYS: &str =
+    "SELECT object_key FROM attachment_storage_ledger WHERE attachment_id=$1"; // binds=1
 
 const SQL_RD_FILES_DRAFT_SET_COUNT: &str = "SELECT count(DISTINCT candidate.id) AS count FROM attachment_sets candidate WHERE candidate.company_id=$1 AND candidate.id = ANY(ARRAY(SELECT jsonb_array_elements_text($2::jsonb))) AND EXISTS(SELECT 1 FROM attachment_events event WHERE set_id=candidate.id AND event.company_id=candidate.company_id AND event.action='set.created' AND COALESCE((event.details_json::jsonb->>'compatibilityAdapter')::boolean,false)=true)"; // binds=2
 pub const RD_FILES_DRAFT_LINK_ROWS: &str = "RD_FILES_DRAFT_LINK_ROWS";
@@ -601,7 +620,8 @@ const SQL_RD_FILES_BOUND_LINK_SOURCE: &str = "SELECT l.id link_id,l.attachment_i
 pub const RD_FILES_PUBLICATION_NEXT_REVISION: &str = "RD_FILES_PUBLICATION_NEXT_REVISION";
 const SQL_RD_FILES_PUBLICATION_NEXT_REVISION: &str = "SELECT COALESCE(max(revision),0)+1 AS next_revision FROM attachment_publications WHERE company_id=$1 AND target_type=$2 AND target_id=$3"; // binds=3
 pub const RD_FILES_PUBLICATION_DERIVATIVE_BY_ID: &str = "RD_FILES_PUBLICATION_DERIVATIVE_BY_ID";
-const SQL_RD_FILES_PUBLICATION_DERIVATIVE_BY_ID: &str = "SELECT * FROM attachment_publications WHERE id=$1"; // binds=1
+const SQL_RD_FILES_PUBLICATION_DERIVATIVE_BY_ID: &str =
+    "SELECT * FROM attachment_publications WHERE id=$1"; // binds=1
 pub const RD_FILES_PUBLICATION_LIST_APPROVED: &str = "RD_FILES_PUBLICATION_LIST_APPROVED";
 const SQL_RD_FILES_PUBLICATION_LIST_APPROVED: &str = "SELECT id,source_link_id,target_type,target_id,derivative_media_type,derivative_checksum_sha256,derivative_bytes,alt_text,ordinal,revision,state,created_by,created_at,approved_by,approved_at,revoked_by,revoked_at,revocation_reason FROM attachment_publications publication WHERE company_id=$1 AND target_type=$2 AND target_id=$3 AND EXISTS(SELECT 1 FROM attachment_links link JOIN attachment_sets set_row ON set_row.id=link.set_id WHERE link.id=publication.source_link_id AND set_row.company_id=publication.company_id) AND state='approved' ORDER BY ordinal,revision,id"; // binds=3
 pub const RD_FILES_PUBLICATION_LIST_MANAGE: &str = "RD_FILES_PUBLICATION_LIST_MANAGE";
@@ -612,15 +632,18 @@ pub const RD_FILES_PUBLICATION_SETTINGS: &str = "RD_FILES_PUBLICATION_SETTINGS";
 const SQL_RD_FILES_PUBLICATION_SETTINGS: &str = "SELECT p.*,s.component_kind,s.purpose_key,s.target_type source_target_type,s.target_id source_target_id FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id WHERE p.id=$1 AND p.company_id=$2"; // binds=2
 pub const RD_FILES_PUBLICATION_REORDER_EVENT: &str = "RD_FILES_PUBLICATION_REORDER_EVENT";
 const SQL_RD_FILES_PUBLICATION_REORDER_EVENT: &str = "SELECT details_json FROM attachment_events WHERE id=$1 AND company_id=$2 AND actor_id=$3 AND action='publication.reordered'"; // binds=3
-pub const RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE: &str = "RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE";
+pub const RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE: &str =
+    "RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE";
 const SQL_RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE: &str = "SELECT version FROM attachment_publication_orders WHERE company_id=$1 AND target_type=$2 AND target_id=$3 FOR UPDATE"; // binds=3
 pub const RD_FILES_PUBLICATION_IDS: &str = "RD_FILES_PUBLICATION_IDS";
 const SQL_RD_FILES_PUBLICATION_IDS: &str = "SELECT id FROM attachment_publications WHERE company_id=$1 AND target_type=$2 AND target_id=$3 AND state<>'revoked' ORDER BY id"; // binds=3
 pub const RD_FILES_PUBLICATION_DETAIL: &str = "RD_FILES_PUBLICATION_DETAIL";
 const SQL_RD_FILES_PUBLICATION_DETAIL: &str = "SELECT p.*,s.target_type source_target_type,s.target_id source_target_id,s.component_kind,s.purpose_key FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id WHERE p.id=$1 AND p.company_id=$2"; // binds=2
 pub const RD_FILES_PUBLICATION_STATE_LOCK: &str = "RD_FILES_PUBLICATION_STATE_LOCK";
-const SQL_RD_FILES_PUBLICATION_STATE_LOCK: &str = "SELECT state FROM attachment_publications WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
-pub const RD_FILES_PUBLICATION_APPROVED_DERIVATIVE: &str = "RD_FILES_PUBLICATION_APPROVED_DERIVATIVE";
+const SQL_RD_FILES_PUBLICATION_STATE_LOCK: &str =
+    "SELECT state FROM attachment_publications WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
+pub const RD_FILES_PUBLICATION_APPROVED_DERIVATIVE: &str =
+    "RD_FILES_PUBLICATION_APPROVED_DERIVATIVE";
 const SQL_RD_FILES_PUBLICATION_APPROVED_DERIVATIVE: &str = "SELECT derivative_object_key,derivative_media_type,derivative_checksum_sha256,alt_text,revision FROM attachment_publications WHERE id=$1 AND state='approved'"; // binds=1
 pub const RD_FILES_ATTACHMENT_STAR: &str = "RD_FILES_ATTACHMENT_STAR";
 const SQL_RD_FILES_ATTACHMENT_STAR: &str = "SELECT * FROM attachments WHERE id=$1"; // binds=1
@@ -665,20 +688,24 @@ const SQL_RD_FILES_ASSERT_LEGACY_WRITER: &str = "SELECT erpx_files_assert_legacy
 pub const RD_FILES_ASSERT_LEGACY_SCAN: &str = "RD_FILES_ASSERT_LEGACY_SCAN";
 const SQL_RD_FILES_ASSERT_LEGACY_SCAN: &str = "SELECT erpx_files_assert_legacy_scan($1,$2,$3)"; // binds=3
 pub const RD_FILES_SET_LOCK: &str = "RD_FILES_SET_LOCK";
-const SQL_RD_FILES_SET_LOCK: &str = "SELECT state FROM attachment_sets WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
+const SQL_RD_FILES_SET_LOCK: &str =
+    "SELECT state FROM attachment_sets WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
 pub const RD_FILES_SET_BY_ID_FOR_UPDATE: &str = "RD_FILES_SET_BY_ID_FOR_UPDATE";
-const SQL_RD_FILES_SET_BY_ID_FOR_UPDATE: &str = "SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
+const SQL_RD_FILES_SET_BY_ID_FOR_UPDATE: &str =
+    "SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
 pub const RD_FILES_SANITIZATION_ATTESTED: &str = "RD_FILES_SANITIZATION_ATTESTED";
 const SQL_RD_FILES_SANITIZATION_ATTESTED: &str = "SELECT 1 FROM attachment_events attested WHERE attested.set_id=$1 AND attested.company_id=$2 AND attested.action='sanitization.attested' AND attested.created_at>=COALESCE((SELECT max(changed.created_at) FROM attachment_events changed WHERE changed.set_id=attested.set_id AND changed.action IN ('file.reserved','link.reused','link.withdrawn')),0) ORDER BY attested.created_at DESC LIMIT 1"; // binds=2
 pub const RD_FILES_PUBLICATION_BY_ID: &str = "RD_FILES_PUBLICATION_BY_ID";
-const SQL_RD_FILES_PUBLICATION_BY_ID: &str = "SELECT * FROM attachment_publications WHERE id=$1 AND company_id=$2"; // binds=2
+const SQL_RD_FILES_PUBLICATION_BY_ID: &str =
+    "SELECT * FROM attachment_publications WHERE id=$1 AND company_id=$2"; // binds=2
 pub const RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE: &str = "RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE";
-const SQL_RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE: &str = "SELECT * FROM attachment_publications WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
+const SQL_RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE: &str =
+    "SELECT * FROM attachment_publications WHERE id=$1 AND company_id=$2 FOR UPDATE"; // binds=2
 pub const RD_FILES_ATTACHMENT_CHECKSUM: &str = "RD_FILES_ATTACHMENT_CHECKSUM";
-const SQL_RD_FILES_ATTACHMENT_CHECKSUM: &str = "SELECT checksum_sha256,source_state FROM attachments WHERE id=$1 AND company_id=$2"; // binds=2
+const SQL_RD_FILES_ATTACHMENT_CHECKSUM: &str =
+    "SELECT checksum_sha256,source_state FROM attachments WHERE id=$1 AND company_id=$2"; // binds=2
 pub const RD_FILES_DRAFT_LINK_COUNT: &str = "RD_FILES_DRAFT_LINK_COUNT";
 const SQL_RD_FILES_DRAFT_LINK_COUNT: &str = "SELECT count(*) AS count FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.set_id=$1 AND s.company_id=$2 AND l.state IN ('draft','bound')"; // binds=2
-
 
 const SQL_RD_FILES_PUBLICATION_ORDER_VERSION: &str = "SELECT version FROM attachment_publication_orders WHERE company_id=$1 AND target_type=$2 AND target_id=$3"; // binds=3
 
@@ -695,57 +722,156 @@ const SQL_RD_RECORDS_EVIDENCE_SETS: &str = "SELECT target_type FROM attachment_s
 pub const RD_LEGAL_CORPUS_SOURCE_LINK: &str = "RD_LEGAL_CORPUS_SOURCE_LINK";
 const SQL_RD_LEGAL_CORPUS_SOURCE_LINK: &str = "SELECT 1 FROM attachment_links l JOIN attachments f ON f.id=l.attachment_id WHERE l.id=$1 AND l.state='bound' AND f.company_id=$2 AND f.source_state='available' AND f.revoked_at IS NULL AND f.checksum_sha256=$3"; // binds=3
 
-
-pub struct NativeGuard { pub kind: &'static str, pub condition: &'static str, pub bind_count: usize }
+pub struct NativeGuard {
+    pub kind: &'static str,
+    pub condition: &'static str,
+    pub bind_count: usize,
+}
 pub const FILES_GUARD_SOCIAL_PUBLISH_IMAGE: &str = "files_guard_social_publish_image";
-const GUARD_FILES_GUARD_SOCIAL_PUBLISH_IMAGE: NativeGuard = NativeGuard { kind: FILES_GUARD_SOCIAL_PUBLISH_IMAGE, condition: "EXISTS(SELECT 1 FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND a.owner_id=? AND d.company_id=? AND a.revoked_at IS NULL AND a.media_type IN ('image/jpeg','image/png','image/webp') AND u.owner_type='social_draft' AND u.owner_id=d.id AND u.status='ready')", bind_count: 3 };
+const GUARD_FILES_GUARD_SOCIAL_PUBLISH_IMAGE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_SOCIAL_PUBLISH_IMAGE,
+    condition: "EXISTS(SELECT 1 FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND a.owner_id=? AND d.company_id=? AND a.revoked_at IS NULL AND a.media_type IN ('image/jpeg','image/png','image/webp') AND u.owner_type='social_draft' AND u.owner_id=d.id AND u.status='ready')",
+    bind_count: 3,
+};
 pub const FILES_GUARD_SOCIAL_NO_PENDING_UPLOADS: &str = "files_guard_social_no_pending_uploads";
-const GUARD_FILES_GUARD_SOCIAL_NO_PENDING_UPLOADS: NativeGuard = NativeGuard { kind: FILES_GUARD_SOCIAL_NO_PENDING_UPLOADS, condition: "NOT EXISTS(SELECT 1 FROM upload_intents WHERE owner_type='social_draft' AND owner_id=? AND status IN ('pending','uploaded') AND expires_at>?)", bind_count: 2 };
+const GUARD_FILES_GUARD_SOCIAL_NO_PENDING_UPLOADS: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_SOCIAL_NO_PENDING_UPLOADS,
+    condition: "NOT EXISTS(SELECT 1 FROM upload_intents WHERE owner_type='social_draft' AND owner_id=? AND status IN ('pending','uploaded') AND expires_at>?)",
+    bind_count: 2,
+};
 pub const FILES_GUARD_SOCIAL_RETAINED_IMAGE: &str = "files_guard_social_retained_image";
-const GUARD_FILES_GUARD_SOCIAL_RETAINED_IMAGE: NativeGuard = NativeGuard { kind: FILES_GUARD_SOCIAL_RETAINED_IMAGE, condition: "EXISTS(SELECT 1 FROM attachments a JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND (d.published_post_id=? OR (d.edit_post_id=? AND d.edit_saved_version IS NOT NULL)) AND d.company_id=? AND a.revoked_at IS NULL)", bind_count: 4 };
+const GUARD_FILES_GUARD_SOCIAL_RETAINED_IMAGE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_SOCIAL_RETAINED_IMAGE,
+    condition: "EXISTS(SELECT 1 FROM attachments a JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND (d.published_post_id=? OR (d.edit_post_id=? AND d.edit_saved_version IS NOT NULL)) AND d.company_id=? AND a.revoked_at IS NULL)",
+    bind_count: 4,
+};
 pub const FILES_GUARD_SOCIAL_UPLOADED_IMAGE: &str = "files_guard_social_uploaded_image";
-const GUARD_FILES_GUARD_SOCIAL_UPLOADED_IMAGE: NativeGuard = NativeGuard { kind: FILES_GUARD_SOCIAL_UPLOADED_IMAGE, condition: "EXISTS(SELECT 1 FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND a.owner_id=? AND d.author_id=? AND d.company_id=? AND d.edit_post_id=? AND d.edit_post_version=? AND d.edit_saved_version IS NULL AND d.cancelled_at IS NULL AND a.revoked_at IS NULL AND u.owner_type='social_draft' AND u.owner_id=d.id AND u.status='ready')", bind_count: 6 };
+const GUARD_FILES_GUARD_SOCIAL_UPLOADED_IMAGE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_SOCIAL_UPLOADED_IMAGE,
+    condition: "EXISTS(SELECT 1 FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND a.owner_id=? AND d.author_id=? AND d.company_id=? AND d.edit_post_id=? AND d.edit_post_version=? AND d.edit_saved_version IS NULL AND d.cancelled_at IS NULL AND a.revoked_at IS NULL AND u.owner_type='social_draft' AND u.owner_id=d.id AND u.status='ready')",
+    bind_count: 6,
+};
 pub const FILES_GUARD_SOCIAL_COMMENT_IMAGE: &str = "files_guard_social_comment_image";
-const GUARD_FILES_GUARD_SOCIAL_COMMENT_IMAGE: NativeGuard = NativeGuard { kind: FILES_GUARD_SOCIAL_COMMENT_IMAGE, condition: "EXISTS(SELECT 1 FROM attachments a JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND a.owner_id=? AND d.company_id=? AND a.revoked_at IS NULL)", bind_count: 3 };
+const GUARD_FILES_GUARD_SOCIAL_COMMENT_IMAGE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_SOCIAL_COMMENT_IMAGE,
+    condition: "EXISTS(SELECT 1 FROM attachments a JOIN (SELECT id,author_id,company_id,published_post_id,edit_post_id,edit_saved_version,cancelled_at,edit_post_version,comment_parent_post_id,published_comment_id FROM social_post_drafts) d ON d.id=a.owner_id WHERE a.id=? AND a.owner_type='social_draft' AND a.owner_id=? AND d.company_id=? AND a.revoked_at IS NULL)",
+    bind_count: 3,
+};
 pub const FILES_GUARD_LEAVE_CANONICAL_COUNT: &str = "files_guard_leave_canonical_count";
-const GUARD_FILES_GUARD_LEAVE_CANONICAL_COUNT: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_CANONICAL_COUNT, condition: "(SELECT count(*) FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND source.company_id=set_row.company_id AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available')=?", bind_count: 3 };
+const GUARD_FILES_GUARD_LEAVE_CANONICAL_COUNT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_CANONICAL_COUNT,
+    condition: "(SELECT count(*) FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND source.company_id=set_row.company_id AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available')=?",
+    bind_count: 3,
+};
 pub const FILES_GUARD_LEAVE_CANONICAL_EVIDENCE: &str = "files_guard_leave_canonical_evidence";
-const GUARD_FILES_GUARD_LEAVE_CANONICAL_EVIDENCE: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_CANONICAL_EVIDENCE, condition: "EXISTS(SELECT 1 FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND source.company_id=set_row.company_id AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available' AND link.id=? AND source.id=? AND set_row.purpose_key=? AND source.checksum_sha256=? AND COALESCE(source.detected_media_type,source.media_type)=? AND source.bytes=?)", bind_count: 8 };
+const GUARD_FILES_GUARD_LEAVE_CANONICAL_EVIDENCE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_CANONICAL_EVIDENCE,
+    condition: "EXISTS(SELECT 1 FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND source.company_id=set_row.company_id AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available' AND link.id=? AND source.id=? AND set_row.purpose_key=? AND source.checksum_sha256=? AND COALESCE(source.detected_media_type,source.media_type)=? AND source.bytes=?)",
+    bind_count: 8,
+};
 pub const FILES_GUARD_LEAVE_LEGACY_COUNT: &str = "files_guard_leave_legacy_count";
-const GUARD_FILES_GUARD_LEAVE_LEGACY_COUNT: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_LEGACY_COUNT, condition: "(SELECT count(*) FROM attachments source WHERE source.owner_type='leave_request' AND source.owner_id=? AND source.company_id=? AND source.revoked_at IS NULL AND source.source_state='available' AND NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.attachment_id=source.id))=?", bind_count: 3 };
+const GUARD_FILES_GUARD_LEAVE_LEGACY_COUNT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_LEGACY_COUNT,
+    condition: "(SELECT count(*) FROM attachments source WHERE source.owner_type='leave_request' AND source.owner_id=? AND source.company_id=? AND source.revoked_at IS NULL AND source.source_state='available' AND NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.attachment_id=source.id))=?",
+    bind_count: 3,
+};
 pub const FILES_GUARD_LEAVE_LEGACY_EVIDENCE: &str = "files_guard_leave_legacy_evidence";
-const GUARD_FILES_GUARD_LEAVE_LEGACY_EVIDENCE: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_LEGACY_EVIDENCE, condition: "EXISTS(SELECT 1 FROM attachments source WHERE source.id=? AND source.owner_type='leave_request' AND source.owner_id=? AND source.company_id=? AND source.revoked_at IS NULL AND source.source_state='available' AND CASE WHEN source.purpose IN ('medical_certificate','leave_supporting_photo') THEN source.purpose ELSE 'leave_supporting_photo' END=? AND source.checksum_sha256=? AND COALESCE(source.detected_media_type,source.media_type)=? AND source.bytes=? AND NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.attachment_id=source.id))", bind_count: 7 };
+const GUARD_FILES_GUARD_LEAVE_LEGACY_EVIDENCE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_LEGACY_EVIDENCE,
+    condition: "EXISTS(SELECT 1 FROM attachments source WHERE source.id=? AND source.owner_type='leave_request' AND source.owner_id=? AND source.company_id=? AND source.revoked_at IS NULL AND source.source_state='available' AND CASE WHEN source.purpose IN ('medical_certificate','leave_supporting_photo') THEN source.purpose ELSE 'leave_supporting_photo' END=? AND source.checksum_sha256=? AND COALESCE(source.detected_media_type,source.media_type)=? AND source.bytes=? AND NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.attachment_id=source.id))",
+    bind_count: 7,
+};
 pub const FILES_GUARD_LEAVE_NO_PENDING: &str = "files_guard_leave_no_pending";
-const GUARD_FILES_GUARD_LEAVE_NO_PENDING: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_NO_PENDING, condition: "NOT EXISTS(SELECT 1 FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id LEFT JOIN attachments source ON source.id=link.attachment_id AND source.company_id=set_row.company_id LEFT JOIN upload_intents intent ON intent.id=link.upload_intent_id AND intent.company_id=set_row.company_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND set_row.state='draft' AND link.state='draft' AND ((link.attachment_id IS NULL AND intent.id IS NOT NULL) OR (source.id IS NOT NULL AND source.source_state<>'available')))", bind_count: 2 };
+const GUARD_FILES_GUARD_LEAVE_NO_PENDING: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_NO_PENDING,
+    condition: "NOT EXISTS(SELECT 1 FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id LEFT JOIN attachments source ON source.id=link.attachment_id AND source.company_id=set_row.company_id LEFT JOIN upload_intents intent ON intent.id=link.upload_intent_id AND intent.company_id=set_row.company_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND set_row.state='draft' AND link.state='draft' AND ((link.attachment_id IS NULL AND intent.id IS NOT NULL) OR (source.id IS NOT NULL AND source.source_state<>'available')))",
+    bind_count: 2,
+};
 pub const FILES_GUARD_BINDING_SANITIZATION: &str = "files_guard_binding_sanitization";
-const GUARD_FILES_GUARD_BINDING_SANITIZATION: NativeGuard = NativeGuard { kind: FILES_GUARD_BINDING_SANITIZATION, condition: "EXISTS(SELECT 1 FROM attachment_events attested WHERE attested.set_id=? AND attested.company_id=? AND attested.action='sanitization.attested' AND attested.created_at>=COALESCE((SELECT max(changed.created_at) FROM attachment_events changed WHERE changed.set_id=attested.set_id AND changed.action IN ('file.reserved','link.reused','link.withdrawn')),0) ORDER BY attested.created_at DESC LIMIT 1)", bind_count: 2 };
+const GUARD_FILES_GUARD_BINDING_SANITIZATION: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_BINDING_SANITIZATION,
+    condition: "EXISTS(SELECT 1 FROM attachment_events attested WHERE attested.set_id=? AND attested.company_id=? AND attested.action='sanitization.attested' AND attested.created_at>=COALESCE((SELECT max(changed.created_at) FROM attachment_events changed WHERE changed.set_id=attested.set_id AND changed.action IN ('file.reserved','link.reused','link.withdrawn')),0) ORDER BY attested.created_at DESC LIMIT 1)",
+    bind_count: 2,
+};
 pub const FILES_GUARD_BINDING_SET_VERSION: &str = "files_guard_binding_set_version";
-const GUARD_FILES_GUARD_BINDING_SET_VERSION: NativeGuard = NativeGuard { kind: FILES_GUARD_BINDING_SET_VERSION, condition: "EXISTS(SELECT 1 FROM attachment_sets WHERE id=? AND company_id=? AND target_type=? AND target_id=? AND state='draft' AND expected_target_version=? AND policy_version=? AND purpose_key=? AND component_kind=? AND component_ref IS NOT DISTINCT FROM ?)", bind_count: 9 };
+const GUARD_FILES_GUARD_BINDING_SET_VERSION: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_BINDING_SET_VERSION,
+    condition: "EXISTS(SELECT 1 FROM attachment_sets WHERE id=? AND company_id=? AND target_type=? AND target_id=? AND state='draft' AND expected_target_version=? AND policy_version=? AND purpose_key=? AND component_kind=? AND component_ref IS NOT DISTINCT FROM ?)",
+    bind_count: 9,
+};
 pub const FILES_GUARD_BINDING_SET_VERSION_LE: &str = "files_guard_binding_set_version_le";
-const GUARD_FILES_GUARD_BINDING_SET_VERSION_LE: NativeGuard = NativeGuard { kind: FILES_GUARD_BINDING_SET_VERSION_LE, condition: "EXISTS(SELECT 1 FROM attachment_sets WHERE id=? AND company_id=? AND target_type=? AND target_id=? AND state='draft' AND expected_target_version<=? AND policy_version=? AND purpose_key=? AND component_kind=? AND component_ref IS NOT DISTINCT FROM ?)", bind_count: 9 };
+const GUARD_FILES_GUARD_BINDING_SET_VERSION_LE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_BINDING_SET_VERSION_LE,
+    condition: "EXISTS(SELECT 1 FROM attachment_sets WHERE id=? AND company_id=? AND target_type=? AND target_id=? AND state='draft' AND expected_target_version<=? AND policy_version=? AND purpose_key=? AND component_kind=? AND component_ref IS NOT DISTINCT FROM ?)",
+    bind_count: 9,
+};
 pub const FILES_GUARD_BINDING_LINK_ATTACHMENT: &str = "files_guard_binding_link_attachment";
-const GUARD_FILES_GUARD_BINDING_LINK_ATTACHMENT: NativeGuard = NativeGuard { kind: FILES_GUARD_BINDING_LINK_ATTACHMENT, condition: "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=? AND l.set_id=? AND s.company_id=? AND l.state='draft' AND a.source_state='available' AND a.checksum_sha256=?)", bind_count: 4 };
+const GUARD_FILES_GUARD_BINDING_LINK_ATTACHMENT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_BINDING_LINK_ATTACHMENT,
+    condition: "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=? AND l.set_id=? AND s.company_id=? AND l.state='draft' AND a.source_state='available' AND a.checksum_sha256=?)",
+    bind_count: 4,
+};
 pub const FILES_GUARD_DOCUMENT_PAGE_COUNT: &str = "files_guard_document_page_count";
-const GUARD_FILES_GUARD_DOCUMENT_PAGE_COUNT: NativeGuard = NativeGuard { kind: FILES_GUARD_DOCUMENT_PAGE_COUNT, condition: "NOT EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND (original_checksum!=? OR page_count!=?))", bind_count: 3 };
+const GUARD_FILES_GUARD_DOCUMENT_PAGE_COUNT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_DOCUMENT_PAGE_COUNT,
+    condition: "NOT EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND (original_checksum!=? OR page_count!=?))",
+    bind_count: 3,
+};
 pub const FILES_GUARD_DOCUMENT_STORAGE: &str = "files_guard_document_storage";
-const GUARD_FILES_GUARD_DOCUMENT_STORAGE: NativeGuard = NativeGuard { kind: FILES_GUARD_DOCUMENT_STORAGE, condition: "COALESCE((SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')),0)+COALESCE((SELECT SUM(declared_bytes) FROM upload_intents WHERE company_id=? AND status='pending' AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint),0)+?<=COALESCE((SELECT storage_bytes FROM beta_policy WHERE company_id=?),9007199254740991)", bind_count: 4 };
+const GUARD_FILES_GUARD_DOCUMENT_STORAGE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_DOCUMENT_STORAGE,
+    condition: "COALESCE((SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')),0)+COALESCE((SELECT SUM(declared_bytes) FROM upload_intents WHERE company_id=? AND status='pending' AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint),0)+?<=COALESCE((SELECT storage_bytes FROM beta_policy WHERE company_id=?),9007199254740991)",
+    bind_count: 4,
+};
 pub const FILES_GUARD_MARKETING_MEDIA: &str = "files_guard_marketing_media";
-const GUARD_FILES_GUARD_MARKETING_MEDIA: NativeGuard = NativeGuard { kind: FILES_GUARD_MARKETING_MEDIA, condition: "EXISTS(SELECT 1 FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id AND l.state='bound' JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id AND s.state='bound' JOIN attachments a ON a.id=l.attachment_id AND a.company_id=p.company_id AND a.source_state='available' WHERE p.id=? AND p.company_id=? AND p.state='approved' AND p.target_type='marketing_asset' AND p.target_id=? AND s.target_type=p.target_type AND s.target_id=p.target_id AND s.purpose_key='creative')", bind_count: 3 };
+const GUARD_FILES_GUARD_MARKETING_MEDIA: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_MARKETING_MEDIA,
+    condition: "EXISTS(SELECT 1 FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id AND l.state='bound' JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id AND s.state='bound' JOIN attachments a ON a.id=l.attachment_id AND a.company_id=p.company_id AND a.source_state='available' WHERE p.id=? AND p.company_id=? AND p.state='approved' AND p.target_type='marketing_asset' AND p.target_id=? AND s.target_type=p.target_type AND s.target_id=p.target_id AND s.purpose_key='creative')",
+    bind_count: 3,
+};
 pub const FILES_GUARD_COMMERCE_DELIVERY: &str = "files_guard_commerce_delivery";
-const GUARD_FILES_GUARD_COMMERCE_DELIVERY: NativeGuard = NativeGuard { kind: FILES_GUARD_COMMERCE_DELIVERY, condition: "EXISTS(SELECT 1 FROM attachments a WHERE a.id=? AND a.owner_type='commerce_order_delivery' AND a.owner_id=? AND a.purpose='proof_of_delivery' AND a.revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM attachment_links canonical WHERE canonical.attachment_id=a.id) AND NOT EXISTS(SELECT 1 FROM (SELECT \"fulfillment_id\",\"attachment_id\",\"linked_by\",\"linked_at\" FROM commerce_fulfillment_evidence) e WHERE e.attachment_id=a.id))", bind_count: 2 };
+const GUARD_FILES_GUARD_COMMERCE_DELIVERY: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_COMMERCE_DELIVERY,
+    condition: "EXISTS(SELECT 1 FROM attachments a WHERE a.id=? AND a.owner_type='commerce_order_delivery' AND a.owner_id=? AND a.purpose='proof_of_delivery' AND a.revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM attachment_links canonical WHERE canonical.attachment_id=a.id) AND NOT EXISTS(SELECT 1 FROM (SELECT \"fulfillment_id\",\"attachment_id\",\"linked_by\",\"linked_at\" FROM commerce_fulfillment_evidence) e WHERE e.attachment_id=a.id))",
+    bind_count: 2,
+};
 pub const FILES_GUARD_COMMERCE_INVOICE_PAYMENT: &str = "files_guard_commerce_invoice_payment";
-const GUARD_FILES_GUARD_COMMERCE_INVOICE_PAYMENT: NativeGuard = NativeGuard { kind: FILES_GUARD_COMMERCE_INVOICE_PAYMENT, condition: "EXISTS(SELECT 1 FROM attachments WHERE id=? AND owner_type='invoice_payment' AND owner_id=? AND revoked_at IS NULL AND media_type IN ('image/jpeg','image/png','image/webp','application/pdf'))", bind_count: 2 };
+const GUARD_FILES_GUARD_COMMERCE_INVOICE_PAYMENT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_COMMERCE_INVOICE_PAYMENT,
+    condition: "EXISTS(SELECT 1 FROM attachments WHERE id=? AND owner_type='invoice_payment' AND owner_id=? AND revoked_at IS NULL AND media_type IN ('image/jpeg','image/png','image/webp','application/pdf'))",
+    bind_count: 2,
+};
 pub const FILES_GUARD_FINANCE_REVIEW_COUNT: &str = "files_guard_finance_review_count";
-const GUARD_FILES_GUARD_FINANCE_REVIEW_COUNT: NativeGuard = NativeGuard { kind: FILES_GUARD_FINANCE_REVIEW_COUNT, condition: "(SELECT count(*) FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id WHERE s.company_id=? AND s.target_type=? AND s.target_id=? AND l.state IN ('draft','bound'))=?", bind_count: 4 };
+const GUARD_FILES_GUARD_FINANCE_REVIEW_COUNT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_FINANCE_REVIEW_COUNT,
+    condition: "(SELECT count(*) FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id WHERE s.company_id=? AND s.target_type=? AND s.target_id=? AND l.state IN ('draft','bound'))=?",
+    bind_count: 4,
+};
 pub const FILES_GUARD_FINANCE_REVIEW_LINK: &str = "files_guard_finance_review_link";
-const GUARD_FILES_GUARD_FINANCE_REVIEW_LINK: NativeGuard = NativeGuard { kind: FILES_GUARD_FINANCE_REVIEW_LINK, condition: "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=? AND s.company_id=? AND s.target_type=? AND s.target_id=? AND s.state='bound' AND l.state='bound' AND a.source_state='available' AND a.checksum_sha256=?)", bind_count: 5 };
+const GUARD_FILES_GUARD_FINANCE_REVIEW_LINK: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_FINANCE_REVIEW_LINK,
+    condition: "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=? AND s.company_id=? AND s.target_type=? AND s.target_id=? AND s.state='bound' AND l.state='bound' AND a.source_state='available' AND a.checksum_sha256=?)",
+    bind_count: 5,
+};
 pub const FILES_GUARD_TAX_SIGNATURE: &str = "files_guard_tax_signature";
-const GUARD_FILES_GUARD_TAX_SIGNATURE: NativeGuard = NativeGuard { kind: FILES_GUARD_TAX_SIGNATURE, condition: "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=? AND s.company_id=? AND s.target_id=? AND s.target_type='finance_tax_identity' AND l.state='bound' AND s.state='bound' AND a.source_state='available' AND a.checksum_sha256=?)", bind_count: 4 };
+const GUARD_FILES_GUARD_TAX_SIGNATURE: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_TAX_SIGNATURE,
+    condition: "EXISTS(SELECT 1 FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=? AND s.company_id=? AND s.target_id=? AND s.target_type='finance_tax_identity' AND l.state='bound' AND s.state='bound' AND a.source_state='available' AND a.checksum_sha256=?)",
+    bind_count: 4,
+};
 
 pub const FILES_GUARD_LEAVE_REQUIRED_COUNT: &str = "files_guard_leave_required_count";
-const GUARD_FILES_GUARD_LEAVE_REQUIRED_COUNT: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_REQUIRED_COUNT, condition: "(SELECT count(DISTINCT evidence.source_id) FROM (SELECT source.id source_id FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id AND source.company_id=set_row.company_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND set_row.purpose_key=? AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available') evidence)>=?", bind_count: 4 };
+const GUARD_FILES_GUARD_LEAVE_REQUIRED_COUNT: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_REQUIRED_COUNT,
+    condition: "(SELECT count(DISTINCT evidence.source_id) FROM (SELECT source.id source_id FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id AND source.company_id=set_row.company_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND set_row.purpose_key=? AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available') evidence)>=?",
+    bind_count: 4,
+};
 pub const FILES_GUARD_LEAVE_REQUIRED_COUNT_LEGACY: &str = "files_guard_leave_required_count_legacy";
-const GUARD_FILES_GUARD_LEAVE_REQUIRED_COUNT_LEGACY: NativeGuard = NativeGuard { kind: FILES_GUARD_LEAVE_REQUIRED_COUNT_LEGACY, condition: "(SELECT count(DISTINCT evidence.source_id) FROM (SELECT source.id source_id FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id AND source.company_id=set_row.company_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND set_row.purpose_key=? AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available' UNION ALL SELECT source.id source_id FROM attachments source WHERE source.owner_type='leave_request' AND source.owner_id=? AND source.company_id=? AND source.purpose=? AND source.revoked_at IS NULL AND source.source_state='available' AND NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.attachment_id=source.id)) evidence)>=?", bind_count: 7 };
+const GUARD_FILES_GUARD_LEAVE_REQUIRED_COUNT_LEGACY: NativeGuard = NativeGuard {
+    kind: FILES_GUARD_LEAVE_REQUIRED_COUNT_LEGACY,
+    condition: "(SELECT count(DISTINCT evidence.source_id) FROM (SELECT source.id source_id FROM attachment_sets set_row JOIN attachment_links link ON link.set_id=set_row.id JOIN attachments source ON source.id=link.attachment_id AND source.company_id=set_row.company_id WHERE set_row.target_type='leave_request' AND set_row.target_id=? AND set_row.company_id=? AND set_row.purpose_key=? AND set_row.state IN ('draft','bound') AND link.state IN ('draft','bound') AND source.source_state='available' UNION ALL SELECT source.id source_id FROM attachments source WHERE source.owner_type='leave_request' AND source.owner_id=? AND source.company_id=? AND source.purpose=? AND source.revoked_at IS NULL AND source.source_state='available' AND NOT EXISTS(SELECT 1 FROM attachment_links link WHERE link.attachment_id=source.id)) evidence)>=?",
+    bind_count: 7,
+};
 
 pub const GUARDS: &[NativeGuard] = &[
     GUARD_FILES_GUARD_SOCIAL_PUBLISH_IMAGE,
@@ -774,38 +900,75 @@ pub const GUARDS: &[NativeGuard] = &[
     GUARD_FILES_GUARD_LEAVE_REQUIRED_COUNT_LEGACY,
 ]; // 21 guards
 
-pub fn is_guard(kind: &str) -> bool { GUARDS.iter().any(|guard| guard.kind == kind) }
-pub fn guard_statement(kind: &str) -> Option<&'static NativeGuard> { GUARDS.iter().find(|guard| guard.kind == kind) }
+pub fn is_guard(kind: &str) -> bool {
+    GUARDS.iter().any(|guard| guard.kind == kind)
+}
+pub fn guard_statement(kind: &str) -> Option<&'static NativeGuard> {
+    GUARDS.iter().find(|guard| guard.kind == kind)
+}
 
 /// Read kinds plan the owner SQL only; no receipt/audit/outbox write ledger.
 pub const READS: &[(&str, &str)] = &[
-    (RD_PROJECT_ATTACHMENT_TARGET, SQL_RD_PROJECT_ATTACHMENT_TARGET),
-    (RD_SUPPORT_ATTACHMENT_TARGET, SQL_RD_SUPPORT_ATTACHMENT_TARGET),
+    (
+        RD_PROJECT_ATTACHMENT_TARGET,
+        SQL_RD_PROJECT_ATTACHMENT_TARGET,
+    ),
+    (
+        RD_SUPPORT_ATTACHMENT_TARGET,
+        SQL_RD_SUPPORT_ATTACHMENT_TARGET,
+    ),
     (RD_PMS_ATTACHMENT_LINK_SET, SQL_RD_PMS_ATTACHMENT_LINK_SET),
     (RD_PMS_UPLOAD_FACT, SQL_RD_PMS_UPLOAD_FACT),
     (RD_OVERTIME_EVIDENCE_SETS, SQL_RD_OVERTIME_EVIDENCE_SETS),
-    (RD_FINANCE_REFUND_PROOF_SETS, SQL_RD_FINANCE_REFUND_PROOF_SETS),
-    (RD_LEGAL_DOCUMENT_CLEAN_SOURCE, SQL_RD_LEGAL_DOCUMENT_CLEAN_SOURCE),
+    (
+        RD_FINANCE_REFUND_PROOF_SETS,
+        SQL_RD_FINANCE_REFUND_PROOF_SETS,
+    ),
+    (
+        RD_LEGAL_DOCUMENT_CLEAN_SOURCE,
+        SQL_RD_LEGAL_DOCUMENT_CLEAN_SOURCE,
+    ),
     (RD_POS_IMAGE_SOURCE, SQL_RD_POS_IMAGE_SOURCE),
-    (RD_WORKFLOW_APPROVAL_EVIDENCE, SQL_RD_WORKFLOW_APPROVAL_EVIDENCE),
+    (
+        RD_WORKFLOW_APPROVAL_EVIDENCE,
+        SQL_RD_WORKFLOW_APPROVAL_EVIDENCE,
+    ),
     (RD_FRONT_LOGO_PUBLICATION, SQL_RD_FRONT_LOGO_PUBLICATION),
     (RD_PMS_BOOKING_PUBLICATIONS, SQL_RD_PMS_BOOKING_PUBLICATIONS),
     (RD_RECORDS_EVIDENCE_SETS, SQL_RD_RECORDS_EVIDENCE_SETS),
     (RD_FILES_USED_STORAGE, SQL_RD_FILES_USED_STORAGE),
     (RD_FILES_PENDING_STORAGE, SQL_RD_FILES_PENDING_STORAGE),
     (RD_FILES_SET_BY_ID, SQL_RD_FILES_SET_BY_ID),
-    (RD_FILES_PUBLICATION_ORDER_VERSION, SQL_RD_FILES_PUBLICATION_ORDER_VERSION),
+    (
+        RD_FILES_PUBLICATION_ORDER_VERSION,
+        SQL_RD_FILES_PUBLICATION_ORDER_VERSION,
+    ),
     (RD_FILES_SCAN_ATTEMPT, SQL_RD_FILES_SCAN_ATTEMPT),
     (RD_LEGAL_CORPUS_SOURCE_LINK, SQL_RD_LEGAL_CORPUS_SOURCE_LINK),
     (RD_FILES_ADVISORY, SQL_RD_FILES_ADVISORY),
-    (RD_FILES_ASSERT_LEGACY_WRITER, SQL_RD_FILES_ASSERT_LEGACY_WRITER),
+    (
+        RD_FILES_ASSERT_LEGACY_WRITER,
+        SQL_RD_FILES_ASSERT_LEGACY_WRITER,
+    ),
     (RD_FILES_ASSERT_LEGACY_SCAN, SQL_RD_FILES_ASSERT_LEGACY_SCAN),
     (RD_FILES_SET_LOCK, SQL_RD_FILES_SET_LOCK),
-    (RD_FILES_SET_BY_ID_FOR_UPDATE, SQL_RD_FILES_SET_BY_ID_FOR_UPDATE),
-    (RD_FILES_SANITIZATION_ATTESTED, SQL_RD_FILES_SANITIZATION_ATTESTED),
+    (
+        RD_FILES_SET_BY_ID_FOR_UPDATE,
+        SQL_RD_FILES_SET_BY_ID_FOR_UPDATE,
+    ),
+    (
+        RD_FILES_SANITIZATION_ATTESTED,
+        SQL_RD_FILES_SANITIZATION_ATTESTED,
+    ),
     (RD_FILES_PUBLICATION_BY_ID, SQL_RD_FILES_PUBLICATION_BY_ID),
-    (RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE, SQL_RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE),
-    (RD_FILES_ATTACHMENT_CHECKSUM, SQL_RD_FILES_ATTACHMENT_CHECKSUM),
+    (
+        RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE,
+        SQL_RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE,
+    ),
+    (
+        RD_FILES_ATTACHMENT_CHECKSUM,
+        SQL_RD_FILES_ATTACHMENT_CHECKSUM,
+    ),
     (RD_FILES_DRAFT_LINK_COUNT, SQL_RD_FILES_DRAFT_LINK_COUNT),
     (RD_FILES_SET_ALIAS, SQL_RD_FILES_SET_ALIAS),
     (RD_FILES_SET_LINK_ROWS, SQL_RD_FILES_SET_LINK_ROWS),
@@ -813,8 +976,14 @@ pub const READS: &[(&str, &str)] = &[
     (RD_FILES_DRAFT_SET, SQL_RD_FILES_DRAFT_SET),
     (RD_FILES_SUPERSEDES_LINK, SQL_RD_FILES_SUPERSEDES_LINK),
     (RD_FILES_UPLOAD_INTENT_LINK, SQL_RD_FILES_UPLOAD_INTENT_LINK),
-    (RD_FILES_UPLOAD_INTENT_READY, SQL_RD_FILES_UPLOAD_INTENT_READY),
-    (RD_FILES_UPLOAD_INTENT_FOR_SET_LOCK, SQL_RD_FILES_UPLOAD_INTENT_FOR_SET_LOCK),
+    (
+        RD_FILES_UPLOAD_INTENT_READY,
+        SQL_RD_FILES_UPLOAD_INTENT_READY,
+    ),
+    (
+        RD_FILES_UPLOAD_INTENT_FOR_SET_LOCK,
+        SQL_RD_FILES_UPLOAD_INTENT_FOR_SET_LOCK,
+    ),
     (RD_FILES_LINK_ATTACHMENT_ID, SQL_RD_FILES_LINK_ATTACHMENT_ID),
     (RD_FILES_LINK_STATE_LOCK, SQL_RD_FILES_LINK_STATE_LOCK),
     (RD_FILES_LINK_PROJECTION, SQL_RD_FILES_LINK_PROJECTION),
@@ -827,28 +996,67 @@ pub const READS: &[(&str, &str)] = &[
     (RD_FILES_DRAFT_SET_COUNT, SQL_RD_FILES_DRAFT_SET_COUNT),
     (RD_FILES_DRAFT_LINK_ROWS, SQL_RD_FILES_DRAFT_LINK_ROWS),
     (RD_FILES_BOUND_LINK_SOURCE, SQL_RD_FILES_BOUND_LINK_SOURCE),
-    (RD_FILES_PUBLICATION_NEXT_REVISION, SQL_RD_FILES_PUBLICATION_NEXT_REVISION),
-    (RD_FILES_PUBLICATION_DERIVATIVE_BY_ID, SQL_RD_FILES_PUBLICATION_DERIVATIVE_BY_ID),
-    (RD_FILES_PUBLICATION_LIST_APPROVED, SQL_RD_FILES_PUBLICATION_LIST_APPROVED),
-    (RD_FILES_PUBLICATION_LIST_MANAGE, SQL_RD_FILES_PUBLICATION_LIST_MANAGE),
-    (RD_FILES_PUBLICATION_REVOCATION_EVENT, SQL_RD_FILES_PUBLICATION_REVOCATION_EVENT),
-    (RD_FILES_PUBLICATION_SETTINGS, SQL_RD_FILES_PUBLICATION_SETTINGS),
-    (RD_FILES_PUBLICATION_REORDER_EVENT, SQL_RD_FILES_PUBLICATION_REORDER_EVENT),
-    (RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE, SQL_RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE),
+    (
+        RD_FILES_PUBLICATION_NEXT_REVISION,
+        SQL_RD_FILES_PUBLICATION_NEXT_REVISION,
+    ),
+    (
+        RD_FILES_PUBLICATION_DERIVATIVE_BY_ID,
+        SQL_RD_FILES_PUBLICATION_DERIVATIVE_BY_ID,
+    ),
+    (
+        RD_FILES_PUBLICATION_LIST_APPROVED,
+        SQL_RD_FILES_PUBLICATION_LIST_APPROVED,
+    ),
+    (
+        RD_FILES_PUBLICATION_LIST_MANAGE,
+        SQL_RD_FILES_PUBLICATION_LIST_MANAGE,
+    ),
+    (
+        RD_FILES_PUBLICATION_REVOCATION_EVENT,
+        SQL_RD_FILES_PUBLICATION_REVOCATION_EVENT,
+    ),
+    (
+        RD_FILES_PUBLICATION_SETTINGS,
+        SQL_RD_FILES_PUBLICATION_SETTINGS,
+    ),
+    (
+        RD_FILES_PUBLICATION_REORDER_EVENT,
+        SQL_RD_FILES_PUBLICATION_REORDER_EVENT,
+    ),
+    (
+        RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE,
+        SQL_RD_FILES_PUBLICATION_ORDER_VERSION_FOR_UPDATE,
+    ),
     (RD_FILES_PUBLICATION_IDS, SQL_RD_FILES_PUBLICATION_IDS),
     (RD_FILES_PUBLICATION_DETAIL, SQL_RD_FILES_PUBLICATION_DETAIL),
-    (RD_FILES_PUBLICATION_STATE_LOCK, SQL_RD_FILES_PUBLICATION_STATE_LOCK),
-    (RD_FILES_PUBLICATION_APPROVED_DERIVATIVE, SQL_RD_FILES_PUBLICATION_APPROVED_DERIVATIVE),
+    (
+        RD_FILES_PUBLICATION_STATE_LOCK,
+        SQL_RD_FILES_PUBLICATION_STATE_LOCK,
+    ),
+    (
+        RD_FILES_PUBLICATION_APPROVED_DERIVATIVE,
+        SQL_RD_FILES_PUBLICATION_APPROVED_DERIVATIVE,
+    ),
     (RD_FILES_ATTACHMENT_STAR, SQL_RD_FILES_ATTACHMENT_STAR),
     (RD_FILES_SOURCE_STATE, SQL_RD_FILES_SOURCE_STATE),
     (RD_FILES_SOURCE_STATE_HOLD, SQL_RD_FILES_SOURCE_STATE_HOLD),
     (RD_FILES_LINK_RETENTION, SQL_RD_FILES_LINK_RETENTION),
     (RD_FILES_DRAFT_SET_TARGETS, SQL_RD_FILES_DRAFT_SET_TARGETS),
     (RD_FILES_LEGAL_ADVISORY, SQL_RD_FILES_LEGAL_ADVISORY),
-    (RD_FILES_ATTACHMENT_AVAILABLE_LOCK, SQL_RD_FILES_ATTACHMENT_AVAILABLE_LOCK),
-    (RD_FILES_ATTACHMENT_OBJECT_KEYS, SQL_RD_FILES_ATTACHMENT_OBJECT_KEYS),
+    (
+        RD_FILES_ATTACHMENT_AVAILABLE_LOCK,
+        SQL_RD_FILES_ATTACHMENT_AVAILABLE_LOCK,
+    ),
+    (
+        RD_FILES_ATTACHMENT_OBJECT_KEYS,
+        SQL_RD_FILES_ATTACHMENT_OBJECT_KEYS,
+    ),
     (RD_FILES_ATTACHMENT_LOCK, SQL_RD_FILES_ATTACHMENT_LOCK),
-    (RD_FILES_SOURCE_BYTES_DELETED, SQL_RD_FILES_SOURCE_BYTES_DELETED),
+    (
+        RD_FILES_SOURCE_BYTES_DELETED,
+        SQL_RD_FILES_SOURCE_BYTES_DELETED,
+    ),
     (RD_FILES_LEDGER_OBJECT_KEYS, SQL_RD_FILES_LEDGER_OBJECT_KEYS),
     (RD_FILES_SETS_BOUND, SQL_RD_FILES_SETS_BOUND),
     (RD_FILES_SETS_OPEN, SQL_RD_FILES_SETS_OPEN),
@@ -859,34 +1067,106 @@ pub const READS: &[(&str, &str)] = &[
     (RD_FILES_RECONCILE_LINKS, SQL_RD_FILES_RECONCILE_LINKS),
     (RD_FILES_RECONCILE_INTENTS, SQL_RD_FILES_RECONCILE_INTENTS),
     (RD_FILES_RECONCILE_LEDGER, SQL_RD_FILES_RECONCILE_LEDGER),
-    (RD_FILES_RECONCILE_DERIVATIVES, SQL_RD_FILES_RECONCILE_DERIVATIVES),
-    (RD_FILES_RECONCILE_PUBLICATIONS, SQL_RD_FILES_RECONCILE_PUBLICATIONS),
-    (RD_FILES_RECONCILE_STORED_LEDGER, SQL_RD_FILES_RECONCILE_STORED_LEDGER),
+    (
+        RD_FILES_RECONCILE_DERIVATIVES,
+        SQL_RD_FILES_RECONCILE_DERIVATIVES,
+    ),
+    (
+        RD_FILES_RECONCILE_PUBLICATIONS,
+        SQL_RD_FILES_RECONCILE_PUBLICATIONS,
+    ),
+    (
+        RD_FILES_RECONCILE_STORED_LEDGER,
+        SQL_RD_FILES_RECONCILE_STORED_LEDGER,
+    ),
     (RD_FILES_ORPHAN_PRESENT, SQL_RD_FILES_ORPHAN_PRESENT),
     (RD_FILES_ORPHAN_PRESERVED, SQL_RD_FILES_ORPHAN_PRESERVED),
-    (RD_FILES_RECONCILE_PUBLICATION_ROWS, SQL_RD_FILES_RECONCILE_PUBLICATION_ROWS),
-    (RD_FILES_RECONCILE_DERIVATIVE_ROWS, SQL_RD_FILES_RECONCILE_DERIVATIVE_ROWS),
-    (RD_FILES_RECONCILE_UPLOAD_INTENTS, SQL_RD_FILES_RECONCILE_UPLOAD_INTENTS),
-    (RD_FILES_LEDGER_STORED_BYTES, SQL_RD_FILES_LEDGER_STORED_BYTES),
-    (RD_FILES_LEDGER_DUPLICATE_KEYS, SQL_RD_FILES_LEDGER_DUPLICATE_KEYS),
-    (RD_FILES_SOCIAL_PUBLISH_IMAGES, SQL_RD_FILES_SOCIAL_PUBLISH_IMAGES),
+    (
+        RD_FILES_RECONCILE_PUBLICATION_ROWS,
+        SQL_RD_FILES_RECONCILE_PUBLICATION_ROWS,
+    ),
+    (
+        RD_FILES_RECONCILE_DERIVATIVE_ROWS,
+        SQL_RD_FILES_RECONCILE_DERIVATIVE_ROWS,
+    ),
+    (
+        RD_FILES_RECONCILE_UPLOAD_INTENTS,
+        SQL_RD_FILES_RECONCILE_UPLOAD_INTENTS,
+    ),
+    (
+        RD_FILES_LEDGER_STORED_BYTES,
+        SQL_RD_FILES_LEDGER_STORED_BYTES,
+    ),
+    (
+        RD_FILES_LEDGER_DUPLICATE_KEYS,
+        SQL_RD_FILES_LEDGER_DUPLICATE_KEYS,
+    ),
+    (
+        RD_FILES_SOCIAL_PUBLISH_IMAGES,
+        SQL_RD_FILES_SOCIAL_PUBLISH_IMAGES,
+    ),
     (RD_FILES_SOCIAL_IMAGES, SQL_RD_FILES_SOCIAL_IMAGES),
-    (RD_FILES_SOCIAL_LEGACY_IMAGES, SQL_RD_FILES_SOCIAL_LEGACY_IMAGES),
-    (RD_FILES_SOCIAL_RETAINED_IMAGES, SQL_RD_FILES_SOCIAL_RETAINED_IMAGES),
-    (RD_FILES_SOCIAL_UPLOADED_IMAGES, SQL_RD_FILES_SOCIAL_UPLOADED_IMAGES),
-    (RD_FILES_SOCIAL_COMMENT_IMAGES, SQL_RD_FILES_SOCIAL_COMMENT_IMAGES),
-    (RD_FILES_LEGAL_CANONICAL_SOURCE, SQL_RD_FILES_LEGAL_CANONICAL_SOURCE),
-    (RD_FILES_LEGAL_PRESERVATION_SOURCE, SQL_RD_FILES_LEGAL_PRESERVATION_SOURCE),
-    (RD_FILES_LEGAL_STORED_LEDGER, SQL_RD_FILES_LEGAL_STORED_LEDGER),
-    (RD_FILES_LEGAL_LOCKED_SOURCE, SQL_RD_FILES_LEGAL_LOCKED_SOURCE),
+    (
+        RD_FILES_SOCIAL_LEGACY_IMAGES,
+        SQL_RD_FILES_SOCIAL_LEGACY_IMAGES,
+    ),
+    (
+        RD_FILES_SOCIAL_RETAINED_IMAGES,
+        SQL_RD_FILES_SOCIAL_RETAINED_IMAGES,
+    ),
+    (
+        RD_FILES_SOCIAL_UPLOADED_IMAGES,
+        SQL_RD_FILES_SOCIAL_UPLOADED_IMAGES,
+    ),
+    (
+        RD_FILES_SOCIAL_COMMENT_IMAGES,
+        SQL_RD_FILES_SOCIAL_COMMENT_IMAGES,
+    ),
+    (
+        RD_FILES_LEGAL_CANONICAL_SOURCE,
+        SQL_RD_FILES_LEGAL_CANONICAL_SOURCE,
+    ),
+    (
+        RD_FILES_LEGAL_PRESERVATION_SOURCE,
+        SQL_RD_FILES_LEGAL_PRESERVATION_SOURCE,
+    ),
+    (
+        RD_FILES_LEGAL_STORED_LEDGER,
+        SQL_RD_FILES_LEGAL_STORED_LEDGER,
+    ),
+    (
+        RD_FILES_LEGAL_LOCKED_SOURCE,
+        SQL_RD_FILES_LEGAL_LOCKED_SOURCE,
+    ),
     (RD_FILES_LEGAL_LINK_CURRENT, SQL_RD_FILES_LEGAL_LINK_CURRENT),
-    (RD_FILES_LEGAL_SOURCE_SHARED, SQL_RD_FILES_LEGAL_SOURCE_SHARED),
-    (RD_FILES_LEGAL_RETAINED_LEDGER, SQL_RD_FILES_LEGAL_RETAINED_LEDGER),
-    (RD_FILES_LEGAL_OBJECT_SHARED, SQL_RD_FILES_LEGAL_OBJECT_SHARED),
-    (RD_FILES_LEAVE_AVAILABLE_CANONICAL, SQL_RD_FILES_LEAVE_AVAILABLE_CANONICAL),
-    (RD_FILES_LEAVE_AVAILABLE_LEGACY, SQL_RD_FILES_LEAVE_AVAILABLE_LEGACY),
-    (RD_FILES_LEAVE_CANONICAL_MANIFEST, SQL_RD_FILES_LEAVE_CANONICAL_MANIFEST),
-    (RD_FILES_LEAVE_LEGACY_MANIFEST, SQL_RD_FILES_LEAVE_LEGACY_MANIFEST),
+    (
+        RD_FILES_LEGAL_SOURCE_SHARED,
+        SQL_RD_FILES_LEGAL_SOURCE_SHARED,
+    ),
+    (
+        RD_FILES_LEGAL_RETAINED_LEDGER,
+        SQL_RD_FILES_LEGAL_RETAINED_LEDGER,
+    ),
+    (
+        RD_FILES_LEGAL_OBJECT_SHARED,
+        SQL_RD_FILES_LEGAL_OBJECT_SHARED,
+    ),
+    (
+        RD_FILES_LEAVE_AVAILABLE_CANONICAL,
+        SQL_RD_FILES_LEAVE_AVAILABLE_CANONICAL,
+    ),
+    (
+        RD_FILES_LEAVE_AVAILABLE_LEGACY,
+        SQL_RD_FILES_LEAVE_AVAILABLE_LEGACY,
+    ),
+    (
+        RD_FILES_LEAVE_CANONICAL_MANIFEST,
+        SQL_RD_FILES_LEAVE_CANONICAL_MANIFEST,
+    ),
+    (
+        RD_FILES_LEAVE_LEGACY_MANIFEST,
+        SQL_RD_FILES_LEAVE_LEGACY_MANIFEST,
+    ),
     (RD_FILES_LEAVE_PENDING, SQL_RD_FILES_LEAVE_PENDING),
     (RD_FILES_ORPHAN_COLUMNS, SQL_RD_FILES_ORPHAN_COLUMNS),
     (
@@ -897,76 +1177,212 @@ pub const READS: &[(&str, &str)] = &[
     (RD_FILES_ORPHAN_PRIOR, SQL_RD_FILES_ORPHAN_PRIOR),
     (RD_FILES_ORPHAN_RESTORED, SQL_RD_FILES_ORPHAN_RESTORED),
     (RD_FILES_DOCUMENT_SOURCE, SQL_RD_FILES_DOCUMENT_SOURCE),
-    (RD_FILES_DOCUMENT_DERIVATIVE, SQL_RD_FILES_DOCUMENT_DERIVATIVE),
+    (
+        RD_FILES_DOCUMENT_DERIVATIVE,
+        SQL_RD_FILES_DOCUMENT_DERIVATIVE,
+    ),
     (RD_FILES_SUPPORT_SHARED, SQL_RD_FILES_SUPPORT_SHARED),
-    (RD_FILES_SUPPORT_PREVIEW, SQL_RD_FILES_SUPPORT_PREVIEW),
-    (RD_FILES_SUPPORT_ACCESS_IMAGE, SQL_RD_FILES_SUPPORT_ACCESS_IMAGE),
-    (RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS, SQL_RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS),
+    (
+        RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS,
+        SQL_RD_FILES_QUALITY_EVIDENCE_DESCRIPTORS,
+    ),
     (RD_FILES_MARKETING_CREATIVE, SQL_RD_FILES_MARKETING_CREATIVE),
     (RD_FILES_MARKETING_IMAGE, SQL_RD_FILES_MARKETING_IMAGE),
-    (RD_FILES_APP_PORTAL_RESERVATION, SQL_RD_FILES_APP_PORTAL_RESERVATION),
-    (RD_FILES_APP_PREVIOUS_OBJECT, SQL_RD_FILES_APP_PREVIOUS_OBJECT),
-    (RD_FILES_APP_RECONCILIATION_READY, SQL_RD_FILES_APP_RECONCILIATION_READY),
-    (RD_FILES_APP_CANONICAL_LINKS, SQL_RD_FILES_APP_CANONICAL_LINKS),
-    (RD_FILES_APP_UNIVERSAL_RESERVATION, SQL_RD_FILES_APP_UNIVERSAL_RESERVATION),
-    (RD_FILES_COMMERCE_DELIVERY_ROWS, SQL_RD_FILES_COMMERCE_DELIVERY_ROWS),
-    (RD_FILES_COMMERCE_DELIVERY_EXISTS, SQL_RD_FILES_COMMERCE_DELIVERY_EXISTS),
+    (
+        RD_FILES_APP_PORTAL_RESERVATION,
+        SQL_RD_FILES_APP_PORTAL_RESERVATION,
+    ),
+    (
+        RD_FILES_APP_PREVIOUS_OBJECT,
+        SQL_RD_FILES_APP_PREVIOUS_OBJECT,
+    ),
+    (
+        RD_FILES_APP_RECONCILIATION_READY,
+        SQL_RD_FILES_APP_RECONCILIATION_READY,
+    ),
+    (
+        RD_FILES_APP_CANONICAL_LINKS,
+        SQL_RD_FILES_APP_CANONICAL_LINKS,
+    ),
+    (
+        RD_FILES_APP_UNIVERSAL_RESERVATION,
+        SQL_RD_FILES_APP_UNIVERSAL_RESERVATION,
+    ),
+    (
+        RD_FILES_COMMERCE_DELIVERY_ROWS,
+        SQL_RD_FILES_COMMERCE_DELIVERY_ROWS,
+    ),
+    (
+        RD_FILES_COMMERCE_DELIVERY_EXISTS,
+        SQL_RD_FILES_COMMERCE_DELIVERY_EXISTS,
+    ),
     (RD_FILES_COMMERCE_DRAFT_SET, SQL_RD_FILES_COMMERCE_DRAFT_SET),
     (RD_FILES_PRIVATE_READ_ROUTE, SQL_RD_FILES_PRIVATE_READ_ROUTE),
-    (RD_FILES_PRIVATE_READ_SOURCE, SQL_RD_FILES_PRIVATE_READ_SOURCE),
-    (RD_FILES_FINANCE_REVIEW_SOURCES, SQL_RD_FILES_FINANCE_REVIEW_SOURCES),
+    (
+        RD_FILES_PRIVATE_READ_SOURCE,
+        SQL_RD_FILES_PRIVATE_READ_SOURCE,
+    ),
+    (
+        RD_FILES_FINANCE_REVIEW_SOURCES,
+        SQL_RD_FILES_FINANCE_REVIEW_SOURCES,
+    ),
     (RD_FILES_OBJECT_REFERENCED, SQL_RD_FILES_OBJECT_REFERENCED),
     (RD_FILES_ORPHAN_PENDING, SQL_RD_FILES_ORPHAN_PENDING),
-    (RD_FILES_TASK_PRIVATE_SOURCE, SQL_RD_FILES_TASK_PRIVATE_SOURCE),
+    (
+        RD_FILES_TASK_PRIVATE_SOURCE,
+        SQL_RD_FILES_TASK_PRIVATE_SOURCE,
+    ),
     (RD_FILES_SOCIAL_AGENT_IMAGE, SQL_RD_FILES_SOCIAL_AGENT_IMAGE),
-    (RD_FILES_LEGACY_SOURCE_ALLOWED, SQL_RD_FILES_LEGACY_SOURCE_ALLOWED),
-    (RD_FILES_LEGACY_OBJECT_ALLOWED, SQL_RD_FILES_LEGACY_OBJECT_ALLOWED),
-    (RD_FILES_UPLOAD_OBJECT_REFERENCED, SQL_RD_FILES_UPLOAD_OBJECT_REFERENCED),
-    (RD_FILES_FIELD_ATTACHMENT_OWNED, SQL_RD_FILES_FIELD_ATTACHMENT_OWNED),
+    (
+        RD_FILES_LEGACY_SOURCE_ALLOWED,
+        SQL_RD_FILES_LEGACY_SOURCE_ALLOWED,
+    ),
+    (
+        RD_FILES_LEGACY_OBJECT_ALLOWED,
+        SQL_RD_FILES_LEGACY_OBJECT_ALLOWED,
+    ),
+    (
+        RD_FILES_UPLOAD_OBJECT_REFERENCED,
+        SQL_RD_FILES_UPLOAD_OBJECT_REFERENCED,
+    ),
+    (
+        RD_FILES_FIELD_ATTACHMENT_OWNED,
+        SQL_RD_FILES_FIELD_ATTACHMENT_OWNED,
+    ),
     (RD_FILES_PORTAL_TARGET_SET, SQL_RD_FILES_PORTAL_TARGET_SET),
     (RD_FILES_PORTAL_TARGET_LINK, SQL_RD_FILES_PORTAL_TARGET_LINK),
-    (RD_FILES_PORTAL_TARGET_UPLOAD, SQL_RD_FILES_PORTAL_TARGET_UPLOAD),
-    (RD_FILES_PORTAL_PREVIEW_AUDITS, SQL_RD_FILES_PORTAL_PREVIEW_AUDITS),
-    (RD_FILES_FINANCE_FIELD_JOURNAL_OWNED, SQL_RD_FILES_FINANCE_FIELD_JOURNAL_OWNED),
-    (RD_FILES_FINANCE_FIELD_PAYMENT_OWNED, SQL_RD_FILES_FINANCE_FIELD_PAYMENT_OWNED),
+    (
+        RD_FILES_PORTAL_TARGET_UPLOAD,
+        SQL_RD_FILES_PORTAL_TARGET_UPLOAD,
+    ),
+    (
+        RD_FILES_PORTAL_PREVIEW_AUDITS,
+        SQL_RD_FILES_PORTAL_PREVIEW_AUDITS,
+    ),
+    (
+        RD_FILES_FINANCE_FIELD_JOURNAL_OWNED,
+        SQL_RD_FILES_FINANCE_FIELD_JOURNAL_OWNED,
+    ),
+    (
+        RD_FILES_FINANCE_FIELD_PAYMENT_OWNED,
+        SQL_RD_FILES_FINANCE_FIELD_PAYMENT_OWNED,
+    ),
     (RD_FILES_PUBLICATION_IMAGE, SQL_RD_FILES_PUBLICATION_IMAGE),
-    (RD_FILES_PMS_APPROVED_PUBLICATION, SQL_RD_FILES_PMS_APPROVED_PUBLICATION),
-    (RD_FILES_AGENT_LEGACY_POST_IMAGES, SQL_RD_FILES_AGENT_LEGACY_POST_IMAGES),
+    (
+        RD_FILES_PMS_APPROVED_PUBLICATION,
+        SQL_RD_FILES_PMS_APPROVED_PUBLICATION,
+    ),
+    (
+        RD_FILES_AGENT_LEGACY_POST_IMAGES,
+        SQL_RD_FILES_AGENT_LEGACY_POST_IMAGES,
+    ),
     (RD_FILES_AGENT_IMAGE_SOURCE, SQL_RD_FILES_AGENT_IMAGE_SOURCE),
     (RD_FILES_FIELD_PAYMENT_SET, SQL_RD_FILES_FIELD_PAYMENT_SET),
-    (RD_FILES_FIELD_PAYMENT_UPLOAD, SQL_RD_FILES_FIELD_PAYMENT_UPLOAD),
+    (
+        RD_FILES_FIELD_PAYMENT_UPLOAD,
+        SQL_RD_FILES_FIELD_PAYMENT_UPLOAD,
+    ),
     (RD_FILES_FIELD_PAYMENT_LINK, SQL_RD_FILES_FIELD_PAYMENT_LINK),
-    (RD_FILES_FIELD_PAYMENT_ATTACHMENT, SQL_RD_FILES_FIELD_PAYMENT_ATTACHMENT),
+    (
+        RD_FILES_FIELD_PAYMENT_ATTACHMENT,
+        SQL_RD_FILES_FIELD_PAYMENT_ATTACHMENT,
+    ),
     (RD_FILES_FIELD_JOURNAL_SET, SQL_RD_FILES_FIELD_JOURNAL_SET),
-    (RD_FILES_FIELD_JOURNAL_UPLOAD, SQL_RD_FILES_FIELD_JOURNAL_UPLOAD),
+    (
+        RD_FILES_FIELD_JOURNAL_UPLOAD,
+        SQL_RD_FILES_FIELD_JOURNAL_UPLOAD,
+    ),
     (RD_FILES_FIELD_JOURNAL_LINK, SQL_RD_FILES_FIELD_JOURNAL_LINK),
-    (RD_FILES_FIELD_JOURNAL_ATTACHMENT, SQL_RD_FILES_FIELD_JOURNAL_ATTACHMENT),
+    (
+        RD_FILES_FIELD_JOURNAL_ATTACHMENT,
+        SQL_RD_FILES_FIELD_JOURNAL_ATTACHMENT,
+    ),
     (RD_FILES_FIELD_WRITER_SET, SQL_RD_FILES_FIELD_WRITER_SET),
-    (RD_FILES_FIELD_WRITER_UPLOAD, SQL_RD_FILES_FIELD_WRITER_UPLOAD),
+    (
+        RD_FILES_FIELD_WRITER_UPLOAD,
+        SQL_RD_FILES_FIELD_WRITER_UPLOAD,
+    ),
     (RD_FILES_FIELD_WRITER_LINK, SQL_RD_FILES_FIELD_WRITER_LINK),
-    (RD_FILES_FIELD_WRITER_ATTACHMENT, SQL_RD_FILES_FIELD_WRITER_ATTACHMENT),
-    (RD_FILES_FIELD_TARGET_MARKER, SQL_RD_FILES_FIELD_TARGET_MARKER),
+    (
+        RD_FILES_FIELD_WRITER_ATTACHMENT,
+        SQL_RD_FILES_FIELD_WRITER_ATTACHMENT,
+    ),
+    (
+        RD_FILES_FIELD_TARGET_MARKER,
+        SQL_RD_FILES_FIELD_TARGET_MARKER,
+    ),
     (RD_FILES_SET_PURPOSES, SQL_RD_FILES_SET_PURPOSES),
     (RD_FILES_SET_TARGET_TYPE, SQL_RD_FILES_SET_TARGET_TYPE),
-    (RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE, SQL_RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE),
-    (RD_FILES_ORPHAN_CLEANUP_CANDIDATES, SQL_RD_FILES_ORPHAN_CLEANUP_CANDIDATES),
+    (
+        RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE,
+        SQL_RD_FILES_PORTAL_SHARED_PREVIEW_SOURCE,
+    ),
+    (
+        RD_FILES_ORPHAN_CLEANUP_CANDIDATES,
+        SQL_RD_FILES_ORPHAN_CLEANUP_CANDIDATES,
+    ),
     (RD_FILES_CLAIM_LEGACY_SCAN, SQL_RD_FILES_CLAIM_LEGACY_SCAN),
-    (RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK, SQL_RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK),
-    (RD_FILES_LEGAL_PORTAL_STAGED, SQL_RD_FILES_LEGAL_PORTAL_STAGED),
-    (RD_FILES_LEGAL_PORTAL_READABLE, SQL_RD_FILES_LEGAL_PORTAL_READABLE),
-    (RD_FILES_PORTAL_DENIED_READ_AUDITS, SQL_RD_FILES_PORTAL_DENIED_READ_AUDITS),
-    (RD_FILES_COLLABORATION_MESSAGE_SOURCE, SQL_RD_FILES_COLLABORATION_MESSAGE_SOURCE),
-    (RD_FILES_PORTAL_SHARED_FILE_ROWS, SQL_RD_FILES_PORTAL_SHARED_FILE_ROWS),
+    (
+        RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK,
+        SQL_RD_FILES_MESSAGING_UPLOAD_ROLLBACK_LOCK,
+    ),
+    (
+        RD_FILES_LEGAL_PORTAL_STAGED,
+        SQL_RD_FILES_LEGAL_PORTAL_STAGED,
+    ),
+    (
+        RD_FILES_LEGAL_PORTAL_READABLE,
+        SQL_RD_FILES_LEGAL_PORTAL_READABLE,
+    ),
+    (
+        RD_FILES_PORTAL_DENIED_READ_AUDITS,
+        SQL_RD_FILES_PORTAL_DENIED_READ_AUDITS,
+    ),
+    (
+        RD_FILES_COLLABORATION_MESSAGE_SOURCE,
+        SQL_RD_FILES_COLLABORATION_MESSAGE_SOURCE,
+    ),
+    (
+        RD_FILES_PORTAL_SHARED_FILE_ROWS,
+        SQL_RD_FILES_PORTAL_SHARED_FILE_ROWS,
+    ),
     (RD_FILES_PORTAL_PREVIEW_ROW, SQL_RD_FILES_PORTAL_PREVIEW_ROW),
-    (RD_FILES_PUBLICATION_CONTENT_LOCK, SQL_RD_FILES_PUBLICATION_CONTENT_LOCK),
-    (RD_FILES_PORTAL_OBLIGATION_LOCK, SQL_RD_FILES_PORTAL_OBLIGATION_LOCK),
-    (RD_FILES_PORTAL_OBLIGATION_FACTS, SQL_RD_FILES_PORTAL_OBLIGATION_FACTS),
-    (RD_FILES_PERFORMANCE_OBLIGATION_LOCK, SQL_RD_FILES_PERFORMANCE_OBLIGATION_LOCK),
-    (RD_FILES_PERFORMANCE_OBLIGATION_FACTS, SQL_RD_FILES_PERFORMANCE_OBLIGATION_FACTS),
-    (RD_FILES_MARKETING_OBLIGATION_LOCK, SQL_RD_FILES_MARKETING_OBLIGATION_LOCK),
-    (RD_FILES_MARKETING_OBLIGATION_FACTS, SQL_RD_FILES_MARKETING_OBLIGATION_FACTS),
-    (RD_FILES_ECOMMERCE_OBLIGATION_LOCK, SQL_RD_FILES_ECOMMERCE_OBLIGATION_LOCK),
-    (RD_FILES_ECOMMERCE_OBLIGATION_FACTS, SQL_RD_FILES_ECOMMERCE_OBLIGATION_FACTS),
+    (
+        RD_FILES_PUBLICATION_CONTENT_LOCK,
+        SQL_RD_FILES_PUBLICATION_CONTENT_LOCK,
+    ),
+    (
+        RD_FILES_PORTAL_OBLIGATION_LOCK,
+        SQL_RD_FILES_PORTAL_OBLIGATION_LOCK,
+    ),
+    (
+        RD_FILES_PORTAL_OBLIGATION_FACTS,
+        SQL_RD_FILES_PORTAL_OBLIGATION_FACTS,
+    ),
+    (
+        RD_FILES_PERFORMANCE_OBLIGATION_LOCK,
+        SQL_RD_FILES_PERFORMANCE_OBLIGATION_LOCK,
+    ),
+    (
+        RD_FILES_PERFORMANCE_OBLIGATION_FACTS,
+        SQL_RD_FILES_PERFORMANCE_OBLIGATION_FACTS,
+    ),
+    (
+        RD_FILES_MARKETING_OBLIGATION_LOCK,
+        SQL_RD_FILES_MARKETING_OBLIGATION_LOCK,
+    ),
+    (
+        RD_FILES_MARKETING_OBLIGATION_FACTS,
+        SQL_RD_FILES_MARKETING_OBLIGATION_FACTS,
+    ),
+    (
+        RD_FILES_ECOMMERCE_OBLIGATION_LOCK,
+        SQL_RD_FILES_ECOMMERCE_OBLIGATION_LOCK,
+    ),
+    (
+        RD_FILES_ECOMMERCE_OBLIGATION_FACTS,
+        SQL_RD_FILES_ECOMMERCE_OBLIGATION_FACTS,
+    ),
 ];
 
 /// Exact orphan-reference probe for one table/column pair enumerated by
@@ -1131,137 +1547,148 @@ const KINDS: &[&str] = &[
     RD_LEGAL_CORPUS_SOURCE_LINK,
     COMMAND_RECEIPT_KIND,
 ];
-pub fn supported(kind: &str) -> bool { is_read(kind) || is_guard(kind) || KINDS.contains(&kind) }
+pub fn supported(kind: &str) -> bool {
+    is_read(kind) || is_guard(kind) || KINDS.contains(&kind)
+}
 pub fn sql(kind: &str) -> Option<&'static str> {
-    if let Some((_, sql)) = READS.iter().find(|(read, _)| *read == kind) { return Some(sql); }
+    if let Some((_, sql)) = READS.iter().find(|(read, _)| *read == kind) {
+        return Some(sql);
+    }
     Some(match kind {
-    SR_001 => SQL_SR_001,
-    SR_002 => SQL_SR_002,
-    SR_003 => SQL_SR_003,
-    SR_004 => SQL_SR_004,
-    SR_005 => SQL_SR_005,
-    SR_006 => SQL_SR_006,
-    SR_007 => SQL_SR_007,
-    SR_008 => SQL_SR_008,
-    SR_009 => SQL_SR_009,
-    SR_010 => SQL_SR_010,
-    SR_011 => SQL_SR_011,
-    SR_012 => SQL_SR_012,
-    SR_013 => SQL_SR_013,
-    SR_014 => SQL_SR_014,
-    SR_015 => SQL_SR_015,
-    SR_016 => SQL_SR_016,
-    SR_017 => SQL_SR_017,
-    SR_018 => SQL_SR_018,
-    SR_019 => SQL_SR_019,
-    SR_020 => SQL_SR_020,
-    SR_021 => SQL_SR_021,
-    SR_022 => SQL_SR_022,
-    SR_023 => SQL_SR_023,
-    SR_024 => SQL_SR_024,
-    SR_025 => SQL_SR_025,
-    SR_026 => SQL_SR_026,
-    SR_027 => SQL_SR_027,
-    SR_028 => SQL_SR_028,
-    SR_029 => SQL_SR_029,
-    SR_030 => SQL_SR_030,
-    SR_031 => SQL_SR_031,
-    SR_032 => SQL_SR_032,
-    SR_033 => SQL_SR_033,
-    SR_034 => SQL_SR_034,
-    SR_035 => SQL_SR_035,
-    SR_036 => SQL_SR_036,
-    SR_037 => SQL_SR_037,
-    SR_038 => SQL_SR_038,
-    SR_039 => SQL_SR_039,
-    SR_040 => SQL_SR_040,
-    SR_041 => SQL_SR_041,
-    SR_042 => SQL_SR_042,
-    SR_043 => SQL_SR_043,
-    SR_044 => SQL_SR_044,
-    SR_045 => SQL_SR_045,
-    SR_046 => SQL_SR_046,
-    SR_047 => SQL_SR_047,
-    SR_048 => SQL_SR_048,
-    SR_049 => SQL_SR_049,
-    SR_050 => SQL_SR_050,
-    SR_051 => SQL_SR_051,
-    SR_052 => SQL_SR_052,
-    SR_053 => SQL_SR_053,
-    SR_054 => SQL_SR_054,
-    SR_055 => SQL_SR_055,
-    SR_056 => SQL_SR_056,
-    SR_057 => SQL_SR_057,
-    SR_058 => SQL_SR_058,
-    SR_059 => SQL_SR_059,
-    SR_060 => SQL_SR_060,
-    SR_061 => SQL_SR_061,
-    SR_062 => SQL_SR_062,
-    SR_063 => SQL_SR_063,
-    SR_064 => SQL_SR_064,
-    SR_065 => SQL_SR_065,
-    SR_067 => SQL_SR_067,
-    SR_068 => SQL_SR_068,
-    MIG_001 => SQL_MIG_001,
-    MIG_002 => SQL_MIG_002,
-    MIG_003 => SQL_MIG_003,
-    MIG_004 => SQL_MIG_004,
-    MIG_005 => SQL_MIG_005,
-    MIG_006 => SQL_MIG_006,
-    MIG_007 => SQL_MIG_007,
-    MIG_008 => SQL_MIG_008,
-    MIG_009 => SQL_MIG_009,
-    MIG_010 => SQL_MIG_010,
-    MIG_011 => SQL_MIG_011,
-    MIG_012 => SQL_MIG_012,
-    MIG_013 => SQL_MIG_013,
-    MIG_014 => SQL_MIG_014,
-    MIG_015 => SQL_MIG_015,
-    MIG_016 => SQL_MIG_016,
-    MIG_017 => SQL_MIG_017,
-    MIG_018 => SQL_MIG_018,
-    MIG_019 => SQL_MIG_019,
-    MIG_020 => SQL_MIG_020,
-    MIG_021 => SQL_MIG_021,
-    MIG_022 => SQL_MIG_022,
-    ORPH_001 => SQL_ORPH_001,
-    ORPH_002 => SQL_ORPH_002,
-    ORPH_003 => SQL_ORPH_003,
-    SF_REVOKE_DRAFT => SQL_SF_REVOKE_DRAFT,
-    SF_EXPIRE_DRAFT_UPLOADS => SQL_SF_EXPIRE_DRAFT_UPLOADS,
-    SF_EXPIRE_POST_UPLOADS => SQL_SF_EXPIRE_POST_UPLOADS,
-    SF_REVOKE_POST => SQL_SF_REVOKE_POST,
-    SF_REVOKE_COMMENT => SQL_SF_REVOKE_COMMENT,
-    BRAND_PUB_71P => SQL_BRAND_PUB_71P,
-    BRAND_PUB_71I => SQL_BRAND_PUB_71I,
-    BRAND_PUB_72 => SQL_BRAND_PUB_72,
-    BRAND_PUB_73P => SQL_BRAND_PUB_73P,
-    BRAND_PUB_73I => SQL_BRAND_PUB_73I,
-    BRAND_PUB_74 => SQL_BRAND_PUB_74,
-    MIG_023 => SQL_MIG_023,
-    MIG_024 => SQL_MIG_024,
-    RD_PROJECT_ATTACHMENT_TARGET => SQL_RD_PROJECT_ATTACHMENT_TARGET,
-    RD_SUPPORT_ATTACHMENT_TARGET => SQL_RD_SUPPORT_ATTACHMENT_TARGET,
-    RD_PMS_ATTACHMENT_LINK_SET => SQL_RD_PMS_ATTACHMENT_LINK_SET,
-    RD_PMS_UPLOAD_FACT => SQL_RD_PMS_UPLOAD_FACT,
-    RD_OVERTIME_EVIDENCE_SETS => SQL_RD_OVERTIME_EVIDENCE_SETS,
-    RD_FINANCE_REFUND_PROOF_SETS => SQL_RD_FINANCE_REFUND_PROOF_SETS,
-    RD_LEGAL_DOCUMENT_CLEAN_SOURCE => SQL_RD_LEGAL_DOCUMENT_CLEAN_SOURCE,
-    RD_POS_IMAGE_SOURCE => SQL_RD_POS_IMAGE_SOURCE,
-    RD_WORKFLOW_APPROVAL_EVIDENCE => SQL_RD_WORKFLOW_APPROVAL_EVIDENCE,
-    RD_FRONT_LOGO_PUBLICATION => SQL_RD_FRONT_LOGO_PUBLICATION,
-    RD_PMS_BOOKING_PUBLICATIONS => SQL_RD_PMS_BOOKING_PUBLICATIONS,
-    RD_RECORDS_EVIDENCE_SETS => SQL_RD_RECORDS_EVIDENCE_SETS,
-    RD_FILES_USED_STORAGE => SQL_RD_FILES_USED_STORAGE,
-    RD_FILES_PENDING_STORAGE => SQL_RD_FILES_PENDING_STORAGE,
-    RD_FILES_SET_BY_ID => SQL_RD_FILES_SET_BY_ID,
-    RD_FILES_PUBLICATION_ORDER_VERSION => SQL_RD_FILES_PUBLICATION_ORDER_VERSION,
-    RD_FILES_SCAN_ATTEMPT => SQL_RD_FILES_SCAN_ATTEMPT,
-    RD_LEGAL_CORPUS_SOURCE_LINK => SQL_RD_LEGAL_CORPUS_SOURCE_LINK,
-    COMMAND_RECEIPT_KIND => SQL_COMMAND_RECEIPT,
-    _ => return None,
-}) }
-pub fn invalid() -> BusinessError { BusinessError::new(FailureKind::InvalidInput, "FILES_COMMAND_INVALID", "Use one bounded Files command.") }
+        SR_001 => SQL_SR_001,
+        SR_002 => SQL_SR_002,
+        SR_003 => SQL_SR_003,
+        SR_004 => SQL_SR_004,
+        SR_005 => SQL_SR_005,
+        SR_006 => SQL_SR_006,
+        SR_007 => SQL_SR_007,
+        SR_008 => SQL_SR_008,
+        SR_009 => SQL_SR_009,
+        SR_010 => SQL_SR_010,
+        SR_011 => SQL_SR_011,
+        SR_012 => SQL_SR_012,
+        SR_013 => SQL_SR_013,
+        SR_014 => SQL_SR_014,
+        SR_015 => SQL_SR_015,
+        SR_016 => SQL_SR_016,
+        SR_017 => SQL_SR_017,
+        SR_018 => SQL_SR_018,
+        SR_019 => SQL_SR_019,
+        SR_020 => SQL_SR_020,
+        SR_021 => SQL_SR_021,
+        SR_022 => SQL_SR_022,
+        SR_023 => SQL_SR_023,
+        SR_024 => SQL_SR_024,
+        SR_025 => SQL_SR_025,
+        SR_026 => SQL_SR_026,
+        SR_027 => SQL_SR_027,
+        SR_028 => SQL_SR_028,
+        SR_029 => SQL_SR_029,
+        SR_030 => SQL_SR_030,
+        SR_031 => SQL_SR_031,
+        SR_032 => SQL_SR_032,
+        SR_033 => SQL_SR_033,
+        SR_034 => SQL_SR_034,
+        SR_035 => SQL_SR_035,
+        SR_036 => SQL_SR_036,
+        SR_037 => SQL_SR_037,
+        SR_038 => SQL_SR_038,
+        SR_039 => SQL_SR_039,
+        SR_040 => SQL_SR_040,
+        SR_041 => SQL_SR_041,
+        SR_042 => SQL_SR_042,
+        SR_043 => SQL_SR_043,
+        SR_044 => SQL_SR_044,
+        SR_045 => SQL_SR_045,
+        SR_046 => SQL_SR_046,
+        SR_047 => SQL_SR_047,
+        SR_048 => SQL_SR_048,
+        SR_049 => SQL_SR_049,
+        SR_050 => SQL_SR_050,
+        SR_051 => SQL_SR_051,
+        SR_052 => SQL_SR_052,
+        SR_053 => SQL_SR_053,
+        SR_054 => SQL_SR_054,
+        SR_055 => SQL_SR_055,
+        SR_056 => SQL_SR_056,
+        SR_057 => SQL_SR_057,
+        SR_058 => SQL_SR_058,
+        SR_059 => SQL_SR_059,
+        SR_060 => SQL_SR_060,
+        SR_061 => SQL_SR_061,
+        SR_062 => SQL_SR_062,
+        SR_063 => SQL_SR_063,
+        SR_064 => SQL_SR_064,
+        SR_065 => SQL_SR_065,
+        SR_067 => SQL_SR_067,
+        SR_068 => SQL_SR_068,
+        MIG_001 => SQL_MIG_001,
+        MIG_002 => SQL_MIG_002,
+        MIG_003 => SQL_MIG_003,
+        MIG_004 => SQL_MIG_004,
+        MIG_005 => SQL_MIG_005,
+        MIG_006 => SQL_MIG_006,
+        MIG_007 => SQL_MIG_007,
+        MIG_008 => SQL_MIG_008,
+        MIG_009 => SQL_MIG_009,
+        MIG_010 => SQL_MIG_010,
+        MIG_011 => SQL_MIG_011,
+        MIG_012 => SQL_MIG_012,
+        MIG_013 => SQL_MIG_013,
+        MIG_014 => SQL_MIG_014,
+        MIG_015 => SQL_MIG_015,
+        MIG_016 => SQL_MIG_016,
+        MIG_017 => SQL_MIG_017,
+        MIG_018 => SQL_MIG_018,
+        MIG_019 => SQL_MIG_019,
+        MIG_020 => SQL_MIG_020,
+        MIG_021 => SQL_MIG_021,
+        MIG_022 => SQL_MIG_022,
+        ORPH_001 => SQL_ORPH_001,
+        ORPH_002 => SQL_ORPH_002,
+        ORPH_003 => SQL_ORPH_003,
+        SF_REVOKE_DRAFT => SQL_SF_REVOKE_DRAFT,
+        SF_EXPIRE_DRAFT_UPLOADS => SQL_SF_EXPIRE_DRAFT_UPLOADS,
+        SF_EXPIRE_POST_UPLOADS => SQL_SF_EXPIRE_POST_UPLOADS,
+        SF_REVOKE_POST => SQL_SF_REVOKE_POST,
+        SF_REVOKE_COMMENT => SQL_SF_REVOKE_COMMENT,
+        BRAND_PUB_71P => SQL_BRAND_PUB_71P,
+        BRAND_PUB_71I => SQL_BRAND_PUB_71I,
+        BRAND_PUB_72 => SQL_BRAND_PUB_72,
+        BRAND_PUB_73P => SQL_BRAND_PUB_73P,
+        BRAND_PUB_73I => SQL_BRAND_PUB_73I,
+        BRAND_PUB_74 => SQL_BRAND_PUB_74,
+        MIG_023 => SQL_MIG_023,
+        MIG_024 => SQL_MIG_024,
+        RD_PROJECT_ATTACHMENT_TARGET => SQL_RD_PROJECT_ATTACHMENT_TARGET,
+        RD_SUPPORT_ATTACHMENT_TARGET => SQL_RD_SUPPORT_ATTACHMENT_TARGET,
+        RD_PMS_ATTACHMENT_LINK_SET => SQL_RD_PMS_ATTACHMENT_LINK_SET,
+        RD_PMS_UPLOAD_FACT => SQL_RD_PMS_UPLOAD_FACT,
+        RD_OVERTIME_EVIDENCE_SETS => SQL_RD_OVERTIME_EVIDENCE_SETS,
+        RD_FINANCE_REFUND_PROOF_SETS => SQL_RD_FINANCE_REFUND_PROOF_SETS,
+        RD_LEGAL_DOCUMENT_CLEAN_SOURCE => SQL_RD_LEGAL_DOCUMENT_CLEAN_SOURCE,
+        RD_POS_IMAGE_SOURCE => SQL_RD_POS_IMAGE_SOURCE,
+        RD_WORKFLOW_APPROVAL_EVIDENCE => SQL_RD_WORKFLOW_APPROVAL_EVIDENCE,
+        RD_FRONT_LOGO_PUBLICATION => SQL_RD_FRONT_LOGO_PUBLICATION,
+        RD_PMS_BOOKING_PUBLICATIONS => SQL_RD_PMS_BOOKING_PUBLICATIONS,
+        RD_RECORDS_EVIDENCE_SETS => SQL_RD_RECORDS_EVIDENCE_SETS,
+        RD_FILES_USED_STORAGE => SQL_RD_FILES_USED_STORAGE,
+        RD_FILES_PENDING_STORAGE => SQL_RD_FILES_PENDING_STORAGE,
+        RD_FILES_SET_BY_ID => SQL_RD_FILES_SET_BY_ID,
+        RD_FILES_PUBLICATION_ORDER_VERSION => SQL_RD_FILES_PUBLICATION_ORDER_VERSION,
+        RD_FILES_SCAN_ATTEMPT => SQL_RD_FILES_SCAN_ATTEMPT,
+        RD_LEGAL_CORPUS_SOURCE_LINK => SQL_RD_LEGAL_CORPUS_SOURCE_LINK,
+        COMMAND_RECEIPT_KIND => SQL_COMMAND_RECEIPT,
+        _ => return None,
+    })
+}
+pub fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "FILES_COMMAND_INVALID",
+        "Use one bounded Files command.",
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -1272,11 +1699,19 @@ mod tests {
         assert!(supported(COMMAND_RECEIPT_KIND));
         let statement = sql(COMMAND_RECEIPT_KIND).expect("ledger-only statement");
         assert!(statement.starts_with("SELECT "));
-        assert!(!statement.contains("INSERT") && !statement.contains("UPDATE") && !statement.contains("DELETE"));
-        let binds: Vec<_> = statement.split('$').skip(1).filter_map(|fragment| {
-            let digits: String = fragment.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<usize>().ok()
-        }).collect();
+        assert!(
+            !statement.contains("INSERT")
+                && !statement.contains("UPDATE")
+                && !statement.contains("DELETE")
+        );
+        let binds: Vec<_> = statement
+            .split('$')
+            .skip(1)
+            .filter_map(|fragment| {
+                let digits: String = fragment.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<usize>().ok()
+            })
+            .collect();
         assert_eq!(binds, (1..=8).collect::<Vec<_>>());
     }
 
@@ -1332,6 +1767,10 @@ mod tests {
             "2174960a1ef384105011bcd49d71765a1769f9640909cc5b5536cac59524dc62"
         );
         assert_eq!(statement.matches('$').count(), 6);
-        assert!(!statement.contains("INSERT") && !statement.contains("UPDATE") && !statement.contains("DELETE"));
+        assert!(
+            !statement.contains("INSERT")
+                && !statement.contains("UPDATE")
+                && !statement.contains("DELETE")
+        );
     }
 }

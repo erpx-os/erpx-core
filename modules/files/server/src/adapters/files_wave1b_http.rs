@@ -17,8 +17,17 @@ const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 
 pub type FilesCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<CommandResult, BusinessError>> + Send + 'a>>;
-pub type FilesCommandPlanFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<crate::adapters::files_wave1b_postgres::PlannedStatement>, BusinessError>> + Send + 'a>>;
+pub type FilesCommandPlanFuture<'a> = Pin<
+    Box<
+        dyn Future<
+                Output = Result<
+                    Vec<crate::adapters::files_wave1b_postgres::PlannedStatement>,
+                    BusinessError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
 
 pub struct FilesCommandRequest<'a> {
     pub host: &'a str,
@@ -62,10 +71,17 @@ fn malformed() -> BusinessError {
     BusinessError::invalid("FILES_COMMAND_INVALID", "Use one bounded Files command.")
 }
 fn forbidden() -> BusinessError {
-    BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the registered application origin.")
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the registered application origin.",
+    )
 }
 fn configuration_invalid() -> BusinessError {
-    BusinessError::invalid("FILES_COMMAND_CONFIGURATION_INVALID", "Use exact distinct registered Holding targets.")
+    BusinessError::invalid(
+        "FILES_COMMAND_CONFIGURATION_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -74,16 +90,25 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(malformed());
     }
-    first.map(|value| value.to_str().map_err(|_| malformed())).transpose()
+    first
+        .map(|value| value.to_str().map_err(|_| malformed()))
+        .transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
     origin.strip_prefix("https://").is_some_and(|rest| {
-        !rest.is_empty() && !rest.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+        !rest.is_empty()
+            && !rest
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
     })
 }
 fn valid_slug(slug: &str) -> bool {
-    !slug.is_empty() && slug.len() <= 128 && slug.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -97,7 +122,11 @@ fn status(kind: FailureKind) -> StatusCode {
     }
 }
 fn error_response(error: BusinessError) -> Response {
-    (status(error.kind), Json(serde_json::json!({"error":{"code":error.code,"message":error.message}}))).into_response()
+    (
+        status(error.kind),
+        Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
+    )
+        .into_response()
 }
 fn bounded(body: serde_json::Value) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
@@ -106,17 +135,33 @@ fn bounded(body: serde_json::Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
-fn target<'a>(state: &'a AppState, headers: &HeaderMap, slug: &str) -> Result<&'a FilesCommandTarget, BusinessError> {
-    let host = unique_header(headers, header::HOST)?.filter(|value| !value.is_empty()).ok_or_else(missing)?;
-    state.targets.get(&(host.to_owned(), slug.to_owned())).ok_or_else(missing)
+fn target<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<&'a FilesCommandTarget, BusinessError> {
+    let host = unique_header(headers, header::HOST)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(missing)?;
+    state
+        .targets
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(missing)
 }
 fn mutation_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
     unique_header(headers, KEY_HEADER)?
-        .ok_or_else(|| BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key for this action."))
+        .ok_or_else(|| {
+            BusinessError::invalid(
+                "COMMAND_KEY_REQUIRED",
+                "Use a valid Idempotency-Key for this action.",
+            )
+        })
         .and_then(CommandKey::new)
 }
 
@@ -125,8 +170,13 @@ fn mutation_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
 pub fn files_command_router(targets: Vec<FilesCommandTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
-        if target.host.is_empty() || !valid_slug(&target.holding_slug) || !valid_origin(&target.origin)
-            || configured.insert((target.host.clone(), target.holding_slug.clone()), target).is_some() {
+        if target.host.is_empty()
+            || !valid_slug(&target.holding_slug)
+            || !valid_origin(&target.origin)
+            || configured
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .is_some()
+        {
             return Err(configuration_invalid());
         }
     }
@@ -134,9 +184,17 @@ pub fn files_command_router(targets: Vec<FilesCommandTarget>) -> Result<Router, 
         return Err(configuration_invalid());
     }
     Ok(Router::new()
-        .route("/api/v1/holdings/{holding_slug}/files/commands", post(command))
-        .route("/api/v1/holdings/{holding_slug}/files/command-plan", post(plan_command))
-        .with_state(Arc::new(AppState { targets: configured })))
+        .route(
+            "/api/v1/holdings/{holding_slug}/files/commands",
+            post(command),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/files/command-plan",
+            post(plan_command),
+        )
+        .with_state(Arc::new(AppState {
+            targets: configured,
+        })))
 }
 
 async fn command(
@@ -155,17 +213,22 @@ async fn command(
         if request.uri().query().is_some() {
             return Err(malformed());
         }
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| malformed())?;
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| malformed())?;
         let input: FilesCommandInput = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
         // Bound the optional receipt envelope before any backend I/O.
         validate(&input)?;
-        target.backend.execute(FilesCommandRequest {
-            host: &target.host,
-            holding_slug: &target.holding_slug,
-            headers: &headers,
-            input: &input,
-            key: &key,
-        }).await
+        target
+            .backend
+            .execute(FilesCommandRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                input: &input,
+                key: &key,
+            })
+            .await
     }
     .await;
     match result {
@@ -190,7 +253,9 @@ async fn plan_command(
         if request.uri().query().is_some() {
             return Err(malformed());
         }
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| malformed())?;
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+            .await
+            .map_err(|_| malformed())?;
         let input: FilesCommandInput = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
         target
             .backend
@@ -232,6 +297,12 @@ mod tests {
         };
         assert!(files_command_router(vec![target()]).is_ok());
         assert!(files_command_router(vec![target(), target()]).is_err());
-        assert!(files_command_router(vec![FilesCommandTarget { origin: "http://acme.example.test".into(), ..target() }]).is_err());
+        assert!(
+            files_command_router(vec![FilesCommandTarget {
+                origin: "http://acme.example.test".into(),
+                ..target()
+            }])
+            .is_err()
+        );
     }
 }

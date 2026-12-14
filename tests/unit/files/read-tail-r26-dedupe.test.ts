@@ -17,7 +17,7 @@ describe('Files read-tail r26 source/snapshot families', () => {
 
   test('the image snapshot, orphan reconciliation and attachment projection families are native', () => {
     expect(src('publication-content-read.ts')).toContain("nativeFilesRead<string>('RD_FILES_PUBLICATION_IMAGE'");
-    expect(rust()).toContain('pub const RD_FILES_SUPPORT_ACCESS_IMAGE: &str = "RD_FILES_SUPPORT_ACCESS_IMAGE";');
+    expect(rust()).not.toContain('pub const RD_FILES_SUPPORT_ACCESS_IMAGE: &str = "RD_FILES_SUPPORT_ACCESS_IMAGE";');
     expect(src('collaboration-message-sources.ts')).toContain("'RD_FILES_COLLABORATION_MESSAGE_SOURCE'");
     expect(src('attachments/migration.ts')).toContain("native('RD_FILES_RECONCILE_SOURCES').all");
     expect(src('attachments/service-repository.ts')).toContain("native('RD_FILES_ATTACHMENT_STAR'");
