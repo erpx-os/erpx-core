@@ -16,7 +16,9 @@ import {
   RD_SOURCE_LISTING,
 } from '../../../modules/ecommerce/server/src/adapters/ecommerce-read-tail-r3-sources';
 import { commercialOwnerProjectionSources as commerce } from '../../../modules/commerce/server/src/public/commercial-owner-projection-sources';
-import { commercialOwnerProjectionSources as finance } from '../../../modules/finance/server/src/public/commercial-owner-projection-sources';
+// Frozen finance_parties projection bytes (kind finance_rd_owner_projection_finance_parties);
+// the finance builder is async/native-planned, so the oracle no longer splices it synchronously.
+const financeParties = 'SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -28,7 +30,7 @@ const po = read('adapters/package-obligations.ts');
 // Deterministic stubs for the owner projection subqueries. The same stubs feed
 // the pre-r27 oracle; the native contract resolves them from the real owners.
 const resolved = (sql: string) => sql
-  .replace('<parties>', finance.finance_parties)
+  .replace('<parties>', financeParties)
   .replace('<warehouses>', commerce.commerce_warehouses)
   .replace('<orders>', commerce.commerce_orders)
   .replace('<products>', commerce.commerce_products);

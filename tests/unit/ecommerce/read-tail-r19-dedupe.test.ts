@@ -5,7 +5,9 @@ vi.mock('server-only', () => ({}));
 // r16: TS EXISTS frame retired; local stub rebuilds the retired frame bytes.
 const ecommerceExistsGuard = (table: string, where: string) => `EXISTS(SELECT 1 FROM ${table} WHERE ${where})`;
 import { commercialOwnerProjectionSources as commerceProjectionSources } from '../../../modules/commerce/server/src/public/commercial-owner-projection-sources';
-import { commercialOwnerProjectionSources as financeProjectionSources } from '../../../modules/finance/server/src/public/commercial-owner-projection-sources';
+// Frozen finance_parties projection bytes (kind finance_rd_owner_projection_finance_parties);
+// the finance builder is async/native-planned, so the oracle no longer splices it synchronously.
+const financeParties = 'SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties';
 
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const read = (path: string) => readFileSync(resolve(srcRoot, path), 'utf8');
@@ -20,7 +22,7 @@ const head = {
   listingCurrent: `EXISTS(SELECT 1 FROM ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id WHERE l.id=? AND l.version=? AND l.status='published' AND c.status='active' AND c.company_id=? AND l.currency=?)`,
   commitReview: `EXISTS(SELECT 1 FROM ecommerce_channels WHERE id=? AND version=? AND status=? AND (?='retire' OR created_by<>?))`,
   productProjection: `EXISTS(SELECT 1 FROM (${commerceProjectionSources.commerce_products}) commerce_products WHERE id=? AND company_id=? AND status='active')`,
-  partyProjection: `EXISTS(SELECT 1 FROM (${financeProjectionSources.finance_parties}) finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active')`,
+  partyProjection: `EXISTS(SELECT 1 FROM (${financeParties}) finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active')`,
 };
 
 // Frames rebuilt exactly as the adapters define them (r17 receipt frame, r14 exists frame).
@@ -40,7 +42,7 @@ describe('Ecommerce read-tail r19 Tier A dedupe', () => {
     expect(ecommerceExistsGuard('ecommerce_listings l JOIN ecommerce_channels c ON c.id=l.channel_id', "l.id=? AND l.version=? AND l.status='published' AND c.status='active' AND c.company_id=? AND l.currency=?")).toBe(head.listingCurrent);
     expect(ecommerceExistsGuard('ecommerce_channels', "id=? AND version=? AND status=? AND (?='retire' OR created_by<>?)")).toBe(head.commitReview);
     expect(activeProjectionAssertion(commerceProjectionSources.commerce_products, 'commerce_products', "status='active'")).toBe(head.productProjection);
-    expect(activeProjectionAssertion(financeProjectionSources.finance_parties, 'finance_parties', "kind='customer' AND status='active'")).toBe(head.partyProjection);
+    expect(activeProjectionAssertion(financeParties, 'finance_parties', "kind='customer' AND status='active'")).toBe(head.partyProjection);
   });
 
   test('every guard composes from the shared frame at its call site; raw literals are gone', () => {
