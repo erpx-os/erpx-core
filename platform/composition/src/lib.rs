@@ -90,6 +90,7 @@ pub mod asset_purchase_image;
 pub mod asset_retirement_work;
 #[cfg(feature = "existing-business")]
 pub mod assets_read;
+pub mod legal_read;
 pub mod benefits;
 pub mod billing;
 pub mod billing_stripe;

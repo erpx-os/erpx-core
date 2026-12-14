@@ -5898,6 +5898,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut assets_read_targets: Vec<(String, String, String)> = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut legal_read_targets: Vec<(String, String, String)> = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut marketing_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut marketing_lead_targets = Vec::new();
@@ -7210,6 +7212,11 @@ async fn assemble_checked(
                     format!("https://{}", holding.host),
                 ));
                 assets_read_targets.push((
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    format!("https://{}", holding.host),
+                ));
+                legal_read_targets.push((
                     holding.host.clone(),
                     holding.registration.slug.clone(),
                     format!("https://{}", holding.host),
@@ -12736,6 +12743,13 @@ async fn assemble_checked(
             router = router.merge(
                 crate::assets_read::assets_read_all_composed_router(assets_read_targets)
                     .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !legal_read_targets.is_empty() {
+            router = router.merge(
+                crate::legal_read::legal_read_all_composed_router(legal_read_targets)
+                    .map_err(|_| "PRIVATE_API_LEGAL_READ_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

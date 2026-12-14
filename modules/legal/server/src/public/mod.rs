@@ -102,34 +102,35 @@ pub use crate::adapters::postgres_processing_queue::StagedLegalProcessingQueue;
 
 pub mod processing_status;
 
-pub mod auxiliary;
 pub mod attachment_migration_facts;
+pub mod auxiliary;
 pub mod executive_main_evidence_sources;
 pub mod legal_access_sources;
 pub mod legal_approval_sources;
 pub mod legal_attachment_facts_sources;
 pub mod legal_canonical_attachment_sources;
-pub mod legal_read_plan;
+pub mod legal_integrations_sources;
+pub mod legal_item_attachment_read;
 pub mod legal_lock_plan;
+pub mod legal_operations_sources;
+pub mod legal_portal_purchases_sources;
+pub mod legal_purchases_sources;
+pub mod legal_read_plan;
+pub mod native_read_http;
 pub mod legal_read_tail_r16;
 pub mod legal_read_tail_r25;
+pub mod legal_read_tail_r29;
 pub mod legal_read_tail_r38;
 pub mod legal_read_tail_r39;
 pub mod legal_read_tail_r42;
 pub mod legal_read_tail_r44;
 pub mod legal_read_tail_r48;
-pub mod legal_read_tail_r29;
 pub mod legal_record_sources;
-pub mod legal_source_read_scope;
 pub mod legal_records;
-pub mod legal_integrations_sources;
-pub mod legal_item_attachment_read;
-pub mod legal_work;
-pub mod legal_operations_sources;
-pub mod legal_portal_purchases_sources;
-pub mod legal_purchases_sources;
 pub mod legal_runtime_gate_sources;
 pub mod legal_service_sources;
+pub mod legal_source_read_scope;
+pub mod legal_work;
 pub mod native_command_http;
 pub mod native_command_pg;
 pub mod package_obligation_read;
@@ -159,8 +160,7 @@ pub use crate::application::runtime_preservation_authority::{
 
 pub use crate::adapters::postgres_destruction::{
     LEGAL_RD_DESTRUCTION_MANIFEST, LegalDestructionJournal, PgLegalDestructionBridge,
-    PgLegalDestructionManifestBridge, PgLegalDestructionValidate,
-    PreparedLegalDestructionManifest,
+    PgLegalDestructionManifestBridge, PgLegalDestructionValidate, PreparedLegalDestructionManifest,
     execute_legal_destruction, journal_legal_destruction, legal_destruction_candidate,
     legal_destruction_require_review, prepare_legal_destruction_manifest,
     read_legal_destruction_manifest, seal_legal_destruction_manifest,
@@ -194,6 +194,8 @@ pub use crate::adapters::retention_execution::{
 };
 pub mod native_lane_26;
 pub mod native_processing_status;
-pub mod native_rule_impact;
 pub mod native_r3_legal_portal;
-pub mod native_r3_runtime_health { pub use crate::adapters::native_r3_runtime_health::*; }
+pub mod native_rule_impact;
+pub mod native_r3_runtime_health {
+    pub use crate::adapters::native_r3_runtime_health::*;
+}
