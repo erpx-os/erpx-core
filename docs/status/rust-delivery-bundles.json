@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41069,
+    "revision": 41090,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -421431,15 +421431,39 @@
           "owner:pos",
           "owner:pms"
         ],
-        "status": "pending",
+        "status": "migrated",
         "claim": null,
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "baseSha": "d83fbb5a473d72d5c122f2b077a23bc3ed443756",
+        "implementedCommit": "1268555bd55de58458e32a9a0c75f68d45ff83f2",
+        "lastPushedSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/support",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/support/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2",
+            "before": 1,
+            "after": 0,
+            "residual": []
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Census prep R8W536 at 7f78b128ea46ef3e556af4663ac2ad21126f7999: support retirement union SELECT|INSERT|UPDATE|DELETE = 0 in 79 files (fam6 migrated 2->0 at 49e7464504); strict audit TS_SQL_EXECUTION_AUDIT:0; KPI support 79/0; support vitest 43 files/304 tests green. Last deferred cluster (W471 section 2, W525 section 5.3): ticket-source-read-policy.ts:131,138 denied-sentinel sniffing. Note pos.sql === 'NULL' arm is already dead against the current POS fragment 'SELECT NULL::text id WHERE FALSE'. Lead: confirm multi-owner resources (support+pos+pms) or split producer flag tasks first, then add + claim + implement per REPORT.md section 3; record draft checks.json (union 0->0 guard, sniff sites 2->0) with sourceSha=implementedCommit.",
+        "nextAction": "Migrated Train R8-193",
         "handoff": null,
         "scopeRefinementRequired": false,
         "planRef": "docs/production-plan.md#rust-migration-current",
@@ -423925,7 +423949,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.operations.handover-access-fragments-sql",
         "title": "Retire operations handover access predicate SQL (policy, approver, delegation)",
         "kind": "migration",
@@ -424280,22 +424304,52 @@
       {
         "goalId": "G4",
         "owner": "pos",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:07:41.099Z",
-          "heartbeatAt": "2026-12-14T01:19:49.963Z",
-          "expiresAt": "2026-12-14T01:49:49.963Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "048e9d76acf4e24f610bf2ca9d1f678d88373b23",
+        "implementedCommit": "1268555bd55de58458e32a9a0c75f68d45ff83f2",
+        "lastPushedSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/pos",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pos/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "1268555bd55de58458e32a9a0c75f68d45ff83f2",
+            "before": 2,
+            "after": 2,
+            "residual": [
+              {
+                "path": "1268555bd55de58458e32a9a0c75f68d45ff83f2:modules/pos/server/src/adapters/native-pos-core-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.next-read-family-9",
+                "removalCondition": "Bound follow-up (fam9 G5 stamp widening) removes at its claim (Train R8-192)."
+              },
+              {
+                "path": "1268555bd55de58458e32a9a0c75f68d45ff83f2:modules/pos/server/src/adapters/room-charge-reversal-queue.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.next-read-family-9",
+                "removalCondition": "Bound follow-up (fam9 G5 stamp widening) removes at its claim (Train R8-192)."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -424349,18 +424403,25 @@
           "owner:inventory",
           "owner:platform-administration"
         ],
-        "nextAction": "Decomposes the pos read tail left after retire.pos.next-read-family-7 (migrated): at HEAD bc3e0a99e448 the .ts SELECT census is split 2 / word 3 / true-executed 0 (all comment mentions), so the remaining executed read SQL is the 289-occurrence owner-projection-fragments.json contract imported by six pos adapters. This draft takes 11 keys / 12 SELECT occurrences: packageSettlementPostings/Payments/Settings/Reservations (4), platformPosSettings (1), financeRecordInvoice/Journal/PaymentHead/PaymentSource (5 occurrences), financeBankPosCashAvailable NOT EXISTS fragment (1), recordSourceIdsDenied sentinel (1). Cut each consumer to a native owner port or row bridge (finance document-purchases posFinanceRecordSources; inventory pos-package-obligations settlement reader; platform projection maps keep exported shape), then delete the keys from the JSON and the Rust struct. Held: financeBankPosCashAvailableSql had no non-test production consumer by symbol grep at census HEAD and financeRecordPaymentHead had no .ts consumer, so those two keys may delete with no new SQL; recordSourceIdsDenied may delete once every executor honours the structured denied flag (support ticket-source-read-policy already gates on pos.denied at census HEAD). Re-derive all counts and consumers at claim HEAD before editing."
+        "nextAction": "Migrated Train R8-192; G5 held 16 unstamped paths to fam9"
       },
       {
         "goalId": "G4",
         "owner": "pos",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.pos.next-read-family-8"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:26:02.326Z",
+          "heartbeatAt": "2026-12-14T01:26:02.326Z",
+          "expiresAt": "2026-12-14T01:56:02.326Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424368,7 +424429,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.pos.next-read-family-9",
         "title": "Retire POS restaurant addon settlement source SQL (next-read family 9)",
         "kind": "migration",
@@ -424602,22 +424663,39 @@
       {
         "goalId": "G4",
         "owner": "maintenance",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:06:37.854Z",
-          "heartbeatAt": "2026-12-14T01:19:49.963Z",
-          "expiresAt": "2026-12-14T01:49:49.963Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "bb4d4c1bbc207904effefcbd916010ef086ca90c",
+        "implementedCommit": "e3f0e120d472793806641ad7163e3b12ba32582a",
+        "lastPushedSha": "e3f0e120d472793806641ad7163e3b12ba32582a",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/maintenance",
+            "result": "passed",
+            "sourceSha": "e3f0e120d472793806641ad7163e3b12ba32582a"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "e3f0e120d472793806641ad7163e3b12ba32582a"
+          },
+          {
+            "command": "bun run structure:check",
+            "result": "passed",
+            "sourceSha": "e3f0e120d472793806641ad7163e3b12ba32582a"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/maintenance/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "e3f0e120d472793806641ad7163e3b12ba32582a",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -424641,7 +424719,7 @@
         "resources": [
           "owner:maintenance"
         ],
-        "nextAction": "Census R8W603 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 0 SELECT literals on split, word and substring rulers across all 30 maintenance TS files (1319 lines); true executed 0 (TS_SQL_EXECUTION_AUDIT:0). This family covers the native planned-statement bridge and its 9 consumer files: native-maintenance-plan.ts registers 38 kinds in BIND_COUNTS and exports 7 functions (ReadAll, ReadFirst, Plan, Lock, LockEffect, Guard, Write); consumers hold 17 call sites excluding imports and name all 38 kinds, and every kind is present in HEAD Rust native_read_sql.rs. Six exec-metric kinds form the held-maintenance metric set (open and enforced by branch, department and default). Retire per consumer only after the caller cuts to a composition-owned native unit, keeping exported shapes; stamp as flat 0-to-0 on retirement:ts-statements for modules/maintenance/server/src with call-site and kind deltas recorded. Lead narrows the held read-tail-r17 whole-scope paths before claiming and re-derives counts at claim HEAD."
+        "nextAction": "Migrated Train R8-191; turbo sweep held lead"
       },
       {
         "goalId": "G4",
@@ -424868,13 +424946,20 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.collaboration.next-read-family-16"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:24:24.144Z",
+          "heartbeatAt": "2026-12-14T01:24:24.144Z",
+          "expiresAt": "2026-12-14T01:54:24.144Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -425906,7 +425991,7 @@
         "owner": "brand",
         "title": "Brand next-read lane-39 client family (0 TS SQL verbs at census HEAD)",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -425917,7 +426002,14 @@
         "resources": [
           "owner:brand"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:24:24.812Z",
+          "heartbeatAt": "2026-12-14T01:24:24.812Z",
+          "expiresAt": "2026-12-14T01:54:24.812Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426076,11 +426168,18 @@
       {
         "goalId": "G4",
         "owner": "files",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:24:52.636Z",
+          "heartbeatAt": "2026-12-14T01:24:52.636Z",
+          "expiresAt": "2026-12-14T01:54:52.636Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426095,7 +426194,7 @@
         ],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.files.next-read-family-7",
         "title": "files comment-literal residue: 5 SELECT mentions and 1 INSERT mention in adapter headers",
         "kind": "migration",
@@ -426217,11 +426316,18 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:24:53.860Z",
+          "heartbeatAt": "2026-12-14T01:24:53.860Z",
+          "expiresAt": "2026-12-14T01:54:53.860Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426229,7 +426335,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.workflow.next-read-family-3",
         "title": "Workflow read-fragment contract and fill bridge to native kinds",
         "kind": "migration",
@@ -426353,8 +426459,15 @@
         "resources": [
           "owner:identity_access"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:24:55.102Z",
+          "heartbeatAt": "2026-12-14T01:24:55.102Z",
+          "expiresAt": "2026-12-14T01:54:55.102Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -426362,7 +426475,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "nextAction": "R8W699 census at c562cc193884a587f15a9ce016313ff3314ae0cd (committed blobs, modules/identity-access/server/src/**/*.ts): 12 split SELECT in 7 files beyond the W642/W608 owner-write defect class (platform-owner-projection-sources x3, people-payroll-final-owner-projections x3, read-tail-family-r37 x2, people-package-obligation-sources/r48/r49/r50 x1 each). Follow the pc_* control-read precedent: move exact statement bytes to Rust-owned control_read_plan.rs kinds with PLAN_SHAS/BINDS entries in native-control-read-plan.ts, keep exported map/const shapes, budget a byte check at claim. Identity public-barrel importers at HEAD are narrow (organization.ts, platform-administration release-predicate.ts for platform-owner; same-basename files in sibling owners are their own copies, verify by import specifier at claim); r37/r48/r49/r50 splice inside identity adapters only. removalCondition: git grep -o -I 'SELECT ' HEAD -- the 7 adapter paths returns no lines (12 before, 0 after) with comment-aware true count 0, statements served by Rust-planned pc_* kinds with unchanged binds and consumer shapes, dedupe pins at tests/unit/identity_access/read-tail-r48/r49/r50-dedupe.test.ts re-derived. Re-derive counts at claim HEAD before stamping; package.json adapter/public exports for platform-owner, people-payroll-final and people-package-obligation stay or prune with the shim decision at refine."
       },
       {
@@ -426655,20 +426768,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3497,
-      "migratedPackets": 3263,
+      "migratedPackets": 3266,
       "statusCounts": {
-        "pending": 82,
-        "in_progress": 6,
+        "pending": 75,
+        "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3263,
+        "migrated": 3266,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:23:55.494Z",
+    "updatedAt": "2026-12-14T01:26:02.336Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
