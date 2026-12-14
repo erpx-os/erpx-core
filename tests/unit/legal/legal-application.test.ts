@@ -603,7 +603,7 @@ it("keeps the approval reviewer-membership and current-route guards in the nativ
   };
   await walk(resolve(__dirname, "../../../modules/legal/server/src"));
   expect(total).toBeLessThan(41);
-  expect(total).toBe(14);
+  expect(total).toBe(3); // fam21 removed METRIC_PROC (11); fam22 residue remains
 });
 
 
@@ -706,7 +706,7 @@ it("keeps the operations register, recursive hold preview and rule-impact reads 
   expect(shared).not.toContain('LEGAL_RD_OPS_REGISTER_ROWS_OPEN');
   expect(shared).toContain("legal_rd_ops_register_rows_enf");
   expect(shared).not.toContain('LEGAL_RD_OPS_REGISTER_ROWS_ENF');
-  expect(shared).toContain("NATIVE_LEGAL_READ_PLAN_INVALID");
+  expect(shared).not.toContain("NATIVE_LEGAL_READ_PLAN_INVALID"); // registerRows delegates segment validation to the native planner (fam21)
   expect(shared).toContain("legal_rd_ops_hold_preview_n_open");
   expect(shared).not.toContain('LEGAL_RD_OPS_HOLD_PREVIEW_N_OPEN');
   expect(shared).toContain("legal_rd_ops_hold_preview_n_enf");

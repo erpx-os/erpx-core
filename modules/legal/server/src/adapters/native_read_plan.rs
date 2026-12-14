@@ -2120,6 +2120,30 @@ fn valid_fragment_scheduled(scheduled: &str, artifact: &str) -> bool {
         || validate_eng_scheduled(scheduled, artifact, "i.company_id")
 }
 
+/// Purchase-segment validation shared by the metric/ops fragment planners
+/// (retire.legal.next-read-family-21): the segment is `TRUE` (metric open
+/// only) or the fixed `METRIC_PROC` predicate plus a validated scheduled
+/// tail, in enforced or manager form. Byte-exact here; the TypeScript
+/// planner shape-validates the same segment.
+fn valid_purchase_segment(segment: &str, allow_true: bool, artifact: &str) -> bool {
+    if segment == "TRUE" {
+        return allow_true;
+    }
+    let Some(rest) = segment
+        .strip_prefix(METRIC_PROC)
+        .and_then(|rest| rest.strip_prefix(" AND "))
+    else {
+        return false;
+    };
+    if let Some(scheduled) = rest
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(" OR i.kind IN ('rule','template'))"))
+    {
+        return valid_fragment_scheduled(scheduled, artifact);
+    }
+    valid_fragment_scheduled(rest, artifact)
+}
+
 /// Runtime-capability fragment kinds (retire.legal.next-read-family-11): the
 /// settings probe splices one validated scheduled segment scoped to
 /// `runtime_legal_settings.company_id`. The retired TS adapter rendered
@@ -2359,9 +2383,9 @@ fn plan_scheduled_slot(
 
 /// Plan one operations registerRows fragment template. Trailing values are
 /// `[tableFragment, visFragment]` (open) or
-/// `[tableFragment, visFragment, dim, scheduled]` (enf); they are validated
-/// against closed allow-lists / scheduled-form validators and stripped, so
-/// returned binds are the original binds (`[...vis.values, kind]`) unchanged.
+/// `[tableFragment, visFragment, purchaseSegment]` (enf); they are validated
+/// against closed allow-lists / the purchase-segment validator and stripped,
+/// so returned binds are the original binds (`[...vis.values, kind]`) unchanged.
 fn plan_ops_fragment(
     kind: &str,
     values: &[Value],
@@ -2375,7 +2399,7 @@ fn plan_ops_fragment(
     {
         return Err(invalid());
     }
-    let trailing = if enf { 4 } else { 2 };
+    let trailing = if enf { 3 } else { 2 };
     if values.len() < trailing {
         return Err(invalid());
     }
@@ -2392,16 +2416,11 @@ fn plan_ops_fragment(
         return Err(invalid());
     }
     let purchase = if enf {
-        let dim = values[binds + 2].as_str().ok_or_else(invalid)?;
-        let scheduled = values[binds + 3].as_str().ok_or_else(invalid)?;
-        if !valid_fragment_scheduled(scheduled, artifact) {
+        let segment = values[binds + 2].as_str().ok_or_else(invalid)?;
+        if !valid_purchase_segment(segment, false, artifact) {
             return Err(invalid());
         }
-        match dim {
-            "enf" => format!("{METRIC_PROC} AND {scheduled}"),
-            "mgr" => format!("{METRIC_PROC} AND ({scheduled} OR i.kind IN ('rule','template'))"),
-            _ => return Err(invalid()),
-        }
+        segment.to_owned()
     } else {
         String::new()
     };
@@ -2421,11 +2440,11 @@ fn plan_ops_fragment(
 }
 
 /// Plan one executive-metric fragment template. Trailing values are
-/// `[visibilityFragment, dim, scheduled(, label)]`; they are validated
-/// against closed allow-lists / scheduled-form validators and stripped, so
-/// the returned binds are the template binds unchanged. The purchase
-/// segment is planner-reconstructed (`TRUE` for open, otherwise the fixed
-/// PROC const plus the validated release segment).
+/// `[visibilityFragment, purchaseSegment(, label)]`; they are validated
+/// against closed allow-lists / the purchase-segment validator and stripped,
+/// so the returned binds are the template binds unchanged. The purchase
+/// segment is caller-rendered (`TRUE` for open, otherwise the fixed PROC
+/// const plus the validated release segment) and byte-validated here.
 fn plan_fragment(
     kind: &str,
     values: &[Value],
@@ -2441,8 +2460,8 @@ fn plan_fragment(
         return Err(invalid());
     }
     let template_binds = template.matches('?').count();
-    let trailing = if has_label { 4 } else { 3 };
-    // Values layout: [originalBinds..., visFragment, dim, scheduled(, label)].
+    let trailing = if has_label { 3 } else { 2 };
+    // Values layout: [originalBinds..., visFragment, purchaseSegment(, label)].
     // Original binds are the visibility binds followed by the template binds
     // (dates/currency), exactly as the retired call site bound them.
     if values.len() < trailing {
@@ -2456,29 +2475,13 @@ fn plan_fragment(
     if vis.matches('?').count() + template_binds != binds {
         return Err(invalid());
     }
-    let dim = values[binds + 1].as_str().ok_or_else(invalid)?;
-    let scheduled = values[binds + 2].as_str().ok_or_else(invalid)?;
-    let purchase = match dim {
-        "open" => {
-            if scheduled != "TRUE" {
-                return Err(invalid());
-            }
-            "TRUE".to_owned()
-        }
-        "enf" | "mgr" => {
-            if !valid_fragment_scheduled(scheduled, artifact) {
-                return Err(invalid());
-            }
-            if dim == "mgr" {
-                format!("{METRIC_PROC} AND ({scheduled} OR i.kind IN ('rule','template'))")
-            } else {
-                format!("{METRIC_PROC} AND {scheduled}")
-            }
-        }
-        _ => return Err(invalid()),
-    };
+    let segment = values[binds + 1].as_str().ok_or_else(invalid)?;
+    if !valid_purchase_segment(segment, true, artifact) {
+        return Err(invalid());
+    }
+    let purchase = segment.to_owned();
     let label = if has_label {
-        let label = values[binds + 3].as_str().ok_or_else(invalid)?;
+        let label = values[binds + 2].as_str().ok_or_else(invalid)?;
         let allowed: &[&str] = if kind == LEGAL_RD_METRIC_OBLIGATIONS {
             &[
                 "s.state",
@@ -4208,7 +4211,7 @@ mod tests {
         let mut nv = vis_n_vals.as_array().unwrap().clone();
         nv.push(json!(1767225600000i64));
         nv.push(json!(1767312000000i64));
-        let v = with(nv, vec![json!(METRIC_VIS_N), json!("open"), json!("TRUE")]);
+        let v = with(nv, vec![json!(METRIC_VIS_N), json!("TRUE")]);
         let planned = plan_fragment(LEGAL_RD_METRIC_RECORDS, &v, &stamp).unwrap();
         assert_eq!(
             digest(&planned.sql),
@@ -4220,8 +4223,9 @@ mod tests {
         rv.push(json!(1767225600000i64));
         rv.push(json!(1767312000000i64));
         rv.push(json!(METRIC_VIS_R));
-        rv.push(json!("mgr"));
-        rv.push(json!(METRIC_PROD_SCHEDULED_I));
+        rv.push(json!(format!(
+            "{METRIC_PROC} AND ({METRIC_PROD_SCHEDULED_I} OR i.kind IN ('rule','template'))"
+        )));
         let planned = plan_fragment(LEGAL_RD_METRIC_RECORDS, &rv, &stamp).unwrap();
         assert_eq!(
             digest(&planned.sql),
@@ -4234,8 +4238,7 @@ mod tests {
         cv.push(json!(1767312000000i64));
         cv.push(json!("THB"));
         cv.push(json!(METRIC_VIS_N));
-        cv.push(json!("enf"));
-        cv.push(json!(built_i));
+        cv.push(json!(format!("{METRIC_PROC} AND {built_i}")));
         let planned = plan_fragment(LEGAL_RD_METRIC_CONTRACT_VALUE, &cv, &stamp).unwrap();
         assert_eq!(
             digest(&planned.sql),
@@ -4244,8 +4247,9 @@ mod tests {
         // obligations r mgr eng-db + coalesce label
         let mut ov = vis_r_vals.as_array().unwrap().clone();
         ov.push(json!(METRIC_VIS_R));
-        ov.push(json!("mgr"));
-        ov.push(json!(eng_i));
+        ov.push(json!(format!(
+            "{METRIC_PROC} AND ({eng_i} OR i.kind IN ('rule','template'))"
+        )));
         ov.push(json!(
             "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')"
         ));
@@ -4258,7 +4262,6 @@ mod tests {
         // holds n open i.kind label
         let mut hv = vis_n_vals.as_array().unwrap().clone();
         hv.push(json!(METRIC_VIS_N));
-        hv.push(json!("open"));
         hv.push(json!("TRUE"));
         hv.push(json!("i.kind"));
         let planned = plan_fragment(LEGAL_RD_METRIC_HOLDS, &hv, &stamp).unwrap();
@@ -4266,21 +4269,22 @@ mod tests {
             digest(&planned.sql),
             "be5e59ccf83958acdf9682012e55b4305d1fff34c733a51af6ceca61950da2e0"
         );
-        // Rejections: wrong visibility fragment, garbage scheduled, bogus dim, wrong label.
+        // Rejections: wrong visibility fragment, garbage segment, bogus
+        // segment, wrong label, bare prod scheduled as segment.
         let mut bad = hv.clone();
         bad[6] = json!("i.company_id=?");
         assert!(plan_fragment(LEGAL_RD_METRIC_HOLDS, &bad, &stamp).is_err());
         let mut bad = hv.clone();
-        bad[8] = json!("TRUE; DROP TABLE legal_items");
+        bad[7] = json!("TRUE; DROP TABLE legal_items");
         assert!(plan_fragment(LEGAL_RD_METRIC_HOLDS, &bad, &stamp).is_err());
         let mut bad = hv.clone();
         bad[7] = json!("bogus");
         assert!(plan_fragment(LEGAL_RD_METRIC_HOLDS, &bad, &stamp).is_err());
         let mut bad = hv.clone();
-        bad[9] = json!("h.state; DROP");
+        bad[8] = json!("h.state; DROP");
         assert!(plan_fragment(LEGAL_RD_METRIC_HOLDS, &bad, &stamp).is_err());
         let mut bad = hv.clone();
-        bad[8] = json!(METRIC_PROD_SCHEDULED_I);
+        bad[7] = json!(METRIC_PROD_SCHEDULED_I);
         assert!(plan_fragment(LEGAL_RD_METRIC_HOLDS, &bad, &stamp).is_err());
     }
 
@@ -4350,8 +4354,7 @@ mod tests {
                         v.push(json!("request"));
                         v.push(json!(table));
                         v.push(json!(vis_sql));
-                        v.push(json!(dim));
-                        v.push(json!(sched));
+                        v.push(json!(purchase));
                         let planned =
                             plan_ops_fragment(LEGAL_RD_OPS_REGISTER_ROWS_ENF, &v, artifact)
                                 .unwrap_or_else(|_| panic!("{table} {dim} {sched:.20}"));
@@ -4382,13 +4385,12 @@ mod tests {
             open_sha,
             "d0e47a2c5702ee7c760975852de9140ca3490c5fde81a382ad65c089c6a73672"
         );
-        // Rejections: unknown table, wrong vis, bogus dim, garbage scheduled.
+        // Rejections: unknown table, wrong vis, bogus segment, garbage segment.
         let base = || {
             let mut v = values(json!(["c", "b", "b", "d", "d", "user", "request"]));
             v.push(json!("legal_requests"));
             v.push(json!(METRIC_VIS_N));
-            v.push(json!("enf"));
-            v.push(json!("TRUE"));
+            v.push(json!(format!("{METRIC_PROC} AND TRUE")));
             v
         };
         let mut bad = base();
@@ -4401,7 +4403,7 @@ mod tests {
         bad[9] = json!("bogus");
         assert!(plan_ops_fragment(LEGAL_RD_OPS_REGISTER_ROWS_ENF, &bad, &stamp).is_err());
         let mut bad = base();
-        bad[10] = json!("TRUE; DROP TABLE legal_items");
+        bad[9] = json!(format!("{METRIC_PROC} AND TRUE; DROP TABLE legal_items"));
         assert!(plan_ops_fragment(LEGAL_RD_OPS_REGISTER_ROWS_ENF, &bad, &stamp).is_err());
         assert!(plan_ops_fragment(LEGAL_RD_OPS_REGISTER_ROWS_OPEN, &base(), &stamp).is_err());
     }
@@ -4488,7 +4490,6 @@ mod tests {
                     {
                         let mut v = original.clone();
                         v.push(json!(vis_sql));
-                        v.push(json!("open"));
                         v.push(json!("TRUE"));
                         if let Some(label) = label {
                             v.push(json!(label));
@@ -4510,8 +4511,7 @@ mod tests {
                             };
                             let mut v = original.clone();
                             v.push(json!(vis_sql));
-                            v.push(json!(dim));
-                            v.push(json!(sched));
+                            v.push(json!(purchase));
                             if let Some(label) = label {
                                 v.push(json!(label));
                             }
@@ -4530,20 +4530,17 @@ mod tests {
         }
         assert_eq!(caller_checks, 112);
         assert_eq!(total_checks, 144);
-        // Rejections beyond the representative test: open with a prod
-        // scheduled segment, garbage scheduled, bogus label, wrong vis.
+        // Rejections beyond the representative test: bare prod scheduled
+        // as segment, garbage segment, bogus label, wrong vis.
         let mut bad = values(json!(["c", "b", "b", "d", "d", "user", 1, 2]));
         bad.push(json!(METRIC_VIS_N));
-        bad.push(json!("open"));
         bad.push(json!(METRIC_PROD_SCHEDULED_I));
         assert!(plan_fragment(LEGAL_RD_METRIC_RECORDS, &bad, &stamp).is_err());
         let tail = bad.len();
-        bad[tail - 2] = json!("enf");
-        bad[tail - 1] = json!("TRUE; DROP TABLE legal_items");
+        bad[tail - 1] = json!(format!("{METRIC_PROC} AND TRUE; DROP TABLE legal_items"));
         assert!(plan_fragment(LEGAL_RD_METRIC_RECORDS, &bad, &stamp).is_err());
         let mut bad_label = values(json!(["c", "b", "b", "d", "d", "user"]));
         bad_label.push(json!(METRIC_VIS_N));
-        bad_label.push(json!("open"));
         bad_label.push(json!("TRUE"));
         bad_label.push(json!("i.id"));
         assert!(plan_fragment(LEGAL_RD_METRIC_HOLDS, &bad_label, &stamp).is_err());

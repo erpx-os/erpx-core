@@ -139,7 +139,7 @@ const WORK_ENG_KINDS = new Set([
 ]);
 
 /** Executive-metric fragment templates: visibility and purchase segments
- * are planner-reconstructed from trailing fragment binds (stripped). */
+ * are trailing binds, validated and stripped by the planner. */
 const METRIC_FRAGMENT_KINDS = new Set([
   'legal_rd_metric_records',
   'legal_rd_metric_contract_value',
@@ -331,12 +331,40 @@ function validateBuiltScheduled(scheduled: string, subject: string): boolean {
 
 
 /** Metric fragment planner consts (byte-equal to the Rust planner consts):
- * the fixed purchase predicate, the two visibility fragments, and the
- * unbuilt prod scheduled segment for `i.company_id`. */
-const METRIC_PROC = "EXISTS(WITH legal_purchase_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM legal_purchase_clock WHERE ((i.kind IN ('contract','template') AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=i.company_id AND starts_at<=legal_purchase_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=i.company_id AND retained_at<=legal_purchase_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='legal' AND purchase.package_version=1)))) OR (i.kind IN ('request','matter','counsel','ip') AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=i.company_id AND starts_at<=legal_purchase_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=i.company_id AND retained_at<=legal_purchase_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='legal' AND purchase.package_version=1)))) OR (i.kind IN ('obligation','compliance','license','corporate','privacy','rule') AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=i.company_id AND starts_at<=legal_purchase_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=i.company_id AND retained_at<=legal_purchase_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='legal' AND purchase.package_version=1))))))";
+ * the two visibility fragments and the unbuilt prod scheduled segment for
+ * `i.company_id`. The metric purchase segment (retire.legal.next-read-
+ * family-21) is no longer held here: callers pass the already-rendered
+ * purchase segment as a trailing bind, shape-validated by
+ * `validPurchaseSegment` below; the Rust planner byte-validates it
+ * against its METRIC_PROC const. */
 const METRIC_VIS_N = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?))";
 const METRIC_VIS_R = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?)) AND i.kind='request' AND i.created_by=?";
 const METRIC_PROD_SCHEDULED_I = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=i.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
+/** Purchase-segment validation (retire.legal.next-read-family-21): the
+ * segment is `TRUE` (metric open only) or the fixed purchase predicate
+ * plus a validated scheduled tail, in enforced or manager form.
+ * Shape-only here, mirroring `validateBuiltScheduled`; the Rust planner
+ * remains authoritative and byte-validates against its METRIC_PROC. */
+const PURCHASE_HEAD_PREFIX = `EXISTS(WITH legal_purchase_clock AS MATERIALIZED (${SEL} floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) ${SEL} 1 FROM legal_purchase_clock WHERE ((`;
+function validFragmentScheduled(scheduled: string): boolean {
+  return scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id');
+}
+function validPurchaseSegment(segment: unknown, allowTrue: boolean): boolean {
+  if (typeof segment !== 'string' || !segment.length || segment.length > 32768) return false;
+  if (segment === 'TRUE') return allowTrue;
+  const head = (part: string): boolean => part.startsWith(PURCHASE_HEAD_PREFIX) && part.endsWith('))))))');
+  const mgrTail = " OR i.kind IN ('rule','template'))";
+  if (segment.endsWith(mgrTail)) {
+    for (let i = segment.lastIndexOf(' AND ('); i >= 0; i = segment.lastIndexOf(' AND (', i - 1)) {
+      if (head(segment.slice(0, i)) && validFragmentScheduled(segment.slice(i + 6, -mgrTail.length))) return true;
+    }
+    return false;
+  }
+  for (let i = segment.lastIndexOf(' AND '); i >= 0; i = segment.lastIndexOf(' AND ', i - 1)) {
+    if (head(segment.slice(0, i)) && validFragmentScheduled(segment.slice(i + 5))) return true;
+  }
+  return false;
+}
 /** Runtime-capability fragment templates (retire.legal.next-read-family-11):
  * the settings probe splices one validated scheduled segment scoped to
  * `runtime_legal_settings.company_id` (the segment the retired TS adapter
@@ -416,7 +444,7 @@ function plannedStatement(
     const template = statement(KINDS, kind);
     const enf = kind === 'legal_rd_ops_register_rows_enf';
     if ((template.match(/__TABLE__/g) ?? []).length !== 1 || (template.match(/__VISIBILITY__/g) ?? []).length !== 1 || (template.match(/__SCHED__/g) ?? []).length !== (enf ? 1 : 0)) invalid();
-    const trailing = enf ? 4 : 2;
+    const trailing = enf ? 3 : 2;
     if (values.length < trailing) invalid();
     const totalBinds = values.length - trailing;
     const table = values[totalBinds];
@@ -426,12 +454,9 @@ function plannedStatement(
     if ((vis as string).split('?').length - 1 + ((template.match(/\?/g) ?? []).length) !== totalBinds) invalid();
     let purchase = '';
     if (enf) {
-      const dim = values[totalBinds + 2];
-      const scheduled = values[totalBinds + 3];
-      if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
-      if (dim === 'enf') purchase = `${METRIC_PROC} AND ${scheduled}`;
-      else if (dim === 'mgr') purchase = `${METRIC_PROC} AND (${scheduled} OR i.kind IN ('rule','template'))`;
-      else invalid();
+      const segment = values[totalBinds + 2];
+      if (!validPurchaseSegment(segment, false)) invalid();
+      purchase = segment as string;
     }
     const binds = values.slice(0, totalBinds);
     for (const value of binds) {
@@ -450,25 +475,18 @@ function plannedStatement(
     const hasLabel = METRIC_LABEL_KINDS.has(kind);
     if ((template.match(/__VISIBILITY__/g) ?? []).length !== 1 || (template.match(/__SCHED__/g) ?? []).length !== 1 || (template.match(/__LABEL__/g) ?? []).length !== (hasLabel ? 1 : 0)) invalid();
     const placeholders = (template.match(/\?/g) ?? []).length;
-    const trailing = hasLabel ? 4 : 3;
+    const trailing = hasLabel ? 3 : 2;
     if (values.length < trailing) invalid();
     const totalBinds = values.length - trailing;
     const vis = values[totalBinds];
     if (vis !== METRIC_VIS_N && vis !== METRIC_VIS_R) invalid();
     if ((vis as string).split('?').length - 1 + placeholders !== totalBinds) invalid();
-    const dim = values[totalBinds + 1];
-    const scheduled = values[totalBinds + 2];
-    let purchase: string;
-    if (dim === 'open') {
-      if (scheduled !== 'TRUE') invalid();
-      purchase = 'TRUE';
-    } else if (dim === 'enf' || dim === 'mgr') {
-      if (typeof scheduled !== 'string' || !(scheduled === 'TRUE' || scheduled === METRIC_PROD_SCHEDULED_I || validateBuiltScheduled(scheduled, 'i.company_id') || validateEngScheduled(scheduled, 'i.company_id'))) invalid();
-      purchase = dim === 'mgr' ? `${METRIC_PROC} AND (${scheduled} OR i.kind IN ('rule','template'))` : `${METRIC_PROC} AND ${scheduled}`;
-    } else invalid();
+    const segment = values[totalBinds + 1];
+    if (!validPurchaseSegment(segment, true)) invalid();
+    const purchase = segment as string;
     let label: string | null = null;
     if (hasLabel) {
-      label = values[totalBinds + 3] as string;
+      label = values[totalBinds + 2] as string;
       const allowed = kind === 'legal_rd_metric_obligations' ? METRIC_LABELS_OBLIGATIONS : METRIC_LABELS_HOLDS;
       if (typeof label !== 'string' || !allowed.includes(label)) invalid();
     }

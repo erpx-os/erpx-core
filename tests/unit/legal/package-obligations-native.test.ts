@@ -247,9 +247,9 @@ describe('native Legal package-obligation cutover', () => {
     };
     await walk(resolve(__dirname, '../../../modules/legal/server/src'));
     expect(total).toBeLessThan(41);
-    // Remaining 14 are the censused metric-fragment planner consts in
-    // native-legal-read.ts (retained-by-design; see below).
-    expect(total).toBe(14);
+    // Remaining 3 are the censused visibility/prod-scheduled planner
+    // consts in native-legal-read.ts (retire.legal.next-read-family-22).
+    expect(total).toBe(3);
   });
 });
 
@@ -1539,21 +1539,24 @@ describe('native Legal fixed read cutover', () => {
 
   it('plans metric fragment kinds with stripped trailing fragments', async () => {
     const { database, calls } = fake([{ present: 1 }]);
+    const rustSrc = await readFile(new URL('../../../modules/legal/server/src/adapters/native_read_plan.rs', import.meta.url), 'utf8');
+    const proc = rustSrc.match(/const METRIC_PROC: &str = r#"([\s\S]*?)"#;/)![1];
     const VIS_N = "i.company_id=? AND (?::text IS NULL OR i.branch_id=?) AND (?::text IS NULL OR i.department_id=?) AND (i.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=i.id AND lm.user_id=?))";
     const VIS_R = `${VIS_N} AND i.kind='request' AND i.created_by=?`;
     const accepted = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='legal' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))";
     const fp = 'a'.repeat(64), mf = 'b'.repeat(64);
     const engSched = `(SELECT (${accepted} OR (current_database() IN ('erpx_browser_0123456789ab_h001_db','erpx_browser_0123456789ab_h002_db','erpx_browser_0123456789ab_h003_db') AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='0123456789ab' AND engineering.source_fingerprint='${fp}' AND engineering.software_version='release-${fp}' AND engineering.release_manifest_sha256='${mf}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT i.company_id::text company_id) engineering_subject)`;
-    const openPlan = nativeLegalPlannedStatement('legal_rd_metric_records', ['c', 'b', 'b', 'd', 'd', 'u', 1767225600000, 1767312000000, VIS_N, 'open', 'TRUE']);
+    const openPlan = nativeLegalPlannedStatement('legal_rd_metric_records', ['c', 'b', 'b', 'd', 'd', 'u', 1767225600000, 1767312000000, VIS_N, 'TRUE']);
     expect(createHash('sha256').update(openPlan.sql).digest('hex')).toBe('66658ade6550b3c9ab884af27079fe29e39c846c11bb226d7a8a71188c2504ed');
     expect(openPlan.values).toEqual(['c', 'b', 'b', 'd', 'd', 'u', 1767225600000, 1767312000000]);
-    await nativeLegalReadAll('legal_rd_metric_obligations', ['c', 'b', 'b', 'd', 'd', 'u', 'u', VIS_R, 'mgr', engSched, "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')"], database);
+    await nativeLegalReadAll('legal_rd_metric_obligations', ['c', 'b', 'b', 'd', 'd', 'u', 'u', VIS_R, `${proc} AND (${engSched} OR i.kind IN ('rule','template'))`, "coalesce(to_char(to_date(s.due_date,'YYYY-MM-DD'),'YYYY-MM'),'No due date')"], database);
     expect(createHash('sha256').update(calls[0].sql).digest('hex')).toBe('2283650e52906cf800e7b717bb1e3be3e01a7f1baf2c986e28eaa4ace5194113');
     expect(calls[0].binds).toEqual(['c', 'b', 'b', 'd', 'd', 'u', 'u']);
     for (const badValues of [
-      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, 'i.company_id=?', 'open', 'TRUE'],
-      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, 'open', 'TRUE; DROP'],
-      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, 'bogus', 'TRUE'],
+      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, 'i.company_id=?', 'TRUE'],
+      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, 'TRUE; DROP'],
+      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, 'bogus'],
+      ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, `${proc} AND TRUE; DROP`],
     ]) {
       let thrown: unknown;
       try {
@@ -1574,14 +1577,14 @@ describe('native Legal fixed read cutover', () => {
     expect(calls[0].binds).toEqual(['c', 'b', 'b', 'd', 'd', 'u', 'request']);
     let thrown: unknown;
     try {
-      await nativeLegalReadAll('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_evil', VIS_N, 'enf', 'TRUE'], database);
+      await nativeLegalReadAll('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_evil', VIS_N, 'TRUE'], database);
     } catch (error) {
       thrown = error;
     }
     expect(thrown).toMatchObject({ code: 'NATIVE_LEGAL_READ_PLAN_INVALID' });
     let thrown2: unknown;
     try {
-      await nativeLegalReadAll('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_requests', VIS_N, 'enf', 'TRUE; DROP'], database);
+      await nativeLegalReadAll('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_requests', VIS_N, 'TRUE; DROP'], database);
     } catch (error) {
       thrown2 = error;
     }
@@ -1624,7 +1627,7 @@ describe('native Legal fixed read cutover', () => {
       for (const [vis, visVals] of visCases) {
         for (const label of labels) {
           const original = [...visVals, ...extra];
-          const tail = (dim: string, sched: string) => [vis, dim, sched, ...(label ? [label] : [])];
+          const tail = (dim: string, sched: string) => [vis, purchaseFor(dim, sched), ...(label ? [label] : [])];
           const expected = (dim: string, sched: string) => {
             let sql = reads[kind as keyof typeof reads].split('__VISIBILITY__').join(vis).split('__SCHED__').join(purchaseFor(dim, sched));
             if (label) sql = sql.split('__LABEL__').join(label);
@@ -1651,9 +1654,9 @@ describe('native Legal fixed read cutover', () => {
     const code = (run: () => unknown): string | null => {
       try { run(); return null; } catch (error) { return (error as { code?: string }).code ?? null; }
     };
-    expect(code(() => nativeLegalPlannedStatement('legal_rd_metric_records', ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, 'open', prodSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
-    expect(code(() => nativeLegalPlannedStatement('legal_rd_metric_holds', ['c', 'b', 'b', 'd', 'd', 'u', VIS_N, 'enf', 'TRUE; DROP', 'i.kind']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
-    expect(code(() => nativeLegalPlannedStatement('legal_rd_metric_holds', ['c', 'b', 'b', 'd', 'd', 'u', VIS_N, 'open', 'TRUE', 'i.id']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(code(() => nativeLegalPlannedStatement('legal_rd_metric_records', ['c', 'b', 'b', 'd', 'd', 'u', 1, 2, VIS_N, prodSched]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(code(() => nativeLegalPlannedStatement('legal_rd_metric_holds', ['c', 'b', 'b', 'd', 'd', 'u', VIS_N, `${proc} AND TRUE; DROP`, 'i.kind']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(code(() => nativeLegalPlannedStatement('legal_rd_metric_holds', ['c', 'b', 'b', 'd', 'd', 'u', VIS_N, 'TRUE', 'i.id']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
   });
 
   it('plans all 168 ops caller shapes (216 planner shapes) by fragment composition', async () => {
@@ -1687,7 +1690,7 @@ describe('native Legal fixed read cutover', () => {
         for (const dim of ['enf', 'mgr']) {
           for (const [sched, isCaller] of schedCases) {
             const purchase = dim === 'mgr' ? `${proc} AND (${sched} OR i.kind IN ('rule','template'))` : `${proc} AND ${sched}`;
-            const planned = nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', [...visVals, 'request', table, vis, dim, sched]);
+            const planned = nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', [...visVals, 'request', table, vis, purchase]);
             expect(planned.sql).toBe(direct(table, vis, purchase));
             expect(planned.values).toEqual([...visVals, 'request']);
             total++;
@@ -1701,9 +1704,9 @@ describe('native Legal fixed read cutover', () => {
     const code = (run: () => unknown): string | null => {
       try { run(); return null; } catch (error) { return (error as { code?: string }).code ?? null; }
     };
-    expect(code(() => nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_evil', VIS_N, 'enf', 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
-    expect(code(() => nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_requests', VIS_R, 'bogus', 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
-    expect(code(() => nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_requests', VIS_N, 'mgr', `${builtSched}; DROP`]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(code(() => nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_evil', VIS_N, 'TRUE']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(code(() => nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_requests', VIS_R, 'bogus']))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
+    expect(code(() => nativeLegalPlannedStatement('legal_rd_ops_register_rows_enf', ['c', 'b', 'b', 'd', 'd', 'u', 'request', 'legal_requests', VIS_N, `${proc} AND (${builtSched}; DROP OR i.kind IN ('rule','template'))`]))).toBe('NATIVE_LEGAL_READ_PLAN_INVALID');
   });
 
   it('plans all 8 knowledge prod/eng purchase shapes exactly', async () => {
@@ -2297,8 +2300,9 @@ describe('native Legal fixed read cutover', () => {
     expect(publicRead).toContain('legal_write_plan_bind_count');
     expect(publicRead).toContain('plan_legal_write');
     // The only FROM legal_ text in the bridge is the censused metric
-    // fragment planner consts (PROC + the two visibility fragments).
-    expect(helper).toContain('const METRIC_PROC');
+    // fragment planner consts (the two visibility fragments plus the
+    // purchase-head prefix; METRIC_PROC left in fam21).
+    expect(helper).not.toContain('const METRIC_PROC');
     expect(helper).toContain('const METRIC_VIS_N');
     expect(helper).toContain('const METRIC_VIS_R');
     expect((helper.match(/FROM legal_/g) ?? []).length).toBe(3);
