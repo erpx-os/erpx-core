@@ -1,5 +1,0 @@
-{
-  "attachmentVersionGuard": "EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)",
-  "attachmentVersionStep": "UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?",
-  "financialPhysicalLock": "LOCK TABLE operational_assets,operational_asset_events,operational_asset_finance_links,maintenance_work_orders IN SHARE MODE"
-}

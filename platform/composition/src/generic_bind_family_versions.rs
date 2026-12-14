@@ -331,8 +331,8 @@ impl RemainingOperationalVersionPort for StaffRemainingVersions {
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             let remaining = match target_type {
-                "asset" => erpx_assets_server::public::caller_unit_plans::asset_caller_unit_plan(
-                    erpx_assets_server::public::caller_unit_plans::PLAN_ATTACHMENT_VERSION_STEP,
+                "asset" => Some(
+                    erpx_workflow_server::public::workflow_wave3::ASSET_ATTACHMENT_VERSION_STEP_SQL,
                 ),
                 "maintenance_work" => Some(SQL_MAINTENANCE_WORK_STEP),
                 "production_run" => erpx_manufacturing_server::public::native_plan::write_plan(

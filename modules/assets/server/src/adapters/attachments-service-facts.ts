@@ -1,8 +1,7 @@
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
-import {assetCallerUnitPlan,assetCallerUnitStatement,ASSET_PLAN_ATTACHMENT_VERSION_GUARD,ASSET_PLAN_ATTACHMENT_VERSION_STEP} from "./native-caller-unit";
+import {assetCallerUnitAssertion,assetCallerUnitStatement,ASSET_PLAN_ATTACHMENT_VERSION_STEP} from "./native-caller-unit";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 /** Closed attachment targets this owner can guard. The table-specific guard and
  * CAS step are native contracts; the target type only selects the closed kind. */
@@ -12,7 +11,7 @@ function ownerVersionGuard(db: SqlDatabase, commandId: string, targetType: strin
         return null;
     if (targetType !== "asset")
         throw new ApiError(422, "ATTACHMENT_TARGET_UNSUPPORTED", "This file target has no atomic version guard.");
-    return assertionPlan(db, commandId, `attachment-owner-${index}`, assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_GUARD, [targetId, actor.companyId, version]));
+    return assetCallerUnitAssertion(db, commandId, `attachment-owner-${index}`, [targetId, actor.companyId, version]);
 }
 function ownerVersionStep(db: SqlDatabase, targetType: string, targetId: string, expectedVersion: number, now: number) {
     if (!allowedTargets.has(targetType))

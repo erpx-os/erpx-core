@@ -309,17 +309,20 @@ it('shares one canonical aggregate projection across the Assets executive breakd
 it('retires the attachment owner guard and CAS step to the closed native caller-unit contract',async()=>{
   const {readFile}=await import('node:fs/promises');
   const base=new URL('../../../modules/assets/server/src/adapters/',import.meta.url);
-  const contract=JSON.parse(await readFile(new URL('asset-caller-unit-plans.json',base),'utf8'));
   const unit=await readFile(new URL('native-caller-unit.ts',base),'utf8');
   const service=await readFile(new URL('attachments-service-facts.ts',base),'utf8');
   const operational=await readFile(new URL('attachments-operational-facts.ts',base),'utf8');
-  // The Rust-bound JSON owns the exact pre-retirement statements.
-  expect(contract.attachmentVersionGuard).toBe('EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)');
-  expect(contract.attachmentVersionStep).toBe('UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?');
+  // The Workflow wave3 planner owns the exact statements; this port only
+  // carries the closed kind values and selector tokens.
+  expect(unit).toContain('"wf_native_asset_attachment_assertion"');
+  expect(unit).toContain('"wf_native_asset_attachment_version_step"');
+  expect(unit).toContain('"wf_native_asset_financial_physical_lock"');
+  expect(unit).not.toContain('asset-caller-unit-plans.json');
+  expect(unit).not.toContain('assetCallerUnitPlan(');
   expect((unit.match(/SELECT|UPDATE /g)??[])).toHaveLength(0);
   expect(unit).toContain('ASSET_PLAN_ATTACHMENT_VERSION_GUARD');
   expect(unit).toContain('ASSET_PLAN_ATTACHMENT_VERSION_STEP');
-  expect(service).toContain('assertionPlan(db, commandId, `attachment-owner-${index}`, assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_GUARD, [targetId, actor.companyId, version])');
+  expect(service).toContain('assetCallerUnitAssertion(db, commandId, `attachment-owner-${index}`, [targetId, actor.companyId, version])');
   expect(service).toContain('assetCallerUnitStatement(db, ASSET_PLAN_ATTACHMENT_VERSION_STEP, [now, targetId, expectedVersion])');
   expect(service).not.toContain('SELECT');
   expect(service).not.toContain('UPDATE ');
@@ -465,17 +468,23 @@ describe('Assets read-tail r17 byte-identical family dedupe',()=>{
   const assetProjectionFromSql=(projection:string,from:string,tail="")=>`SELECT ${projection} FROM${from}${tail}`;
   const assetSourceProbeSql=(from:string,where:string)=>assetProjectionFromSql("1",` ${from}`,` WHERE ${where}`);
   const {existsSync}=await import('node:fs');
-  const {assetCallerUnitPlan,ASSET_PLAN_ATTACHMENT_VERSION_GUARD,ASSET_PLAN_ATTACHMENT_VERSION_STEP,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK}=await import('../../../modules/assets/server/src/adapters/native-caller-unit');
-  const probe=(from:string,where:string)=>`SELECT 1 FROM ${from} WHERE ${where}`;
+  const {assetCallerUnitAssertion,assetCallerUnitStatement,ASSET_PLAN_ATTACHMENT_VERSION_GUARD,ASSET_PLAN_ATTACHMENT_VERSION_STEP,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK,ASSET_FINANCIAL_PHYSICAL_LOCK_TOKEN}=await import('../../../modules/assets/server/src/adapters/native-caller-unit');
   const cases:[string,string,string][]=[
    ['operational_assets','id=? AND company_id=? AND version=?','SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?'],
    ['operational_asset_finance_links l LEFT JOIN physical a ON a.id=l.asset_id','l.finance_asset_id=? AND a.id IS NULL','SELECT 1 FROM operational_asset_finance_links l LEFT JOIN physical a ON a.id=l.asset_id WHERE l.finance_asset_id=? AND a.id IS NULL'],
    ['maintenance_work_orders w JOIN physical a ON a.id=w.asset_id','w.company_id<>a.company_id','SELECT 1 FROM maintenance_work_orders w JOIN physical a ON a.id=w.asset_id WHERE w.company_id<>a.company_id'],
   ];
   for(const [from,where,expected] of cases)expect(assetSourceProbeSql(from,where)).toBe(expected);
-  expect(assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_GUARD,['id','company',3]).sql).toBe(`EXISTS(${probe('operational_assets','id=? AND company_id=? AND version=?')})`);
-  expect(assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_STEP,[1,'id',3]).sql).toBe('UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?');
-  expect(assetCallerUnitPlan(ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK).sql).toBe('LOCK TABLE operational_assets,operational_asset_events,operational_asset_finance_links,maintenance_work_orders IN SHARE MODE');
+  const callerDb={} as never;
+  const guard=assetCallerUnitAssertion(callerDb,'command','attachment-owner-0',['id','company',3]) as unknown as {kind:string;values:unknown[]};
+  expect(guard.kind).toBe(ASSET_PLAN_ATTACHMENT_VERSION_GUARD);
+  expect(guard.values).toEqual(['command','attachment-owner-0','id','company',3,'asset-attachment-owner-version']);
+  const step=assetCallerUnitStatement(callerDb,ASSET_PLAN_ATTACHMENT_VERSION_STEP,[1,'id',3]) as unknown as {kind:string;values:unknown[]};
+  expect(step.kind).toBe(ASSET_PLAN_ATTACHMENT_VERSION_STEP);
+  expect(step.values).toEqual([1,'id',3]);
+  const lock=assetCallerUnitStatement(callerDb,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK,[ASSET_FINANCIAL_PHYSICAL_LOCK_TOKEN]) as unknown as {kind:string;values:unknown[]};
+  expect(lock.kind).toBe(ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK);
+  expect(lock.values).toEqual(['asset-financial-physical']);
   expect(existsSync(new URL('attachment-owner-version-guard.ts',adapters))).toBe(false);
   const financial=await readFile(new URL('financial-workflow-sources.ts',adapters),'utf8');
   expect(financial).toContain('"asset-financial-physical-source"');

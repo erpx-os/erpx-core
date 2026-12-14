@@ -12,8 +12,6 @@ pub mod native_read;
 pub mod native_read_http;
 pub use crate::adapters::native_read::{bind, BoundPlan, ReadScope};
 
-pub mod caller_unit_plans;
-
 pub mod projection_head;
 
 pub mod record_source;

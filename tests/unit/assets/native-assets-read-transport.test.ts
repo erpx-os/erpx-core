@@ -295,10 +295,6 @@ describe('native Assets read-plan transport', () => {
   });
 });
 
-const guardSql='EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)';
-const stepSql='UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?';
-const lockSql='LOCK TABLE operational_assets,operational_asset_events,operational_asset_finance_links,maintenance_work_orders IN SHARE MODE';
-
 function recordedDb(){
   const prepares:string[]=[],binds:unknown[][]=[];
   const db={
@@ -312,22 +308,28 @@ function recordedDb(){
 }
 
 describe('Assets read-tail r16 native retirement',()=>{
-  it('keeps the retired attachment guard, CAS step and Finance lock byte-identical',async()=>{
-    const {assetCallerUnitPlan,assetCallerUnitStatement,ASSET_PLAN_ATTACHMENT_VERSION_GUARD,ASSET_PLAN_ATTACHMENT_VERSION_STEP,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK}=await import('../../../modules/assets/server/src/adapters/native-caller-unit');
-    expect(assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_GUARD,['target','company',7]))
-      .toEqual({sql:guardSql,values:['target','company',7]});
-    expect(assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_STEP,[11,'target',7]))
-      .toEqual({sql:stepSql,values:[11,'target',7]});
-    expect(assetCallerUnitPlan(ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK))
-      .toEqual({sql:lockSql,values:[]});
-    expect(()=>assetCallerUnitPlan(ASSET_PLAN_ATTACHMENT_VERSION_GUARD,['target']))
-      .toThrow('ASSET_CALLER_UNIT_PLAN_INVALID');
-    expect(()=>assetCallerUnitPlan(ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK,[1]))
-      .toThrow('ASSET_CALLER_UNIT_PLAN_INVALID');
+  it('builds closed native-write descriptors for the attachment guard, CAS step and Finance lock',async()=>{
+    const {assetCallerUnitAssertion,assetCallerUnitStatement,ASSET_PLAN_ATTACHMENT_VERSION_GUARD,ASSET_PLAN_ATTACHMENT_VERSION_STEP,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK,ASSET_FINANCIAL_PHYSICAL_LOCK_TOKEN}=await import('../../../modules/assets/server/src/adapters/native-caller-unit');
     const {db,prepares,binds}=recordedDb();
-    assetCallerUnitStatement(db,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK);
-    expect(prepares).toEqual([lockSql]);
-    expect(binds).toEqual([[]]);
+    const guard=assetCallerUnitAssertion(db,'command','attachment-owner-2',['target','company',7]) as unknown as {kind:string;values:unknown[];__nativeWrite:boolean};
+    expect(guard.__nativeWrite).toBe(true);
+    expect(guard.kind).toBe(ASSET_PLAN_ATTACHMENT_VERSION_GUARD);
+    expect(guard.kind).toBe('wf_native_asset_attachment_assertion');
+    expect(guard.values).toEqual(['command','attachment-owner-2','target','company',7,'asset-attachment-owner-version']);
+    const step=assetCallerUnitStatement(db,ASSET_PLAN_ATTACHMENT_VERSION_STEP,[11,'target',7]) as unknown as {kind:string;values:unknown[]};
+    expect(step.kind).toBe('wf_native_asset_attachment_version_step');
+    expect(step.values).toEqual([11,'target',7]);
+    const lock=assetCallerUnitStatement(db,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK,[ASSET_FINANCIAL_PHYSICAL_LOCK_TOKEN]) as unknown as {kind:string;values:unknown[]};
+    expect(lock.kind).toBe('wf_native_asset_financial_physical_lock');
+    expect(lock.values).toEqual(['asset-financial-physical']);
+    // Construction never prepares; exact arity is enforced by the planner
+    // at resolution, while the descriptor constructor still rejects an
+    // empty value list synchronously.
+    expect(prepares).toEqual([]);
+    expect(binds).toEqual([]);
+    let caught:unknown;
+    try{assetCallerUnitStatement(db,ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK);}catch(error){caught=error;}
+    expect(caught).toMatchObject({status:422,code:'WORKFLOW_WAVE3_WRITE_INVALID'});
   });
 
   it('keeps the attachment service guard and CAS step bind order on the caller unit',async()=>{
@@ -335,13 +337,17 @@ describe('Assets read-tail r16 native retirement',()=>{
     const {db,prepares,binds}=recordedDb();
     const facts=attachmentServiceAssetsFacts(db);
     const guard=facts.versionGuard('command','asset','target',{companyId:'company'} as never,7,2) as unknown as {kind:string;values:unknown[]};
-    expect(guard.kind).toBe('wf_native_command_assertions_3');
-    expect(guard.values).toEqual(['command','attachment-owner-2','target','company',7,guardSql]);
+    expect(guard.kind).toBe('wf_native_asset_attachment_assertion');
+    expect(guard.values).toEqual(['command','attachment-owner-2','target','company',7,'asset-attachment-owner-version']);
     expect(facts.versionGuard('command','maintenance_work','target',{companyId:'company'} as never,7,0)).toBeNull();
-    const step=facts.versionStep('asset','target',7,11);
-    expect(prepares).toEqual([stepSql]);
-    expect(binds).toEqual([[11,'target',7]]);
+    const step=facts.versionStep('asset','target',7,11) as unknown as {kind:string;values:unknown[]}|null;
     expect(step).not.toBeNull();
+    expect(step?.kind).toBe('wf_native_asset_attachment_version_step');
+    expect(step?.values).toEqual([11,'target',7]);
+    // Descriptor construction prepares nothing; the step runs on the
+    // caller unit when the native-effects boundary resolves it.
+    expect(prepares).toEqual([]);
+    expect(binds).toEqual([]);
     expect(facts.versionStep('maintenance_work','target',7,11)).toBeNull();
   });
 
@@ -358,12 +364,15 @@ describe('Assets read-tail r16 native retirement',()=>{
     expect(text).toContain('allowedTargets=new Set<string>([])');
   });
 
-  it('returns the Finance physical lock as the one caller-unit statement',async()=>{
+  it('returns the Finance physical lock as the one caller-unit descriptor',async()=>{
     const {assetsFinancialPhysicalSourceLocks}=await import('../../../modules/assets/server/src/adapters/financial-workflow-sources');
     const {db,prepares,binds}=recordedDb();
-    expect(assetsFinancialPhysicalSourceLocks(db)).toHaveLength(1);
-    expect(prepares).toEqual([lockSql]);
-    expect(binds).toEqual([[]]);
+    const locks=assetsFinancialPhysicalSourceLocks(db) as unknown as {kind:string;values:unknown[]}[];
+    expect(locks).toHaveLength(1);
+    expect(locks[0]?.kind).toBe('wf_native_asset_financial_physical_lock');
+    expect(locks[0]?.values).toEqual(['asset-financial-physical']);
+    expect(prepares).toEqual([]);
+    expect(binds).toEqual([]);
     const text=readFileSync(resolve(__dirname,'../../../modules/assets/server/src/adapters/financial-workflow-sources.ts'),'utf8');
     expect(text).toContain('ASSET_PLAN_FINANCIAL_PHYSICAL_LOCK');
     expect(text).not.toContain('LOCK TABLE');

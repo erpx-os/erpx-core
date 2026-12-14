@@ -303,6 +303,30 @@ pub const WORK_SETTLEMENT_READ_LOCK_SQL: &str = "LOCK TABLE approval_instances,a
 pub const WORK_TASK_SOURCE_LOCK_SQL: &str = "LOCK TABLE approval_instances,approval_steps,approval_decisions IN SHARE ROW EXCLUSIVE MODE";
 pub const COMMAND_ASSERTION_CLEAR_SQL: &str =
     "DELETE FROM command_assertions WHERE command_id=?";
+/// Owner-authored closed asset attachment kinds. The guard caller supplies
+/// the command id, step, positional binds and the owner-version selector
+/// as the last value; the planner renders the assertion only when that
+/// selector byte-matches `asset-attachment-owner-version` and substitutes
+/// the Rust owner's own copy of the condition. The version step plans with
+/// exactly three binds, and the zero-bind Finance physical lock rides the
+/// wire with its single `asset-financial-physical` selector value. Unknown
+/// selectors, types or arities fail closed.
+pub const WF_NATIVE_ASSET_ATTACHMENT_ASSERTION: &str =
+    "wf_native_asset_attachment_assertion";
+pub const WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP: &str =
+    "wf_native_asset_attachment_version_step";
+pub const WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK: &str =
+    "wf_native_asset_financial_physical_lock";
+/// Closed asset attachment owner-version condition, byte-identical to the
+/// retired JSON contract value.
+pub const ASSET_ATTACHMENT_OWNER_VERSION_CONDITION: &str =
+    "EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)";
+/// Byte-exact caller-unit statements for the retired asset caller-unit
+/// JSON contract values, named so the arms below never duplicate literals.
+pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =
+    "UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?";
+pub const ASSET_FINANCIAL_PHYSICAL_LOCK_SQL: &str =
+    "LOCK TABLE operational_assets,operational_asset_events,operational_asset_finance_links,maintenance_work_orders IN SHARE MODE";
 pub const KINDS: &[&str] = &[
     WF_OPENAPPROVAL,
     WF_OPENAPPROVAL2,
@@ -375,6 +399,9 @@ pub const KINDS: &[&str] = &[
     WF_NATIVE_LOCK_WORK_TASK_SOURCES,
     WF_NATIVE_COMMAND_ASSERTION_CLEAR,
     WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION,
+    WF_NATIVE_ASSET_ATTACHMENT_ASSERTION,
+    WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP,
+    WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK,
 ];
 
 fn statement(kind: &str) -> Option<(&'static str, usize)> {
@@ -737,6 +764,9 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
         WF_NATIVE_LOCK_WORK_TASK_SOURCES => (WORK_TASK_SOURCE_LOCK_SQL, 0),
         WF_NATIVE_COMMAND_ASSERTION_CLEAR => (COMMAND_ASSERTION_CLEAR_SQL, 1),
         WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
+        WF_NATIVE_ASSET_ATTACHMENT_ASSERTION => ("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)", 2),
+        WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP => (ASSET_ATTACHMENT_VERSION_STEP_SQL, 3),
+        WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK => (ASSET_FINANCIAL_PHYSICAL_LOCK_SQL, 0),
 _ => return None,
     })
 }
@@ -765,6 +795,7 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
     if kind == WF_NATIVE_COMMAND_ASSERTIONS_3
         || kind == WF_NATIVE_ROUTE_CHECK_ASSERTION
         || kind == WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION
+        || kind == WF_NATIVE_ASSET_ATTACHMENT_ASSERTION
     {
         let (template, _) = statement(kind).ok_or_else(invalid)?;
         if values.len() < 3 || values.len() > 64 {
@@ -777,7 +808,12 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
         // Route-check assertions never embed caller text: the selector must
         // byte-match a closed owner condition, and the owner's own copy is
         // substituted into the template.
-        let condition = if kind == WF_NATIVE_ROUTE_CHECK_ASSERTION {
+        let condition = if kind == WF_NATIVE_ASSET_ATTACHMENT_ASSERTION {
+            if selected != "asset-attachment-owner-version" {
+                return Err(invalid());
+            }
+            ASSET_ATTACHMENT_OWNER_VERSION_CONDITION
+        } else if kind == WF_NATIVE_ROUTE_CHECK_ASSERTION {
             ROUTE_CHECK_CONDITIONS
                 .iter()
                 .copied()
@@ -806,6 +842,21 @@ pub fn plan(kind: &str, values: Vec<Value>) -> Result<WorkflowWave3Statement, Bu
             return Err(invalid());
         }
         return Ok(WorkflowWave3Statement { sql, values });
+    }
+    // The zero-bind physical lock rides the wire with its single closed
+    // selector value because the wire boundary requires at least one
+    // value; the planner strips the selector and returns zero binds.
+    // Any other selector, type or arity fails closed.
+    if kind == WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK {
+        if values.len() != 1
+            || values.first().and_then(Value::as_str) != Some("asset-financial-physical")
+        {
+            return Err(invalid());
+        }
+        return Ok(WorkflowWave3Statement {
+            sql: ASSET_FINANCIAL_PHYSICAL_LOCK_SQL.to_owned(),
+            values: vec![],
+        });
     }
     let (sql, expected) = statement(kind).ok_or_else(invalid)?;
     if values.len() > 64 || values.len() != expected {
@@ -1059,6 +1110,131 @@ mod tests {
             v
         };
         assert!(plan(WF_NATIVE_OVERRIDE_INDEPENDENT_ASSERTION, non_string).is_err());
+    }
+
+    /// The asset attachment guard, version step and Finance physical lock
+    /// kinds are closed: the guard selector must byte-match the owner token
+    /// and the planner substitutes its own condition copy, the step plans
+    /// with exactly three binds, and the lock plans zero binds from its
+    /// single selector value. All three texts stay byte-identical to the
+    /// retired JSON contract values.
+    #[test]
+    fn asset_attachment_and_lock_kinds_are_closed_and_byte_exact() {
+        assert_eq!(
+            ASSET_ATTACHMENT_OWNER_VERSION_CONDITION,
+            "EXISTS(SELECT 1 FROM operational_assets WHERE id=? AND company_id=? AND version=?)"
+        );
+        assert_eq!(ASSET_ATTACHMENT_OWNER_VERSION_CONDITION.matches('?').count(), 3);
+        assert_eq!(
+            ASSET_ATTACHMENT_VERSION_STEP_SQL,
+            "UPDATE operational_assets SET version=version+1,updated_at=? WHERE id=? AND version=?"
+        );
+        assert_eq!(
+            ASSET_FINANCIAL_PHYSICAL_LOCK_SQL,
+            "LOCK TABLE operational_assets,operational_asset_events,operational_asset_finance_links,maintenance_work_orders IN SHARE MODE"
+        );
+        for kind in [
+            WF_NATIVE_ASSET_ATTACHMENT_ASSERTION,
+            WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP,
+            WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK,
+        ] {
+            assert!(supported(kind), "{kind}");
+        }
+        assert_eq!(
+            statement(WF_NATIVE_ASSET_ATTACHMENT_ASSERTION),
+            Some((
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (%ASSERTION_CONDITION%) THEN 1 ELSE 0 END)",
+                2
+            ))
+        );
+        assert_eq!(
+            statement(WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP),
+            Some((ASSET_ATTACHMENT_VERSION_STEP_SQL, 3))
+        );
+        assert_eq!(
+            statement(WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK),
+            Some((ASSET_FINANCIAL_PHYSICAL_LOCK_SQL, 0))
+        );
+        let guard_values = vec![
+            json!("command-1"),
+            json!("attachment-owner-0"),
+            json!("target-1"),
+            json!("company-1"),
+            json!(7),
+            json!("asset-attachment-owner-version"),
+        ];
+        let planned = plan(WF_NATIVE_ASSET_ATTACHMENT_ASSERTION, guard_values.clone())
+            .expect("closed asset attachment guard must be admitted");
+        assert_eq!(
+            planned.sql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({ASSET_ATTACHMENT_OWNER_VERSION_CONDITION}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(planned.values, guard_values[..guard_values.len() - 1]);
+        assert_eq!(planned.sql.matches('?').count(), 5);
+        for unknown in [
+            "assetAttachmentOwnerVersion",
+            "",
+            "ASSET-ATTACHMENT-OWNER-VERSION",
+            ASSET_ATTACHMENT_OWNER_VERSION_CONDITION,
+        ] {
+            let mut bad = guard_values.clone();
+            *bad.last_mut().expect("selector") = json!(unknown);
+            assert!(
+                plan(WF_NATIVE_ASSET_ATTACHMENT_ASSERTION, bad).is_err(),
+                "unknown asset guard selector must be rejected: {unknown}"
+            );
+        }
+        let mut short = guard_values.clone();
+        short.remove(4);
+        assert!(plan(WF_NATIVE_ASSET_ATTACHMENT_ASSERTION, short).is_err());
+        let mut long = guard_values.clone();
+        long.insert(5, json!("extra-bind"));
+        assert!(plan(WF_NATIVE_ASSET_ATTACHMENT_ASSERTION, long).is_err());
+        let non_string = {
+            let mut v = guard_values.clone();
+            *v.last_mut().expect("selector") = Value::Null;
+            v
+        };
+        assert!(plan(WF_NATIVE_ASSET_ATTACHMENT_ASSERTION, non_string).is_err());
+        let step_values = vec![json!(11), json!("target-1"), json!(7)];
+        let planned_step = plan(WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP, step_values.clone())
+            .expect("asset version step must plan");
+        assert_eq!(planned_step.sql, ASSET_ATTACHMENT_VERSION_STEP_SQL);
+        assert_eq!(planned_step.values, step_values);
+        assert!(plan(WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP, vec![]).is_err());
+        assert!(
+            plan(WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP, vec![json!(11), json!("target-1")]).is_err()
+        );
+        assert!(
+            plan(
+                WF_NATIVE_ASSET_ATTACHMENT_VERSION_STEP,
+                vec![json!(11), json!("target-1"), json!(7), json!(8)]
+            )
+            .is_err()
+        );
+        let planned_lock = plan(
+            WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK,
+            vec![json!("asset-financial-physical")],
+        )
+        .expect("asset financial lock selector must plan");
+        assert_eq!(planned_lock.sql, ASSET_FINANCIAL_PHYSICAL_LOCK_SQL);
+        assert!(planned_lock.values.is_empty());
+        assert!(plan(WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK, vec![]).is_err());
+        for bad in [
+            vec![json!("assetFinancialPhysical")],
+            vec![json!("")],
+            vec![json!(1)],
+            vec![json!("asset-financial-physical"), json!("extra")],
+        ] {
+            assert!(
+                plan(WF_NATIVE_ASSET_FINANCIAL_PHYSICAL_LOCK, bad).is_err(),
+                "asset financial lock must reject wrong selector or arity"
+            );
+        }
+        assert!(!supported("wf_native_asset_attachment_unknown"));
+        assert!(plan("wf_native_asset_attachment_unknown", vec![json!(1)]).is_err());
     }
 
     /// Owner-local Work UI read kinds stay fixed, SELECT-only and on the
