@@ -9,10 +9,17 @@ vi.mock('../../../modules/workflow/server/src/adapters/native-workflow-read', ()
 vi.mock('@erpx/collaboration-server/adapters/native-workflow-notification', () => ({
   stageWorkflowNotification: vi.fn(async () => ({ sql: 'SELECT native-notification', values: [] })),
 }));
+vi.mock('@erpx/collaboration-server/adapters/native-workflow-invoicing-notification', () => ({
+  stageWorkflowInvoicingNotification: vi.fn(async () => ({ sql: 'SELECT native-invoicing-notification', values: [] })),
+}));
+vi.mock('@erpx/platform-runtime-server/public/native/owner-write', () => ({
+  nativeOwnerWriteStatement: vi.fn(() => ({ sql: 'SELECT native-owner-write', values: [] })),
+}));
 import { nativeWorkflowReadAll, nativeWorkflowReadFirst } from '../../../modules/workflow/server/src/adapters/native-workflow-read';
 import { nativeApprovalPlanningPorts, expenseApprovalReadBatch } from '../../../modules/workflow/server/src/adapters/approval-planning';
 import { nativeFlowPlanningPorts } from '../../../modules/workflow/server/src/adapters/flow-planning-ports';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
+import { setNativeFinanceReadTransportForTest } from '../../../modules/finance/server/src/adapters/native-finance-read';
 
 const readAll = vi.mocked(nativeWorkflowReadAll);
 const readFirst = vi.mocked(nativeWorkflowReadFirst);
@@ -35,6 +42,8 @@ const currentInstanceSql =
 const instanceByIdSql = 'SELECT * FROM approval_instances WHERE id=? AND company_id=?';
 const stepsByInstanceSql = 'SELECT * FROM approval_steps WHERE instance_id=? ORDER BY ordinal';
 const rustLiteral = (sql: string) => sql.replaceAll('"', '\\"');
+/** Genuine finance journal join bytes, as pinned by the r55 recipient oracle. */
+const FINANCE_JOURNALS_JOIN_SQL = 'JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j';
 
 function capture() {
   const calls: { sql: string; binds: unknown[] }[] = [];
@@ -163,6 +172,53 @@ describe('approval instance and step-list native cutover (r56)', () => {
     const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', 'expense', 'rec-1');
     expect(effects).toHaveLength(2);
     expect(calls).toEqual([{ sql: contract.expense, binds: ['expense', 'cmd-1', 'co-1', 'rec-1'] }]);
+  });
+
+  it('binds every other flow-kind advance statement with unchanged binds', async () => {
+    const contract = JSON.parse(
+      await readFile(new URL('../../../modules/workflow/server/src/flow-advance-sql.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    const actor = { companyId: 'co-1', userId: 'u-1' } as never;
+    // Kinds without the lazy finance join or journal owner-write effects.
+    for (const kind of ['leave', 'staff_task', 'request', 'stock_count', 'transfer', 'invoice', 'payroll', 'record']) {
+      const { db, calls } = capture();
+      const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', kind as never, 'rec-1');
+      expect(effects, kind).toHaveLength(2);
+      expect(calls, kind).toEqual([{ sql: contract[kind], binds: [kind, 'cmd-1', 'co-1', 'rec-1'] }]);
+    }
+    // Journal adds the commerce owner-write and invoicing notice effects;
+    // the advance bind itself stays identical.
+    {
+      const { db, calls } = capture();
+      const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', 'journal' as never, 'rec-1');
+      expect(effects).toHaveLength(4);
+      expect(calls).toEqual([{ sql: contract.journal, binds: ['journal', 'cmd-1', 'co-1', 'rec-1'] }]);
+    }
+    // Order resolves the finance journal join lazily through its planner.
+    const envKey = 'ERPX_NATIVE_FINANCE_READ_CONFIG';
+    const original = process.env[envKey];
+    process.env[envKey] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44992',
+      timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company' }],
+    });
+    setNativeFinanceReadTransportForTest((url, init) => fetch(url, init));
+    vi.stubGlobal('fetch', vi.fn(async (_url: URL, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { kind: string; values: unknown[] };
+      if (body.kind !== 'finance_rd_owner_projection_finance_journals_join') throw new Error(`unstubbed finance kind ${body.kind}`);
+      return new Response(JSON.stringify({ data: { statements: [{ sql: FINANCE_JOURNALS_JOIN_SQL, values: body.values }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    try {
+      const { db, calls } = capture();
+      const effects = await nativeFlowPlanningPorts(db).flowAfterEffects(actor, 'cmd-1', 'order' as never, 'rec-1');
+      expect(effects).toHaveLength(2);
+      expect(calls).toEqual([{ sql: contract.order, binds: ['order', 'cmd-1', 'co-1', 'rec-1'] }]);
+    } finally {
+      if (original === undefined) delete process.env[envKey];
+      else process.env[envKey] = original;
+      vi.unstubAllGlobals();
+      setNativeFinanceReadTransportForTest((url, init) => fetch(url, init));
+    }
   });
 });
 

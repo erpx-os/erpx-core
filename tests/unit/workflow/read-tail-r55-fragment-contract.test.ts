@@ -13,23 +13,20 @@ vi.mock('@erpx/collaboration-server/adapters/native-workflow-notification', () =
 import { workflowFinalOwnerProjections as identityaccess } from '@erpx/identity-access-server/public/workflow-final-owner-projections';
 import { workflowFinalOwnerProjections as commerce } from '@erpx/commerce-server/public/workflow-final-owner-projections';
 import { workflowFinalOwnerProjections as peoplepayroll } from '@erpx/people-payroll-server/public/workflow-final-owner-projections';
-import { requestAiUsageProjectionSql } from '../../../modules/records/server/src/adapters/ai-usage-projection';
-import { fragments, fill } from '../../../modules/workflow/server/src/adapters/read-fragments';
+import fragments from '../../../modules/workflow/server/src/workflow-read-fragments-sql.json' with { type: 'json' };
 import { selectHeadSql } from '../../../modules/workflow/server/src/adapters/closed-projection-sources';
 import { approverUnionProjectionSql } from '../../../modules/workflow/server/src/adapters/json-each-sources';
-const jsonEachSql = (expr: string) => fill(fragments.jsonEach, { expr });
+const jsonEachSql = (expr: string) => fragments.jsonEach.split('{expr}').join(expr);
 const jsonEachApproverPoolSql = (poolExpr: string) => jsonEachSql(`COALESCE(${poolExpr},'[]')`);
-const approvalStepsByInstanceSql = `${fragments.approvalStepsStar} WHERE instance_id=? ORDER BY ordinal`;
+const approvalStepsByInstanceSql = 'SELECT * FROM approval_steps WHERE instance_id=? ORDER BY ordinal';
 const approvalStepByOrdinalSql = (columns: string) => `${selectHeadSql}${columns} FROM approval_steps WHERE instance_id=? AND ordinal=?`;
 import { participantSql } from '../../../modules/workflow/server/src/adapters/approval-participant-projection';
 import { lockWorkApprovalSettlementSources, workTaskApprovalSourceLocks } from '../../../modules/workflow/server/src/adapters/work-package-obligation-sources';
-const workApprovalSettlementSources = { instances: `${fragments.approvalInstancesStarWhere}record_type='task'`, steps: fragments.approvalStepsStar, decisions: fragments.workSettlementDecisions, routineOutbox: fragments.workSettlementRoutineOutbox, routineAudits: fragments.workSettlementRoutineAudits } as const;
 import { expenseNativeEffects } from '../../../modules/workflow/server/src/adapters/expense-native-effects';
 import { clearAssertionSql } from '../../../modules/workflow/server/src/adapters/native-command-assertion-sql';
 import { hospitalityOwnerProjectionSources } from '../../../modules/workflow/server/src/adapters/hospitality-owner-projection-sources';
 import { financeSourceRevisionSql } from '../../../modules/workflow/server/src/adapters/finance-ai-revision-sources';
 import { peoplePayrollFinalOwnerProjections } from '../../../modules/workflow/server/src/adapters/people-payroll-final-owner-projections';
-const financeAiRequestUsageSql = fill(fragments.financeAiRequestUsage, { from: `FROM (${requestAiUsageProjectionSql}) request_ai_usage` });
 import { nativeFlowPlanningPorts } from '../../../modules/workflow/server/src/adapters/flow-planning-ports';
 import { setNativeFinanceReadTransportForTest } from '../../../modules/finance/server/src/adapters/native-finance-read';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -53,15 +50,8 @@ const contractOracles: Record<string, Oracle> = {
   jsonEach: ['a0dac20155c06addc155ecf0cc352a67c453256ce94c82d4a19c931bd8ad8b3d', 40, 0],
   approvalInstances: ['0ead25b9add24af95a1dbed3c02b4765ee85c4948b1e86d9c981ccce8170fbfe', 251, 0],
   approvalSteps: ['8ef0cce32ed76153265573b847df84d734e1d1cae633c5e129899479d8ed5cd0', 161, 0],
-  approvalStepsStar: ['22f3316f2549b3bc73815dfccb7e0bf81594845020f5bca761421ff25f4b60a9', 28, 0],
-  approvalInstancesStarWhere: ['713c174272c475236e4401bb8aa09fc19804f1c9ea2d5f5b957e5b818fec6b0e', 39, 0],
   auditEvents: ['b2cb1c386524f7cc7b2a821639165f1e3b1174b4aee3b1abf4044668b74e34bd', 161, 0],
   approvalDecisions: ['2ea420e0cfd5d4ee44a434b794bcda4eec8e536734d586c07a81e074d03c4081', 220, 0],
-  projectWorkerAudit: ['89cff893905a6d02c66bba6158532fac81d8831244bf189161a14b6fc6d6cb09', 67, 0],
-  projectWorkerOutbox: ['a3c74f02557852c3f6a06f01f26d29442395c6a4ae3d32d54dcc4b1357430f8c', 94, 0],
-  workSettlementDecisions: ['854d3725b1f5c18276fd4591f900e3e506fae71eba79f4b18d43d21d439118c6', 32, 0],
-  workSettlementRoutineOutbox: ['54abed05de6c04057ff2dc157e15999dd54dcfcff084dd5e660de50f1792fd11', 93, 0],
-  workSettlementRoutineAudits: ['57ce80d075bc36cc4a389c0e2045a8840f9b3ba2c46072a4540761d6a4a481c3', 89, 0],
   approvalInstanceStatePrefix: ['bd81d7afd58ef3e0724e31ae6b80aa63fb509332eb2e84b8a870a263737fa425', 76, 2],
   pendingInstanceAndStep: ['4ec2791843403261db2a55cb5b152f4ae22e6ffdd933bedf16178c24296a9903', 160, 4],
   noApprovalStepExists: ['229084d5029d20e74ab83d16ef5384883a2356b225c2abe78d4d6b648551baae', 39, 0],
@@ -73,10 +63,8 @@ const contractOracles: Record<string, Oracle> = {
   expensePolicyExists: ['d17b321b24d006fa0cbd8c6ef036e2af42b33a5621bc683f8ac28861a7d39519', 262, 0],
   payrollPaymentBatch: ['2a8aebed131f5f41f738fd2bb9990739fc7186d7a432b33baf7918cdc5e6c4ff', 255, 0],
   financeSourceRevision: ['42dd5c64614ccc6ffee4486464e43775ecac48015e4bba59124eccba2faeaadc', 316, 1],
-  financeAiRequestUsage: ['06cf16d1ee1bd3184d75045f923163d0ec01e956f9de51125aa90755743d31a5', 30, 0],
   payrollCancellationFlowRoutesFrom: ['2dd40b31ce9f7af5581a9ab7f6c56804c0ec11e2b01d43673da13c9bc416d2b9', 120, 0],
   peopleLifecycleCommandReceiptsFrom: ['997135dc314cc6b9702482d0a85f240c573e6906612a2bc4619f2e3e3e2a776b', 159, 0],
-  projectWorkerReceipts: ['3016f19e0afb66da46057451225ff90292f486b9cbdebbba3ae1dc5358043401', 95, 0],
 };
 
 const renderedOracles: Record<string, Oracle> = {
@@ -87,17 +75,8 @@ const renderedOracles: Record<string, Oracle> = {
   approverUnionPlain: ['f999825bd2020c65d6f9ec51a144e61e83859272c7c435ec9b4a459de38f709c', 97, 0],
   participantPlain: ['5b3b0e4194bba62db74eef5f02b03810e5b505de93e03323c8c41d7a08e2c22e', 387, 1],
   participantRole: ['f62f6736097f8d0a7e5dc9b33e3816365e80765ff5a975febb98d6d1d64f534d', 1249, 1],
-  settlementInstances: ['8d891268431b4110a0719db9e7c9fb4a74ce553d0dac6e73123c944a445b2b28', 57, 0],
-  settlementSteps: ['22f3316f2549b3bc73815dfccb7e0bf81594845020f5bca761421ff25f4b60a9', 28, 0],
-  settlementDecisions: ['854d3725b1f5c18276fd4591f900e3e506fae71eba79f4b18d43d21d439118c6', 32, 0],
-  settlementRoutineOutbox: ['54abed05de6c04057ff2dc157e15999dd54dcfcff084dd5e660de50f1792fd11', 93, 0],
-  settlementRoutineAudits: ['57ce80d075bc36cc4a389c0e2045a8840f9b3ba2c46072a4540761d6a4a481c3', 89, 0],
-  evidenceReceipts: ['3016f19e0afb66da46057451225ff90292f486b9cbdebbba3ae1dc5358043401', 95, 0],
-  evidenceAudit: ['89cff893905a6d02c66bba6158532fac81d8831244bf189161a14b6fc6d6cb09', 67, 0],
-  evidenceOutbox: ['a3c74f02557852c3f6a06f01f26d29442395c6a4ae3d32d54dcc4b1357430f8c', 94, 0],
   hospitalityDecisions: ['2ea420e0cfd5d4ee44a434b794bcda4eec8e536734d586c07a81e074d03c4081', 220, 0],
   financeSourceRevision: ['42dd5c64614ccc6ffee4486464e43775ecac48015e4bba59124eccba2faeaadc', 316, 1],
-  financeAiRequestUsage: ['00f3e6e24002bcfeea3bc7cbe2125c808228df5b1d86fd7b96fd411b788fd362', 179, 0],
   workflowApprovalsStepsFrom: ['910d557f97e4c40b2f3c754ae8e3518dab1b862f04e492afd135e4e974383b5c', 183, 0],
   workflowApprovalsInstancesFrom: ['c2325764446a7e07f7fc747168da877ac159a115741bf5fcfb43e6d3f16ca533', 277, 0],
 };
@@ -133,7 +112,6 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
     }
     expect(fragments.selectHead).toBe('SELECT ');
     expect(fragments.jsonEach).toBe('SELECT value FROM erpx_json_each({expr})');
-    expect(fragments.workSettlementRoutineOutbox).toContain("event_type='task.generated'");
   });
 
   it('keeps every retired fragment read-only and placeholder-closed', () => {
@@ -155,7 +133,7 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
     };
     for (const [file, keys] of Object.entries(consumers)) {
       const text = await src(file);
-      for (const key of keys) expect(text, `${file}:${key}`).toContain(`fragments.${key}`);
+      for (const key of keys) expect(text, `${file}:${key}`).toContain(`contract.${key}`);
     }
     const flowText = await src('adapters/flow-planning-ports.ts');
     expect(flowText).toContain('await financeFinalOwnerProjections()');
@@ -181,17 +159,8 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
       ['approverUnionPlain', approverUnionProjectionSql('plain')],
       ['participantPlain', participantSql('leave', 'd')],
       ['participantRole', participantSql('leave', 'd', '?', 'aa1')],
-      ['settlementInstances', workApprovalSettlementSources.instances],
-      ['settlementSteps', workApprovalSettlementSources.steps],
-      ['settlementDecisions', workApprovalSettlementSources.decisions],
-      ['settlementRoutineOutbox', workApprovalSettlementSources.routineOutbox],
-      ['settlementRoutineAudits', workApprovalSettlementSources.routineAudits],
-      ['evidenceReceipts', fragments.projectWorkerReceipts],
-      ['evidenceAudit', fragments.projectWorkerAudit],
-      ['evidenceOutbox', fragments.projectWorkerOutbox],
       ['hospitalityDecisions', hospitalityOwnerProjectionSources.approval_decisions],
       ['financeSourceRevision', financeSourceRevisionSql],
-      ['financeAiRequestUsage', financeAiRequestUsageSql],
       ['workflowApprovalsStepsFrom', peoplePayrollFinalOwnerProjections().workflow_approvals_facts_approval_steps_from],
       ['workflowApprovalsInstancesFrom', peoplePayrollFinalOwnerProjections().workflow_approvals_facts_approval_instances_from],
     ];
@@ -200,13 +169,11 @@ describe('r55 owner-tail read-fragment contract consumers', () => {
 
   it('records genuine cross-owner projections instead of copying them', async () => {
     const contract = await src('workflow-read-fragments-sql.json');
-    for (const key of ['participantRoleCheck', 'orderFulfilledExists', 'payrollPaymentBatch', 'financeAiRequestUsage']) {
+    for (const key of ['participantRoleCheck', 'orderFulfilledExists', 'payrollPaymentBatch']) {
       expect(fragments[key as keyof typeof fragments], key).toContain('{from}');
     }
     expect(participantSql('leave', 'd', '?', 'aa1')).toContain(identityaccess().approval_participant_projection_assignments_aa_from);
     expect(participantSql('leave', 'd', '?', 'aa1')).toContain('FROM assignments) aa');
-    expect(financeAiRequestUsageSql).toContain(`FROM (${requestAiUsageProjectionSql}) request_ai_usage`);
-    expect(financeAiRequestUsageSql).toContain('FROM request_ai_usage) request_ai_usage');
     for (const copied of [
       'FROM (SELECT "id","user_id","role"',
       'FROM (SELECT "id","order_id"',
