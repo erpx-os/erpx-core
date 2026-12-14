@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43256,
+    "revision": 43271,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:36:46.266Z",
-      "expiresAt": "2026-12-14T10:06:46.266Z",
+      "heartbeatAt": "2026-12-14T09:37:36.080Z",
+      "expiresAt": "2026-12-14T10:07:36.080Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -19176,15 +19176,41 @@
         "resources": [
           "surface:portal"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "integrating",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:37:45.249Z",
+          "heartbeatAt": "2026-12-14T09:37:45.249Z",
+          "expiresAt": "2026-12-14T10:07:45.249Z",
+          "generation": 357
+        },
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "lastPushedSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "checks": [
+          {
+            "command": "retirement:ts-statements apps/portal/src surface delegates",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 23 files in apps/portal/src delegate to product-portal-ui/platform-workplace; executeCommand/503/nativeRequest/ERPX_NATIVE/fetch/process.env all 0 in allowed paths; delegates fail-closed 503 without native config and bind customer_360/customer_authority/support native ports. Tests: 4 suites 88/88 passed. Residual portal typecheck errors are pms/pos owner lines outside stamp."
+          },
+          {
+            "command": "retirement:ts-statements apps/portal/src surface delegates",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdict: 23 files in apps/portal/src delegate to product-portal-ui/platform-workplace; executeCommand/503/nativeRequest/ERPX_NATIVE/fetch/process.env all 0 in allowed paths; delegates fail-closed 503 without native config and bind customer_360/customer_authority/support native ports. Tests: 4 suites 88/88 passed. Residual portal typecheck errors are pms/pos owner lines outside stamp."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: After its owner packets complete, bind the portal surface routes to the native owner ports, run the surface transport tests/typecheck and report the exact diff to the lead.",
+        "nextAction": "integrating zero-edit close",
         "handoff": null,
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false
@@ -294932,17 +294958,45 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "lastPushedSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): executeCommand 0, SELECT/UPDATE/DELETE 0, INSERT 7 doc-comments only, discardMessagingFile 0 across 320 TS files; past fam10 witness target 247->240 superseded by 0. Tests: apps-messaging-route-gone 5/5, native-inbox-read 6/6 passed. Retained messaging-files upload chain belongs to fam12-successor caller migration."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): executeCommand 0, SELECT/UPDATE/DELETE 0, INSERT 7 doc-comments only, discardMessagingFile 0 across 320 TS files; past fam10 witness target 247->240 superseded by 0. Tests: apps-messaging-route-gone 5/5, native-inbox-read 6/6 passed. Retained messaging-files upload chain belongs to fam12-successor caller migration."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): executeCommand 0, SELECT/UPDATE/DELETE 0, INSERT 7 doc-comments only, discardMessagingFile 0 across 320 TS files; past fam10 witness target 247->240 superseded by 0. Tests: apps-messaging-route-gone 5/5, native-inbox-read 6/6 passed. Retained messaging-files upload chain belongs to fam12-successor caller migration."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-collaboration",
@@ -294962,7 +295016,7 @@
         "resources": [
           "lane:retire-collaboration-next-read-family-10"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment witness 247->240; remaining need native command-port decision"
+        "nextAction": "migrated zero-edit close"
       },
       {
         "goalId": "G4",
@@ -424760,8 +424814,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:35:02.915Z",
-          "heartbeatAt": "2026-12-14T09:36:46.266Z",
-          "expiresAt": "2026-12-14T10:06:46.266Z",
+          "heartbeatAt": "2026-12-14T09:37:36.080Z",
+          "expiresAt": "2026-12-14T10:07:36.080Z",
           "generation": 357
         },
         "baseSha": null,
@@ -438225,10 +438279,17 @@
           "tests/unit/crm/crm-purchase-opportunity-witness-dedupe.test.ts"
         ],
         "resources": [
-          "owner:crm"
+          "lane:crm-fam25"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:37:05.609Z",
+          "heartbeatAt": "2026-12-14T09:37:36.080Z",
+          "expiresAt": "2026-12-14T10:07:36.080Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -438247,8 +438308,8 @@
         ],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
-        "nextAction": "Prep census R8W1011 at HEAD cdfca5db70032dee2aef94e3ebbc15e403c98d12 (committed tree; modules/crm/server/src unchanged since the fam24 basis a29733773ad4633e2ccc8808805cca720e31730b and clean in the working tree): fam25 number verified free (ledger holds fam18 migrated, fam19 pending on fam18 with scopeRefinementRequired false, fam20 pending on fam19, fam21 pending on fam17 with refinement true, fam22 pending on fam21 with refinement true, fam23 absent with draft packet R8W903, fam24 absent with draft packet R8W945; held fam16 keeps broad paths and stays out of scope). Sequencing: add fam25 only after the lead adds fam23 then fam24, because fam24 depends on the fam23 draft and fam25 depends on fam24; same-file spans in leads.ts and identities.ts are disjoint (fam25: leads records line 25 and identities workspace lines 25-31; fam24: leads commit lines 33-61 and identities commit lines 34-48; fam23: leads import line 7 and lines 72-157), so the chain fam23 to fam24 to fam25 is serial and fam22 and fam21 precede transitively. Census over modules/crm/server/src (49 TS files, 3071 lines: adapters 23 and 2846, application 3 and 143, domain 3 and 49, public 20 and 33; src total 173 files with 123 Rust and 1 SQL): word select case-insensitive 3 occurrences in 3 files, prose only (adapters/analytics.ts:18 comment, adapters/purchases.ts:156 comment, application/leads.ts:19 error string); executeCommand 0; driver prepare and query 0; crm_stmt_ 19 in 2 files and nativeCrmExecute 22 in 3 files (the fam24 residual, unchanged at HEAD); function configuration 9 in 9 files (fam22) and crmWorkConfig 2 in leads.ts (fam23). Residual beyond fam19 (analytics.ts, record-purchases.ts, public/record-purchases.ts, collaboration inbox and staff), fam20 (metric-purchases.ts, executive-evidence-sources.ts, executive-metric-projections.ts), fam21 (guard composition in purchases.ts, attachment-purchases.ts, attachments-service-facts.ts, native-crm-read.ts), fam22 (nine function configuration parsers), fam23 draft (leads.ts work span), and fam24 draft (leads.ts and identities.ts commit sequencing, named in packet R8W945 held decision 5 as the separate read surface it does not claim): TypeScript selects the enforcement-mode read variant per surface through 4 filtered ternaries naming 4 _filtered kind literals (grep _filtered over crm TS: 4 occurrences in 2 files) at adapters/leads.ts:25 (crm_rd_lead_records_filtered versus crm_rd_lead_records, 7 binds each) and adapters/identities.ts:26-28 and 30 (crm_rd_identity_accounts, crm_rd_identity_contacts, and crm_rd_identity_guest_links filtered pairs, 6, 6, and 8 binds each), gated on commercePackageEnforcementMode (2 occurrences in each file: import plus call). The active-customer-parties read in the same identities span has no filtered variant and stays single-kind. Rust successors present: both variants registered owner-side (native_read_records_sql.rs lines 11-33 with READS at line 192; native_read_identity_sql.rs lines 10-42 with READS at lines 47-54 and embedded tests at lines 60-82), dispatch by read_statement in native_read_sql.rs:108 reached from planned_statement in native_command_http.rs:313 on the command-plan route, and the bridge plan call already returns Rust-provided sql and values (native-crm-read.ts plan at line 58, return at line 96, nativeCrmReadAll at line 101), so planner-side variant selection needs no bridge edit under the base grain. Gap: the Rust planner admits the exact kind sent and knows nothing of package-enforcement mode, so TypeScript alone owns the mode call and the per-surface kind choice at 4 sites. Consumers to preserve: application repository ports records and evidence in leads.ts lines 27-31 and identities workspace port in identities.ts lines 25-31 (same result shapes), exports through public/crm.ts:2, public/crm-identities.ts:2, and public/lead-handoff.ts:1 unchanged, and the withCRMPurchasedCommand wrapper in purchases.ts untouched. Removal condition: grep _filtered over modules/crm/server/src TS returns zero (4 today, all in leads.ts and identities.ts), no ternary selects a read kind in either file, and each of the four reads plans the same statement bytes per mode as today with the same SQL bind order and counts (7, 6, 6, 8) once any mode value is consumed planner-side. Guard proposal: that grep zero, fam24 crm_stmt_ grep stays zero in TS after fam24 lands, read-tail-r35 pins at lines 82-84 and read-tail-r40 pins at lines 138-139 updated, witness-dedupe pin at line 55 updated, native-crm-read-plan pin at line 232 updated (mock at line 9 reviewed), read-tail-r46 pin at line 153 still green, Rust native_read_records_sql, native_read_identity_sql, and native_read_sql embedded tests green including a mode-selection case per pair. Held decisions at stamp: how mode reaches the planner (validated leading plan value consumed and stripped planner-side versus one unified statement per read carrying the mode as a SQL bind versus the Rust planner reading ERPX_COMMERCE_PACKAGE_ENFORCEMENT itself, which would stamp commercial semantics and add owner:commercial); whether native_command_http.rs dispatch at line 313 is edited or read_statement alone absorbs the mode value under the base grain (the file is stamped either way); whether the evidence read at leads.ts:29 and the active-customer-parties read at identities.ts:28 join the family (base grain: no, neither has a filtered variant); guest-link gating at identities.ts:30 (permission plus purchase-history check before the read) stays in TypeScript under every grain. Sequence after fam24 as stated; fam19, fam20, and fam21 touch disjoint files and need no direct edge (fam21 precedes transitively through fam22, fam23, and fam24 if a later grain stamps native-crm-read.ts).",
+        "scopeRefinementRequired": false,
+        "nextAction": "scope confirmed at HEAD census; proceed implementation",
         "scope": "Only the enforcement-mode read-variant selection in the two workspace read ports: adapters/leads.ts records (line 25, plus its line 4 mode import if the frozen grain drops it) and adapters/identities.ts identities() read span (lines 25-31), plus the Rust planner homes that register the variant pairs and dispatch them (native_read_sql.rs, native_read_records_sql.rs, native_read_identity_sql.rs, native_command_http.rs planned_statement), and the pinned suites. Excluded in the same files: the fam24 commit bodies (leads.ts lines 33-61, identities.ts lines 34-48), the fam23 work span (leads.ts line 7 and lines 72-157), leads evidence read (line 29) and opportunity-lead read (line 65) which have no filtered variant, identities guest-link permission and history gating (line 30 condition), and the active-customer-parties read (line 28). No analytics-scope, args-only residue, guard-composition, transport-parser, commit-sequencing, obligation, or purchase-orchestration surface is claimed. Public barrels public/crm.ts, public/crm-identities.ts, and public/lead-handoff.ts stay out while export shapes hold.",
         "deliverables": [
           "Lead records read plans its filtered or unfiltered variant owner-side; leads.ts names no _filtered kind and holds no kind-selecting ternary",
@@ -441867,15 +441928,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "lastPushedSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): executeCommand 0, SELECT/UPDATE/DELETE 0, INSERT 7 doc-comments only, discardMessagingFile 0 across 320 TS files; past fam10 witness target 247->240 superseded by 0. Tests: apps-messaging-route-gone 5/5, native-inbox-read 6/6 passed. Retained messaging-files upload chain belongs to fam12-successor caller migration."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): executeCommand 0, SELECT/UPDATE/DELETE 0, INSERT 7 doc-comments only, discardMessagingFile 0 across 320 TS files; past fam10 witness target 247->240 superseded by 0. Tests: apps-messaging-route-gone 5/5, native-inbox-read 6/6 passed. Retained messaging-files upload chain belongs to fam12-successor caller migration."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "745e79d161c14c1d7027d93b656fc4c695ebde42",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close LANDED verdicts (two lanes): executeCommand 0, SELECT/UPDATE/DELETE 0, INSERT 7 doc-comments only, discardMessagingFile 0 across 320 TS files; past fam10 witness target 247->240 superseded by 0. Tests: apps-messaging-route-gone 5/5, native-inbox-read 6/6 passed. Retained messaging-files upload chain belongs to fam12-successor caller migration."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -441889,7 +441978,7 @@
         "resources": [
           "lane:zverify-retire-collaboration-next-read-family-10"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.collaboration.next-read-family-10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment witness 247->240; remaining need native command-port decision",
+        "nextAction": "migrated zero-edit close",
         "deliverables": "Zero-edit verification verdict for retire.collaboration.next-read-family-10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment witness 247->240; remaining need native command-port decision",
         "scope": "Zero-edit verification verdict for retire.collaboration.next-read-family-10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Attachment witness 247->240; remaining need native command-port decision"
       },
@@ -444184,20 +444273,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3534,
+      "migratedPackets": 3536,
       "statusCounts": {
-        "pending": 20,
-        "in_progress": 1,
+        "pending": 17,
+        "in_progress": 2,
         "ready_for_integration": 0,
-        "integrating": 0,
-        "migrated": 3534,
-        "blocked": 102,
+        "integrating": 1,
+        "migrated": 3536,
+        "blocked": 101,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:36:47.849Z",
+    "updatedAt": "2026-12-14T09:37:47.512Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
