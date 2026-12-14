@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43318,
+    "revision": 43323,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:56:06.860Z",
-      "expiresAt": "2026-12-14T10:26:06.860Z",
+      "heartbeatAt": "2026-12-14T09:58:31.538Z",
+      "expiresAt": "2026-12-14T10:28:31.538Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -424981,7 +424981,7 @@
         "owner": "sales",
         "title": "sales followup recipients and events plan-only reads",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -425001,21 +425001,30 @@
           "lane:retire-sales-plan-followup-history",
           "lane:sales-repin"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:51:54.029Z",
-          "heartbeatAt": "2026-12-14T09:56:06.860Z",
-          "expiresAt": "2026-12-14T10:26:06.860Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "385b3058ae0a261830183cde2e3faecf7a235051",
+        "lastPushedSha": "385b3058ae0a261830183cde2e3faecf7a235051",
+        "checks": [
+          {
+            "command": "bun stamped suites (recipients/execute/literals/r18/r20/r34) 53 passed + cargo sales read_execute/native_sales_read_sql filters 55 passed",
+            "result": "passed",
+            "sourceSha": "385b3058ae0a261830183cde2e3faecf7a235051",
+            "note": "Recipients oracle composes SQL_SRC_ASSIGNMENTS and commerce_rd_dedupe_orders from Rust registries; all pins unchanged at HEAD bytes."
+          },
+          {
+            "command": "retirement:ts-statements tests/unit/sales/native-followup-recipients.test.ts retired sync interpolations",
+            "result": "passed",
+            "sourceSha": "385b3058ae0a261830183cde2e3faecf7a235051",
+            "before": 2,
+            "after": 0,
+            "residual": [],
+            "note": "commerce.commerce_orders + identity.assignments sync interpolations: 2 at 5e0c190dbc, 0 at 385b3058ae0a261830183cde2e3faecf7a235051."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "W218 repin landed (28/29 pass, committed): recipients oracle tail binds11 len2829, events 123/e407e3a8 binds4. Remaining 1 failure pre-existing: recipients oracle interpolates retired identity/commerce sync projections (now async/native-transport only) expected 2829 got 2187 — no hermetic in-stamp fix; follow-up claim must replace oracle with native HTTP transport assertion or owner-approved retirement of that oracle case.",
+        "nextAction": "done; fam11 waits package-settlement",
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -425032,7 +425041,7 @@
         "owner": "sales",
         "title": "sales package settlement plan-only reads to native execute",
         "kind": "migration",
-        "status": "blocked",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -425047,13 +425056,20 @@
         "resources": [
           "lane:retire-sales-plan-package-settlement"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:00:07.871Z",
+          "heartbeatAt": "2026-12-14T10:00:07.871Z",
+          "expiresAt": "2026-12-14T10:30:07.871Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "R8W369 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W369/REPORT.md.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
@@ -444400,20 +444416,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3544,
+      "migratedPackets": 3545,
       "statusCounts": {
         "pending": 16,
         "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3544,
-        "blocked": 96,
+        "migrated": 3545,
+        "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:58:21.656Z",
+    "updatedAt": "2026-12-14T10:00:07.881Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
