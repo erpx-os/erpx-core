@@ -76,10 +76,22 @@ describe('Customer Authority read-tail r47 retired aggregate head family', () =>
 
 describe('Customer Authority native read-head contract (r48)', () => {
   test('the owner JSON contract is the single statement head', () => {
-    const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
-    expect(contract).toEqual({ selectHead: 'SELECT {projection}{tail}' });
+    const contract = JSON.parse(src('read-head-sources.json')) as {
+      selectHead: string;
+      customerAccessBindings: string;
+      customerAccessIdentities: string;
+    };
+    expect(contract).toEqual({
+      selectHead: 'SELECT {projection}{tail}',
+      customerAccessBindings: 'SELECT "id","company_id","order_id","customer_id","email","expires_at","status","reason","created_by","approved_by","reviewed_at","version","created_at","updated_at" FROM customer_access_bindings',
+      customerAccessIdentities: 'SELECT "binding_id","user_id","email","bound_at" FROM customer_access_identities',
+    });
     expect(contract.selectHead.match(/SELECT/g) ?? []).toHaveLength(1);
     expect(contract.selectHead).not.toMatch(/INSERT|DELETE|UPDATE |FOR UPDATE|LOCK TABLE|pg_advisory/i);
+    expect(contract.customerAccessBindings.match(/SELECT /g) ?? []).toHaveLength(1);
+    expect(contract.customerAccessIdentities.match(/SELECT /g) ?? []).toHaveLength(1);
+    readOnly(contract.customerAccessBindings);
+    readOnly(contract.customerAccessIdentities);
   });
 
   test('surviving builders render byte-identically from the contract', () => {
@@ -111,6 +123,10 @@ describe('Customer Authority native read-head contract (r48)', () => {
       expect(text, `last-audit contains ${token}`).not.toContain(token);
     }
     expect(text).toContain("from './read-head-sources.json' with { type: 'json' }");
+    expect(text).not.toContain('ownerColumnProjection(');
+    expect(text).not.toContain('.replace(');
+    expect(text).toContain('heads.customerAccessBindings');
+    expect(text).toContain('heads.customerAccessIdentities');
   });
 
   test('the native owner binds and exposes the same contract', () => {
@@ -120,8 +136,16 @@ describe('Customer Authority native read-head contract (r48)', () => {
     expect(rust).toContain('pub fn render_select');
     expect(rust).toContain('"SELECT {projection}{tail}"');
     expect(rust).toContain('typescript_read_tail_heads_carry_no_statement_token');
+    expect(rust).toContain('pub fn customer_access_bindings_projection');
+    expect(rust).toContain('pub fn customer_access_identities_projection');
     const facade = publicSrc('owner_read.rs');
-    for (const symbol of ['CA_READ_HEAD_SOURCES_JSON', 'render_select', 'select_head']) {
+    for (const symbol of [
+      'CA_READ_HEAD_SOURCES_JSON',
+      'render_select',
+      'select_head',
+      'customer_access_bindings_projection',
+      'customer_access_identities_projection',
+    ]) {
       expect(facade, symbol).toContain(symbol);
     }
   });

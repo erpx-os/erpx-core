@@ -19,5 +19,6 @@ pub use crate::adapters::owner_read_sql::{
     RD_SALES_REVIEW_COUNTS, guard_statement, is_guard, is_read, read_statement,
 };
 pub use crate::adapters::read_head::{
-    CA_READ_HEAD_SOURCES_JSON, render_select, select_head,
+    CA_READ_HEAD_SOURCES_JSON, customer_access_bindings_projection,
+    customer_access_identities_projection, render_select, select_head,
 };

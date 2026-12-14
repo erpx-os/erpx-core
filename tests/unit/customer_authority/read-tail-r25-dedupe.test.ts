@@ -3,7 +3,11 @@ import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
-const contract = JSON.parse(src('read-head-sources.json')) as { selectHead: string };
+const contract = JSON.parse(src('read-head-sources.json')) as {
+  selectHead: string;
+  customerAccessBindings: string;
+  customerAccessIdentities: string;
+};
 const selectProjection = (projection: string, tail = '') =>
   contract.selectHead.replace('{projection}', () => projection).replace('{tail}', () => tail);
 const ownerColumnProjection = (columns: string, table: string) => `${selectProjection(columns)} FROM ${table}`;
@@ -23,6 +27,8 @@ describe('Customer Authority read-tail r25 column/table projection family', () =
   test('renders byte-identically to both pre-dedupe literals', () => {
     expect(ownerColumnProjection(BINDINGS_COLS, 'customer_access_bindings')).toBe(BINDINGS);
     expect(ownerColumnProjection(IDENTITIES_COLS, 'customer_access_identities')).toBe(IDENTITIES);
+    expect(contract.customerAccessBindings).toBe(BINDINGS);
+    expect(contract.customerAccessIdentities).toBe(IDENTITIES);
     readOnly(BINDINGS);
     readOnly(IDENTITIES);
   });
@@ -36,9 +42,10 @@ describe('Customer Authority read-tail r25 column/table projection family', () =
     expect(caller).toContain("from './read-head-sources.json' with { type: 'json' }");
     expect(caller).not.toContain(BINDINGS);
     expect(caller).not.toContain(IDENTITIES);
-    expect(caller.match(/ownerColumnProjection\(/g) ?? []).toHaveLength(2);
-    expect(caller).toContain(`ownerColumnProjection('${BINDINGS_COLS}', 'customer_access_bindings')`);
-    expect(caller).toContain(`ownerColumnProjection('${IDENTITIES_COLS}', 'customer_access_identities')`);
+    expect(caller.match(/ownerColumnProjection\(/g) ?? []).toHaveLength(0);
+    expect(caller).not.toContain('.replace(');
+    expect(caller).toContain('customer_access_bindings: heads.customerAccessBindings');
+    expect(caller).toContain('customer_access_identities: heads.customerAccessIdentities');
     expect(caller.match(/\bSELECT\b/g) ?? []).toHaveLength(0);
     expect(caller).not.toMatch(/FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i);
   });
@@ -59,8 +66,8 @@ describe('Customer Authority read-tail r25 column/table projection family', () =
 
     // Both closed projection keys are preserved; no fact kind or lock changed.
     const caller = src('last-audit-owner-projection-sources.ts');
-    expect(caller).toContain('customer_access_bindings: ownerColumnProjection(');
-    expect(caller).toContain('customer_access_identities: ownerColumnProjection(');
+    expect(caller).toContain('customer_access_bindings: heads.customerAccessBindings');
+    expect(caller).toContain('customer_access_identities: heads.customerAccessIdentities');
   });
 
   test('retirement:ts-statements stays strictly below the recorded BEFORE=61', () => {

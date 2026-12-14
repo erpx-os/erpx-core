@@ -81,7 +81,9 @@ describe('Customer Authority read-tail r38 canonical projection/source head fami
     expect(owner).not.toContain('unionFactRow');
 
     const lastAudit = src('last-audit-owner-projection-sources.ts');
-    expect(lastAudit.match(/ownerColumnProjection\(/g) ?? []).toHaveLength(2);
+    expect(lastAudit.match(/ownerColumnProjection\(/g) ?? []).toHaveLength(0);
+    expect(lastAudit).toContain('customer_access_bindings: heads.customerAccessBindings');
+    expect(lastAudit).toContain('customer_access_identities: heads.customerAccessIdentities');
     const facts = src('package-obligations.ts');
     expect(facts.match(/unionFactRow\(/g) ?? []).toHaveLength(0);
     expect(facts).toContain("'customer_authority_rd_package_obligation_facts'");

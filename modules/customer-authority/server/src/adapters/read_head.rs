@@ -3,9 +3,11 @@
 //! Six owner-local TypeScript read-tail builders opened the same universal
 //! projection head. Its exact template now lives in this owner's JSON
 //! contract, bound into Rust with `include_str!` and read by the TypeScript
-//! renderers through the same contract file. Callers keep their own
-//! projection/FROM/WHERE tails, binds, locks and transactions; no statement
-//! token remains in the TypeScript read tail and no caller supplies SQL.
+//! adapter through the same contract file. The two frozen last-audit
+//! projections live beside the head in the same contract and render through
+//! it. Callers keep their own projection/FROM/WHERE tails, binds, locks and
+//! transactions; no statement token remains in the TypeScript read tail and
+//! no caller supplies SQL.
 
 /// Native-owned SQL contract for the universal read-tail projection head.
 pub const CA_READ_HEAD_SOURCES_JSON: &str = include_str!("read-head-sources.json");
@@ -14,6 +16,10 @@ pub const CA_READ_HEAD_SOURCES_JSON: &str = include_str!("read-head-sources.json
 struct ReadHeadSources {
     #[serde(rename = "selectHead")]
     select_head: String,
+    #[serde(rename = "customerAccessBindings")]
+    customer_access_bindings: String,
+    #[serde(rename = "customerAccessIdentities")]
+    customer_access_identities: String,
 }
 
 static SOURCES: std::sync::OnceLock<ReadHeadSources> = std::sync::OnceLock::new();
@@ -37,6 +43,16 @@ pub fn render_select(projection: &str, tail: &str) -> String {
         .replace("{tail}", tail)
 }
 
+/// Frozen last-audit projection over `customer_access_bindings`.
+pub fn customer_access_bindings_projection() -> &'static str {
+    &sources().customer_access_bindings
+}
+
+/// Frozen last-audit projection over `customer_access_identities`.
+pub fn customer_access_identities_projection() -> &'static str {
+    &sources().customer_access_identities
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,7 +72,34 @@ mod tests {
         ] {
             assert!(!select_head().contains(banned), "contains {banned}");
         }
-        assert_eq!(CA_READ_HEAD_SOURCES_JSON.matches("SELECT").count(), 1);
+        assert_eq!(CA_READ_HEAD_SOURCES_JSON.matches("SELECT").count(), 3);
+    }
+
+    #[test]
+    fn frozen_projections_are_byte_exact_and_render_through_the_head() {
+        let bindings_cols = "\"id\",\"company_id\",\"order_id\",\"customer_id\",\"email\",\"expires_at\",\"status\",\"reason\",\"created_by\",\"approved_by\",\"reviewed_at\",\"version\",\"created_at\",\"updated_at\"";
+        let identities_cols = "\"binding_id\",\"user_id\",\"email\",\"bound_at\"";
+        assert_eq!(
+            customer_access_bindings_projection(),
+            render_select(bindings_cols, " FROM customer_access_bindings")
+        );
+        assert_eq!(
+            customer_access_identities_projection(),
+            render_select(identities_cols, " FROM customer_access_identities")
+        );
+        assert_eq!(customer_access_bindings_projection().len(), 195);
+        assert_eq!(customer_access_identities_projection().len(), 80);
+        for (sql, table) in [
+            (customer_access_bindings_projection(), "customer_access_bindings"),
+            (customer_access_identities_projection(), "customer_access_identities"),
+        ] {
+            assert_eq!(sql.matches("SELECT ").count(), 1);
+            assert!(sql.starts_with("SELECT \""));
+            assert!(sql.ends_with(&format!(" FROM {table}")));
+            for banned in ["INSERT", "DELETE", "UPDATE ", "FOR UPDATE", "LOCK "] {
+                assert!(!sql.contains(banned), "contains {banned}");
+            }
+        }
     }
 
     #[test]
@@ -101,12 +144,22 @@ mod tests {
             assert!(!tail.contains(token), "last-audit tail contains {token}");
         }
         assert!(tail.contains("from './read-head-sources.json' with { type: 'json' }"));
+        assert!(!tail.contains("ownerColumnProjection"), "last-audit tail assembles SQL");
+        assert!(!tail.contains(".replace("), "last-audit tail assembles SQL");
+        assert!(tail.contains("heads.customerAccessBindings"));
+        assert!(tail.contains("heads.customerAccessIdentities"));
     }
 
     #[test]
     fn public_facade_exposes_the_native_head_contract() {
         let port = include_str!("../public/owner_read.rs");
-        for symbol in ["CA_READ_HEAD_SOURCES_JSON", "select_head", "render_select"] {
+        for symbol in [
+            "CA_READ_HEAD_SOURCES_JSON",
+            "select_head",
+            "render_select",
+            "customer_access_bindings_projection",
+            "customer_access_identities_projection",
+        ] {
             assert!(port.contains(symbol), "{symbol}");
         }
     }
