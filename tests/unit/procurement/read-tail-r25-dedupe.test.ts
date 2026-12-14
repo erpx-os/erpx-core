@@ -67,6 +67,6 @@ describe('Procurement read-tail r25 retired to Rust fragment kinds (native-read-
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(140);
-    expect(total).toBe(2);
+    expect(total).toBe(0); // R8W629 retired record-purchases purchase-clock fragment to Rust procurement_frag_purchase_clock_* kinds (2 -> 0).
   });
 });

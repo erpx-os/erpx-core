@@ -50,7 +50,7 @@ describe('Procurement read-tail r33 retired to Rust-owned JSON contract (OCW956)
     expect(src('attachment-purchases.ts')).toContain('procurement_lock_attachment_');
   });
 
-  test('worktree SELECT count is 3 (record-purchases only)', () => {
+  test('worktree SELECT count is 0', () => {
     const root = new URL('../../../modules/procurement/server/src/', import.meta.url);
     const files: URL[] = [];
     const walk = (dir: URL) => {
@@ -63,6 +63,6 @@ describe('Procurement read-tail r33 retired to Rust-owned JSON contract (OCW956)
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(122);
-    expect(total).toBe(2); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract (4 -> 3); prior chain: native-read-r46 (8 -> 4), lane 168 (22 -> 11), lane 186 (11 -> 10), lane 254 (10 -> 9), read-tail-r45 dead duplicate (9 -> 8).
+    expect(total).toBe(0); // OCW956 retired r33 quotedProjection to Rust-owned JSON contract (4 -> 3); prior chain: native-read-r46 (8 -> 4), lane 168 (22 -> 11), lane 186 (11 -> 10), lane 254 (10 -> 9), read-tail-r45 dead duplicate (9 -> 8); R8W629 retired record-purchases purchase-clock fragment to Rust procurement_frag_purchase_clock_* kinds (2 -> 0).
   });
 });

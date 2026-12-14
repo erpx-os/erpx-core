@@ -1959,6 +1959,60 @@ const FRAGMENT_ACTUAL_SOURCE_BILL: NativeFragmentStatement = NativeFragmentState
     sql: "(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=",
 };
 
+/// Native successor of the TypeScript `record-purchases` purchase-clock
+/// `EXISTS(WITH procurement_source_clock ...)` fragment for alias `o`
+/// (`supply.purchasing` history probe). Zero-bind; caller splices nothing.
+pub const FRAG_PURCHASE_CLOCK_O: &str = "procurement_frag_purchase_clock_o";
+const FRAGMENT_PURCHASE_CLOCK_O: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_PURCHASE_CLOCK_O,
+    sql: r#"EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=o.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=o.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the TypeScript `record-purchases` purchase-clock
+/// `EXISTS(WITH procurement_source_clock ...)` fragment for alias `r`
+/// (`supply.purchasing` history probe). Zero-bind; caller splices nothing.
+pub const FRAG_PURCHASE_CLOCK_R: &str = "procurement_frag_purchase_clock_r";
+const FRAGMENT_PURCHASE_CLOCK_R: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_PURCHASE_CLOCK_R,
+    sql: r#"EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=r.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=r.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the TypeScript `record-purchases` purchase-clock
+/// `EXISTS(WITH procurement_source_clock ...)` fragment for alias `procurement_source`
+/// (`supply.purchasing` history probe). Zero-bind; caller splices nothing.
+pub const FRAG_PURCHASE_CLOCK_PROCUREMENT_SOURCE: &str = "procurement_frag_purchase_clock_procurement_source";
+const FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_SOURCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_PURCHASE_CLOCK_PROCUREMENT_SOURCE,
+    sql: r#"EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the TypeScript `record-purchases` purchase-clock
+/// `EXISTS(WITH procurement_source_clock ...)` fragment for alias `procurement_bill_source`
+/// (`supply.purchasing` history probe). Zero-bind; caller splices nothing.
+pub const FRAG_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE: &str = "procurement_frag_purchase_clock_procurement_bill_source";
+const FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE,
+    sql: r#"EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the TypeScript `record-purchases` purchase-clock
+/// `EXISTS(WITH procurement_source_clock ...)` fragment for alias `procurement_promise_source`
+/// (`supply.purchasing` history probe). Zero-bind; caller splices nothing.
+pub const FRAG_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE: &str = "procurement_frag_purchase_clock_procurement_promise_source";
+const FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE,
+    sql: r#"EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_promise_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
 const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_SUPPLIER_BILL_OWNER_R,
     FRAGMENT_SUPPLIER_BILL_OWNER_BILL_SOURCE,
@@ -1967,6 +2021,11 @@ const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_PROMISE_SOURCE_VISIBLE,
     FRAGMENT_ACTUAL_SOURCE_RFQ,
     FRAGMENT_ACTUAL_SOURCE_BILL,
+    FRAGMENT_PURCHASE_CLOCK_O,
+    FRAGMENT_PURCHASE_CLOCK_R,
+    FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_SOURCE,
+    FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE,
+    FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE,
 ];
 
 /// Resolve an allow-listed owner fragment by kind (plan-only; never a read).
@@ -2000,6 +2059,16 @@ mod tests {
                 .sql,
             owner("procurement_bill_source")
         );
+        let purchase_clock = |alias: &str| format!("EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id={alias}.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id={alias}.company_id AND retained_at<=procurement_source_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))");
+        for (kind, alias) in [
+            (FRAG_PURCHASE_CLOCK_O, "o"),
+            (FRAG_PURCHASE_CLOCK_R, "r"),
+            (FRAG_PURCHASE_CLOCK_PROCUREMENT_SOURCE, "procurement_source"),
+            (FRAG_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE, "procurement_bill_source"),
+            (FRAG_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE, "procurement_promise_source"),
+        ] {
+            assert_eq!(fragment_statement(kind).expect("fragment").sql, purchase_clock(alias));
+        }
         assert_eq!(
             format!(
                 "{}workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND SCOPE)",

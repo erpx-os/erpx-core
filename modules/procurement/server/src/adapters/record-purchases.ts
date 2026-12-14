@@ -5,10 +5,25 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {packageClockSql,purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {supplierBillOwnerPredicate} from "@erpx/procurement-server/adapters/bill-source-sql";
 import {nativeProcurementFragment} from "./native-procurement-read";
 
+/** Purchase-clock EXISTS fragment per production alias, planned in Rust
+ * (procurement_frag_purchase_clock_*); any other alias fails closed like
+ * the native read bridge. */
+const PURCHASE_CLOCK_FRAGMENTS:Readonly<Record<string,string>>={
+ o:"procurement_frag_purchase_clock_o",
+ r:"procurement_frag_purchase_clock_r",
+ procurement_source:"procurement_frag_purchase_clock_procurement_source",
+ procurement_bill_source:"procurement_frag_purchase_clock_procurement_bill_source",
+ procurement_promise_source:"procurement_frag_purchase_clock_procurement_promise_source",
+};
+async function purchaseClockFragment(alias:string){
+ const kind=PURCHASE_CLOCK_FRAGMENTS[alias];
+ if(!kind)throw new ApiError(503,"PROCUREMENT_NATIVE_READ_UNAVAILABLE","The native Procurement read service is unavailable.");
+ return nativeProcurementFragment(kind);
+}
 export async function procurementSourcePredicate(database:SqlDatabase,actor:WorkContext|undefined,alias:string,purchased=true){
  return sourcePredicate(database,actor,alias,"commerce.read",purchased);
 }
@@ -22,7 +37,7 @@ async function sourcePredicate(database:SqlDatabase,actor:WorkContext|undefined,
  if(mode==="disabled")return {where:"TRUE",args:[] as unknown[]};
  if(!actor||!hasPermission(actor,permission))return {where:"FALSE",args:[] as unknown[]};
  if(mode==="shadow")await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"supply.purchasing"});
- const purchase=mode==="enforced"&&purchased?`EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM procurement_source_clock WHERE ${purchasedCapabilityPredicate(`${alias}.company_id`,"supply.purchasing","history","procurement_source_clock.now_ms")})`:"TRUE";
+ const purchase=mode==="enforced"&&purchased?await purchaseClockFragment(alias):"TRUE";
  return {where:`${alias}.company_id=? AND (?::text IS NULL OR ${alias}.branch_id=?) AND (?::text IS NULL OR ${alias}.department_id=?) AND ${assignmentReadSql(alias,permission)} AND ${purchase}`,args:[actor.companyId,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.assignmentId,actor.userId,actor.role]};
 }
 /** These predicates resolve actual RFQs and actual purchase orders before each
