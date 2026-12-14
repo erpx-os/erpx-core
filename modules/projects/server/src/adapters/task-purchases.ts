@@ -7,7 +7,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-import {purchasedCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
+import {nativeCommercialCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
@@ -36,7 +36,7 @@ export async function projectTaskReadScope(database:SqlDatabase,actor:StaffActor
  await projectPurchaseControls(database,actor);
  if(mode!=='enforced')return {where:'TRUE'};
  const head=await nativeProjectFragment('projects_rd_fragment_task_purchase_head');
- return {where:`(t.project_id IS NULL OR EXISTS(${head}project_task.id=t.project_id AND project_task.company_id=t.company_id AND ${purchasedCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')}))`};
+ return {where:`(t.project_id IS NULL OR EXISTS(${head}project_task.id=t.project_id AND project_task.company_id=t.company_id AND ${await nativeCommercialCapabilityPredicate('project_task.company_id','projects.tasks','history','project_task_clock.now_ms')}))`};
 }
 export async function projectTaskWorkState(database:SqlDatabase,actor:StaffActor,id:string,state:TaskWorkState){
  const access=await projectTaskPurchaseAccess(database,actor,id);if(!access)return state;
