@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 40986,
+    "revision": 40998,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T00:55:49.646Z",
-      "expiresAt": "2026-12-14T01:25:49.646Z",
+      "heartbeatAt": "2026-12-14T00:59:32.861Z",
+      "expiresAt": "2026-12-14T01:29:32.861Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -19127,9 +19127,9 @@
         "resources": [
           "surface:booking"
         ],
-        "status": "blocked",
+        "status": "migrated",
         "claim": null,
-        "baseSha": null,
+        "baseSha": "6543353178f49e1e735f5310293c9a36e53dd51f",
         "implementedCommit": "fb3e062f4ae9ec5e68136815bfb4986d196b25b2",
         "lastPushedSha": "fb3e062f4ae9ec5e68136815bfb4986d196b25b2",
         "checks": [
@@ -19168,11 +19168,32 @@
             "result": "passed",
             "sourceSha": "fb3e062f4ae9ec5e68136815bfb4986d196b25b2",
             "note": "R8W160 endpoint + R8W193 route cutover (4 sites native, keys/limits identical); native-public-booking-command suite green after pin flip."
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)products/booking/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "fb3e062f4ae9ec5e68136815bfb4986d196b25b2",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/booking/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "fb3e062f4ae9ec5e68136815bfb4986d196b25b2",
+            "before": 0,
+            "after": 0,
+            "residual": []
+          },
+          {
+            "command": "bunx vitest run tests/unit/pms/native-public-booking-command.test.ts --config tests/config/vitest.unit.config.mts",
+            "result": "passed",
+            "sourceSha": "fb3e062f4ae9ec5e68136815bfb4986d196b25b2"
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
-        "nextAction": "Lane evidence stands; gate rejected migrated — see lane report.",
+        "blocker": null,
+        "nextAction": "Migrated Train R8-180",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -52293,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -259271,15 +259292,8 @@
           "owner:pms",
           "cargo:lane-19"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-13T21:48:47.975Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
-          "generation": 356
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -259294,14 +259308,14 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": null,
+        "blocker": "released with work preserved",
         "nextAction": "Released for retire.pms.attachments-finance-update anchor close (lane landed 3fcb930e9e per OCW1011). Reclaim after anchor.",
         "handoff": {
-          "runId": "run-20261213-muse-lead-r6",
+          "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
-          "at": "2026-12-13T15:16:25.943Z",
+          "at": "2026-12-14T00:58:21.568Z",
           "previousStatus": "in_progress",
-          "reason": "handoff",
+          "reason": "released with work preserved",
           "nextAction": "Released for retire.pms.attachments-finance-update anchor close (lane landed 3fcb930e9e per OCW1011). Reclaim after anchor."
         },
         "scopeRefinementRequired": false
@@ -289533,8 +289547,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421030,8 +421044,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422985,8 +422999,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:16.181Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423022,8 +423036,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:13.593Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423328,8 +423342,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:46.418Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423808,8 +423822,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:22.891Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424041,8 +424055,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:55:00.072Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424134,8 +424148,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:25.323Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424438,8 +424452,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:55:01.392Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424618,8 +424632,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:47.745Z",
-          "heartbeatAt": "2026-12-14T00:55:49.646Z",
-          "expiresAt": "2026-12-14T01:25:49.646Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424825,8 +424839,15 @@
         "resources": [
           "owner:pms"
         ],
-        "status": "pending",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T00:58:56.445Z",
+          "heartbeatAt": "2026-12-14T00:59:32.861Z",
+          "expiresAt": "2026-12-14T01:29:32.861Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -424960,6 +424981,62 @@
         "handoff": null,
         "scopeRefinementRequired": false,
         "nextAction": "Census R8W600 at bc3e0a99e448d98f8287c15e3c446b2be59d0c76: 8 SELECT occurrences on 6 lines in 4 file(s). finance-record-sources 1/1 (invoice identity head, re-exported from public/); hospitality-owner-projection-sources 1/1 (pms_sources projection, re-exported from public/); pms-booking 2 occ on line 283 passed to the Files-owner pmsBookingPublications helper; native-pms-read 4 occ on 3 lines = 1 JSDoc occurrence at line 23 (comment only, no SQL text) plus 3 scheduled-feature contract occurrences at lines 44-45 filled by feature-availability.ts. Live occurrences in this family: 7 of 8. Proposed guard at claim: retirement:ts-statements -- ':(glob)modules/pms/server/src/**/*.ts' (owner total 53 occurrences; this family removes 8). Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "id": "retire.platform_administration.next-read-family-2",
+        "goalId": "G4",
+        "owner": "platform_administration",
+        "workflowIds": [],
+        "kind": "migration",
+        "title": "platform_administration release-predicate JSDoc SELECT-head comment residue",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "allowedPaths": [
+          "modules/platform-administration/server/src/adapters/release-predicate.ts",
+          "tests/unit/platform_administration/**"
+        ],
+        "resources": [
+          "owner:platform_administration"
+        ],
+        "status": "pending",
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "nextAction": "Census R8W623 at c562cc193884a587f15a9ce016313ff3314ae0cd: 3 bare SELECT occurrences on 3 lines in 1 file (git grep -o ruler, owner total 3); SELECT-space ruler already 0 and strict audit TS_SQL_EXECUTION_AUDIT:0. All 3 are JSDoc comments in release-predicate.ts (line 49 SELECT-head, line 51 SELECT-1 head, line 57 same SELECT-1 head) above releaseTableExistsSql/derivedSourceExistsSql; rendered statement bytes live in platform-read-head-sources.json and release-predicate-sources.json and are unchanged by this family. Reword the three comment mentions only (lowercase select-head wording); do not touch rendered strings, contracts, or the retained renderer. No test pins these comment strings at HEAD. Proposed guard at claim: bare SELECT count 3 before, 0 after over modules/platform-administration/server/src/**/*.ts, with the owner /SELECT /g test pin staying 0. Lead adds claim/baseSha before editing; no composition or register edits by worker."
+      },
+      {
+        "goalId": "G4",
+        "owner": "agent",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.agent.next-read-family-2",
+        "title": "agent next read family 2 (zero-residual union guard)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/agent/server/src/**",
+          "tests/unit/agent/**"
+        ],
+        "resources": [
+          "owner:agent"
+        ],
+        "nextAction": "R8W622 census at HEAD c562cc193884a587f15a9ce016313ff3314ae0cd: union SELECT|INSERT|UPDATE|DELETE uppercase word occurrences = 0 in 0 of 49 TS files (3623 lines); case-insensitive word union = 7 in 3 files (SELECT 0, INSERT 0, UPDATE 6, DELETE 1), all non-SQL after reading every hit at HEAD (createHash().update() x6 on native-agent-lock.ts:64 and native-read-plan.ts:45, one line each with 3 calls; delete operator x1 at application/governance.ts:40); true executed TS SQL literals = 0; strict audit TS_SQL_EXECUTION_AUDIT:0 with zero agent findings. Existing retire.agent.next-read-family-1 is migrated, so -2 is next free at HEAD and in the worktree ledger. No per-file split is warranted at this bound. Stamp task: re-derive the union census at claim HEAD from committed blobs, confirm uppercase union 0 and true union 0, then record the retirement:ts-statements check 0->0 with sourceSha=implementedCommit. If the re-derive finds any true literal, split per file before editing and refine scope. Held outside the literal ruler for a lead decision: Rust-owned statement-text plan channels (native-read-plan.ts sql field and shape guard, native-agent-lock.ts executeNativePlan on statement.sql, native-owner-write.ts prepared noop placeholder) carry no TS literal and need no deletion budgeted here. Packet: .scratch/dev/lanes/R8W622/REPORT.md."
       }
     ],
     "migrationProgress": {
@@ -424968,21 +425045,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3463,
-      "migratedPackets": 3255,
+      "totalPackets": 3465,
+      "migratedPackets": 3256,
       "statusCounts": {
-        "pending": 50,
+        "pending": 51,
         "in_progress": 12,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3255,
+        "migrated": 3256,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T00:55:49.657Z",
+    "updatedAt": "2026-12-14T00:59:32.871Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
