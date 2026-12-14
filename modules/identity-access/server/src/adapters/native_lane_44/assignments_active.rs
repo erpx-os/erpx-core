@@ -12,7 +12,7 @@ use crate::adapters::holding_work_context::HoldingAccountWorkScope;
 use crate::domain::work_context::{WorkScopeKind, assignment_applies};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_platform_shared_server::public::{AssignmentId, BusinessError, Clock, FailureKind};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::future::Future;
@@ -56,6 +56,16 @@ pub struct ActiveWorkRoleView {
     pub user_id: String,
     pub options: Vec<ActiveWorkOption>,
     pub selection: Option<ActiveWorkSelection>,
+    /// Verified session id (`scope.request().session_id`) for the
+    /// loopback session-context bridge; never serialized into the
+    /// public assignments/active payload.
+    pub session_id: String,
+    /// Evaluated live permission ids of the selected assignment,
+    /// computed in the lease transaction; empty when unselected.
+    pub permissions: Vec<String>,
+    /// Requested-workspace lineage ids (authorized-context parity).
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 impl ActiveWorkRoleView {
@@ -63,6 +73,8 @@ impl ActiveWorkRoleView {
     /// below comes from a verified Holding transaction, never the request body.
     pub fn from_owner(
         roles: &crate::adapters::account_work_roles::CurrentAccountWorkRoles,
+        session_id: String,
+        permissions: Vec<String>,
     ) -> Self {
         let workspace = roles.workspace();
         let options = roles
@@ -97,6 +109,13 @@ impl ActiveWorkRoleView {
             user_id: roles.user_id().as_str().into(),
             options,
             selection,
+            session_id,
+            permissions,
+            branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().into()),
+            department_id: workspace
+                .department_id
+                .as_ref()
+                .map(|id| id.as_str().into()),
         }
     }
 }
@@ -195,6 +214,47 @@ pub fn active_work_role_payload(
     }))
 }
 
+/// Evaluated live permission ids for the roles' current selection:
+/// `iam_role_allows` over the full catalog via
+/// `eligible_role_permissions`. Empty when nothing is selected or
+/// the selection is not eligible in this unit.
+pub(crate) async fn selected_permissions(
+    connection: &mut PgConnection,
+    roles: &crate::adapters::account_work_roles::CurrentAccountWorkRoles,
+) -> Result<Vec<String>, BusinessError> {
+    let Some(selection) = roles.selection() else {
+        return Ok(Vec::new());
+    };
+    let (Some(assignment_id), Some(version)) = (
+        selection.assignment_id.as_deref(),
+        selection.assignment_version,
+    ) else {
+        return Ok(Vec::new());
+    };
+    let assignment_id = AssignmentId::new(assignment_id)?;
+    let ids: Vec<String> = crate::adapters::permission_catalog::permission_catalog()?
+        .definitions()
+        .iter()
+        .map(|d| d.id.clone())
+        .collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let flags = roles
+        .eligible_role_permissions(connection, &assignment_id, version, &refs)
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(e) => e,
+            PgTransactionError::Persistence(_) => unavailable(),
+        })?;
+    Ok(match flags {
+        Some(flags) => ids
+            .into_iter()
+            .zip(flags)
+            .filter_map(|(id, allowed)| allowed.then_some(id))
+            .collect(),
+        None => Vec::new(),
+    })
+}
+
 /// Lends an authenticated Holding transaction to an owner read. Implemented by
 /// the composition root with `HoldingWorkContextInspector::with_account_work`;
 /// the owner crate decides which SQL executes inside the lease.
@@ -256,7 +316,12 @@ impl NativeRouteBackend for PgAssignmentsActiveBackend {
                     let roles = read_account_work_roles(c, scope, now, true)
                         .await
                         .map_err(business)?;
-                    Ok(ActiveWorkRoleView::from_owner(&roles))
+                    let permissions = selected_permissions(c, &roles).await?;
+                    Ok(ActiveWorkRoleView::from_owner(
+                        &roles,
+                        scope.request().session_id.as_str().to_owned(),
+                        permissions,
+                    ))
                 })
             });
             let view = self
@@ -305,6 +370,10 @@ mod tests {
                 option("assignment-2", 1, WorkScopeKind::Branch, false),
             ],
             selection,
+            session_id: "session-1".into(),
+            permissions: vec!["finance.read".into()],
+            branch_id: None,
+            department_id: None,
         }
     }
 

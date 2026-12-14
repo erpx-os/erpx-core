@@ -316,6 +316,11 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
     "x-erpx-context-modules": Array.isArray(value.modules) ? value.modules.filter((item): item is string => typeof item === "string").join(",") : undefined,
     "x-erpx-workspace-branch": workspace ? workspace.branch : text("branchSlug"),
     "x-erpx-workspace-department": workspace ? workspace.department : text("departmentSlug"),
+    "x-erpx-context-role": text("role"),
+    "x-erpx-context-permissions": Array.isArray(value.permissions) ? value.permissions.filter((item): item is string => typeof item === "string").join(",") : undefined,
+    "x-erpx-context-branch-id": text("branchId") ?? "-",
+    "x-erpx-context-department-id": text("departmentId") ?? "-",
+    "x-erpx-context-session": text("sessionId"),
   };
   return Object.fromEntries(Object.entries(headers).filter(([, item]) => item !== undefined)) as Record<string, string>;
 }
