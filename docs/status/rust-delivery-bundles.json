@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43307,
+    "revision": 43318,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:46:43.680Z",
-      "expiresAt": "2026-12-14T10:16:43.680Z",
+      "heartbeatAt": "2026-12-14T09:56:06.860Z",
+      "expiresAt": "2026-12-14T10:26:06.860Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -297027,17 +297027,33 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f7dc43aa7fe47e19091670be63696598317e90b6",
+        "lastPushedSha": "f7dc43aa7fe47e19091670be63696598317e90b6",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-manufacturing-server --lib native_command (36 passed) + cargo check -p erpx-platform-composition + bun r40/r16/native-lane-28 (32 passed)",
+            "result": "passed",
+            "sourceSha": "f7dc43aa7fe47e19091670be63696598317e90b6",
+            "note": "Gate SQL composition-local byte-identical to deleted plans (workspace runtime len 10277 asserted by former census test removed with kind)."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters/native-manufacturing-read.ts deleted-kind literals",
+            "result": "passed",
+            "sourceSha": "f7dc43aa7fe47e19091670be63696598317e90b6",
+            "before": 2,
+            "after": 0,
+            "residual": [],
+            "note": "native-production-probe + purchase-workspace-record literals in TS KINDS: 2 at 16b5c98061, 0 at f7dc43aa7fe47e19091670be63696598317e90b6; KINDS 84 to 82, Rust registry 84 to 82."
+          }
+        ],
         "retainedLegacy": [],
-        "blocker": "released with work preserved",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
@@ -297057,7 +297073,7 @@
         "resources": [
           "owner:manufacturing"
         ],
-        "nextAction": "Lead composition slice: migrate manufacturing_point_gate (records.rs:1455) off RD_PURCHASE_WORKSPACE_RECORD/RD_NATIVE_PRODUCTION_PROBE, then delete both kinds + TS KINDS (84->82) (W85)."
+        "nextAction": "done"
       },
       {
         "goalId": "G4",
@@ -424989,8 +425005,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:51:54.029Z",
-          "heartbeatAt": "2026-12-14T09:51:54.029Z",
-          "expiresAt": "2026-12-14T10:21:54.029Z",
+          "heartbeatAt": "2026-12-14T09:56:06.860Z",
+          "expiresAt": "2026-12-14T10:26:06.860Z",
           "generation": 357
         },
         "baseSha": null,
@@ -443349,15 +443365,31 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f7dc43aa7fe47e19091670be63696598317e90b6",
+        "lastPushedSha": "f7dc43aa7fe47e19091670be63696598317e90b6",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-manufacturing-server --lib native_command (36 passed) + cargo check -p erpx-platform-composition + bun r40/r16/native-lane-28 (32 passed)",
+            "result": "passed",
+            "sourceSha": "f7dc43aa7fe47e19091670be63696598317e90b6",
+            "note": "Gate SQL composition-local byte-identical to deleted plans (workspace runtime len 10277 asserted by former census test removed with kind)."
+          },
+          {
+            "command": "retirement:ts-statements modules/manufacturing/server/src/adapters/native-manufacturing-read.ts deleted-kind literals",
+            "result": "passed",
+            "sourceSha": "f7dc43aa7fe47e19091670be63696598317e90b6",
+            "before": 2,
+            "after": 0,
+            "residual": [],
+            "note": "native-production-probe + purchase-workspace-record literals in TS KINDS: 2 at 16b5c98061, 0 at f7dc43aa7fe47e19091670be63696598317e90b6; KINDS 84 to 82, Rust registry 84 to 82."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -443371,7 +443403,7 @@
         "resources": [
           "lane:zverify-retire-manufacturing-next-read-family-2"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.manufacturing.next-read-family-2: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead composition slice: migrate manufacturing_point_gate (records.rs:1455) off RD_PURCHASE_WORKSPACE_RECORD/RD_NATIVE_PRODUCTION_PROBE, then delete both kinds + TS KINDS (84->82) (W85).",
+        "nextAction": "done",
         "deliverables": "Zero-edit verification verdict for retire.manufacturing.next-read-family-2: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead composition slice: migrate manufacturing_point_gate (records.rs:1455) off RD_PURCHASE_WORKSPACE_RECORD/RD_NATIVE_PRODUCTION_PROBE, then delete both kinds + TS KINDS (84->82) (W85).",
         "scope": "Zero-edit verification verdict for retire.manufacturing.next-read-family-2: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead composition slice: migrate manufacturing_point_gate (records.rs:1455) off RD_PURCHASE_WORKSPACE_RECORD/RD_NATIVE_PRODUCTION_PROBE, then delete both kinds + TS KINDS (84->82) (W85)."
       },
@@ -444368,20 +444400,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3542,
+      "migratedPackets": 3544,
       "statusCounts": {
-        "pending": 17,
+        "pending": 16,
         "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3542,
-        "blocked": 97,
+        "migrated": 3544,
+        "blocked": 96,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:51:54.038Z",
+    "updatedAt": "2026-12-14T09:58:21.656Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
