@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41718,
+    "revision": 41722,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T03:45:44.117Z",
-      "expiresAt": "2026-12-14T04:15:44.117Z",
+      "heartbeatAt": "2026-12-14T03:48:15.553Z",
+      "expiresAt": "2026-12-14T04:18:15.553Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -251307,8 +251307,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:27:37.883Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -291050,8 +291050,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428059,24 +428059,138 @@
       {
         "goalId": "G4",
         "owner": "inventory",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.inventory.commerce-stock-owner-effects"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T03:27:39.263Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "ac52069572845b3df64a501dca00e8faf38c01d3",
+        "lastPushedSha": "ac52069572845b3df64a501dca00e8faf38c01d3",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/inventory/server/src",
+            "result": "passed",
+            "sourceSha": "ac52069572845b3df64a501dca00e8faf38c01d3",
+            "before": 43,
+            "after": 31,
+            "residual": [
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 21,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.next-read-family-9-service-count-outbox",
+                "removalCondition": "Removed by retire.inventory.next-read-family-9-service-count-outbox (inventory fam7 residual binding, W1157)."
+              }
+            ],
+            "note": "Fam7 Branch A JSON segment contract (W1157): 19 slots/18 nonempty/13 splices (prep said 17); rendered strings byte-identical (oracle 14/14); word 43->31, substring 192->180; residual 31 = fam8 27 + fam9 4."
+          },
+          {
+            "command": "retirement:ts-statements modules/inventory/server/src",
+            "result": "passed",
+            "sourceSha": "ac52069572845b3df64a501dca00e8faf38c01d3",
+            "before": 43,
+            "after": 31,
+            "residual": [
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 21,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.next-read-family-9-service-count-outbox",
+                "removalCondition": "Removed by retire.inventory.next-read-family-9-service-count-outbox (inventory fam7 residual binding, W1157)."
+              }
+            ],
+            "note": "Fam7 Branch A JSON segment contract (W1157): 19 slots/18 nonempty/13 splices (prep said 17); rendered strings byte-identical (oracle 14/14); word 43->31, substring 192->180; residual 31 = fam8 27 + fam9 4."
+          },
+          {
+            "command": "retirement:ts-statements modules/inventory/server/src",
+            "result": "passed",
+            "sourceSha": "ac52069572845b3df64a501dca00e8faf38c01d3",
+            "before": 43,
+            "after": 31,
+            "residual": [
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/count-record-purchases.ts",
+                "writes": 2,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/landed-cost-purchases.ts",
+                "writes": 1,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/read-tail-sql.ts",
+                "writes": 21,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/adapters/transfer-record-purchases.ts",
+                "writes": 3,
+                "removalTaskId": "retire.inventory.next-read-family-8-read-tail-purchase-guards",
+                "removalCondition": "Removed by retire.inventory.next-read-family-8-read-tail-purchase-guards (inventory fam7 residual binding, W1157)."
+              },
+              {
+                "path": "ac52069572845b3df64a501dca00e8faf38c01d3:modules/inventory/server/src/public/service-count-outbox-predicate.generated.ts",
+                "writes": 4,
+                "removalTaskId": "retire.inventory.next-read-family-9-service-count-outbox",
+                "removalCondition": "Removed by retire.inventory.next-read-family-9-service-count-outbox (inventory fam7 residual binding, W1157)."
+              }
+            ],
+            "note": "Fam7 Branch A JSON segment contract (W1157): 19 slots/18 nonempty/13 splices (prep said 17); rendered strings byte-identical (oracle 14/14); word 43->31, substring 192->180; residual 31 = fam8 27 + fam9 4."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -428104,7 +428218,7 @@
           "owner:inventory",
           "owner:finance"
         ],
-        "nextAction": "Revalidated by prep R8W1125 at HEAD 5610b7bf9f3016d69a17b1ab8984f6f66949e4ac (ledger revision 41501, 4055 tasks; census.py and census.json beside the corrected payloads in .scratch/dev/lanes/R8W1125/). The pinned HEAD sentences in the base packet are superseded where they name the predecessor as in progress: that row now stands migrated, and fam6 stands in progress under the lead claim with its implementation present only in the worktree (owner split 49 in committed blobs, 43 in the worktree). Paths (14), resources, the predecessor-only dependsOn edge and flag false are unchanged from R8W1060. Re-derive consumer splice forms (now awaited), exports and pins at the claim base before editing. Refined by prep R8W1060 at pinned HEAD 6739b615646a0665bd3d0e1c63aa0cd6d4180af6 (census.py, census.json and REPORT.md beside this file in .scratch/dev/lanes/R8W1060/; lead pins baseSha at claim and re-derives every count from committed blobs there). Ledger verified at that blob: sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf, 4041 tasks. The exact id retire.inventory.next-read-family-7 has no ledger row; the fam7 row is retire.inventory.next-read-family-7-finance-record-sources at index 3966, pending, unclaimed, G4, owner inventory, resources owner:inventory and owner:finance, scopeRefinementRequired true at census. Neighbours: fam6 retire.inventory.next-read-family-6-projection-sources index 3965 pending (flag already false), fam8 retire.inventory.next-read-family-8-read-tail-purchase-guards index 3967 pending, fam9 retire.inventory.next-read-family-9-service-count-outbox index 3968 pending; all four depend only on retire.inventory.commerce-stock-owner-effects (index 139, in_progress and claimed by muse-lead run-20261213-muse-lead-r8 at census). Do not mint the plain fam7 id as a duplicate; refine the suffixed row. Predecessor verify re-derived at the pin per prep R8W1038 and R8W1052: writer shim adapters/commerce-stock-owner-effects.ts (102 lines) carries kinds inventory_stmt_9,10,11,12,13,15 with zero write tokens on both rulers, withLandedCostPurchasedCommand has zero hits under modules/inventory, inventory-landed-costs.ts write entries fail closed (3 NATIVE_INVENTORY_LANDED_COST_REQUIRED hits), and tests/unit/inventory/rust-stock-receipt.test.rs line 93 still reads modules/commerce/server/src/application/commerce.ts where the guard text is absent (helper tests/support/helpers/commerce-fulfillment-seed.ts:265 and native modules/commerce/server/src/domain/receipt.rs:187 carry it), so the one-line receipt repair from R8W1052 remains the only predecessor repair before its stamp; this stamp changes no predecessor path. Census at pinned HEAD over modules/inventory/server/src/**/*.ts: 158 files, 4658 lines, split SELECT-space 49, word 49, substring 198, writes 0, executeCommand lines 0. Minus the predecessor slice (7 in-tree TS paths: commerce-stock-owner-effects 0, public barrel 0, inventory-landed-costs 0, public barrel 0, landed-cost-purchases 1, its public barrel 0, domain/landed-costs 0): 151 files, 4463 lines, split 48. Split decomposes as fam6 6 plus fam7 12 (finance-record-sources 6 at lines 19,20,27,31,39,41; supply-terminal-receipts 6 at lines 8,15,21,22,23,26; public barrel 0) plus fam8 27 plus fam9 4, with no other file carrying a split token. Fam7 exports: inventoryFinanceRecordSources map at adapters/finance-record-sources.ts:49 (11 keys: serviceInitialPhysicalCountJournal, serviceInitialPhysicalCountMarkedJournal, posInitialPhysicalCountJournal, posInitialPhysicalCountMarkedJournal, manufacturingInitialPhysicalCountJournal, manufacturingInitialPhysicalCountMarkedJournal, initialPhysicalCountMarkedJournal, countJournal, transitLossJournal, salesInitialPhysicalCountJournal, landedCostJournal), salesQualityCountJournal :39 (internal, feeds salesCountJournal), salesCountJournal :50, inventoryFinanceRecordSourcesJournal :51, inventoryFinanceSourceReadLocks :54 (no literal), supplyInventoryTerminalReceipts at adapters/supply-terminal-receipts.ts:7; the public barrel re-exports the map, both unions and the locks function. Every fam7 template carries at least one splice of a fam8 helper or a runtime row set, so no whole template is a fixed string: initialPhysicalCountJournalTail (:18) splices journalAccountLineExistsSql twice and terminalReceiptMatchSql(supplyInventoryTerminalReceipts,...); countJournal (:27) splices allInitialPhysicalStockMarkedRowsSql with four marked row sets; transitLossJournal (:31) splices journalLineSumSql twice; salesQualityCountJournal (:39) splices qualityDisposalCountRows rows; landedCostJournal (:41) splices clockCteSql, landedCostPurchaseSourceRows, purchasedCapabilityPredicate and journalLineSumSql twice; supplyInventoryTerminalReceipts splices recordAttachmentVersionSteps once. Production callers at HEAD: modules/finance/server/src/adapters/document-purchases.ts imports all four barrel names (:24), splices map keys salesInitialPhysicalCountJournal (:95) and initialPhysicalCountMarkedJournal (:100,262,280,288), calls salesCountJournal and inventoryFinanceRecordSourcesJournal (:74) and inventoryFinanceSourceReadLocks (:174); the three finance initial-stock-journal-sources.ts files (13 lines each) splice their two map keys each through rootOwnerExistsSql; modules/finance/server/src/adapters/attachment-purchases.ts consumes inventoryFinanceSourceReadLocks at :13 (outside the ledger paths, no edit under the draft shape); supplyInventoryTerminalReceipts has no production TS caller outside finance-record-sources.ts itself, and platform/composition/src/initial_count_terminal_history.rs mirrors only its Count branch (:16 comment) as an EXISTS probe, not the whole row-returning string. Rust successors: no inventory finance-record-head contract or inventory_rd journal-source kind exists at HEAD; native finance whole-statement guards (SQL_FINANCE_RD_DOCUMENT_INITIAL_STOCK_MARKED, SQL_FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD and siblings in modules/finance/server/src/adapters/native_finance_read_sql.rs) embed related journal proofs inside larger statements and do not own these eleven map values or the two async unions, and fixed kinds cannot capture the runtime row splices in salesQualityCountJournal or landedCostJournal. Design at claim (Branch A, draft): re-derive at the claim base; split each fam7 template at its splice boundaries into 17 fixed segments (tail 3, countJournal 2, transitLossJournal 3, salesQualityCountJournal 2, landedCostJournal 5, supplyInventoryTerminalReceipts 2) and move them byte-identical into adapters/finance-record-head-sources.json with adapters/finance_record_head.rs (include_str! accessors plus sha256 segment tests) and public/finance_record_head.rs wired through adapters/mod.rs and public/mod.rs (files/procurement/records owner_projection_head precedent); rewrite the two TS literal files to assemble the same templates from the JSON segments plus the unchanged fam8 helper calls and row imports, keeping every exported name, map key, function signature and the locks export unchanged; no production caller file edits. Branch B only if the lead rejects the JSON shape: native inventory_rd journal-source kinds plus consumer cutover in document-purchases.ts and the three initial-stock-journal files (maintenanceFinanceJournalSourceStatement precedent in the same consumer), widened with resource:composition and a byte-parity proof for the runtime row splices. Test pins to restamp in the same commit: 16 suites pin the owner split total at 49 (native-lane-17:309, native-lane-18 OWNER_SELECT_PIN:21 asserted :90, native-inventory-landed-cost-detail-reads:160, native-inventory-transit-reads:178, read-tail-r45:103, r46:138, r47:174, r52:85, r53:115, r54:136, r55:108, r56:74, r57:117, r58:67, r59:127, r60:118); expected owner split after fam7 alone is 37, and after fam6 (6) lands first is 31 (minus-predecessor-slice basis 36 alone, 30 after fam6), subject to the lead stamping the live pair at claim. Lead decisions at insert: adopt Branch A JSON segment contract or fall to Branch B native-kind cutover; keep all eleven map keys and both async unions byte-identical including keys reached only through the unions; keep the tests/unit/inventory glob for pin restamps with scopeRefinementRequired false in this stamp or exact-pin the pin suites at claim; confirm attachment-purchases.ts stays outside scope with no edit. removalCondition: split count over the two fam7 literal files is 0 (12 before, 0 after), owner total stamped to the landing pair, no TS literal SELECT segment remains in the two files, rendered bytes for all eleven map values, both async unions and supplyInventoryTerminalReceipts are byte-identical to the claim-base render under identical helper outputs, and exported shapes are unchanged for retained callers. Guards at claim: split, word and substring rulers over modules/inventory/server/src/**/*.ts, rendered-byte equivalence render at the claim base, bun scripts/testing/ts-sql-execution-audit.ts (global 0), cargo test -p erpx-inventory-server --lib, vitest over tests/unit/finance/initial-stock-journal-filter.test.ts and the 16 pin suites, then bun run structure:check. Worker: no composition, catalogue, ledger, plan or VCS edits.",
+        "nextAction": "fam7 Branch A JSON contract landed (W1157); residual fam8 27 + fam9 4",
         "scope": "Inventory fam7 residual at pinned HEAD: 12 split SELECT-space tokens in two literal files (finance-record-sources 6 at lines 19, 20, 27, 31, 39, 41; supply-terminal-receipts 6 at lines 8, 15, 21, 22, 23, 26) plus the one-line public barrel. The file exports an 11-key journal-source map (inventoryFinanceRecordSources), two async journal unions (salesCountJournal, inventoryFinanceRecordSourcesJournal), an internal quality-count journal feeding the first union, a read-locks export with no literal, and supplyInventoryTerminalReceipts, which is spliced only by finance-record-sources through terminalReceiptMatchSql. Every template splices fam8 helpers or runtime row sets, so retirement moves only the 17 fixed segments between splices byte-identical into a Rust-owned JSON contract (owner_projection_head precedent) and keeps every exported TS shape, helper call and caller unchanged. Owner total 49 at census decomposes fam6 6 plus fam7 12 plus fam8 27 plus fam9 4; minus the predecessor slice the total is 48. Revalidated by prep R8W1125 at HEAD 5610b7bf9f3016d69a17b1ab8984f6f66949e4ac (ledger revision 41501, 4055 tasks; census.py and census.json beside the corrected payloads in .scratch/dev/lanes/R8W1125/). The pinned HEAD sentences in the base packet are superseded where they name the predecessor as in progress: that row now stands migrated, and fam6 stands in progress under the lead claim with its implementation present only in the worktree (owner split 49 in committed blobs, 43 in the worktree). Landing pairs therefore read 49 to 37 in the committed frame and 43 to 31 once fam6 lands. The finance fragment slice W1035 has landed since the base packet: document-purchases.ts and the three initial-stock-journal-sources files now plan native zero-bind fragments and expose awaited predicate helpers, so the worker re-derives every consumer splice form at the claim base. Fam7 literal exports, the fourteen paths and both resources are unchanged (nine existing files and both mod.rs wiring files present; the three contract files absent as new successors).",
         "deliverables": [
           "Split SELECT count 0 over the two fam7 literal files (12 before) and owner total stamped to the landing pair (49 at census HEAD; 37 if fam7 lands alone, 31 if fam6 lands first)",
@@ -428833,8 +428947,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -430683,8 +430797,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:42.002Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -432745,8 +432859,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:40.627Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -432828,8 +432942,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:41.338Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -432927,8 +433041,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:39.975Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -433167,8 +433281,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:42.677Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -433479,8 +433593,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:43.418Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -434252,8 +434366,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:44:05.158Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -434301,8 +434415,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T03:43:44.155Z",
-          "heartbeatAt": "2026-12-14T03:45:44.117Z",
-          "expiresAt": "2026-12-14T04:15:44.117Z",
+          "heartbeatAt": "2026-12-14T03:48:15.553Z",
+          "expiresAt": "2026-12-14T04:18:15.553Z",
           "generation": 356
         },
         "baseSha": null,
@@ -434338,20 +434452,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3553,
-      "migratedPackets": 3372,
+      "migratedPackets": 3373,
       "statusCounts": {
         "pending": 57,
-        "in_progress": 12,
+        "in_progress": 11,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3372,
+        "migrated": 3373,
         "blocked": 109,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:47:11.151Z",
+    "updatedAt": "2026-12-14T03:48:31.847Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
