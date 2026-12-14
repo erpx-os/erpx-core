@@ -16,7 +16,7 @@ import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLock
 import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";
-import {commerceFinanceRecordSources,commerceSalesFinanceOrdinaryRecordSources,commercePurchaseFinanceOrdinaryRecordSources,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
+import {commerceFinanceRecordSource,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
 import {inventoryFinanceRecordSources,inventoryFinanceSourceReadLocks,salesCountJournal,inventoryFinanceRecordSourcesJournal} from "@erpx/inventory-server/public/finance-record-sources";
 import {maintenanceFinanceJournalSourceStatement,maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/adapters/finance-record-sources";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
@@ -51,9 +51,9 @@ async function rootOwnerExists(root:string,src:string,alias:string){
 type CommerceProof="ordinary"|"retained";
 const commerceProofs=(kind:FinanceDocumentKind,capability:string):readonly (CommerceProof|undefined)[]=>(capability==="finance.sales-posting"||capability==="finance.inventory-valuation")&&(kind==="journal"||kind==="payment")?["ordinary","retained"]:[undefined];
 async function commerceOwnerPredicate(kind:FinanceDocumentKind,capability:string,commerceProof?:CommerceProof){
-  const commerce=capability==="finance.sales-posting"?(commerceProof==="ordinary"?commerceSalesFinanceOrdinaryRecordSources:commerceFinanceRecordSources.sales):capability==="finance.inventory-valuation"?(commerceProof==="ordinary"?commercePurchaseFinanceOrdinaryRecordSources:commerceFinanceRecordSources.purchase):null;
-  if(!commerce)return "FALSE";
-  const linked=await rootOwnerExists(await rootsFragment(kind), commerce[kind], 'owner_source');
+  const side=capability==="finance.sales-posting"?"sales":capability==="finance.inventory-valuation"?"purchase":null;
+  if(!side)return "FALSE";
+  const linked=await rootOwnerExists(await rootsFragment(kind), await commerceFinanceRecordSource(side,kind), 'owner_source');
   if(capability!=="finance.sales-posting"||kind!=="invoice")return linked;
   // Standalone service invoices are born from Sales' exact completion command,
   // even though they have no Commerce fulfillment FK. Tie the included Finance

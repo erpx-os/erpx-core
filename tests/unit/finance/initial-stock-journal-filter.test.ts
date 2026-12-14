@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,6 +43,18 @@ function plannedSql(kind:string){
  if(!pub)throw new Error(`missing kind ${kind}`);
  const raw=rust.match(new RegExp('const SQL_' + pub[1] + ': &str = r(#*)"([\\s\\S]*?)"\\1;'));
  if(!raw)throw new Error(`missing sql for ${kind}`);
+ return raw[2];
+}
+// Commerce finance-record fragments are planned through the commerce
+// command-plan route (node http, not fetch): answer from the Rust
+// registry literals so composed bytes stay pinned to the owner bytes.
+const commerceRegistry=()=>readFileSync(join(process.cwd(),'modules/commerce/server/src/adapters/native_commerce_read_sql.rs'),'utf8');
+function commerceSql(kind:string){
+ const rust=commerceRegistry();
+ const pub=rust.match(new RegExp('pub const (\\w+): &str = "' + kind + '";'));
+ if(!pub)throw new Error(`missing commerce kind ${kind}`);
+ const raw=rust.match(new RegExp('const SQL_' + pub[1].replace(/^RD_/,'') + ': &str = r(#*)"([\\s\\S]*?)"\\1;'));
+ if(!raw)throw new Error(`missing commerce sql for ${kind}`);
  return raw[2];
 }
 function stubFinanceTransport(bodies?: Array<{kind:string;values?:unknown[]}>){
@@ -183,6 +196,19 @@ describe('finance notification scope per-kind alternatives',()=>{
     data:{statements:[{sql:maintenanceJournalSql,values:[],class:'read'}]},
    }),{status:200,headers:{'content-type':'application/json'}});
   });
+  const commerceServer=createServer((req,res)=>{
+   const chunks:Buffer[]=[]; req.on('data',(c:Buffer)=>chunks.push(c)); req.on('end',()=>{
+    const body=JSON.parse(Buffer.concat(chunks).toString()) as {kind:string;values?:unknown[]};
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify({data:{statements:[{sql:commerceSql(body.kind),values:body.values??[]}]}}));
+   });
+  });
+  await new Promise<void>(resolve=>commerceServer.listen(0,'127.0.0.1',resolve));
+  const commercePort=(commerceServer.address() as {port:number}).port;
+  vi.stubEnv('ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG',JSON.stringify({
+   privateBaseUrl:`http://127.0.0.1:${commercePort}`,
+   host:'acme.example.com',holdingSlug:'acme',origin:'https://acme.example.com',timeoutMs:1000,
+  }));
   try{
    const { financeNotificationReadScope } = await import('../../../modules/finance/server/src/adapters/document-purchases');
    const actor = { userId:'u1', assignmentId:'a1', role:'holding_owner', companyId:'company-1', branchId:null, departmentId:null, holdingId:'h001', holdingSlug:'test' } as never;
@@ -221,6 +247,7 @@ describe('finance notification scope per-kind alternatives',()=>{
    setNativeFinanceReadTransportForTest(async()=>{throw new Error('finance read transport not stubbed');});
    fetchSpy.mockRestore();
    vi.unstubAllEnvs();
+   await new Promise<void>(resolve=>commerceServer.close(()=>resolve()));
   }
  });
 });

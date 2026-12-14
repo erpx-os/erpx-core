@@ -654,7 +654,10 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
     const finance = await readFile(adapters('finance-record-sources.ts'), 'utf8');
     expect(finance.split('SELECT company_id,id FROM finance_payments WHERE FALSE').length - 1).toBe(0);
     expect(finance.split('COMMERCE_PAYMENT_EMPTY_SOURCE_SQL').length - 1).toBe(0);
-    expect(finance.split('supplierBatchHead("company_id,id"').length - 1).toBe(1);
+    expect(finance.split('supplierBatchHead("company_id,id"').length - 1).toBe(0);
+    expect(finance.split('SELECT ').length - 1).toBe(0);
+    expect(finance).toContain('commerceFinanceRecordSource');
+    expect(finance).toContain('commerce_rd_finance_record_sales_invoice');
 
     const attachment = await readFile(adapters('attachment-read-sources.ts'), 'utf8');
     expect(attachment.split('EXISTS(SELECT 1 FROM commerce_fulfillments f WHERE f.id=child.fulfillment_id AND f.order_id=o.id)').length - 1).toBe(0); // both fragments now owned by the native source-image kinds
@@ -1183,7 +1186,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       );
     }
     expect(plans).toContain('fn executive_projection_fragments_keep_their_exact_literals()');
-    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 36);');
+    expect(plans).toContain('assert_eq!(SOURCE_FRAGMENTS.len(), 46);');
     // The TS embedder plans the four fragments natively; no literal remains.
     const source = await readFile(adapters('inventory-executive-owner-projections.ts'), 'utf8');
     expect(source).toContain('inventoryExecutiveOwnerProjectionsAsync');

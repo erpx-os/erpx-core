@@ -748,6 +748,65 @@ const READ_PROJECTION_RETURN_LOT_ALLOCATIONS: NativeCommerceReadStatement =
         bind_count: 0,
     };
 
+/// Native authority for the Commerce finance-record source fragments
+/// (retire.commerce.next-read-family-21): the exact texts the retired
+/// TypeScript sources builder rendered for the Finance document
+/// consumer, byte-for-byte, probes included. Zero binds; resolved on the
+/// validated fragment channel outside the standalone-read registry.
+pub const RD_FINANCE_RECORD_SALES_INVOICE: &str = "commerce_rd_finance_record_sales_invoice";
+const SQL_FINANCE_RECORD_SALES_INVOICE: &str = r#"SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales'"#;
+const READ_FINANCE_RECORD_SALES_INVOICE: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_SALES_INVOICE, sql: SQL_FINANCE_RECORD_SALES_INVOICE, bind_count: 0 };
+pub const RD_FINANCE_RECORD_SALES_JOURNAL: &str = "commerce_rd_finance_record_sales_journal";
+const SQL_FINANCE_RECORD_SALES_JOURNAL: &str = r#"WITH sales_payments AS MATERIALIZED (SELECT p.company_id,p.id FROM finance_payments p WHERE p.status='settled' AND (
+   (EXISTS(SELECT 1 FROM finance_allocations a JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id WHERE a.payment_id=p.id AND a.company_id=p.company_id)
+    AND NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id AND (a.company_id<>p.company_id OR NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice WHERE owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id))))
+   OR (NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id) AND EXISTS(SELECT 1 FROM finance_refund_instructions instruction JOIN (SELECT b.company_id,b.id FROM finance_refund_obligations b JOIN (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='customer_return' AND r.status IN ('approved','posted')) r ON r.id=b.return_id AND r.company_id=b.company_id AND r.invoice_id=b.invoice_id AND r.credit_journal_id=b.source_credit_journal_id WHERE r.status='posted' AND b.billing_correction_id IS NULL) owned_refund ON owned_refund.id=instruction.obligation_id AND owned_refund.company_id=instruction.company_id WHERE instruction.payment_id=p.id AND instruction.company_id=p.company_id AND instruction.status='confirmed')))) SELECT o.company_id,f.journal_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id WHERE o.kind='sales' AND f.journal_id IS NOT NULL
+   UNION SELECT g.company_id,g.journal_id id FROM commerce_goods_valuations g JOIN commerce_fulfillments f ON f.id=g.fulfillment_id AND f.journal_id=g.journal_id JOIN commerce_orders o ON o.id=f.order_id AND o.company_id=g.company_id WHERE o.kind='sales'
+   UNION SELECT i.company_id,i.journal_id id FROM finance_invoices i JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=i.id AND owned_invoice.company_id=i.company_id WHERE i.journal_id IS NOT NULL
+   UNION SELECT g.company_id,g.fx_journal_id id FROM commerce_invoice_goods_carrying g JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=g.invoice_id AND owned_invoice.company_id=g.company_id WHERE g.fx_journal_id IS NOT NULL
+   UNION SELECT r.company_id,owned_journal.id FROM (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='customer_return' AND r.status IN ('approved','posted')) r CROSS JOIN LATERAL (VALUES(r.stock_journal_id),(r.credit_journal_id),(r.fx_journal_id),(r.goods_fx_journal_id)) owned_journal(id) WHERE owned_journal.id IS NOT NULL
+   UNION SELECT p.company_id,owned_journal.id FROM finance_payments p JOIN sales_payments owned_payment ON owned_payment.id=p.id AND owned_payment.company_id=p.company_id CROSS JOIN LATERAL (VALUES(p.journal_id),(p.fx_journal_id)) owned_journal(id) WHERE owned_journal.id IS NOT NULL
+   "#;
+const READ_FINANCE_RECORD_SALES_JOURNAL: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_SALES_JOURNAL, sql: SQL_FINANCE_RECORD_SALES_JOURNAL, bind_count: 0 };
+pub const RD_FINANCE_RECORD_SALES_PAYMENT: &str = "commerce_rd_finance_record_sales_payment";
+const SQL_FINANCE_RECORD_SALES_PAYMENT: &str = r#"SELECT p.company_id,p.id FROM finance_payments p WHERE p.status='settled' AND (
+   (EXISTS(SELECT 1 FROM finance_allocations a JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id WHERE a.payment_id=p.id AND a.company_id=p.company_id)
+    AND NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id AND (a.company_id<>p.company_id OR NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice WHERE owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id))))
+   OR (NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id) AND EXISTS(SELECT 1 FROM finance_refund_instructions instruction JOIN (SELECT b.company_id,b.id FROM finance_refund_obligations b JOIN (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='customer_return' AND r.status IN ('approved','posted')) r ON r.id=b.return_id AND r.company_id=b.company_id AND r.invoice_id=b.invoice_id AND r.credit_journal_id=b.source_credit_journal_id WHERE r.status='posted' AND b.billing_correction_id IS NULL) owned_refund ON owned_refund.id=instruction.obligation_id AND owned_refund.company_id=instruction.company_id WHERE instruction.payment_id=p.id AND instruction.company_id=p.company_id AND instruction.status='confirmed')))"#;
+const READ_FINANCE_RECORD_SALES_PAYMENT: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_SALES_PAYMENT, sql: SQL_FINANCE_RECORD_SALES_PAYMENT, bind_count: 0 };
+pub const RD_FINANCE_RECORD_SALES_REFUND: &str = "commerce_rd_finance_record_sales_refund";
+const SQL_FINANCE_RECORD_SALES_REFUND: &str = r#"SELECT b.company_id,b.id FROM finance_refund_obligations b JOIN (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='sales' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='receivable' WHERE o.kind='sales') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='customer_return' AND r.status IN ('approved','posted')) r ON r.id=b.return_id AND r.company_id=b.company_id AND r.invoice_id=b.invoice_id AND r.credit_journal_id=b.source_credit_journal_id WHERE r.status='posted' AND b.billing_correction_id IS NULL"#;
+const READ_FINANCE_RECORD_SALES_REFUND: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_SALES_REFUND, sql: SQL_FINANCE_RECORD_SALES_REFUND, bind_count: 0 };
+pub const RD_FINANCE_RECORD_SALES_SUPPLIER_BATCH: &str = "commerce_rd_finance_record_sales_supplier_batch";
+const SQL_FINANCE_RECORD_SALES_SUPPLIER_BATCH: &str = r#"SELECT company_id,id FROM finance_supplier_batches WHERE FALSE"#;
+const READ_FINANCE_RECORD_SALES_SUPPLIER_BATCH: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_SALES_SUPPLIER_BATCH, sql: SQL_FINANCE_RECORD_SALES_SUPPLIER_BATCH, bind_count: 0 };
+pub const RD_FINANCE_RECORD_PURCHASE_INVOICE: &str = "commerce_rd_finance_record_purchase_invoice";
+const SQL_FINANCE_RECORD_PURCHASE_INVOICE: &str = r#"SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase'"#;
+const READ_FINANCE_RECORD_PURCHASE_INVOICE: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_PURCHASE_INVOICE, sql: SQL_FINANCE_RECORD_PURCHASE_INVOICE, bind_count: 0 };
+pub const RD_FINANCE_RECORD_PURCHASE_JOURNAL: &str = "commerce_rd_finance_record_purchase_journal";
+const SQL_FINANCE_RECORD_PURCHASE_JOURNAL: &str = r#"WITH purchasing_payments AS MATERIALIZED (SELECT p.company_id,p.id FROM finance_payments p WHERE p.status='settled' AND (
+   (EXISTS(SELECT 1 FROM finance_allocations a JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id WHERE a.payment_id=p.id AND a.company_id=p.company_id)
+    AND NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id AND (a.company_id<>p.company_id OR NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice WHERE owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id))))
+   OR (NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id) AND EXISTS(SELECT 1 FROM finance_refund_instructions instruction JOIN (SELECT b.company_id,b.id FROM finance_refund_obligations b JOIN (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='purchase' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='supplier_return' AND r.status IN ('approved','posted')) r ON r.id=b.return_id AND r.company_id=b.company_id AND r.invoice_id=b.invoice_id AND r.credit_journal_id=b.source_credit_journal_id WHERE r.status='posted' AND b.billing_correction_id IS NULL) owned_refund ON owned_refund.id=instruction.obligation_id AND owned_refund.company_id=instruction.company_id WHERE instruction.payment_id=p.id AND instruction.company_id=p.company_id AND instruction.status='confirmed')))) SELECT o.company_id,f.journal_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id WHERE o.kind='purchase' AND f.journal_id IS NOT NULL
+   UNION SELECT g.company_id,g.journal_id id FROM commerce_goods_valuations g JOIN commerce_fulfillments f ON f.id=g.fulfillment_id AND f.journal_id=g.journal_id JOIN commerce_orders o ON o.id=f.order_id AND o.company_id=g.company_id WHERE o.kind='purchase'
+   UNION SELECT i.company_id,i.journal_id id FROM finance_invoices i JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=i.id AND owned_invoice.company_id=i.company_id WHERE i.journal_id IS NOT NULL
+   UNION SELECT g.company_id,g.fx_journal_id id FROM commerce_invoice_goods_carrying g JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=g.invoice_id AND owned_invoice.company_id=g.company_id WHERE g.fx_journal_id IS NOT NULL
+   UNION SELECT r.company_id,owned_journal.id FROM (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='purchase' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='supplier_return' AND r.status IN ('approved','posted')) r CROSS JOIN LATERAL (VALUES(r.stock_journal_id),(r.credit_journal_id),(r.fx_journal_id),(r.goods_fx_journal_id)) owned_journal(id) WHERE owned_journal.id IS NOT NULL
+   UNION SELECT p.company_id,owned_journal.id FROM finance_payments p JOIN purchasing_payments owned_payment ON owned_payment.id=p.id AND owned_payment.company_id=p.company_id CROSS JOIN LATERAL (VALUES(p.journal_id),(p.fx_journal_id)) owned_journal(id) WHERE owned_journal.id IS NOT NULL
+   "#;
+const READ_FINANCE_RECORD_PURCHASE_JOURNAL: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_PURCHASE_JOURNAL, sql: SQL_FINANCE_RECORD_PURCHASE_JOURNAL, bind_count: 0 };
+pub const RD_FINANCE_RECORD_PURCHASE_PAYMENT: &str = "commerce_rd_finance_record_purchase_payment";
+const SQL_FINANCE_RECORD_PURCHASE_PAYMENT: &str = r#"SELECT p.company_id,p.id FROM finance_payments p WHERE p.status='settled' AND (
+   (EXISTS(SELECT 1 FROM finance_allocations a JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id WHERE a.payment_id=p.id AND a.company_id=p.company_id)
+    AND NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id AND (a.company_id<>p.company_id OR NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice WHERE owned_invoice.id=a.invoice_id AND owned_invoice.company_id=a.company_id))))
+   OR (NOT EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id) AND EXISTS(SELECT 1 FROM finance_refund_instructions instruction JOIN (SELECT b.company_id,b.id FROM finance_refund_obligations b JOIN (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='purchase' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='supplier_return' AND r.status IN ('approved','posted')) r ON r.id=b.return_id AND r.company_id=b.company_id AND r.invoice_id=b.invoice_id AND r.credit_journal_id=b.source_credit_journal_id WHERE r.status='posted' AND b.billing_correction_id IS NULL) owned_refund ON owned_refund.id=instruction.obligation_id AND owned_refund.company_id=instruction.company_id WHERE instruction.payment_id=p.id AND instruction.company_id=p.company_id AND instruction.status='confirmed')))"#;
+const READ_FINANCE_RECORD_PURCHASE_PAYMENT: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_PURCHASE_PAYMENT, sql: SQL_FINANCE_RECORD_PURCHASE_PAYMENT, bind_count: 0 };
+pub const RD_FINANCE_RECORD_PURCHASE_REFUND: &str = "commerce_rd_finance_record_purchase_refund";
+const SQL_FINANCE_RECORD_PURCHASE_REFUND: &str = r#"SELECT b.company_id,b.id FROM finance_refund_obligations b JOIN (SELECT r.* FROM commerce_returns r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='purchase' JOIN commerce_fulfillments f ON f.id=r.fulfillment_id AND f.order_id=o.id AND f.invoice_id=r.invoice_id JOIN (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice ON owned_invoice.id=r.invoice_id AND owned_invoice.company_id=r.company_id WHERE r.kind='supplier_return' AND r.status IN ('approved','posted')) r ON r.id=b.return_id AND r.company_id=b.company_id AND r.invoice_id=b.invoice_id AND r.credit_journal_id=b.source_credit_journal_id WHERE r.status='posted' AND b.billing_correction_id IS NULL"#;
+const READ_FINANCE_RECORD_PURCHASE_REFUND: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_PURCHASE_REFUND, sql: SQL_FINANCE_RECORD_PURCHASE_REFUND, bind_count: 0 };
+pub const RD_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH: &str = "commerce_rd_finance_record_purchase_supplier_batch";
+const SQL_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH: &str = r#"SELECT b.company_id,b.id FROM finance_supplier_batches b WHERE EXISTS(SELECT 1 FROM finance_supplier_instructions item WHERE item.batch_id=b.id) AND NOT EXISTS(SELECT 1 FROM finance_supplier_instructions item WHERE item.batch_id=b.id AND NOT EXISTS(SELECT 1 FROM (SELECT o.company_id,f.invoice_id id FROM commerce_orders o JOIN commerce_fulfillments f ON f.order_id=o.id JOIN finance_invoices i ON i.id=f.invoice_id AND i.company_id=o.company_id AND i.kind='payable' WHERE o.kind='purchase') owned_invoice WHERE owned_invoice.id=item.invoice_id AND owned_invoice.company_id=b.company_id))"#;
+const READ_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH: NativeCommerceReadStatement = NativeCommerceReadStatement { kind: RD_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH, sql: SQL_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH, bind_count: 0 };
 /// r25 composite-query source fragments are owner-authorised SQL text, not
 /// standalone scoped reads: cross-owner package witnesses embed them in larger
 /// statements. They live outside `STATEMENTS` (registry census unchanged) but
@@ -793,6 +852,16 @@ pub const SOURCE_FRAGMENTS: &[NativeCommerceReadStatement] = &[
     READ_ECOMMERCE_SETTLEMENT_RETURN_LOTS,
     READ_ECOMMERCE_SETTLEMENT_GOODS_VALUATIONS,
     READ_ECOMMERCE_SETTLEMENT_INVOICE_CARRYING,
+    READ_FINANCE_RECORD_SALES_INVOICE,
+    READ_FINANCE_RECORD_SALES_JOURNAL,
+    READ_FINANCE_RECORD_SALES_PAYMENT,
+    READ_FINANCE_RECORD_SALES_REFUND,
+    READ_FINANCE_RECORD_SALES_SUPPLIER_BATCH,
+    READ_FINANCE_RECORD_PURCHASE_INVOICE,
+    READ_FINANCE_RECORD_PURCHASE_JOURNAL,
+    READ_FINANCE_RECORD_PURCHASE_PAYMENT,
+    READ_FINANCE_RECORD_PURCHASE_REFUND,
+    READ_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH,
 ];
 
 /// Resolve an owner source fragment by kind. Unregistered kinds fail closed.
@@ -5421,7 +5490,7 @@ mod tests {
             assert_eq!(routed.sql, statement.sql);
             assert_eq!(routed.bind_count, 0);
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 36);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 46);
         assert!(source_fragment("commerce_rd_unknown").is_none());
     }
 
@@ -5566,9 +5635,40 @@ mod tests {
             assert_eq!(routed.sql, sql, "{kind}");
             assert_eq!(routed.bind_count, 0, "{kind}");
         }
-        assert_eq!(SOURCE_FRAGMENTS.len(), 36);
+        assert_eq!(SOURCE_FRAGMENTS.len(), 46);
         assert!(SQL_ECOMMERCE_SETTLEMENT_ORDERS.contains("native.id IN (SELECT native.id FROM (SELECT * FROM commerce_orders WHERE kind IN ('quote','sales')) native JOIN (SELECT cart.company_id,cart.id cart_id,'order-ecommerce-order-'||cart.id order_id FROM ecommerce_carts cart) root ON root.order_id=native.id AND root.company_id=native.company_id)"));
         assert!(SQL_ECOMMERCE_SETTLEMENT_RETURN_LOTS.contains("SELECT id FROM (SELECT line.* FROM commerce_return_lines line JOIN commerce_returns returned ON returned.id=line.return_id LEFT JOIN commerce_orders parent ON parent.id=returned.order_id WHERE returned.kind='customer_return' OR parent.kind='sales') line WHERE line.return_id IN (SELECT id FROM (SELECT native.* FROM"));
+    }
+
+    /// Finance-record source fragments keep the retired TypeScript renders
+    /// byte-for-byte (retire.commerce.next-read-family-21): sha256 pins are
+    /// the pre-cutover `sources(kind)` renders for both sides, probes and
+    /// journal unions included; zero binds on the validated fragment channel.
+    #[test]
+    fn finance_record_source_fragments_keep_their_exact_literals() {
+        for (kind, sql, digest) in [
+            (RD_FINANCE_RECORD_SALES_INVOICE, SQL_FINANCE_RECORD_SALES_INVOICE, "0f2ea4453e74d9ca57b586d736acaaaade5a46ec94b7d70526ae9f3c3c09775b"),
+            (RD_FINANCE_RECORD_SALES_JOURNAL, SQL_FINANCE_RECORD_SALES_JOURNAL, "8870be6a4188dba7f206b8f5dc93dcdaddc2c1d846af265600f9be99e9c6dacb"),
+            (RD_FINANCE_RECORD_SALES_PAYMENT, SQL_FINANCE_RECORD_SALES_PAYMENT, "786f0c7add720451ac1e6df232ee349b801c8511686fca4926f07504432e9148"),
+            (RD_FINANCE_RECORD_SALES_REFUND, SQL_FINANCE_RECORD_SALES_REFUND, "7e85d736846f47de55a9529e43b522d1043d6fdb542ee2b83f605d9e3ab1765b"),
+            (RD_FINANCE_RECORD_SALES_SUPPLIER_BATCH, SQL_FINANCE_RECORD_SALES_SUPPLIER_BATCH, "d62e21035ec88e311d63aadb21b772b297313f4f05641cc2992d4817f9902cbd"),
+            (RD_FINANCE_RECORD_PURCHASE_INVOICE, SQL_FINANCE_RECORD_PURCHASE_INVOICE, "d3ead6294e0fc1ab1cb923a11ecb646b27a6981dc2bb24c2a44617a09d778dd5"),
+            (RD_FINANCE_RECORD_PURCHASE_JOURNAL, SQL_FINANCE_RECORD_PURCHASE_JOURNAL, "5fa1ccdb1d11434530746c5dd31fd87dbfb6a6f95279455a072ec26f6cd95b38"),
+            (RD_FINANCE_RECORD_PURCHASE_PAYMENT, SQL_FINANCE_RECORD_PURCHASE_PAYMENT, "213eb6c5604038b9728500444fa1cc095262102715feaea0d9ee782b14b989cc"),
+            (RD_FINANCE_RECORD_PURCHASE_REFUND, SQL_FINANCE_RECORD_PURCHASE_REFUND, "c27e8e4e5bf109fe6c1161ef46ea5e8175ead3e9f7060b911841c9a1ec7e5068"),
+            (RD_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH, SQL_FINANCE_RECORD_PURCHASE_SUPPLIER_BATCH, "3482fd86fc167a41c69de7a88f9e0c60560f4971bf8afe104f68a9c7c99e8cfc"),
+        ] {
+            let fragment = source_fragment(kind).expect("finance record fragment");
+            assert_eq!(fragment.sql, sql, "{kind}");
+            assert_eq!(fragment.bind_count, 0, "{kind}");
+            assert!(!sql.contains(';'), "{kind}");
+            assert!(!sql.contains('?'), "{kind}");
+            assert_eq!(format!("{:x}", Sha256::digest(sql.as_bytes())), digest, "{kind}");
+            let routed = read_statement(kind).expect("fragment route");
+            assert_eq!(routed.sql, sql, "{kind}");
+            assert_eq!(routed.bind_count, 0, "{kind}");
+        }
+        assert_eq!(SOURCE_FRAGMENTS.len(), 46);
     }
 
     /// The four inline Inventory/executive projection fragments are owned
