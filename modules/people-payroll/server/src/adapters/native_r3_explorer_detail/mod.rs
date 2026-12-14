@@ -1,8 +1,10 @@
 //! Native R3 owner slice for `GET .../people/explorer-detail`.
 //!
 //! Selection resolution (person/company through People/Organization-owned
-//! rows) executes with sqlx in `postgres`; the retained tab set and route
-//! bounds live in `domain`. The detail aggregate is cross-owner
+//! rows) executes with sqlx in `postgres`; the retained tab set, route
+//! bounds, section visibility gates, pay-field stripping and the
+//! pay-only person subset live in `domain`/`http`. The detail aggregate
+//! is cross-owner
 //! orchestration (organization overview, staff settings, lifecycle,
 //! branding, authority, level history) and stays behind
 //! `ExplorerDetailPort` for composition. No TypeScript SQL or fallback is

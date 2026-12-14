@@ -19,9 +19,10 @@ use std::{future::Future, pin::Pin};
 pub type HrFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Builds the retained branch payload for one actor and parsed query.
-/// Permission gates stay in the composition assembly (the retained
-/// application layer owns `COMPANY_SCOPE_REQUIRED` / `HR_SETTINGS_FORBIDDEN`
-/// / `ENGAGEMENT_NOT_FOUND` / `POSITION_NOT_FOUND`).
+/// The HTTP layer owns the retained pure gates (`COMPANY_SCOPE_REQUIRED`,
+/// `HR_SETTINGS_FORBIDDEN`, and the no-topic list); the port owns the
+/// payload assembly and its data-dependent failures
+/// (`ENGAGEMENT_NOT_FOUND` / `POSITION_NOT_FOUND`).
 pub trait HrSettingsDataPort: Send + Sync {
     fn data<'a>(&'a self, actor: &'a HrActor, query: &'a HrQuery) -> HrFuture<'a, Value>;
 }

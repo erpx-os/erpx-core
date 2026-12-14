@@ -1,16 +1,16 @@
 //! Owner-local axum ingress for `GET|POST .../leave/admin`. Origin,
-//! `Idempotency-Key`, the resource gate, the `{data: ...}` envelope and
-//! status codes mirror the retired Next route (POST answers `201`); the
-//! six administration reads run with SQLx in `postgres` and the retained
-//! command engine is a composition port. `leave.policy.manage` is checked
-//! from the context permissions header, as the route's
-//! `requireCompanyAuthority` did server-side.
+//! `Idempotency-Key`, the full `leaveAdminSchema` gate, the
+//! `{data: ...}` envelope and status codes mirror the retained Next
+//! route (POST answers `201`); the six administration reads and the
+//! `administerLeave` command run with SQLx in `postgres`.
+//! `leave.policy.manage` is checked from the context permissions
+//! header, as the route's `requireCompanyAuthority` did server-side.
 
 use super::application::{LeaveAdminCommandPort, LeaveAdminFuture, LeaveAdminRead};
 use super::domain::{
-    LeaveAdminActor, LeaveAdminTarget, MAX_BODY, MAX_KEY, admin_resource,
-    company_authority_required, configuration_invalid, forbidden, invalid, not_found,
-    origin_forbidden, unavailable, valid_id, valid_origin, valid_slug,
+    LeaveAdminActor, LeaveAdminTarget, MAX_BODY, MAX_KEY, company_authority_required,
+    configuration_invalid, forbidden, invalid, not_found, origin_forbidden,
+    parse_admin_input, unavailable, valid_id, valid_origin, valid_slug,
 };
 use super::postgres::PgLeaveAdminRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -237,12 +237,7 @@ async fn command(
             .map_err(|_| invalid("VALIDATION_FAILED", "Invalid leave administration request."))?;
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("VALIDATION_FAILED", "Invalid leave administration request."))?;
-        if admin_resource(&body).is_none() {
-            return Err(invalid(
-                "VALIDATION_FAILED",
-                "Invalid leave administration request.",
-            ));
-        }
+        parse_admin_input(&body)?;
         ports.command.administer(&who, &body, &key).await
     }
     .await;
@@ -373,25 +368,54 @@ mod tests {
         assert_eq!(code, 200);
         assert!(body["data"]["types"].is_array());
 
+        let calendar = "{\"resource\":\"calendar\",\"name\":\"Holidays\",\"timezone\":\"Asia/Bangkok\"}";
         let post = format!(
-            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{{\"resource\":\"calendar\"}}",
-            headers("leave.policy.manage")
+            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers("leave.policy.manage"),
+            calendar.len(),
+            calendar
         );
         let (code, body) = serve(ports(Arc::new(FakeCommand)), post).await;
         assert_eq!(code, 201);
         assert_eq!(body["data"]["resource"], json!("calendar"));
 
+        let bogus = "{\"resource\":\"bogus\"}";
         let bad_resource = format!(
-            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{{\"resource\":\"bogus\"}}",
-            headers("leave.policy.manage")
+            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers("leave.policy.manage"),
+            bogus.len(),
+            bogus
         );
         let (code, body) = serve(ports(Arc::new(FakeCommand)), bad_resource).await;
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("VALIDATION_FAILED"));
 
+        let incomplete = "{\"resource\":\"calendar\",\"name\":\"Holidays\"}";
+        let missing_timezone = format!(
+            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers("leave.policy.manage"),
+            incomplete.len(),
+            incomplete
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), missing_timezone).await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], json!("VALIDATION_FAILED"));
+
+        let denied_post = format!(
+            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers("people.read"),
+            calendar.len(),
+            calendar
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), denied_post).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("FORBIDDEN"));
+
         let (code, _) = serve(ports(Arc::new(DownCommand)), format!(
-            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{{\"resource\":\"calendar\"}}",
-            headers("leave.policy.manage")
+            "POST /api/v1/holdings/acme/leave/admin HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers("leave.policy.manage"),
+            calendar.len(),
+            calendar
         )).await;
         assert_eq!(code, 503);
     }

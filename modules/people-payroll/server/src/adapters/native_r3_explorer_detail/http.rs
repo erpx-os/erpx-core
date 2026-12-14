@@ -177,14 +177,56 @@ fn ok(data: Value) -> Response {
     response
 }
 
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = |at: usize| -> Option<u8> {
+                    let digit = |byte: u8| -> Option<u8> {
+                        match byte {
+                            b'0'..=b'9' => Some(byte - b'0'),
+                            b'a'..=b'f' => Some(byte - b'a' + 10),
+                            b'A'..=b'F' => Some(byte - b'A' + 10),
+                            _ => None,
+                        }
+                    };
+                    Some(digit(bytes[at])? * 16 + digit(bytes[at + 1])?)
+                };
+                match hex(index + 1) {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Retained `Object.fromEntries(searchParams)`: percent-decoded, a bare
+/// key yields `""`, and the last occurrence of a repeated key wins.
 fn params(query: Option<&str>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     if let Some(query) = query {
         for pair in query.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                out.entry(key.to_owned())
-                    .or_insert_with(|| value.replace('+', " ").replace("%20", " "));
-            }
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            out.insert(percent_decode(key), percent_decode(value));
         }
     }
     out
@@ -235,11 +277,18 @@ async fn detail(
             .iter()
             .find(|candidate| candidate.eq_ignore_ascii_case(tab_raw))
             .ok_or_else(tab_forbidden)?;
-        let changes: Vec<(String, String)> =
+        // Retained: the change search reaches the aggregate only on the
+        // Changes/Settings sections.
+        let changes: Vec<(String, String)> = if tab.eq_ignore_ascii_case("changes")
+            || tab.eq_ignore_ascii_case("settings")
+        {
             ["changeId", "changeState", "changeQuery", "changePage"]
                 .iter()
                 .filter_map(|name| get(name).map(|value| ((*name).to_owned(), value.to_owned())))
-                .collect();
+                .collect()
+        } else {
+            Vec::new()
+        };
         let rest = ports
             .detail
             .detail(&who, kind, id, &facts, tab, archived, &changes)
@@ -282,6 +331,80 @@ async fn detail(
                 private_person.insert("revisions".to_owned(), json!([]));
                 private_person.insert("recommendedPay".to_owned(), Value::Null);
             }
+        }
+        // Retained section gating (`application/people-explorer-detail.ts`):
+        // each field is sent only to the role/workspace combination that
+        // owns it. The port assembles values; these pure gates decide
+        // visibility, exactly as the retained application did before
+        // returning.
+        let can_manage = who.can_manage();
+        let can_read_pay = who.can_read_pay();
+        let restricted = facts.person_id.is_some() && local && (can_manage || can_read_pay);
+        let on = |name: &str| tab.eq_ignore_ascii_case(name);
+        if !(local
+            && (can_manage
+                || (can_read_pay && kind == SelectionKind::Position && on("compensation"))))
+        {
+            object.insert("organization".to_owned(), Value::Null);
+        }
+        if !restricted {
+            object.insert("privatePerson".to_owned(), Value::Null);
+        } else if !can_manage {
+            // Pay-only readers see the retained person subset and no
+            // leave/time/recommendation detail.
+            if let Some(private_person) = object
+                .get_mut("privatePerson")
+                .and_then(Value::as_object_mut)
+            {
+                if let Some(person) = private_person
+                    .get_mut("person")
+                    .and_then(Value::as_object_mut)
+                {
+                    person.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "id" | "engagement_id"
+                                | "engagement_version"
+                                | "pay_group_id"
+                                | "currency"
+                        )
+                    });
+                }
+                private_person.insert("leave".to_owned(), json!([]));
+                private_person.insert("time".to_owned(), json!([]));
+                private_person.insert("recommendedPay".to_owned(), Value::Null);
+                private_person.insert("recommendedLeave".to_owned(), Value::Null);
+                private_person.insert("leaveAssignment".to_owned(), Value::Null);
+            }
+        }
+        if !(restricted && can_manage && on("profile")) {
+            object.insert("editorNodes".to_owned(), json!([]));
+            object.insert("staffOptions".to_owned(), Value::Null);
+        }
+        if !(restricted && on("compensation")) {
+            object.insert("groups".to_owned(), json!([]));
+        }
+        if !(can_manage
+            && local
+            && ((restricted && (on("employment") || on("history"))) || on("settings")))
+        {
+            object.insert("lifecycle".to_owned(), Value::Null);
+        }
+        let organization_empty = object
+            .get("organization")
+            .is_none_or(|value| value.is_null());
+        if !(can_manage && local && on("settings")) || organization_empty {
+            object.insert("branding".to_owned(), Value::Null);
+        }
+        if !(can_manage && local && matches!(kind, SelectionKind::Department | SelectionKind::Team))
+        {
+            object.insert("authority".to_owned(), Value::Null);
+        }
+        let private_empty = object
+            .get("privatePerson")
+            .is_none_or(|value| value.is_null());
+        if !on("history") || private_empty {
+            object.insert("history".to_owned(), json!([]));
         }
         Ok::<Value, BusinessError>(value)
     }
@@ -516,9 +639,114 @@ mod tests {
         )
         .await;
         assert_eq!(code, 200);
-        assert_eq!(
-            body["data"]["privatePerson"]["person"]["base_amount_minor"],
-            json!(100)
+        // Retained: a reader without `people.manage` receives only the
+        // person subset even on Compensation; amounts stay with the
+        // manage-gated full detail.
+        assert!(
+            body["data"]["privatePerson"]["person"]
+                .get("base_amount_minor")
+                .is_none()
         );
+        assert_eq!(body["data"]["privatePerson"]["leave"], json!([]));
+        assert_eq!(
+            body["data"]["privatePerson"]["recommendedLeave"],
+            Value::Null
+        );
+    }
+
+    struct FullDetail;
+    impl ExplorerDetailPort for FullDetail {
+        fn detail<'a>(
+            &'a self,
+            _: &'a ExplorerActor,
+            _: SelectionKind,
+            _: &'a str,
+            _: &'a SelectionFacts,
+            _: &'a str,
+            _: bool,
+            changes: &'a [(String, String)],
+        ) -> ExplorerFuture<'a, Value> {
+            let changes: Vec<Value> = changes
+                .iter()
+                .map(|(key, value)| json!([key, value]))
+                .collect();
+            Box::pin(async move {
+                Ok(json!({
+                    "organization": {"id": "org-1"},
+                    "privatePerson": {"person": {"id": "p-1"}, "leave": [{"id": "l-1"}]},
+                    "groups": [{"id": "g-1"}],
+                    "editorNodes": [{"id": "n-1"}],
+                    "staffOptions": {"levels": []},
+                    "lifecycle": {"settings": {}},
+                    "history": [{"id": "h-1"}],
+                    "branding": {"base": "/x"},
+                    "authority": {"id": "a-1"},
+                    "changesSeen": changes
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn section_gating_and_query_decoding_match_the_retained_route() {
+        let full = |facts: SelectionFacts| {
+            Arc::new(ExplorerPorts {
+                selection: Arc::new(FakeSelection { facts: Some(facts) }),
+                detail: Arc::new(FullDetail),
+            })
+        };
+        // Manage + Profile: editor fields pass; pay/lifecycle/history do not.
+        let (code, body) = serve(
+            full(facts()),
+            request(
+                "kind=person&id=p-1&tab=profile&changeId=c-1",
+                "people.manage",
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let data = &body["data"];
+        assert_eq!(data["editorNodes"], json!([{"id": "n-1"}]));
+        assert_eq!(data["staffOptions"], json!({"levels": []}));
+        assert_eq!(data["groups"], json!([]));
+        assert_eq!(data["lifecycle"], Value::Null);
+        assert_eq!(data["history"], json!([]));
+        assert_eq!(data["branding"], Value::Null);
+        assert_eq!(data["authority"], Value::Null);
+        // Change search is forwarded only on Changes/Settings sections.
+        assert_eq!(data["changesSeen"], json!([]));
+
+        // Non-local item: every section is gated off.
+        let mut remote = facts();
+        remote.company_id = "other-co".into();
+        let (code, body) = serve(
+            full(remote),
+            request("kind=person&id=p-1&tab=profile", "people.manage"),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let data = &body["data"];
+        assert_eq!(data["organization"], Value::Null);
+        assert_eq!(data["privatePerson"], Value::Null);
+        assert_eq!(data["editorNodes"], json!([]));
+        assert_eq!(data["staffOptions"], Value::Null);
+
+        // Repeated keys: the last wins, as `Object.fromEntries` did.
+        let (code, body) = serve(
+            ports(Some(facts()), false),
+            request("kind=robot&kind=person&id=p-1&tab=profile", "people.manage"),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["selection"]["kind"], json!("person"));
+
+        // Percent-decoded values reach the selection gate.
+        let (code, body) = serve(
+            ports(Some(facts()), false),
+            request("kind=person&id=p-1&tab=prof%69le", "people.manage"),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["tab"], json!("Profile"));
     }
 }

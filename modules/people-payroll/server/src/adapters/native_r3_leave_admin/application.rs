@@ -1,7 +1,8 @@
 //! Ports for the native R3 leave-administration family. No SQL and no HTTP
-//! here: the six administration reads execute in `postgres`; the retained
-//! `administerLeave` engine (authority, purchase-cast replay/commit and
-//! per-resource staged statements) stays a composition port.
+//! here: the six administration reads and the `administerLeave` command
+//! execute in `postgres` ([`super::postgres::PgLeaveAdminCommand`]);
+//! composition binds the port (the sealed purchase/authority boundary
+//! stays with that wiring).
 
 use super::domain::LeaveAdminActor;
 use erpx_platform_shared_server::public::BusinessError;

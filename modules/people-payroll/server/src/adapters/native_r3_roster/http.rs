@@ -6,7 +6,8 @@
 use super::application::{RosterCommandPort, RosterFuture, RosterRead};
 use super::domain::{
     MAX_BODY, MAX_KEY, RosterActor, RosterTarget, configuration_invalid, invalid, not_found,
-    origin_forbidden, valid_id, valid_monday, valid_origin, valid_slug,
+    origin_forbidden, roster_unavailable, valid_id, valid_monday, valid_origin, valid_slug,
+    validate_roster_command,
 };
 use super::postgres::PgRosterRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -23,6 +24,8 @@ const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 const CONTEXT_PERSON: HeaderName = HeaderName::from_static("x-erpx-context-person");
+const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
+const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 
@@ -101,6 +104,12 @@ fn actor(headers: &HeaderMap) -> Result<RosterActor, BusinessError> {
         user_id: required(headers, CONTEXT_USER)?,
         assignment_id: required(headers, CONTEXT_ASSIGNMENT)?,
         permissions,
+        branch_id: unique(headers, WORKSPACE_BRANCH)?
+            .filter(|value| valid_id(value))
+            .map(str::to_owned),
+        department_id: unique(headers, WORKSPACE_DEPARTMENT)?
+            .filter(|value| valid_id(value))
+            .map(str::to_owned),
     })
 }
 
@@ -179,13 +188,56 @@ fn ok(data: Value) -> Response {
     response
 }
 
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = |at: usize| -> Option<u8> {
+                    let digit = |byte: u8| -> Option<u8> {
+                        match byte {
+                            b'0'..=b'9' => Some(byte - b'0'),
+                            b'a'..=b'f' => Some(byte - b'a' + 10),
+                            b'A'..=b'F' => Some(byte - b'A' + 10),
+                            _ => None,
+                        }
+                    };
+                    Some(digit(bytes[at])? * 16 + digit(bytes[at + 1])?)
+                };
+                match hex(index + 1) {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Retained `searchParams.get(name)`: first occurrence wins, percent-decoded;
+/// a bare key yields `""`.
 fn query_param(query: Option<&str>, name: &str) -> Option<String> {
     let query = query?;
     for pair in query.split('&') {
-        if let Some((key, value)) = pair.split_once('=') {
-            if key == name {
-                return Some(value.replace('+', " ").replace("%20", " ").to_owned());
-            }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if percent_decode(key) == name {
+            return Some(percent_decode(value));
         }
     }
     None
@@ -202,13 +254,15 @@ async fn data(
         let (_, ports) = ports_for(&state, &headers, &slug)?;
         let who = actor(&headers)?;
         if who.permissions.iter().any(|p| p == "beta") {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ROSTER_UNAVAILABLE",
-                "Rosters are unavailable in this workspace.",
-            ));
+            return Err(roster_unavailable());
         }
-        let department = query_param(query.as_deref(), "department");
+        // Retained selection: explicit department, else the staff
+        // department (the workspace department in the native context),
+        // else no department. An empty parameter counts as absent.
+        let department = match query_param(query.as_deref(), "department") {
+            Some(department) if !department.is_empty() => Some(department),
+            _ => who.department_id.clone(),
+        };
         if department.as_deref().is_some_and(|d| !valid_id(d)) {
             return Err(invalid(
                 "ROSTER_SCOPE",
@@ -264,6 +318,12 @@ async fn command(
             .map_err(|_| invalid("INVALID_JSON", "Request body must be valid JSON."))?;
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("INVALID_JSON", "Request body must be valid JSON."))?;
+        // Retained order in `rosterCommand`: schema first, then the
+        // beta-workspace gate, then the transaction.
+        validate_roster_command(&body)?;
+        if who.permissions.iter().any(|p| p == "beta") {
+            return Err(roster_unavailable());
+        }
         ports.command.command(&who, &body, &key).await
     }
     .await;
@@ -400,6 +460,34 @@ mod tests {
         assert_eq!(code, 422);
         assert_eq!(body["error"]["code"], json!("ROSTER_WEEK"));
 
+        // Percent-decoding matches `searchParams`: %2D decodes before use.
+        let encoded = format!(
+            "GET /api/v1/holdings/acme/people/roster?department=dept%2D1&week=2026-11-23 HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), encoded).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["departmentId"], json!("dept-1"));
+
+        // A bare week key is an empty week, not a missing one.
+        let bare = format!(
+            "GET /api/v1/holdings/acme/people/roster?week HTTP/1.1\r\n{}Connection: close\r\n\r\n",
+            headers()
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), bare).await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], json!("ROSTER_WEEK"));
+
+        // The workspace department is the fallback selection, as the staff
+        // department was in the retained assembly.
+        let scoped = format!(
+            "GET /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}x-erpx-workspace-department: dept-9\r\nConnection: close\r\n\r\n",
+            headers()
+        );
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), scoped).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["data"]["departmentId"], json!("dept-9"));
+
         // Missing week is passed through for the reader-side Monday default.
         let defaulted = format!(
             "GET /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Connection: close\r\n\r\n",
@@ -428,7 +516,8 @@ mod tests {
         assert_eq!(code, 403);
         assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
 
-        let ok_body = "{\"action\":\"week.create\"}";
+        let ok_body =
+            "{\"action\":\"week.create\",\"departmentId\":\"dept-1\",\"weekStart\":\"2026-11-23\"}";
         let ok_post = format!(
             "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             headers(),
@@ -439,9 +528,33 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["data"]["action"], json!("week.create"));
 
+        // Schema-invalid bodies never reach the command port.
+        let bad_body = "{\"action\":\"week.create\"}";
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), format!(
+            "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers(),
+            bad_body.len(),
+            bad_body
+        )).await;
+        assert_eq!(code, 422);
+        assert_eq!(body["error"]["code"], json!("VALIDATION_FAILED"));
+
+        // Beta workspaces are unavailable for commands too, after schema.
+        let beta_headers = "Host: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: roster.read,beta\r\n";
+        let (code, body) = serve(ports(Arc::new(FakeCommand)), format!(
+            "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            beta_headers,
+            ok_body.len(),
+            ok_body
+        )).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ROSTER_UNAVAILABLE"));
+
         let (code, _) = serve(ports(Arc::new(DownCommand)), format!(
-            "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
-            headers()
+            "POST /api/v1/holdings/acme/people/roster HTTP/1.1\r\n{}Idempotency-Key: k1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            headers(),
+            ok_body.len(),
+            ok_body
         )).await;
         assert_eq!(code, 503);
     }

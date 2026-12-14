@@ -5,8 +5,8 @@
 
 use super::application::HrSettingsDataPort;
 use super::domain::{
-    HrActor, HrQuery, HrTarget, configuration_invalid, invalid_hr_setting, not_found, parse_query,
-    valid_id, valid_slug,
+    HrActor, HrQuery, HrTarget, configuration_invalid, full_company, invalid_hr_setting, not_found,
+    parse_query, require_permissions, valid_id, valid_slug, visible_topics,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -117,7 +117,10 @@ fn configure(
 
 fn finish(targets: BTreeMap<(String, String), Arc<HrPorts>>) -> Router {
     Router::new()
-        .route("/api/v1/holdings/{holding_slug}/people/hr-settings", get(data))
+        .route(
+            "/api/v1/holdings/{holding_slug}/people/hr-settings",
+            get(data),
+        )
         .with_state(Arc::new(AppState { targets }))
 }
 
@@ -128,9 +131,7 @@ pub fn router(targets: Vec<(HrTarget, Arc<HrPorts>)>) -> Result<Router, Business
 }
 
 /// Reader-injection path used by owner-local contract tests.
-pub fn router_with_ports(
-    targets: Vec<(HrTarget, Arc<HrPorts>)>,
-) -> Result<Router, BusinessError> {
+pub fn router_with_ports(targets: Vec<(HrTarget, Arc<HrPorts>)>) -> Result<Router, BusinessError> {
     router(targets)
 }
 
@@ -204,14 +205,14 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Retained `Object.fromEntries(searchParams)`: percent-decoded, a bare
+/// key yields `""`, and the last occurrence of a repeated key wins.
 fn params(query: Option<&str>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     if let Some(query) = query {
         for pair in query.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                out.entry(percent_decode(key))
-                    .or_insert_with(|| percent_decode(value));
-            }
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            out.insert(percent_decode(key), percent_decode(value));
         }
     }
     out
@@ -228,6 +229,27 @@ async fn data(
         let ports = ports_for(&state, &headers, &slug)?;
         let who = actor(&headers)?;
         let query = parse_query(&params(query.as_deref()))?;
+        // Retained application gates (`application/people-hr-settings.ts`):
+        // topics read Company-scope only; each branch names its
+        // permissions before any port runs.
+        match &query {
+            HrQuery::Topics => {
+                full_company(&who)?;
+                return Ok(json!({"topics": visible_topics(&who)}));
+            }
+            HrQuery::Topic(topic) => {
+                full_company(&who)?;
+                if matches!(topic.as_str(), "levels" | "templates" | "lifecycle") {
+                    require_permissions(&who, &["people.manage", "organization.manage"])?;
+                }
+            }
+            HrQuery::Editor | HrQuery::Engagement(_) | HrQuery::Impact(_) => {
+                require_permissions(&who, &["people.manage"])?;
+            }
+            HrQuery::Position(_) => {
+                require_permissions(&who, &["people.manage", "organization.manage"])?;
+            }
+        }
         ports.data.data(&who, &query).await
     }
     .await;
@@ -305,8 +327,16 @@ mod tests {
     }
 
     fn request(query: &str) -> String {
+        request_with(
+            query,
+            "people.manage,organization.manage",
+            "Connection: close",
+        )
+    }
+
+    fn request_with(query: &str, permissions: &str, tail: &str) -> String {
         format!(
-            "GET /api/v1/holdings/acme/people/hr-settings?{query} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: people.manage\r\nConnection: close\r\n\r\n"
+            "GET /api/v1/holdings/acme/people/hr-settings?{query} HTTP/1.1\r\nHost: acme.test\r\nx-erpx-context-company: acme-co\r\nx-erpx-context-user: u-1\r\nx-erpx-context-assignment: a-1\r\nx-erpx-context-permissions: {permissions}\r\n{tail}\r\n\r\n"
         )
     }
 
@@ -316,11 +346,7 @@ mod tests {
             data: Arc::new(Recorder::default()),
         });
         assert!(router_with_ports(vec![(target(), ports.clone())]).is_ok());
-        assert!(router_with_ports(vec![
-            (target(), ports.clone()),
-            (target(), ports)
-        ])
-        .is_err());
+        assert!(router_with_ports(vec![(target(), ports.clone()), (target(), ports)]).is_err());
         assert!(router_with_ports(vec![]).is_err());
     }
 
@@ -332,7 +358,6 @@ mod tests {
             data: Arc::new(recorder),
         });
         for (raw, expected) in [
-            ("", HrQuery::Topics),
             ("topic=leave", HrQuery::Topic("leave".into())),
             ("editor=person", HrQuery::Editor),
             ("engagement=e-1", HrQuery::Engagement("e-1".into())),
@@ -347,7 +372,58 @@ mod tests {
             assert_eq!(body["data"]["topics"][0], "leave");
             assert_eq!(seen.lock().unwrap().last().unwrap(), &expected);
         }
-        for raw in ["topic=bogus", "topic=leave&engagement=e-1", "impact=e-1,,e-2"] {
+        // The no-topic list is owner-local: Company scope plus the
+        // retained per-topic permission filter, without the port.
+        let seen_before = seen.lock().unwrap().len();
+        let (code, body) = serve(ports.clone(), request("")).await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            body["data"]["topics"],
+            json!(["levels", "templates", "lifecycle"])
+        );
+        assert_eq!(seen.lock().unwrap().len(), seen_before);
+
+        // Branch-scoped actors cannot read topics at all.
+        let scoped = request_with(
+            "topic=leave",
+            "people.manage,organization.manage",
+            "x-erpx-workspace-department: dept-1\r\nConnection: close",
+        );
+        let (code, body) = serve(ports.clone(), scoped).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], "COMPANY_SCOPE_REQUIRED");
+
+        // Each branch names its permissions before the port runs.
+        for (raw, permissions) in [
+            ("topic=levels", "people.manage"),
+            ("position=p-1", "people.manage"),
+            ("engagement=e-1", "leave.policy.manage"),
+            ("editor=person", "organization.manage"),
+            ("impact=e-1", "organization.manage"),
+        ] {
+            let (code, body) = serve(
+                ports.clone(),
+                request_with(raw, permissions, "Connection: close"),
+            )
+            .await;
+            assert_eq!(code, 403, "query {raw}");
+            assert_eq!(body["error"]["code"], "HR_SETTINGS_FORBIDDEN");
+        }
+        assert_eq!(seen.lock().unwrap().len(), seen_before);
+
+        // Repeated keys: the last wins, as `Object.fromEntries` did.
+        let (code, _) = serve(ports.clone(), request("topic=bogus&topic=leave")).await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap(),
+            &HrQuery::Topic("leave".into())
+        );
+
+        for raw in [
+            "topic=bogus",
+            "topic=leave&engagement=e-1",
+            "impact=e-1,,e-2",
+        ] {
             let (code, body) = serve(ports.clone(), request(raw)).await;
             assert_eq!(code, 422, "query {raw}");
             assert_eq!(body["error"]["code"], "INVALID_HR_SETTING");
@@ -359,8 +435,11 @@ mod tests {
         let ports = Arc::new(HrPorts {
             data: Arc::new(Down),
         });
-        let (code, body) = serve(ports, request("")).await;
+        let (code, body) = serve(ports, request("topic=leave")).await;
         assert_eq!(code, 503);
-        assert_eq!(body["error"]["code"], "PEOPLE_PAYROLL_HR_SETTINGS_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["code"],
+            "PEOPLE_PAYROLL_HR_SETTINGS_UNAVAILABLE"
+        );
     }
 }

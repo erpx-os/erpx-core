@@ -90,8 +90,12 @@ fn shape(
         "history": history,
         "conflicts": [],
         "coverageGaps": [],
+        // Retained pairing: `selfPersonId` is set exactly when the staff
+        // position requires a roster, and `selfRosterRequired` mirrors it.
+        // The context-person header carries that composition-resolved
+        // roster-required staff person (see `mod.rs`).
         "selfPersonId": person,
-        "selfRosterRequired": false,
+        "selfRosterRequired": person.is_some(),
         "canManage": can_manage,
         "canApprove": can_approve,
     })

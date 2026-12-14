@@ -28,6 +28,48 @@ impl HrActor {
     }
 }
 
+/// Retained `fullCompany` gate: HR-settings topics read at Company scope.
+pub fn full_company(actor: &HrActor) -> Result<(), BusinessError> {
+    if actor.branch_id.is_some() || actor.department_id.is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "COMPANY_SCOPE_REQUIRED",
+            "Choose the Company workspace to edit HR settings.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn hr_settings_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "HR_SETTINGS_FORBIDDEN",
+        "Your role cannot access this HR setting.",
+    )
+}
+
+/// Retained `need(actor, ...permissions)`: every permission is required.
+pub fn require_permissions(actor: &HrActor, permissions: &[&str]) -> Result<(), BusinessError> {
+    if permissions.iter().all(|permission| actor.has(permission)) {
+        Ok(())
+    } else {
+        Err(hr_settings_forbidden())
+    }
+}
+
+/// Retained no-topic list (`peopleHrSettingsData` without a topic), in
+/// retained `peopleHrTopics` order.
+pub fn visible_topics(actor: &HrActor) -> Vec<&'static str> {
+    PEOPLE_HR_TOPICS
+        .into_iter()
+        .filter(|topic| match *topic {
+            "pay-groups" => actor.has("people.payroll.details"),
+            "leave" | "calendars" => actor.has("leave.policy.manage"),
+            _ => actor.has("people.manage") && actor.has("organization.manage"),
+        })
+        .collect()
+}
+
 /// Retained `peopleHrTopics`, in retained order.
 pub const PEOPLE_HR_TOPICS: [&str; 6] = [
     "levels",
@@ -98,9 +140,7 @@ pub fn parse_query(query: &BTreeMap<String, String>) -> Result<HrQuery, Business
             return Err(invalid_hr_setting());
         }
         let ids: Vec<String> = impact.split(',').map(str::to_owned).collect();
-        if ids.is_empty()
-            || ids.len() > 100
-            || ids.iter().any(|id| !(1..=180).contains(&id.len()))
+        if ids.is_empty() || ids.len() > 100 || ids.iter().any(|id| !(1..=180).contains(&id.len()))
         {
             return Err(invalid_hr_setting());
         }
@@ -155,6 +195,65 @@ pub fn valid_slug(value: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn actor(permissions: &[&str], branch: Option<&str>, department: Option<&str>) -> HrActor {
+        HrActor {
+            company_id: "acme-co".into(),
+            user_id: "u-1".into(),
+            assignment_id: "a-1".into(),
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+            branch_id: branch.map(str::to_owned),
+            department_id: department.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn gates_match_the_retained_application() {
+        let scoped = actor(&["people.manage"], Some("b-1"), None);
+        let error = full_company(&scoped).unwrap_err();
+        assert_eq!(error.code, "COMPANY_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert!(full_company(&actor(&[], None, None)).is_ok());
+
+        let hr = actor(&["people.manage", "organization.manage"], None, None);
+        assert!(require_permissions(&hr, &["people.manage", "organization.manage"]).is_ok());
+        assert_eq!(
+            require_permissions(&hr, &["people.manage", "leave.policy.manage"])
+                .unwrap_err()
+                .code,
+            "HR_SETTINGS_FORBIDDEN"
+        );
+
+        assert_eq!(visible_topics(&actor(&[], None, None)), Vec::<&str>::new());
+        assert_eq!(
+            visible_topics(&actor(
+                &[
+                    "people.manage",
+                    "organization.manage",
+                    "leave.policy.manage",
+                    "people.payroll.details"
+                ],
+                None,
+                None
+            )),
+            [
+                "levels",
+                "leave",
+                "calendars",
+                "pay-groups",
+                "templates",
+                "lifecycle"
+            ]
+        );
+        assert_eq!(
+            visible_topics(&actor(&["people.payroll.details"], None, None)),
+            ["pay-groups"]
+        );
+        assert_eq!(
+            visible_topics(&actor(&["people.manage"], None, None)),
+            Vec::<&str>::new()
+        );
+    }
+
     fn query(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -166,7 +265,14 @@ mod tests {
     fn topics_match_the_retained_list() {
         assert_eq!(
             PEOPLE_HR_TOPICS,
-            ["levels", "leave", "calendars", "pay-groups", "templates", "lifecycle"]
+            [
+                "levels",
+                "leave",
+                "calendars",
+                "pay-groups",
+                "templates",
+                "lifecycle"
+            ]
         );
     }
 
@@ -217,7 +323,10 @@ mod tests {
         }
         let long = "x".repeat(181);
         assert!(parse_query(&query(&[("engagement", long.as_str())])).is_err());
-        let many = (0..101).map(|i| format!("e-{i}")).collect::<Vec<_>>().join(",");
+        let many = (0..101)
+            .map(|i| format!("e-{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
         assert!(parse_query(&query(&[("impact", many.as_str())])).is_err());
     }
 }

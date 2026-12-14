@@ -4,6 +4,7 @@
 //! (`application/people-roster.ts`); SQL lives in `postgres`.
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
 
 pub const MAX_BODY: usize = 64 * 1024;
 pub const MAX_KEY: usize = 180;
@@ -21,6 +22,8 @@ pub struct RosterActor {
     pub user_id: String,
     pub assignment_id: String,
     pub permissions: Vec<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
 }
 
 impl RosterActor {
@@ -48,6 +51,184 @@ pub fn roster_pending(state: &str) -> bool {
     matches!(state, "pending_coworker" | "pending_manager")
 }
 
+fn roster_command_invalid() -> BusinessError {
+    BusinessError::invalid("VALIDATION_FAILED", "Invalid roster command.")
+}
+
+/// Retained roster command id rule (`id` in `people-roster-domain.ts`):
+/// 1..=180 chars from `[a-zA-Z0-9:_.-]` (stricter than the context-id rule).
+fn command_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        !text.is_empty()
+            && text.len() <= 180
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    })
+}
+
+fn required_id(body: &Value, key: &str) -> bool {
+    body.get(key).is_some_and(command_id)
+}
+
+fn optional_id(body: &Value, key: &str) -> bool {
+    body.get(key).is_none_or(command_id)
+}
+
+/// JSON integer value: serde integers directly, integral floats by value
+/// (zod `.int()` accepts `2.0`; JSON.stringify never emits it, but the
+/// retained parser would).
+fn int_value(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().map(|n| n.min(i64::MAX as u64) as i64))
+        .or_else(|| {
+            let number = value.as_f64()?;
+            (number.fract() == 0.0 && number.abs() <= i64::MAX as f64).then_some(number as i64)
+        })
+}
+
+fn version_ok(value: &Value) -> bool {
+    int_value(value).is_some_and(|n| n >= 1)
+}
+
+fn required_version(body: &Value, key: &str) -> bool {
+    body.get(key).is_some_and(version_ok)
+}
+
+fn optional_version(body: &Value, key: &str) -> bool {
+    body.get(key).is_none_or(version_ok)
+}
+
+fn trimmed_len(value: &Value) -> Option<usize> {
+    value.as_str().map(|text| text.trim().len())
+}
+
+fn name_ok(body: &Value, key: &str) -> bool {
+    body.get(key)
+        .and_then(trimmed_len)
+        .is_some_and(|len| (1..=80).contains(&len))
+}
+
+fn time_ok(value: &Value) -> bool {
+    let Some(text) = value.as_str() else {
+        return false;
+    };
+    let bytes = text.as_bytes();
+    bytes.len() == 5
+        && bytes[2] == b':'
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+        && text[..2].parse::<u32>().is_ok_and(|hour| hour <= 23)
+        && text[3..].parse::<u32>().is_ok_and(|minute| minute <= 59)
+}
+
+fn required_time(body: &Value, key: &str) -> bool {
+    body.get(key).is_some_and(time_ok)
+}
+
+fn capacity_ok(body: &Value, key: &str) -> bool {
+    body.get(key)
+        .and_then(int_value)
+        .is_some_and(|n| (1..=100).contains(&n))
+}
+
+/// Retained `reason` (`z.string().trim().max(1000).default("")`): optional,
+/// trimmed length at most 1000. `request.create` instead requires 3..=1000.
+fn reason_ok(body: &Value, key: &str, min: usize, required: bool) -> bool {
+    match body.get(key) {
+        None => !required,
+        Some(value) => trimmed_len(value).is_some_and(|len| len >= min && len <= 1000),
+    }
+}
+
+fn iso_date_ok(body: &Value, key: &str) -> bool {
+    body.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|text| parse_date(text).is_some())
+}
+
+/// Mirror of the retained `rosterCommandSchema` discriminated union
+/// (`ui/lib/people-roster-domain.ts`), which the retained route applied
+/// before the command transaction (`VALIDATION_FAILED`, 422). Unknown keys
+/// are stripped by zod and ignored here; defaults are left to the command
+/// engine, which re-parses the forwarded body.
+pub fn validate_roster_command(body: &Value) -> Result<(), BusinessError> {
+    let fail = || Err(roster_command_invalid());
+    let Some(object) = body.as_object() else {
+        return fail();
+    };
+    let valid = match object.get("action").and_then(Value::as_str) {
+        Some("template.save") => {
+            required_id(body, "departmentId")
+                && optional_id(body, "id")
+                && optional_version(body, "expectedVersion")
+                && name_ok(body, "name")
+                && required_time(body, "startTime")
+                && required_time(body, "endTime")
+                && capacity_ok(body, "capacity")
+                && body.get("active").is_none_or(Value::is_boolean)
+        }
+        Some("week.create") => {
+            required_id(body, "departmentId")
+                && iso_date_ok(body, "weekStart")
+                && body.get("timezone").is_none_or(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|text| (1..=80).contains(&text.len()))
+                })
+                && optional_id(body, "copyWeekId")
+        }
+        Some("week.publish") => {
+            required_id(body, "id") && required_version(body, "expectedVersion")
+        }
+        Some("shift.save") => {
+            required_id(body, "weekId")
+                && required_version(body, "expectedVersion")
+                && optional_id(body, "id")
+                && optional_id(body, "templateId")
+                && iso_date_ok(body, "date")
+                && name_ok(body, "name")
+                && required_time(body, "startTime")
+                && required_time(body, "endTime")
+                && capacity_ok(body, "capacity")
+                && body.get("personIds").is_some_and(|value| {
+                    value
+                        .as_array()
+                        .is_some_and(|ids| ids.len() <= 100 && ids.iter().all(command_id))
+                })
+                && reason_ok(body, "reason", 0, false)
+        }
+        Some("shift.cancel") => {
+            required_id(body, "id")
+                && required_version(body, "expectedVersion")
+                && reason_ok(body, "reason", 0, false)
+        }
+        Some("request.create") => {
+            matches!(
+                object.get("kind").and_then(Value::as_str),
+                Some("extra" | "move" | "swap")
+            ) && optional_id(body, "sourceAssignmentId")
+                && required_id(body, "targetShiftId")
+                && optional_id(body, "targetAssignmentId")
+                && reason_ok(body, "reason", 3, true)
+        }
+        Some("request.decide") => {
+            required_id(body, "id")
+                && required_version(body, "expectedVersion")
+                && matches!(
+                    object.get("decision").and_then(Value::as_str),
+                    Some("accept" | "approve" | "reject" | "withdraw")
+                )
+                && reason_ok(body, "reason", 0, false)
+        }
+        _ => false,
+    };
+    if valid { Ok(()) } else { fail() }
+}
+
 pub fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
@@ -66,6 +247,15 @@ pub fn origin_forbidden() -> BusinessError {
         FailureKind::Forbidden,
         "ORIGIN_FORBIDDEN",
         "Use the application origin for this action.",
+    )
+}
+
+/// Retained beta-workspace gate (`actor.beta` in `rosterData`/`rosterCommand`).
+pub fn roster_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ROSTER_UNAVAILABLE",
+        "Rosters are unavailable in this workspace.",
     )
 }
 
@@ -229,6 +419,50 @@ mod tests {
         assert!(roster_pending("pending_manager"));
         assert!(roster_pending("pending_coworker"));
         assert!(!roster_pending("approved"));
+    }
+
+    #[test]
+    fn roster_command_schema_mirrors_the_retained_union() {
+        use serde_json::json;
+        for body in [
+            json!({"action":"template.save","departmentId":"dept-1","name":"Morning","startTime":"08:00","endTime":"16:00","capacity":3}),
+            json!({"action":"template.save","departmentId":"dept-1","id":"t-1","expectedVersion":2,"name":"Morning","startTime":"08:00","endTime":"16:00","capacity":100,"active":false}),
+            json!({"action":"week.create","departmentId":"dept-1","weekStart":"2026-11-23"}),
+            json!({"action":"week.create","departmentId":"dept-1","weekStart":"2026-11-23","timezone":"Asia/Bangkok","copyWeekId":"wk-1"}),
+            json!({"action":"week.publish","id":"wk-1","expectedVersion":1}),
+            json!({"action":"week.publish","id":"wk-1","expectedVersion":1.0}),
+            json!({"action":"shift.save","weekId":"wk-1","expectedVersion":1,"date":"2026-11-23","name":"Shift","startTime":"08:00","endTime":"16:00","capacity":2,"personIds":["p-1"]}),
+            json!({"action":"shift.cancel","id":"sh-1","expectedVersion":3,"reason":"Holiday"}),
+            json!({"action":"request.create","kind":"extra","targetShiftId":"sh-1","reason":"Can cover"}),
+            json!({"action":"request.decide","id":"rq-1","expectedVersion":1,"decision":"approve"}),
+            // Unknown keys are stripped by zod, not rejected.
+            json!({"action":"week.publish","id":"wk-1","expectedVersion":1,"extra":true}),
+        ] {
+            assert!(validate_roster_command(&body).is_ok(), "{body}");
+        }
+        for body in [
+            json!({}),
+            json!({"action":"bogus"}),
+            json!({"action":"week.publish","id":"wk-1"}),
+            json!({"action":"week.publish","id":"wk-1","expectedVersion":0}),
+            json!({"action":"week.publish","id":"wk-1","expectedVersion":1.5}),
+            json!({"action":"week.publish","id":"bad id","expectedVersion":1}),
+            json!({"action":"week.create","departmentId":"dept-1","weekStart":"2026-02-30"}),
+            json!({"action":"template.save","departmentId":"dept-1","name":"  ","startTime":"08:00","endTime":"16:00","capacity":3}),
+            json!({"action":"template.save","departmentId":"dept-1","name":"Morning","startTime":"24:00","endTime":"16:00","capacity":3}),
+            json!({"action":"template.save","departmentId":"dept-1","name":"Morning","startTime":"08:00","endTime":"16:00","capacity":101}),
+            json!({"action":"shift.save","weekId":"wk-1","expectedVersion":1,"date":"2026-11-23","name":"Shift","startTime":"08:00","endTime":"16:00","capacity":2,"personIds":"p-1"}),
+            json!({"action":"request.create","kind":"extra","targetShiftId":"sh-1","reason":"no"}),
+            json!({"action":"request.create","kind":"sideways","targetShiftId":"sh-1","reason":"Can cover"}),
+            json!({"action":"request.decide","id":"rq-1","expectedVersion":1,"decision":"maybe"}),
+        ] {
+            let error = validate_roster_command(&body).unwrap_err();
+            assert_eq!(error.code, "VALIDATION_FAILED", "{body}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{body}");
+        }
+        let many: Vec<Value> = (0..101).map(|i| json!(format!("p-{i}"))).collect();
+        let body = json!({"action":"shift.save","weekId":"wk-1","expectedVersion":1,"date":"2026-11-23","name":"Shift","startTime":"08:00","endTime":"16:00","capacity":2,"personIds":many});
+        assert!(validate_roster_command(&body).is_err());
     }
 
     #[test]

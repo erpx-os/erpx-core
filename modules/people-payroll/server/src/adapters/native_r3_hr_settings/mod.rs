@@ -1,7 +1,9 @@
 //! Native R3 owner slice for `GET .../people/hr-settings`.
 //!
-//! Query zod bounds and the one-branch refinement live in `domain` and
-//! mirror the retained route; the People-owned repository reads (r69
+//! Query zod bounds, the one-branch refinement and the retained
+//! application gates (Company scope, per-branch permissions, the
+//! permission-filtered topic list) live in `domain`/`http` and mirror
+//! the retained route and application; the People-owned repository reads (r69
 //! collection plans plus the landed lane-8 Rust reads) execute with sqlx
 //! in `postgres`. The branch aggregates mix those rows with cross-owner
 //! ports (company authority, staff settings, organization, leave
@@ -18,8 +20,9 @@ mod postgres;
 
 pub use application::{HrFuture, HrRepositoryPort, HrSettingsDataPort};
 pub use domain::{
-    HrActor, HrQuery, HrTarget, PEOPLE_HR_TOPICS, configuration_invalid, invalid_hr_setting,
-    not_found, parse_query, unavailable, valid_id, valid_slug,
+    HrActor, HrQuery, HrTarget, PEOPLE_HR_TOPICS, configuration_invalid, full_company,
+    hr_settings_forbidden, invalid_hr_setting, not_found, parse_query, require_permissions,
+    unavailable, valid_id, valid_slug, visible_topics,
 };
 pub use http::{HrPorts, router, router_with_ports};
 pub use postgres::{
