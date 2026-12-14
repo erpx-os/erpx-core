@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41381,
+    "revision": 41386,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T02:46:09.111Z",
-      "expiresAt": "2026-12-14T03:16:09.111Z",
+      "heartbeatAt": "2026-12-14T02:49:40.934Z",
+      "expiresAt": "2026-12-14T03:19:40.934Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:28:47.222Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289768,8 +289768,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423060,8 +423060,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:49:12.001Z",
-          "heartbeatAt": "2026-12-14T02:49:12.001Z",
-          "expiresAt": "2026-12-14T03:19:12.001Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424418,8 +424418,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:34.213Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424608,8 +424608,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:01.958Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425760,8 +425760,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:10.216Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426491,8 +426491,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:34:09.591Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426711,8 +426711,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:41:36.450Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -426850,8 +426850,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:08.013Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -427827,8 +427827,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:32:18.911Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428117,8 +428117,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:30:32.856Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -428925,24 +428925,48 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.collaboration.next-read-family-17"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:30:34.925Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "784082376d57eb0fb8b5b84960d954943e9c8ba5",
+        "lastPushedSha": "784082376d57eb0fb8b5b84960d954943e9c8ba5",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "784082376d57eb0fb8b5b84960d954943e9c8ba5",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Split SELECT ruler re-derived cb36d082ab vs stamp HEAD (W968): 10 Rust fragment kinds added, three policy files splice fetched segments, zero EXISTS/FROM/JOIN/WHERE/SELECT word hits in rewired files; byte-identity proven by pre-rewire probe."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib + 20-suite roster",
+            "result": "passed",
+            "sourceSha": "784082376d57eb0fb8b5b84960d954943e9c8ba5",
+            "note": "Cargo lib 760 passed; roster 101 passed 9 failed identical to stashed baseline (pre-existing env/hash drift); TS SQL audit 0."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "784082376d57eb0fb8b5b84960d954943e9c8ba5",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Split SELECT ruler re-derived cb36d082ab vs stamp HEAD (W968): 10 Rust fragment kinds added, three policy files splice fetched segments, zero EXISTS/FROM/JOIN/WHERE/SELECT word hits in rewired files; byte-identity proven by pre-rewire probe."
+          },
+          {
+            "command": "cargo test -p erpx-collaboration-server --lib + 20-suite roster",
+            "result": "passed",
+            "sourceSha": "784082376d57eb0fb8b5b84960d954943e9c8ba5",
+            "note": "Cargo lib 760 passed; roster 101 passed 9 failed identical to stashed baseline (pre-existing env/hash drift); TS SQL audit 0."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -428980,7 +429004,7 @@
         "resources": [
           "owner:collaboration"
         ],
-        "nextAction": "Proposed new entry, refined by census R8W802, corrected by R8W846, reconciled by R8W936. No entry with this id exists in the ledger at revision 41272 (4018 tasks, updatedAt 2026-12-14T02:27:31.741Z, ledger sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf); the lead creates the entry from this draft and pins baseSha at claim (recheck revision, counts and holders at stamp time, as the ledger and HEAD moved during prep). Predecessor retire.collaboration.next-read-family-17 is migrated at implementedCommit 94bda2dbcf2ed995522725be9cedb88ff87fcc1f with retirement:ts-statements for modules/collaboration/server/src/**/*.ts recorded 24 to 0; fam16 recorded 19 to 1 with the sole residual bound to fam17 (final-root-owner-projection-sources.ts, writes 1, removalTaskId retire.collaboration.next-read-family-17), so the residual chain closed 1 to 0. Census at worktree HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (modules/collaboration/server/src is clean in the worktree, so filesystem reads equal HEAD; recheck at claim): 320 TS files, 12127 lines; SELECT 2 split as 0 in code and 2 in doc comments, INSERT INTO 0, DELETE FROM 0, UPDATE word 0, executeCommand 1, FROM 1, JOIN 2, EXISTS 8, WHERE 5, UNION ALL 0, MATERIALIZED 0. Both SELECT hits and the executeCommand hit are doc comments (handover-receipts.ts line 8, work-task-read-policy.ts line 21, native-command-commit.ts line 63); canonical-read-heads.json holds the fam17 SELECT/FROM head and stays. Literal fragment text remains only in three policy composers: social-source-policy.ts (32 lines, sourceAccessSql line 14 and socialPostScope line 26, 10 nativeInboxSqlFragment calls and 1 operations read kind), work-social-read-policy.ts (103 lines, actorScope line 30, projectRead line 42, purchasedReadWhere line 47, pmsRead line 54, workSocialPresentation line 66, 23 fragment calls over 15 unique kinds), and work-task-read-policy.ts (23 lines, scopeFor line 12 with the LEFT JOIN origin guard at line 17, 2 fragment calls). Rust fragment successors already exist in notification_statement.rs (kind table near lines 1724-1790: social_purchase_actor_cte_head/close, social_purchase_actor_exists_head, social_purchase_actor_feature_head, workforce_actor_scope_exists_head, project_purchase_source_absent_head/join/tail, social_post_source_rows, social_post_source_absent_head/mid, social_post_source_pms_guard_head/mid, social_source_access_participants_head/tail, social_source_access_team_head/mid/tail, social_source_access_pms_tail_head/mid/company, social_task_origin_guard_head, social_operational_handover_cte/exists_head). Consumers keep the exported names and the {prefix,where,args} and {sql,bindings} shapes: collaboration social.ts, social-source.ts, social-home.ts, handover-receipts.ts, work-social-purchases.ts, work-social-draft-policy.ts, executive-main-evidence-sources.ts, executive-metric-projections.ts, profile-posts.ts, native-social-text.ts; operations executive-task-cohort.ts, handover-acknowledgement-read.ts, record-purchases.ts, task-attachment-purchases.ts, work-task-purchases.ts. Repin the 20 exact tests/unit/collaboration suites in allowedPaths. Overlap at snapshot: retire.operations.handover-access-fragments-sql is now migrated at implementedCommit b51b3d9d99a38c296b5ca1ee7423650973105d81 and lists social-source-policy.ts (handover leg at line 22/24), so it holds no active claim over that leg, and no in-progress or ready entry lists a roster path; held retire.collaboration.native-inbox-read lists notification_statement.rs; lead confirms the fragment-kind grain touches only the kind table near lines 1724-1790 and rechecks holders before claim. removalCondition: no template literal in social-source-policy.ts, work-social-read-policy.ts or work-task-read-policy.ts contains literal EXISTS, FROM, JOIN or WHERE fragment text (doc comments reworded with the builders), the audience, actor-scope, purchase, project, PMS, handover and task-origin predicates are served by Rust fragment or whole kinds with byte-identical rendered text and unchanged bind order for every consumer above, and retirement:ts-statements for the collaboration server scope stays at 0. Proposed guard at claim: that grep over the three files, bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/collaboration, cargo test -p erpx-collaboration-server, bun scripts/testing/ts-sql-execution-audit.ts, and retirement:ts-statements staying 0 with sourceSha set to the implementing commit. Lead confirms fragment-kind versus whole-kind grain before editing (the operations handover entry is already migrated, so no split is needed for that leg unless holders change at stamp time); no composition, register or public-shim edits by the worker."
+        "nextAction": "closed collab fam18 fragment-kind migration"
       },
       {
         "id": "retire.marketing.next-read-family-3",
@@ -429069,8 +429093,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:33:00.562Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429170,8 +429194,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:35:11.730Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429537,13 +429561,20 @@
       {
         "goalId": "G4",
         "owner": "collaboration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.collaboration.next-read-family-18"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:49:35.492Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -429611,8 +429642,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T02:43:38.479Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
+          "heartbeatAt": "2026-12-14T02:49:40.934Z",
+          "expiresAt": "2026-12-14T03:19:40.934Z",
           "generation": 356
         },
         "baseSha": null,
@@ -429728,20 +429759,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3523,
-      "migratedPackets": 3307,
+      "migratedPackets": 3308,
       "statusCounts": {
-        "pending": 56,
+        "pending": 55,
         "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3307,
+        "migrated": 3308,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:49:12.018Z",
+    "updatedAt": "2026-12-14T02:49:40.950Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
