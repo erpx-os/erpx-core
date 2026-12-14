@@ -9,7 +9,7 @@ pub use crate::adapters::postgres::migrations::{
     MigrationFile, MigrationRun, MigrationStatus, MigrationTrack, inspect_migrations,
     load_migrations, migrate_database,
 };
-pub use crate::adapters::postgres::pool::{DatabasePool, PoolLimits, connect_pool};
+pub use crate::adapters::postgres::pool::{DatabasePool, PoolLimits, connect_pool, connect_pool_lazy};
 pub use crate::adapters::postgres::request_lease::PgRequestLease;
 pub use crate::adapters::postgres::unit_of_work::{
     PgTransactionError, PgUnitOfWork, PgWorkFuture, SessionLock, TransactionOptions,

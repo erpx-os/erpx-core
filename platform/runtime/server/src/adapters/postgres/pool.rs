@@ -90,6 +90,35 @@ pub async fn connect_pool(
         gates: Arc::new(Mutex::new(HashMap::new())),
     })
 }
+pub fn connect_pool_lazy(
+    config: &DatabaseConfig,
+    limits: PoolLimits,
+) -> Result<DatabasePool, PersistenceError> {
+    if limits.max_connections == 0
+        || limits.max_connections > 64
+        || limits.acquire_timeout.is_zero()
+    {
+        return Err(PersistenceError::new("INVALID_POOL_LIMITS"));
+    }
+    let raw = PgPoolOptions::new()
+        .max_connections(limits.max_connections)
+        .acquire_timeout(limits.acquire_timeout)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::raw_sql(
+                    "SET TIME ZONE 'UTC'; SET statement_timeout = 30000; SET lock_timeout = 10000",
+                )
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_lazy_with(config.options.clone());
+    Ok(DatabasePool {
+        raw,
+        gates: Arc::new(Mutex::new(HashMap::new())),
+    })
+}
 /// A cancelled query may have acquired a session lock on the server already.
 /// Discard until the complete transaction and explicit unlock have been observed.
 pub(crate) struct SessionLease {

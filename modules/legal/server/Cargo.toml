@@ -60,6 +60,7 @@ erpx-files-server.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 uuid.workspace = true
+tower.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, optional = true }
