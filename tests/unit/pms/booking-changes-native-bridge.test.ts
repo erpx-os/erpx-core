@@ -1,114 +1,68 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { holdingHosts } from '@erpx/platform-contracts/holding-hosts';
+import { describe, expect, it } from 'vitest';
+import { expandNativeApiPaths, loadNativeApiPaths } from '../../../scripts/local/native-api-paths';
+import { nativeApiPath } from '../../../scripts/local/native-api-proxy';
 
-vi.mock('server-only', () => ({}));
-const nativeRequestMock = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeRequest: nativeRequestMock.request }));
-vi.mock('@erpx/identity-access-server/public/authorization', () => ({
-  requireWorkContext: async () => ({ holdingId: 'h001', holdingSlug: 'acme' }),
-}));
-vi.mock('@erpx/manage-erpx-server/public/public-origin', () => ({
-  requestPublicOrigin: () => 'https://acme.example.com',
-}));
+const read = (file: string) =>
+  readFileSync(fileURLToPath(new URL(`../../../${file}`, import.meta.url)), 'utf8');
+const exists = (file: string) =>
+  existsSync(fileURLToPath(new URL(`../../../${file}`, import.meta.url)));
 
-import { POST } from '../../../modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route';
-import { REFUND_CONTEXT_CONFIG_KEY } from '../../../modules/pms/server/src/adapters/native-refund-command';
+const cfg = loadNativeApiPaths(
+  fileURLToPath(new URL('../../../scripts/local/native-api-paths.json', import.meta.url)),
+);
+const env = {
+  NODE_ENV: 'test' as const,
+  ERPX_DEV_NATIVE_PATHS: expandNativeApiPaths(cfg, holdingHosts).paths,
+};
 
-const CONFIG_KEY = REFUND_CONTEXT_CONFIG_KEY;
-const config = (overrides: Record<string, unknown> = {}) =>
-  JSON.stringify({
-    privateBaseUrl: 'http://127.0.0.1:44994',
-    timeoutMs: 1000,
-    holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001' }],
-    ...overrides,
-  });
-const json = (status: number, value: unknown) =>
-  new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
-const params = { params: Promise.resolve({ holdingSlug: 'acme' }) };
-const request = (body: unknown, headers: Record<string, string> = {}) =>
-  new Request('https://acme.example.com/api/v1/holdings/acme/pms/booking-changes', {
-    method: 'POST',
-    headers: { origin: 'https://acme.example.com', 'content-type': 'application/json', cookie: '__Host-erpx-session=session', ...headers },
-    body: JSON.stringify(body),
-  });
-const BODY = { action: 'change-quote', reservationId: 'res-1', reason: 'Guest asked', items: [{ stayId: 'stay-1', room: { typeId: 't1' } }] };
-
-beforeEach(() => {
-  nativeRequestMock.request.mockReset();
-  process.env[CONFIG_KEY] = config();
-});
-afterEach(() => {
-  delete process.env[CONFIG_KEY];
-});
-
-describe('staff booking-changes native bridge', () => {
-  it('posts the raw body and idempotency key to the native booking-changes route and returns its data', async () => {
-    const calls: Array<{ url: URL; init: { method?: string; headers: Record<string, string>; body?: string } }> = [];
-    nativeRequestMock.request.mockImplementation(async (url: URL, init: never) => {
-      calls.push({ url, init });
-      return json(200, { data: { proposal: { reservationId: 'res-1' }, token: 'signed' }, context: {} });
-    });
-    const response = await POST(request(BODY, { 'Idempotency-Key': 'key-1' }), params);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ data: { proposal: { reservationId: 'res-1' }, token: 'signed' } });
-    expect(String(calls[0]!.url)).toBe('http://127.0.0.1:44994/api/v1/holdings/acme/pms/booking-changes');
-    expect(calls[0]!.init.method).toBe('POST');
-    expect(JSON.parse(calls[0]!.init.body!)).toEqual(BODY);
-    expect(calls[0]!.init.headers.host).toBe('acme.example.com');
-    expect(calls[0]!.init.headers.origin).toBe('https://acme.example.com');
-    expect(calls[0]!.init.headers['idempotency-key']).toBe('key-1');
-    expect(calls[0]!.init.headers.cookie).toContain('__Host-erpx-session');
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
+describe('PMS staff booking-changes Next route retirement', () => {
+  it('keeps the shared POST handler and the apps/pms re-export unresolvable', () => {
+    for (const file of [
+      'modules/pms/ui/src/routes/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts',
+      'apps/pms/src/app/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts',
+      'apps/compat/src/app/api/v1/holdings/[holdingSlug]/pms/booking-changes/route.ts',
+    ]) expect(exists(file), file).toBe(false);
+    expect(exists('modules/pms/server/src/adapters/pms_http.rs')).toBe(true);
   });
 
-  it('omits the idempotency header when the browser sent none (native collapses it to empty)', async () => {
-    nativeRequestMock.request.mockResolvedValue(json(200, { data: { proposal: {}, token: 't' }, context: {} }));
-    const response = await POST(request({ action: 'cancel-quote', reservationId: 'res-1', reason: 'Guest asked' }), params);
-    expect(response.status).toBe(200);
-    expect(nativeRequestMock.request.mock.calls[0][1].headers).not.toHaveProperty('idempotency-key');
+  it('pins the mounted Rust route, strict parser, composition backend and data envelope', () => {
+    const http = read('modules/pms/server/src/adapters/pms_http.rs');
+    expect(http).toContain(
+      '"/api/v1/holdings/{holding_slug}/pms/booking-changes",\n            post(staff_booking_change_command)',
+    );
+    expect(http).toContain('pub fn parse_staff_booking_change_command');
+    expect(http).toContain('async fn staff_booking_change_command');
+    expect(http).toContain('serde_json::json!({"data": self.data, "context": self.context})');
+    const backend = read('platform/composition/src/pms.rs');
+    expect(backend).toContain('fn staff_booking_change');
+    expect(backend).toContain('StaffBookingChangeOutcome::Quote(quoted)');
+    expect(backend).toContain('booking_response_data(&confirmed)');
+    expect(read('platform/composition/src/private_development_api.rs')).toContain(
+      'erpx_pms_server::public::pms_http::pms_http_router(pms_targets)',
+    );
   });
 
-  it('fails closed with 503 before transport when native configuration is absent or invalid', async () => {
-    delete process.env[CONFIG_KEY];
-    let response = await POST(request(BODY), params);
-    expect(response.status).toBe(503);
-    expect((await response.json()).error.code).toBe('NATIVE_PMS_STAFF_BOOKING_CHANGE_CONFIGURATION_REQUIRED');
-    process.env[CONFIG_KEY] = config({ privateBaseUrl: 'http://127.0.0.1:3100' });
-    response = await POST(request(BODY), params);
-    expect(response.status).toBe(503);
-    expect((await response.json()).error.code).toBe('NATIVE_PMS_STAFF_BOOKING_CHANGE_CONFIGURATION_INVALID');
-    process.env[CONFIG_KEY] = config({ holdings: [{ origin: 'https://other.example.com', holdingSlug: 'other', holdingId: 'h999' }] });
-    response = await POST(request(BODY), params);
-    expect(response.status).toBe(503);
-    expect((await response.json()).error.code).toBe('NATIVE_PMS_STAFF_BOOKING_CHANGE_TARGET_UNAVAILABLE');
-    expect(nativeRequestMock.request).not.toHaveBeenCalled();
+  it('keeps the browser command on the same POST URL with its idempotency key', () => {
+    const browser = read('modules/pms/ui/src/components/staff-booking-change.tsx');
+    expect(browser).toContain('/pms/booking-changes');
+    expect(browser).toContain("method:'POST'");
+    expect(browser).toContain("'Idempotency-Key':key.current");
   });
 
-  it('keeps the exact-origin gate before any native call', async () => {
-    const response = await POST(new Request('https://acme.example.com/api/v1/holdings/acme/pms/booking-changes', {
-      method: 'POST',
-      headers: { origin: 'https://attacker.example', 'content-type': 'application/json' },
-      body: JSON.stringify(BODY),
-    }), params);
-    expect(response.status).toBe(403);
-    expect((await response.json()).error.code).toBe('ORIGIN_FORBIDDEN');
-    expect(nativeRequestMock.request).not.toHaveBeenCalled();
-  });
-
-  it('passes through bounded native 4xx and fails closed on native 5xx and malformed success', async () => {
-    nativeRequestMock.request.mockResolvedValueOnce(json(422, { error: { code: 'PMS_STAFF_BOOKING_CHANGE_INVALID', message: 'Use one bounded staff booking change request.' } }));
-    let response = await POST(request({ action: 'change-quote', reservationId: 'res-1', reason: 'Guest asked', extra: 1 }), params);
-    expect(response.status).toBe(422);
-    expect((await response.json()).error.code).toBe('PMS_STAFF_BOOKING_CHANGE_INVALID');
-    nativeRequestMock.request.mockResolvedValueOnce(json(503, { error: { code: 'PMS_STAFF_BOOKING_CHANGE_UNAVAILABLE', message: 'The native staff booking change is unavailable.' } }));
-    response = await POST(request(BODY), params);
-    expect(response.status).toBe(503);
-    expect((await response.json()).error.code).toBe('NATIVE_PMS_STAFF_BOOKING_CHANGE_UNAVAILABLE');
-    nativeRequestMock.request.mockResolvedValueOnce(json(200, { data: undefined, context: {} }));
-    response = await POST(request(BODY), params);
-    expect(response.status).toBe(503);
-    expect((await response.json()).error.code).toBe('NATIVE_PMS_STAFF_BOOKING_CHANGE_RESPONSE_INVALID');
-    nativeRequestMock.request.mockRejectedValueOnce(new Error('connect refused'));
-    response = await POST(request(BODY), params);
-    expect(response.status).toBe(503);
+  it('routes only POST to booking-changes on every registered Holding', () => {
+    expect(cfg.holdingPaths?.filter((e) => e.path === 'pms/booking-changes')).toEqual([
+      { method: 'POST', path: 'pms/booking-changes' },
+    ]);
+    for (const { hostname, holdingSlug } of holdingHosts) {
+      const url = `/api/v1/holdings/${holdingSlug}/pms/booking-changes`;
+      expect(nativeApiPath(env, url, hostname, 'POST'), hostname).toBe(true);
+      expect(nativeApiPath(env, url, hostname, 'GET'), hostname).toBe(false);
+    }
+    expect(
+      nativeApiPath(env, '/api/v1/holdings/acme/pms/booking-changes', 'unregistered.example.test', 'POST'),
+    ).toBe(false);
   });
 });
