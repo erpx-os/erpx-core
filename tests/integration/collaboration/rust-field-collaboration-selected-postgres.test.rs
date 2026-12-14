@@ -2944,8 +2944,8 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
                 })
                 .unwrap()
         };
-        // Public lifecycle admission precedes shape validation. A client-provided
-        // package label never substitutes an authenticated Platform authority.
+        // Router B admission: Origin first, then shape validation, then authority.
+        // A client-provided package label never substitutes Platform authority.
         let anonymous = Request::builder()
             .method("POST")
             .uri("/api/v1/platform/commercial/packages/preview")
@@ -2955,8 +2955,8 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
             .body(Body::from("{}"))
             .unwrap();
         let denied =
-            no_charge_response(commercial.clone(), anonymous, StatusCode::UNAUTHORIZED).await;
-        assert_eq!(denied["error"]["code"], "UNAUTHENTICATED");
+            no_charge_response(commercial.clone(), anonymous, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert_eq!(denied["error"]["code"], "VALIDATION_FAILED");
         let foreign = Request::builder()
             .method("POST")
             .uri("/api/v1/platform/commercial/packages/preview")
@@ -6231,6 +6231,7 @@ async fn finance_service_invoice_workspace_actual_payment_files() {
         let mut config=private_configuration::document(&system.control,&system.holdings).await;config["fieldServiceReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);for flag in ["fieldServiceVisits","fieldServiceVisitCompletions","fieldServiceBillingReleases"]{config[flag]=serde_json::json!(["h001"]);}config["financeJournalReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);config["financeFieldServiceInvoiceReads"]=serde_json::json!(["h001"]);config["financeFieldServiceInvoicePosts"]=serde_json::json!(["h001"]);config["financeFieldServiceReceiptWrites"]=serde_json::json!(["h001"]);if actual_files||zero_demand{config["fieldServiceSourceRecordReads"]=serde_json::json!([{"holdingId":"h001","mode":"enforced"}]);}if actual_files {config["fieldServiceAgreementReviews"]=json!(["h001"]);config["fieldServiceOrderCancellations"]=json!(["h001"]);config["fieldServiceVisitRecoveries"]=json!(["h001"]);}if zero_demand || actual_files {
             config["accountSecurityKeys"]=json!({"current":"fixture","keys":[{"id":"fixture","keyHex":"07".repeat(32)}]});
             config["servicePackageLifecycle"]=json!({"providerHoldingId":"h001","holdingIds":["h001"],"reviewSecret":"fixture-only-secret-32-characters-minimum"});
+            config["commercialPackageGrants"]=json!({"reviewSecret":"fixture-only-commercial-grants-secret-32"});
             let mut no_keys=config.clone();no_keys.as_object_mut().unwrap().remove("accountSecurityKeys");assert!(DevelopmentApiConfiguration::parse(&no_keys.to_string()).is_err());
             let mut shadow=config.clone();shadow["fieldServiceSourceRecordReads"]=json!([{"holdingId":"h001","mode":"shadow"}]);assert!(DevelopmentApiConfiguration::parse(&shadow.to_string()).is_err());
         }let mut no_post=config.clone();no_post["financeFieldServiceInvoicePosts"]=serde_json::json!([]);assert!(DevelopmentApiConfiguration::parse(&no_post.to_string()).is_err());let mut duplicate=config.clone();duplicate["financeFieldServiceReceiptWrites"]=serde_json::json!(["h001","h001"]);assert!(DevelopmentApiConfiguration::parse(&duplicate.to_string()).is_err());

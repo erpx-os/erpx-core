@@ -17057,6 +17057,8 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 &axum::http::Method::POST,
                 "/api/v1/platform/commercial/packages/preview"
                     | "/api/v1/platform/commercial/packages/apply"
+                    | "/api/v1/platform/commercial/legacy-grants/preview"
+                    | "/api/v1/platform/commercial/legacy-grants/apply"
             )
         );
     let path_segments = path.split('/').collect::<Vec<_>>();

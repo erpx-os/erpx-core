@@ -2492,6 +2492,16 @@
       "path": "/api/v1/platform/commercial/packages/apply"
     },
     {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/legacy-grants/preview"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/commercial/legacy-grants/apply"
+    },
+    {
       "host": "acme.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/account/switcher-context"
