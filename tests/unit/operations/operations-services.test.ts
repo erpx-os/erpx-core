@@ -1,4 +1,16 @@
 import {describe,expect,test,vi} from 'vitest';
+// FU-C3 operations cutover: live purchased predicate now plans through the
+// async native client; answer it with the frozen sync builder so this suite
+// keeps asserting byte-identical composition (r25 precedent).
+vi.mock('@erpx/commercial-server/adapters/native-owner-read', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@erpx/commercial-server/adapters/native-owner-read')>();
+  const builder = await import('@erpx/commercial-server/adapters/purchased-capability-sql');
+  return {
+    ...original,
+    nativeCommercialCapabilityPredicate: async (company: string, capability: string, purpose: Parameters<typeof builder.purchasedCapabilityPredicate>[2], now: string) =>
+      builder.purchasedCapabilityPredicate(company, capability, purpose, now),
+  };
+});
 import {createStaffPolicyApplication,type StaffPolicyRepository} from "@erpx/operations-server/application/staff-policy";
 import {createStaffTasksApplication,type StaffTasksRepository} from "@erpx/operations-server/application/staff-tasks";
 import {createHandoverApplication} from "@erpx/operations-server/application/handover";
@@ -793,14 +805,13 @@ test('owner-version guard family renders all four sites byte-identically',()=>{
 
 describe('Operations read-tail r39 retirement',()=>{
   const source=(name:string)=>readFileSync(new URL(`../../../modules/operations/server/src/adapters/${name}`,import.meta.url),'utf8');
-  test('purchased actor-scope clock probe renders both readers byte-identically',()=>{
+  test('purchased actor-scope clock probe renders both readers byte-identically',async()=>{
     const where='<WHERE>';
     const purchased=` AND ${purchasedCapabilityPredicate('workforce_actor_scope.company_id','work.actions','history','workforce_actor_scope.now_ms')}`;
     const feature=` AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id','operations')}`;
-    expect(operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id','workspace_records.branch_id','workspace_records.department_id',where)).toBe(`EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,${packageClockSql} now_ms)workforce_actor_scope WHERE ${where}${purchased}${feature})`);
-    expect(operationsPurchasedActorScopeClockExists('?::text company_id','?::text branch_id','?::text department_id',where)).toBe(`EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,${packageClockSql} now_ms)workforce_actor_scope WHERE ${where}${purchased}${feature})`);
-    let code:unknown;try{operationsPurchasedActorScopeClockExists('a','b','c',where);}catch(error){code=(error as {code?:unknown}).code;}
-    expect(code).toBe('OPERATIONS_NATIVE_PLAN_UNAVAILABLE');
+    expect(await operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id','workspace_records.branch_id','workspace_records.department_id',where)).toBe(`EXISTS(SELECT 1 FROM(SELECT workspace_records.company_id company_id,workspace_records.branch_id,workspace_records.department_id,${packageClockSql} now_ms)workforce_actor_scope WHERE ${where}${purchased}${feature})`);
+    expect(await operationsPurchasedActorScopeClockExists('?::text company_id','?::text branch_id','?::text department_id',where)).toBe(`EXISTS(SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id,${packageClockSql} now_ms)workforce_actor_scope WHERE ${where}${purchased}${feature})`);
+    await expect(operationsPurchasedActorScopeClockExists('a','b','c',where)).rejects.toMatchObject({code:'OPERATIONS_NATIVE_PLAN_UNAVAILABLE'});
   });
   test('the record-workspace guard composes the canonical probe and keeps no local literal',()=>{
     const records=source('record-purchases.ts');

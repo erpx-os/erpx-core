@@ -52,7 +52,7 @@ export async function workSourceReadScope(database:SqlDatabase,actor:WorkContext
  const handbook=await handbookSourceReadScope(actor,surface);
  if(surface!=='records')return handbook;
  const current=await authority(actor),projectTaskExists=(await nativeOperationsReadSql('operations_rd_work_record_project_exists_records')).sql;
- return {where:`(module_id<>'operations' OR ${projectTaskExists} OR ${operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id','workspace_records.branch_id','workspace_records.department_id',current.where)}) AND ${handbook.where}`,args:[...current.args,...handbook.args]};
+ return {where:`(module_id<>'operations' OR ${projectTaskExists} OR ${await operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id','workspace_records.branch_id','workspace_records.department_id',current.where)}) AND ${handbook.where}`,args:[...current.args,...handbook.args]};
 }
 /** Fragment gate for the three probes below: the Rust template owns the
  *  fixed probe head/tail and the already-rendered scope fragment is spliced

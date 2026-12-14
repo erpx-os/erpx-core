@@ -1,5 +1,5 @@
 import 'server-only';
-import {packageClockSql,purchasedCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
+import {packageClockSql,nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {scheduledFeaturePredicate} from '@erpx/pms-server/public/feature-availability';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import type {StaffActor} from '@erpx/operations-server/domain/staff-policy';
@@ -99,10 +99,10 @@ export const operationsActorScopeInputExists = (where: string, fromSep = ' ', ta
  *  fragment contract for the two closed segment tuples (workspace records
  *  and bound input); the scope predicate and the purchased-history and
  *  feature clauses stay caller-computed. Every other tuple fails closed. */
-export const operationsPurchasedActorScopeClockExists = (company: string, branch: string, department: string, where: string) => {
+export const operationsPurchasedActorScopeClockExists = async (company: string, branch: string, department: string, where: string) => {
   const kind =
     company === 'workspace_records.company_id company_id' && branch === 'workspace_records.branch_id' && department === 'workspace_records.department_id' ? OPERATIONS_FRAGMENT_WORKFORCE_PURCHASED_CLOCK_WORKSPACE_HEAD
     : company === '?::text company_id' && branch === '?::text branch_id' && department === '?::text department_id' ? OPERATIONS_FRAGMENT_WORKFORCE_PURCHASED_CLOCK_BOUND_HEAD
     : unavailable();
-  return `${nativeOperationsFragment(kind)}${where} AND ${purchasedCapabilityPredicate('workforce_actor_scope.company_id', 'work.actions', 'history', 'workforce_actor_scope.now_ms')} AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id', 'operations')})`;
+  return `${nativeOperationsFragment(kind)}${where} AND ${await nativeCommercialCapabilityPredicate('workforce_actor_scope.company_id', 'work.actions', 'history', 'workforce_actor_scope.now_ms')} AND ${scheduledFeaturePredicate('workforce_actor_scope.company_id', 'operations')})`;
 };
