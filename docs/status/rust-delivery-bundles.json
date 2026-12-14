@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43149,
+    "revision": 43154,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:25:02.480Z",
-      "expiresAt": "2026-12-14T09:55:02.480Z",
+      "heartbeatAt": "2026-12-14T09:25:32.920Z",
+      "expiresAt": "2026-12-14T09:55:32.920Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -441778,15 +441778,43 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
         "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+        "lastPushedSha": "9e5a7a2f24d949d488911fcaab181959d8e76d0f",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (LANDED verdict): SELECT 0=0 across 320 TS files, executeCommand 0, past fam9 target 257->247; six audience/witness kinds registered in notification_statement.rs. Tests: native-audience-witness 4/4, native-messaging-attachment-projection 9/9, apps-messaging-route-gone 5/5 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (LANDED verdict): SELECT 0=0 across 320 TS files, executeCommand 0, past fam9 target 257->247; six audience/witness kinds registered in notification_statement.rs. Tests: native-audience-witness 4/4, native-messaging-attachment-projection 9/9, apps-messaging-route-gone 5/5 passed."
+          },
+          {
+            "command": "retirement:ts-statements modules/collaboration/server/src",
+            "result": "passed",
+            "sourceSha": "f2719fe6115ed3bf2a74103b7a6fec7cd16c31e7",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Zero-edit close (LANDED verdict): SELECT 0=0 across 320 TS files, executeCommand 0, past fam9 target 257->247; six audience/witness kinds registered in notification_statement.rs. Tests: native-audience-witness 4/4, native-messaging-attachment-projection 9/9, apps-messaging-route-gone 5/5 passed."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -441800,7 +441828,7 @@
         "resources": [
           "lane:zverify-retire-collaboration-next-read-family-9"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.collaboration.next-read-family-9: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Audience/source witness 257->247; next attachment witness projection",
+        "nextAction": "migrated twin close",
         "deliverables": "Zero-edit verification verdict for retire.collaboration.next-read-family-9: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Audience/source witness 257->247; next attachment witness projection",
         "scope": "Zero-edit verification verdict for retire.collaboration.next-read-family-9: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Audience/source witness 257->247; next attachment witness projection"
       },
@@ -443587,20 +443615,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3514,
+      "migratedPackets": 3515,
       "statusCounts": {
-        "pending": 31,
+        "pending": 30,
         "in_progress": 0,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3514,
+        "migrated": 3515,
         "blocked": 112,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:25:11.318Z",
+    "updatedAt": "2026-12-14T09:25:35.912Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
