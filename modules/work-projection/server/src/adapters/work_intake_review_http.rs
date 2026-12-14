@@ -642,6 +642,13 @@ mod tests {
                     currency: "THB".into(),
                     amount_minor: 500,
                     workflow_stage: "review".into(),
+                    attachments: vec![AttachmentFact {
+                        id: "f1".into(),
+                        original_name: "receipt.pdf".into(),
+                        media_type: Some("application/pdf".into()),
+                        bytes: 9,
+                        ..Default::default()
+                    }],
                     permitted_actions: vec!["approve".into()],
                     ..Default::default()
                 })
@@ -838,7 +845,15 @@ mod tests {
         assert_eq!(value["data"]["title"], "Cafe");
         assert_eq!(
             value["data"]["source"]["href"],
-            "/holdings/acme/expenses/e1"
+            "/holdings/acme/finance/documents/expenses/e1/overview"
+        );
+        assert_eq!(
+            value["data"]["evidence"][0]["href"],
+            "/holdings/acme/finance/documents/expenses/e1/overview#attachments"
+        );
+        assert_eq!(
+            value["data"]["evidence"][0]["contentHref"],
+            "/api/v1/holdings/acme/attachments/f1/content"
         );
         assert_eq!(value["data"]["permittedActions"], json!(["approve"]));
     }

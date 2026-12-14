@@ -11,5 +11,6 @@ pub use crate::adapters::native_r3_platform_page_layouts::{
     PlatformLayoutCommandContext, PlatformLayoutCommandQuery, PlatformLayoutContext,
     PlatformLayoutQuery, PlatformLayoutRead, command_hash, handle_command, hash_preimage,
     idempotency_conflict, layout_json, project, replay_snapshot, router, router_with_command,
-    router_with_ports, router_with_reader, validate, validate_command, version_conflict,
+    router_with_ports, router_with_reader, scope_fence, validate, validate_command,
+    version_conflict,
 };

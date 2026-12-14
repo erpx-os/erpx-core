@@ -16,6 +16,15 @@
 //! the platform assignment bound into the retained request hash. Mount
 //! [`router_with_command`] to serve GET and POST; the read-only [`router`]
 //! keeps POST fail-closed, exactly as the holdings read router does.
+//!
+//! Route-variant fences mirror the retained service exactly, in its order:
+//! unknown page `404 PAGE_LAYOUT_UNKNOWN`, then (after the composition
+//! session) cross-scope `403 LAYOUT_SCOPE` — this variant only admits
+//! `platform-` page keys — then the empty widget allow-list
+//! `403 PAGE_LAYOUT_FORBIDDEN`. No current configurable key carries the
+//! `platform-` prefix, so every key fails one of the first two fences today,
+//! exactly as in TypeScript; the data path below is retained unchanged for
+//! when the configurable catalogue gains a platform key.
 
 use crate::adapters::page_layouts_read::{PageLayoutRow, read_page_layout_rows, select_layouts};
 use crate::domain::navigation_wire::canonical_envelope;
@@ -68,20 +77,26 @@ pub struct PlatformLayoutQuery {
     pub can_publish: bool,
 }
 
-/// Fail closed before any SQL is planned: the page key must be an owner
-/// allow-list entry, scope identifiers must be bounded, and at least one widget
-/// must be available to the current role (the retained 403 parity).
+/// Fail closed before any SQL is planned, in the retained service's order:
+/// unknown page first (`404 PAGE_LAYOUT_UNKNOWN`), then bounded scope
+/// identifiers, then the role widget fence (`403 PAGE_LAYOUT_FORBIDDEN`).
 pub fn validate(query: &PlatformLayoutQuery) -> Result<(), BusinessError> {
+    if !is_configurable_page(&query.page_key) || query.page_key.len() > 128 {
+        return Err(unknown_page());
+    }
     if !valid_id(&query.company)
         || !valid_id(&query.user)
-        || !is_configurable_page(&query.page_key)
-        || query.page_key.len() > 128
         || query.base.is_empty()
         || query.base.len() > 200
-        || query.allowed_widget_ids.is_empty()
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
     {
         return Err(invalid());
+    }
+    if query.allowed_widget_ids.is_empty() {
+        return Err(forbidden(
+            "PAGE_LAYOUT_FORBIDDEN",
+            "This page is unavailable for your current role.",
+        ));
     }
     Ok(())
 }
@@ -92,6 +107,18 @@ fn unknown_page() -> BusinessError {
         "PAGE_LAYOUT_UNKNOWN",
         "This page has no configurable widgets.",
     )
+}
+
+/// Retained cross-scope fence for this variant: only `platform-` page keys
+/// belong to the platform workspace (`403 LAYOUT_SCOPE` in TypeScript).
+pub fn scope_fence(page_key: &str) -> Result<(), BusinessError> {
+    if !page_key.starts_with("platform-") {
+        return Err(forbidden(
+            "LAYOUT_SCOPE",
+            "This layout belongs to another workspace.",
+        ));
+    }
+    Ok(())
 }
 
 /// Project owner rows into the exact retained `LayoutSnapshot`. Versions come
@@ -150,10 +177,11 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 /// order: role widget fence, publish authority, required layout, widget
 /// availability. Scope identifiers use the same bounds as the read fence.
 pub fn validate_command(query: &PlatformLayoutCommandQuery) -> Result<(), BusinessError> {
+    if !is_configurable_page(&query.page_key) || query.page_key.len() > 128 {
+        return Err(unknown_page());
+    }
     if !valid_id(&query.company)
         || !valid_id(&query.user)
-        || !is_configurable_page(&query.page_key)
-        || query.page_key.len() > 128
         || query.base.is_empty()
         || query.base.len() > 200
         || query
@@ -723,13 +751,18 @@ fn json_response(status: StatusCode, value: Value) -> Response {
 }
 
 fn error_response(error: BusinessError) -> Response {
-    let status = match error.kind {
-        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
-        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
-        FailureKind::Forbidden => StatusCode::FORBIDDEN,
-        FailureKind::NotFound => StatusCode::NOT_FOUND,
-        FailureKind::Conflict => StatusCode::CONFLICT,
-        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+    // Retained `serviceCommandBody` oversize failure is HTTP 413, not 422.
+    let status = if error.code == "INPUT_TOO_LARGE" {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        match error.kind {
+            FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+            FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+            FailureKind::Forbidden => StatusCode::FORBIDDEN,
+            FailureKind::NotFound => StatusCode::NOT_FOUND,
+            FailureKind::Conflict => StatusCode::CONFLICT,
+            FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
     };
     json_response(
         status,
@@ -781,6 +814,7 @@ impl PlatformLayoutState {
             ));
         }
         let context = self.authority.context(host, page_key, headers).await?;
+        scope_fence(page_key)?;
         let query = PlatformLayoutQuery {
             company: context.company,
             page_key: page_key.to_owned(),
@@ -789,6 +823,7 @@ impl PlatformLayoutState {
             allowed_widget_ids: context.allowed_widget_ids,
             can_publish: context.can_publish,
         };
+        validate(&query)?;
         let rows = self.read.read(query.clone()).await?;
         let data = project(&rows, &query)?;
         validate_snapshot(&data)?;
@@ -839,6 +874,7 @@ impl PlatformLayoutState {
             _ => return Err(command_unavailable()),
         };
         let context = authority.context(host, page_key, headers).await?;
+        scope_fence(page_key)?;
         let query = PlatformLayoutCommandQuery {
             company: context.company,
             page_key: page_key.to_owned(),
@@ -1086,7 +1122,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_get_returns_the_exact_data_envelope_and_headers() {
+    async fn cross_scope_page_fails_closed_before_the_read() {
+        // TS parity: a configurable key outside the `platform-` scope is
+        // `403 LAYOUT_SCOPE` and never reaches the owner read.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (addr, server) = spawn(router_with(seen.clone())).await;
         let (status, head, value) = http(
@@ -1097,27 +1135,13 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 403);
+        assert_eq!(value["error"]["code"], "LAYOUT_SCOPE");
         let head = head.to_ascii_lowercase();
         assert!(head.contains("cache-control: private, no-store"));
         assert!(head.contains("referrer-policy: no-referrer"));
         assert!(head.contains("x-content-type-options: nosniff"));
-        assert_eq!(value.as_object().unwrap().len(), 1);
-        assert_eq!(value["data"]["version"], 2);
-        assert_eq!(value["data"]["organizationVersion"], 5);
-        assert_eq!(value["data"]["canPublish"], true);
-        assert_eq!(
-            value["data"]["personal"]["widgets"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(value["data"]["organization"]["widgets"][0]["id"], "w1");
-        assert_eq!(
-            seen.lock().unwrap().as_slice(),
-            ["erpx-platform:user-1:people-directory:/manage-erpx/platform"]
-        );
+        assert!(seen.lock().unwrap().is_empty());
         let _ = server.abort();
     }
 
@@ -1260,7 +1284,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wired_post_executes_the_owner_command_and_returns_its_snapshot() {
+    async fn cross_scope_post_fails_closed_before_dispatch() {
+        // TS parity: the scope fence precedes command validation and the
+        // owner writer is never dispatched for a cross-scope key.
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (addr, server) = spawn(router_with_command_ports(seen.clone())).await;
         let body = r#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[{"id":"w1","columns":6,"height":null,"hidden":false}]}}"#;
@@ -1275,19 +1301,13 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 403);
+        assert_eq!(value["error"]["code"], "LAYOUT_SCOPE");
         assert!(
             head.to_ascii_lowercase()
                 .contains("cache-control: private, no-store")
         );
-        assert_eq!(value.as_object().unwrap().len(), 1);
-        assert_eq!(value["data"]["version"], 3);
-        assert_eq!(value["data"]["personal"]["widgets"][0]["id"], "w1");
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].0, "wp-layout:save:1");
-        assert_eq!(seen[0].1.len(), 64);
-        assert!(seen[0].2);
+        assert!(seen.lock().unwrap().is_empty());
         let _ = server.abort();
     }
 
@@ -1334,6 +1354,20 @@ mod tests {
         )
         .await;
         assert_eq!(status, 422);
+        let oversize = "x".repeat(BODY_LIMIT + 1);
+        let (status, _, value) = http(
+            addr,
+            post(
+                "admin.jesadakorn.com",
+                "/api/v1/platform/page-layouts/people-directory",
+                Some("wp-layout:save:1"),
+                Some("https://admin.jesadakorn.com"),
+                &oversize,
+            ),
+        )
+        .await;
+        assert_eq!(status, 413);
+        assert_eq!(value["error"]["code"], "INPUT_TOO_LARGE");
         assert!(seen.lock().unwrap().is_empty());
         let _ = server.abort();
     }
@@ -1381,15 +1415,17 @@ mod tests {
             can_publish: true,
         };
         assert!(validate(&query).is_ok());
+        assert_eq!(
+            scope_fence("people-directory").unwrap_err().code,
+            "LAYOUT_SCOPE"
+        );
+        assert!(scope_fence("platform-home").is_ok());
         let mut bad = query.clone();
         bad.page_key = "platform-home".into();
-        assert_eq!(
-            validate(&bad).unwrap_err().code,
-            "PLATFORM_LAYOUT_READ_INVALID"
-        );
+        assert_eq!(validate(&bad).unwrap_err().code, "PAGE_LAYOUT_UNKNOWN");
         let mut bad = query.clone();
         bad.allowed_widget_ids.clear();
-        assert!(validate(&bad).is_err());
+        assert_eq!(validate(&bad).unwrap_err().code, "PAGE_LAYOUT_FORBIDDEN");
         let mut bad = query;
         bad.user = "../bad".into();
         assert!(validate(&bad).is_err());

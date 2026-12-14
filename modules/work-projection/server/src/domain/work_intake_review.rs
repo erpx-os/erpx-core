@@ -10,7 +10,7 @@
 //! module opens no transaction, reads no session and grants nothing.
 
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
@@ -162,6 +162,65 @@ pub fn encode_uri_component(value: &str) -> String {
     out
 }
 
+/// Record segments `canonicalUiHref` never expands to a detail page.
+const REVIEW_RECORD_RESERVED: [&str; 7] = [
+    "new", "current", "archived", "settings", "history", "runs", "drafts",
+];
+
+/// Whether `base` has the `workspaceBase(publicScope(actor))` shape
+/// `canonicalUiHref` parses: `/holdings/{slug}` plus optional branch
+/// and department segments.
+fn is_workspace_base(base: &str) -> bool {
+    let Some(rest) = base.strip_prefix("/holdings/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().any(|part| part.is_empty()) {
+        return false;
+    }
+    matches!(
+        parts.as_slice(),
+        [_] | [_, "branches", _] | [_, "departments", _] | [_, "branches", _, "departments", _]
+    )
+}
+
+/// `canonicalUiHref("{base}/{segment}/{encodeURIComponent(id)}")` for
+/// the review source link, as built by `getWorkReview` before the
+/// route envelope re-canonicalizes it (idempotent). Workspace bases
+/// map the legacy segment to its registered collection and append
+/// `/overview` for record ids; the platform scope rewrites to the
+/// erpx-management workspace with segments kept; every other base
+/// passes through unchanged, matching the TS parser.
+pub fn canonical_review_href(base: &str, kind: ReviewKind, id: &str) -> String {
+    let segment = kind.href_segment();
+    let encoded = encode_uri_component(id);
+    let raw = format!("{base}/{segment}/{encoded}");
+    if id == ".." {
+        // URL resolution pops the segment; TS declines to rewrite.
+        return raw;
+    }
+    if base == "/platform" {
+        return format!("/holdings/erpx/erpx-management/{segment}/{encoded}");
+    }
+    if !is_workspace_base(base) {
+        return raw;
+    }
+    let mapped = match segment {
+        "expenses" => "finance/documents/expenses",
+        "staff-tasks" => "projects-routines/tasks",
+        "requests" => "services/desk",
+        other => other,
+    };
+    if id == "." {
+        return format!("{base}/{mapped}/");
+    }
+    if REVIEW_RECORD_RESERVED.contains(&encoded.as_str()) {
+        format!("{base}/{mapped}/{encoded}")
+    } else {
+        format!("{base}/{mapped}/{encoded}/overview")
+    }
+}
+
 /// The intake branch selected after the capability gate, with the
 /// requested kind echoed into the response payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -226,6 +285,147 @@ pub fn intake_leave_data(
         "userId": user_id,
         "assignmentId": assignment_id,
     })
+}
+
+pub const NO_STAFF_MESSAGE: &str = "HR setup required: your account must be linked to one active employee or contractor engagement in this company.";
+pub const NO_POLICY_MESSAGE: &str =
+    "HR setup required: a leave policy has not been assigned to your active engagement.";
+
+/// UTC calendar date for an epoch-millisecond instant, matching the
+/// retired `new Date(now).toISOString().slice(0, 10)` derivation.
+pub fn utc_date(now_ms: i64) -> String {
+    let (year, month, day) = utc_ymd(now_ms);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// UTC full year for the same instant, matching `getUTCFullYear()`.
+pub fn utc_year(now_ms: i64) -> i32 {
+    utc_ymd(now_ms).0
+}
+
+/// Howard Hinnant's civil-from-days algorithm; no timezone dependency.
+fn utc_ymd(now_ms: i64) -> (i32, u8, u8) {
+    let days = now_ms.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (year as i32, month as u8, day as u8)
+}
+
+/// Owner facts for the request-page options shaping: organization
+/// nodes, the Commerce currency and the service-workspace staff scope
+/// (`Some` replaces the selected branch/department, as retained).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestPageOptionsFacts {
+    pub nodes: Value,
+    pub currency: Option<String>,
+    pub company_id: String,
+    pub user_id: String,
+    pub assignment_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub service_scope: Option<(Option<String>, Option<String>)>,
+}
+
+/// `requestPageOptions` payload shaping from
+/// `application/request-page.ts`: currency falls back to `""`.
+pub fn intake_request_page_options(facts: &RequestPageOptionsFacts) -> Value {
+    let (branch_id, department_id) = match &facts.service_scope {
+        Some((branch, department)) => (branch.clone(), department.clone()),
+        None => (facts.branch_id.clone(), facts.department_id.clone()),
+    };
+    json!({
+        "nodes": facts.nodes,
+        "branchId": branch_id,
+        "departmentId": department_id,
+        "companyId": facts.company_id,
+        "userId": facts.user_id,
+        "assignmentId": facts.assignment_id,
+        "currency": facts.currency.clone().unwrap_or_default(),
+    })
+}
+
+/// Owner facts for the leave-summary assembly: the policy projection
+/// (`{id,name,version,timezone}`), balance views (`{type,...}`),
+/// request rows and holidays as JSON values, plus the composition
+/// purchase controls when package enforcement supplies them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveSummaryAssembly {
+    pub staff_linked: bool,
+    pub policy: Option<Value>,
+    pub balances: Vec<Value>,
+    pub requests: Vec<Value>,
+    pub holidays: Vec<Value>,
+    pub purchase: Option<Value>,
+}
+
+/// Retained `leaveSummary` shaping: a missing staff link or policy
+/// yields the fixed setup payload, upcoming keeps approved requests
+/// ending on or after `today`, pending keeps `pending_approval`, and
+/// history keeps every request row.
+pub fn assemble_intake_leave_summary(
+    now_ms: i64,
+    today: &str,
+    facts: LeaveSummaryAssembly,
+) -> Value {
+    let purchase = facts.purchase.clone();
+    let with_purchase = |mut body: Value| {
+        if let (Some(purchase), Value::Object(map)) = (&purchase, &mut body) {
+            map.insert("purchase".into(), purchase.clone());
+        }
+        body
+    };
+    if !facts.staff_linked {
+        return with_purchase(json!({
+            "asOf": now_ms,
+            "setupRequired": true,
+            "setupMessage": NO_STAFF_MESSAGE,
+            "policy": Value::Null,
+            "balances": [],
+            "upcoming": [],
+            "pending": [],
+            "history": [],
+            "holidays": [],
+        }));
+    }
+    let assigned = facts.policy.is_some();
+    let upcoming: Vec<Value> = facts
+        .requests
+        .iter()
+        .filter(|row| {
+            row.get("state").and_then(Value::as_str) == Some("approved")
+                && row
+                    .get("end_date")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| row.get("start_date").and_then(Value::as_str).unwrap_or(""))
+                    >= today
+        })
+        .cloned()
+        .collect();
+    let pending: Vec<Value> = facts
+        .requests
+        .iter()
+        .filter(|row| row.get("state").and_then(Value::as_str) == Some("pending_approval"))
+        .cloned()
+        .collect();
+    with_purchase(json!({
+        "asOf": now_ms,
+        "setupRequired": !assigned,
+        "setupMessage": if assigned { Value::Null } else { json!(NO_POLICY_MESSAGE) },
+        "policy": facts.policy,
+        "balances": if assigned { facts.balances } else { Vec::new() },
+        "upcoming": upcoming,
+        "pending": pending,
+        "history": facts.requests,
+        "holidays": if assigned { facts.holidays } else { Vec::new() },
+    }))
 }
 
 /// Actor fields hashed by `workforcePresentationContext` (people-payroll
@@ -539,11 +739,7 @@ pub async fn assemble_work_review(
     kind: ReviewKind,
     id: &str,
 ) -> Result<Value, BusinessError> {
-    let href = format!(
-        "{base}/{}/{}",
-        kind.href_segment(),
-        encode_uri_component(id)
-    );
+    let href = canonical_review_href(base, kind, id);
     let mut source = Map::from_iter([
         ("kind".to_owned(), json!(kind.as_str())),
         ("id".to_owned(), json!(id)),
@@ -1098,6 +1294,101 @@ mod tests {
     }
 
     #[test]
+    fn request_page_options_shaping_matches_the_application() {
+        let facts = RequestPageOptionsFacts {
+            nodes: json!([{"id": "n1"}]),
+            currency: None,
+            company_id: "c1".into(),
+            user_id: "u1".into(),
+            assignment_id: "a1".into(),
+            branch_id: Some("b-selected".into()),
+            department_id: Some("d-selected".into()),
+            service_scope: None,
+        };
+        let options = intake_request_page_options(&facts);
+        assert_eq!(options["branchId"], "b-selected");
+        assert_eq!(options["departmentId"], "d-selected");
+        assert_eq!(options["currency"], "");
+        let mut service = facts.clone();
+        service.currency = Some("THB".into());
+        service.service_scope = Some((Some("b-staff".into()), None));
+        let options = intake_request_page_options(&service);
+        assert_eq!(options["branchId"], "b-staff");
+        assert_eq!(options["departmentId"], Value::Null);
+        assert_eq!(options["currency"], "THB");
+    }
+
+    #[test]
+    fn leave_summary_assembly_matches_the_retained_application() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(1_763_000_000_000), "2025-11-13");
+        assert_eq!(utc_year(1_763_000_000_000), 2025);
+        let requests = vec![
+            json!({"id": "r1", "state": "approved", "start_date": "2025-11-10", "end_date": "2025-11-20"}),
+            json!({"id": "r2", "state": "approved", "start_date": "2025-11-01", "end_date": "2025-11-02"}),
+            json!({"id": "r3", "state": "pending_approval", "start_date": "2025-12-01", "end_date": null}),
+            json!({"id": "r4", "state": "approved", "start_date": "2025-11-13", "end_date": null}),
+        ];
+        let summary = assemble_intake_leave_summary(
+            1_763_000_000_000,
+            "2025-11-13",
+            LeaveSummaryAssembly {
+                staff_linked: true,
+                policy: Some(
+                    json!({"id": "p1", "name": "Standard", "version": 1, "timezone": "Asia/Bangkok"}),
+                ),
+                balances: vec![json!({"type": {"id": "t1"}, "available": 8.0})],
+                requests: requests.clone(),
+                holidays: vec![json!({"holiday_date": "2025-11-25", "name": "Holiday"})],
+                purchase: None,
+            },
+        );
+        assert_eq!(summary["asOf"].as_i64(), Some(1_763_000_000_000));
+        assert_eq!(summary["setupRequired"], false);
+        assert_eq!(summary["setupMessage"], Value::Null);
+        assert_eq!(summary["upcoming"].as_array().unwrap().len(), 2);
+        assert_eq!(summary["pending"][0]["id"], "r3");
+        assert_eq!(summary["history"].as_array().unwrap().len(), 4);
+        assert_eq!(summary["holidays"].as_array().unwrap().len(), 1);
+        assert!(summary.get("purchase").is_none());
+
+        let summary = assemble_intake_leave_summary(
+            1_763_000_000_000,
+            "2025-11-13",
+            LeaveSummaryAssembly {
+                staff_linked: true,
+                policy: None,
+                balances: vec![json!({"type": {"id": "t1"}})],
+                requests,
+                holidays: vec![json!({"holiday_date": "2025-11-25"})],
+                purchase: Some(json!({"newWork": true, "revision": "r9"})),
+            },
+        );
+        assert_eq!(summary["setupRequired"], true);
+        assert_eq!(summary["setupMessage"], json!(NO_POLICY_MESSAGE));
+        assert!(summary["balances"].as_array().unwrap().is_empty());
+        assert!(summary["holidays"].as_array().unwrap().is_empty());
+        assert_eq!(summary["history"].as_array().unwrap().len(), 4);
+        assert_eq!(summary["purchase"]["revision"], "r9");
+
+        let summary = assemble_intake_leave_summary(
+            42,
+            "1970-01-01",
+            LeaveSummaryAssembly {
+                staff_linked: false,
+                policy: None,
+                balances: vec![],
+                requests: vec![],
+                holidays: vec![],
+                purchase: None,
+            },
+        );
+        assert_eq!(summary["setupRequired"], true);
+        assert_eq!(summary["setupMessage"], json!(NO_STAFF_MESSAGE));
+        assert_eq!(summary["policy"], Value::Null);
+    }
+
+    #[test]
     fn minor_decimal_and_labels_match_ts() {
         assert_eq!(minor_to_decimal(0), "0.00");
         assert_eq!(minor_to_decimal(5), "0.05");
@@ -1142,6 +1433,13 @@ mod tests {
                 tax_minor: 700,
                 request_kind: "payment".into(),
                 workflow_stage: "accounts_review".into(),
+                attachments: vec![AttachmentFact {
+                    id: "f1".into(),
+                    original_name: "receipt.pdf".into(),
+                    media_type: Some("application/pdf".into()),
+                    bytes: 9,
+                    ..Default::default()
+                }],
                 permitted_actions: vec!["approve".into()],
                 ..Default::default()
             }),
@@ -1169,9 +1467,135 @@ mod tests {
             value["fullReviewReason"],
             "Review accounting details and payment evidence in the full expense workspace."
         );
-        assert_eq!(value["source"]["href"], "/holdings/acme/expenses/e1");
+        assert_eq!(
+            value["source"]["href"],
+            "/holdings/acme/finance/documents/expenses/e1/overview"
+        );
         assert_eq!(value["source"]["version"], 3);
         assert_eq!(value["steps"][0]["person"], "Pat");
+        assert_eq!(
+            value["evidence"][0]["href"],
+            "/holdings/acme/finance/documents/expenses/e1/overview#attachments"
+        );
+        assert_eq!(
+            value["evidence"][0]["contentHref"],
+            "/api/v1/holdings/acme/attachments/f1/content"
+        );
+        assert_eq!(
+            value["evidence"][0]["previewHref"],
+            "/api/v1/holdings/acme/attachments/f1/content?variant=preview"
+        );
+    }
+
+    #[test]
+    fn canonical_review_href_matches_ts_canonical_ui_href() {
+        let base = "/holdings/acme";
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Expense, "e1"),
+            "/holdings/acme/finance/documents/expenses/e1/overview"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Leave, "l1"),
+            "/holdings/acme/tasks/people_payroll/l1/overview"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::StaffTask, "t1"),
+            "/holdings/acme/projects-routines/tasks/t1/overview"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::PurchaseRequest, "r1"),
+            "/holdings/acme/services/desk/r1/overview"
+        );
+        assert_eq!(
+            canonical_review_href("/holdings/acme/branches/main", ReviewKind::Expense, "e1"),
+            "/holdings/acme/branches/main/finance/documents/expenses/e1/overview"
+        );
+        assert_eq!(
+            canonical_review_href("/holdings/acme/departments/hr", ReviewKind::StaffTask, "t1"),
+            "/holdings/acme/departments/hr/projects-routines/tasks/t1/overview"
+        );
+        // Reserved record segments keep the mapped collection, no /overview.
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Expense, "new"),
+            "/holdings/acme/finance/documents/expenses/new"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Leave, "current"),
+            "/holdings/acme/tasks/people_payroll/current"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Expense, "overview"),
+            "/holdings/acme/finance/documents/expenses/overview/overview"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Expense, "a b/c?d"),
+            "/holdings/acme/finance/documents/expenses/a%20b%2Fc%3Fd/overview"
+        );
+        // URL dot-segment resolution in TS canonicalUiHref.
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Expense, "."),
+            "/holdings/acme/finance/documents/expenses/"
+        );
+        assert_eq!(
+            canonical_review_href(base, ReviewKind::Expense, ".."),
+            "/holdings/acme/expenses/.."
+        );
+        // Platform scope rewrites to erpx-management, segments kept.
+        assert_eq!(
+            canonical_review_href("/platform", ReviewKind::Expense, "e1"),
+            "/holdings/erpx/erpx-management/expenses/e1"
+        );
+        assert_eq!(
+            canonical_review_href("/platform", ReviewKind::Leave, "l1"),
+            "/holdings/erpx/erpx-management/tasks/people_payroll/l1"
+        );
+        // Non-workspace bases pass through unchanged.
+        assert_eq!(
+            canonical_review_href("", ReviewKind::StaffTask, "t1"),
+            "/staff-tasks/t1"
+        );
+        assert_eq!(
+            canonical_review_href("/holdings/acme/", ReviewKind::Expense, "e1"),
+            "/holdings/acme//expenses/e1"
+        );
+    }
+
+    #[test]
+    fn leave_review_evidence_href_is_canonical() {
+        let ports = FakePorts {
+            leave: Some(LeaveDetailFact {
+                number: "LV-1".into(),
+                created_by: "u9".into(),
+                state: "pending".into(),
+                version: 1,
+                handover_note: "handoff".into(),
+                start_date: "2026-01-05".into(),
+                requested_units: "2".into(),
+                ..Default::default()
+            }),
+            flow: Some(flow(1)),
+            ..Default::default()
+        };
+        let value = block_on(assemble_work_review(
+            &ports,
+            "/holdings/acme",
+            "c1",
+            ReviewKind::Leave,
+            "l1",
+        ))
+        .unwrap();
+        assert_eq!(
+            value["evidence"][0]["href"],
+            "/holdings/acme/tasks/people_payroll/l1/overview#evidence"
+        );
+        assert_eq!(
+            value["evidence"][0]["contentHref"],
+            "/api/v1/holdings/acme/attachment-links/file-1/content?variant=original"
+        );
+        assert_eq!(
+            value["evidence"][0]["previewHref"],
+            "/api/v1/holdings/acme/attachment-links/file-1/content?variant=preview"
+        );
     }
 
     #[test]
@@ -1215,7 +1639,7 @@ mod tests {
         assert_eq!(value["reasonMinimum"]["approve"], 0);
         assert_eq!(
             value["source"]["href"],
-            "/holdings/acme/tasks/people_payroll/l1"
+            "/holdings/acme/tasks/people_payroll/l1/overview"
         );
     }
 

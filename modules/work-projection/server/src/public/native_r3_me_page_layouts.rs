@@ -9,5 +9,5 @@ pub use crate::adapters::native_r3_me_page_layouts::{
     MeLayoutCommandContext, MeLayoutCommandQuery, MeLayoutContext, MeLayoutQuery, MeLayoutRead,
     PgMeLayoutCommand, PgMeLayoutRead, command_hash, handle_command, hash_preimage,
     idempotency_conflict, layout_json, project, replay_snapshot, router, router_with_ports,
-    validate, validate_command, version_conflict,
+    scope_fence, validate, validate_command, version_conflict,
 };
