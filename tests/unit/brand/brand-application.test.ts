@@ -175,11 +175,14 @@ describe("Retired TS brand image normalization", () => {
     expect(http).not.toContain("branding/read-port");
     expect(http).not.toContain("struct ReadPortInput");
     expect(http).not.toContain("planned.sql");
-    // W96: the TS projection wrapper is retired; the platform metrics
-    // consumer binds executeBrandMetric(kind, a, ...) directly and the
-    // native port owns the registered kinds.
+    // Brand executive-metric caller cutover: the platform metrics
+    // consumer binds the owner port as owner17; the brand adapter binds
+    // executeBrandMetric(kind, a, ...) and the native port owns the kinds.
     const consumer = await readFile(new URL("../../../platform/runtime/server/src/adapters/executive/metrics.ts", import.meta.url), "utf8");
-    expect(consumer).toContain("executeBrandMetric(kind, a");
+    expect(consumer).not.toContain("executeBrandMetric(kind, a");
+    expect(consumer).toContain("readExecutiveMetricProjection as owner17");
+    const adapter = await readFile(new URL("../../../modules/brand/server/src/adapters/executive-metric-projections.ts", import.meta.url), "utf8");
+    expect(adapter).toContain("executeBrandMetric(kind, a");
     expect(ports).toContain("export async function executeBrandMetric(");
   });
   test("retires the dead TS setPublishedBrandIdentityForTest test seam to the native owner", async () => {

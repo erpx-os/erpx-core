@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
     "./adapters/native-brand-management": "./src/adapters/native-brand-management.ts",
     "./adapters/native-brand-read-ports": "./src/adapters/native-brand-read-ports.ts",
     "./adapters/native-lane-39/client": "./src/adapters/native-lane-39/client.ts",
@@ -14,7 +15,8 @@
     "./public/native-brand-management": "./src/public/native-brand-management.ts",
     "./public/native-brand-read-ports": "./src/public/native-brand-read-ports.ts",
     "./public/native-lane-39/evidence-client": "./src/public/native-lane-39/evidence-client.ts",
-    "./public/branding": "./src/public/branding.ts"
+    "./public/branding": "./src/public/branding.ts",
+    "./public/executive-metric-projections": "./src/public/executive-metric-projections.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
