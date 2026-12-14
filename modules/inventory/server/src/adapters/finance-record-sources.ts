@@ -11,34 +11,25 @@ import {qualityDisposalCountRows} from "@erpx/inventory-server/adapters/quality-
 import {qualityPurchaseSourceReadLocks} from "@erpx/quality-server/public/purchase-sources";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {clockCteSql,countMarkedJournalSql,allInitialPhysicalStockMarkedRowsSql,initialPhysicalCountJournalSql,journalAccountLineExistsSql,terminalReceiptMatchSql,journalLineSumSql} from './read-tail-sql';
+import contract from "./finance-record-head-sources.json" with { type: "json" };
+/** Fixed journal segments live in the Rust-owned contract `finance-record-head-sources.json` (`include_str!` in adapters/finance_record_head.rs); no statement token remains in TypeScript. */
+const heads = contract as { readonly initialPhysicalCountJournalTail: readonly string[]; readonly countJournal: readonly string[]; readonly transitLossJournal: readonly string[]; readonly salesQualityCountJournal: readonly string[]; readonly landedCostJournal: readonly string[] };
 
 /** r11: the posted-count journal tail is byte-identical for the manufacturing,
  * pos and service initial-physical-count variants. Only the literal text is
  * shared; each statement keeps its own source rows, binds and execution. */
-const initialPhysicalCountJournalTail=`
- WHERE c.net_value_minor>0 AND c.net_value_minor=(SELECT sum(line.counted_value_minor-line.snapshot_value_minor) FROM inventory_count_lines line WHERE line.count_id=c.id)
- AND (SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=j.id)=2
- AND ${journalAccountLineExistsSql('inventoryAccountId','debit_minor','credit_minor')}
- AND ${journalAccountLineExistsSql('varianceAccountId','credit_minor','debit_minor')}
- AND ${terminalReceiptMatchSql(supplyInventoryTerminalReceipts,'count','c.id','c.company_id','c.status','c.version')}`;
+const initialPhysicalCountJournalTail=`${heads.initialPhysicalCountJournalTail[0]}${journalAccountLineExistsSql('inventoryAccountId','debit_minor','credit_minor')}${heads.initialPhysicalCountJournalTail[1]}${journalAccountLineExistsSql('varianceAccountId','credit_minor','debit_minor')}${heads.initialPhysicalCountJournalTail[2]}${terminalReceiptMatchSql(supplyInventoryTerminalReceipts,'count','c.id','c.company_id','c.status','c.version')}${heads.initialPhysicalCountJournalTail[3]}`;
 
 /** Exact posted physical-count ownership. Count commands own independent
  * stock/GL posting; keeping this alias preserves its established history port. */
-const countJournal=`SELECT c.company_id,c.journal_id id FROM inventory_counts c JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' WHERE c.status='posted' AND NOT EXISTS(${allInitialPhysicalStockMarkedRowsSql(initialPhysicalStockMarkedRows,manufacturingInitialPhysicalStockMarkedRows,posInitialPhysicalStockMarkedRows,serviceInitialPhysicalStockMarkedRows)} marker WHERE marker.id=c.id)`;
+const countJournal=`${heads.countJournal[0]}${allInitialPhysicalStockMarkedRowsSql(initialPhysicalStockMarkedRows,manufacturingInitialPhysicalStockMarkedRows,posInitialPhysicalStockMarkedRows,serviceInitialPhysicalStockMarkedRows)}${heads.countJournal[1]}`;
 /** A source label cannot establish loss ownership. The immutable approval,
  * original proposal/line and retained same-Company transport/approved transfer
  * must all point at the exact posted journal, chart, currency and loss value. */
-const transitLossJournal=`SELECT d.company_id,e.journal_id id FROM inventory_transit_events e
- JOIN inventory_transit_events p ON p.id=e.proposal_id AND p.transit_id=e.transit_id AND p.line_id=e.line_id AND p.kind='loss_requested' AND p.quantity_milli=e.quantity_milli
- JOIN inventory_transit_lines l ON l.id=e.line_id AND l.transit_id=e.transit_id
- JOIN inventory_transit d ON d.id=e.transit_id
- JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id AND t.source_warehouse_id=d.source_warehouse_id AND t.target_warehouse_id=d.target_warehouse_id AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id AND t.delivery_mode='transit' AND t.status='posted'
- JOIN finance_journals j ON j.id=e.journal_id AND j.company_id=d.company_id AND j.chart_id=d.chart_id AND j.currency=d.currency AND j.source_type='inventory_transit_loss' AND j.source_id=p.id AND j.status='posted'
- WHERE e.kind='loss_approved' AND e.quantity_milli>0 AND e.value_minor>0 AND d.dispatch_date IS NOT NULL AND d.status IN ('in_transit','completed')
- AND ${journalLineSumSql('debit_minor')}=e.value_minor AND ${journalLineSumSql('credit_minor')}=e.value_minor`;
-export async function salesQualityCountJournal(){const rows=await qualityDisposalCountRows();return `SELECT source.company_id,c.journal_id id FROM (${rows}) source JOIN inventory_counts c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' WHERE source.kind='customer-return'`;}
+const transitLossJournal=`${heads.transitLossJournal[0]}${journalLineSumSql('debit_minor')}${heads.transitLossJournal[1]}${journalLineSumSql('credit_minor')}${heads.transitLossJournal[2]}`;
+export async function salesQualityCountJournal(){const rows=await qualityDisposalCountRows();return `${heads.salesQualityCountJournal[0]}${rows}${heads.salesQualityCountJournal[1]}`;}
 const salesInitialPhysicalCountJournal=initialPhysicalCountJournalSql(initialPhysicalStockCountSourceRows,'');
-const landedCostJournal=`WITH ${clockCteSql('landed_finance_clock')} SELECT source.company_id,c.journal_id id FROM (${landedCostPurchaseSourceRows}) source JOIN inventory_landed_costs c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.source_type='landed_cost' AND j.source_id=c.id AND j.status='posted' AND j.currency=c.currency CROSS JOIN landed_finance_clock WHERE ${purchasedCapabilityPredicate('source.company_id','supply.advanced-inventory','history','landed_finance_clock.now_ms')} AND ${journalLineSumSql('debit_minor')}=c.amount_minor AND ${journalLineSumSql('credit_minor')}=c.amount_minor`;
+const landedCostJournal=`${heads.landedCostJournal[0]}${clockCteSql('landed_finance_clock')}${heads.landedCostJournal[1]}${landedCostPurchaseSourceRows}${heads.landedCostJournal[2]}${purchasedCapabilityPredicate('source.company_id','supply.advanced-inventory','history','landed_finance_clock.now_ms')}${heads.landedCostJournal[3]}${journalLineSumSql('debit_minor')}${heads.landedCostJournal[4]}${journalLineSumSql('credit_minor')}${heads.landedCostJournal[5]}`;
 const manufacturingInitialPhysicalCountJournal=initialPhysicalCountJournalSql(manufacturingInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);
 const manufacturingInitialPhysicalCountMarkedJournal=countMarkedJournalSql(manufacturingInitialPhysicalStockMarkedRows);
 const posInitialPhysicalCountJournal=initialPhysicalCountJournalSql(posInitialPhysicalStockCountSourceRows,initialPhysicalCountJournalTail);

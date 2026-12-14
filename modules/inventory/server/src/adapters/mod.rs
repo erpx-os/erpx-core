@@ -87,3 +87,4 @@ pub(crate) mod native_transfer_options;
 pub(crate) mod native_landed_options;
 pub(crate) mod native_service_spares;
 pub(crate) mod owner_projection_head;
+pub(crate) mod finance_record_head;

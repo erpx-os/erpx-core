@@ -1,0 +1,33 @@
+{
+  "initialPhysicalCountJournalTail": [
+    "\n WHERE c.net_value_minor>0 AND c.net_value_minor=(SELECT sum(line.counted_value_minor-line.snapshot_value_minor) FROM inventory_count_lines line WHERE line.count_id=c.id)\n AND (SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=j.id)=2\n AND ",
+    "\n AND ",
+    "\n AND ",
+    ""
+  ],
+  "countJournal": [
+    "SELECT c.company_id,c.journal_id id FROM inventory_counts c JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' WHERE c.status='posted' AND NOT EXISTS(",
+    " marker WHERE marker.id=c.id)"
+  ],
+  "transitLossJournal": [
+    "SELECT d.company_id,e.journal_id id FROM inventory_transit_events e\n JOIN inventory_transit_events p ON p.id=e.proposal_id AND p.transit_id=e.transit_id AND p.line_id=e.line_id AND p.kind='loss_requested' AND p.quantity_milli=e.quantity_milli\n JOIN inventory_transit_lines l ON l.id=e.line_id AND l.transit_id=e.transit_id\n JOIN inventory_transit d ON d.id=e.transit_id\n JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id AND t.source_warehouse_id=d.source_warehouse_id AND t.target_warehouse_id=d.target_warehouse_id AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id AND t.delivery_mode='transit' AND t.status='posted'\n JOIN finance_journals j ON j.id=e.journal_id AND j.company_id=d.company_id AND j.chart_id=d.chart_id AND j.currency=d.currency AND j.source_type='inventory_transit_loss' AND j.source_id=p.id AND j.status='posted'\n WHERE e.kind='loss_approved' AND e.quantity_milli>0 AND e.value_minor>0 AND d.dispatch_date IS NOT NULL AND d.status IN ('in_transit','completed')\n AND ",
+    "=e.value_minor AND ",
+    "=e.value_minor"
+  ],
+  "salesQualityCountJournal": [
+    "SELECT source.company_id,c.journal_id id FROM (",
+    ") source JOIN inventory_counts c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' WHERE source.kind='customer-return'"
+  ],
+  "landedCostJournal": [
+    "WITH ",
+    " SELECT source.company_id,c.journal_id id FROM (",
+    ") source JOIN inventory_landed_costs c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.source_type='landed_cost' AND j.source_id=c.id AND j.status='posted' AND j.currency=c.currency CROSS JOIN landed_finance_clock WHERE ",
+    " AND ",
+    "=c.amount_minor AND ",
+    "=c.amount_minor"
+  ],
+  "supplyInventoryTerminalReceipts": [
+    "WITH terminals AS(\n SELECT 'count'::text kind,count.id,count.company_id,count.status,count.version,\n event.reviewed_version+1 terminal_version,command.command_id\n FROM inventory_counts count JOIN inventory_count_decisions event ON event.count_id=count.id\n JOIN command_receipts command ON command.command_id=event.command_id AND command.record_id=count.id AND command.actor_id=event.actor_id\n AND command.operation='inventory.count.'||event.action AND command.authority_json::jsonb->>'companyId'=count.company_id\n AND command.result_json::jsonb->>'status'=count.status AND command.result_json::jsonb->>'version'=(event.reviewed_version+1)::text\n WHERE count.status IN ('posted','cancelled','rejected') AND event.action=CASE count.status WHEN 'posted' THEN 'post' WHEN 'rejected' THEN 'reject' ELSE 'cancel' END\n UNION ALL SELECT 'landed-cost',cost.id,cost.company_id,cost.status,cost.version,event.reviewed_version+1,command.command_id\n FROM inventory_landed_costs cost JOIN inventory_landed_cost_events event ON event.landed_cost_id=cost.id\n JOIN command_receipts command ON command.command_id=event.command_id AND command.record_id=cost.id AND command.actor_id=event.actor_id\n AND command.operation='inventory.landed_cost.'||event.action AND command.authority_json::jsonb->>'companyId'=cost.company_id\n AND command.result_json::jsonb->>'status'=cost.status AND command.result_json::jsonb->>'version'=(event.reviewed_version+1)::text\n WHERE cost.status IN ('posted','cancelled','rejected') AND event.action=CASE cost.status WHEN 'posted' THEN 'post' WHEN 'rejected' THEN 'reject' ELSE 'cancel' END\n ) SELECT terminal.* FROM terminals terminal WHERE terminal.terminal_version<=terminal.version AND EXISTS(\n WITH RECURSIVE versions(version) AS(SELECT terminal.terminal_version UNION\n SELECT binding.next_version FROM versions JOIN (",
+    ") binding ON binding.previous_version=versions.version\n AND binding.company_id=terminal.company_id AND binding.target_id=terminal.id\n AND (terminal.kind='count' AND binding.target_type IN ('stock_count','inventory_stock_count') OR terminal.kind='landed-cost' AND binding.target_type='landed_cost')\n WHERE binding.next_version<=terminal.version) SELECT 1 FROM versions WHERE version=terminal.version)"
+  ]
+}

@@ -96,3 +96,4 @@ pub mod native_transfer_options;
 pub mod native_landed_options;
 pub mod native_service_spares;
 pub mod owner_projection_head;
+pub mod finance_record_head;
