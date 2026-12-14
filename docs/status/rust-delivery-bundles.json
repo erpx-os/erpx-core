@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41196,
+    "revision": 41205,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424587,24 +424587,54 @@
       {
         "goalId": "G4",
         "owner": "pos",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.pos.next-read-family-8"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:30:46.861Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "d400654717025795e7032cfefae009b082391567",
+        "implementedCommit": "e8340c24c35a1062eae9d97f79651b253336f504",
+        "lastPushedSha": "e8340c24c35a1062eae9d97f79651b253336f504",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-pos-server owner_projection_fragments",
+            "result": "passed",
+            "sourceSha": "e8340c24c35a1062eae9d97f79651b253336f504"
+          },
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/pos/read-tail-r47-addon-dedupe.test.ts",
+            "result": "passed",
+            "sourceSha": "e8340c24c35a1062eae9d97f79651b253336f504"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "e8340c24c35a1062eae9d97f79651b253336f504"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/pos/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "e8340c24c35a1062eae9d97f79651b253336f504",
+            "before": 2,
+            "after": 2,
+            "residual": [
+              {
+                "path": "e8340c24c35a1062eae9d97f79651b253336f504:modules/pos/server/src/adapters/native-pos-core-statement.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.next-read-family-10",
+                "removalCondition": "Bound follow-up removes at its claim (Train R8-210)."
+              },
+              {
+                "path": "e8340c24c35a1062eae9d97f79651b253336f504:modules/pos/server/src/adapters/room-charge-reversal-queue.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pos.next-read-family-10",
+                "removalCondition": "Bound follow-up removes at its claim (Train R8-210)."
+              }
+            ]
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": {
@@ -424636,7 +424666,7 @@
           "owner:pos",
           "owner:inventory"
         ],
-        "nextAction": "Next-read family after retire.pos.next-read-family-8: at HEAD bc3e0a99e448 the addonRestaurant* keys of owner-projection-fragments.json carry 98 SELECT occurrences in 7 keys (SalesSource 3, PaymentsSource 4, FulfillmentsSource 3, ReservationsSource 4, StockMovesSource 4, RequiredPostingsSource 31, PostingsSource 49), returned as SQL text by posAddonPackageSettlementSources('pos-restaurant') in adapters/addon-package-obligations.ts and pinned against obligation_reads::settlement_sources. Cut the remaining text-embedding consumers to the native obligation row bridge (native-pos-obligation-statement.ts) with per-consumer whole-kind equivalence, then delete the 7 JSON keys and Rust struct fields. Held: inventory hospitality-addon-package-obligations.ts imports the symbol without calling it in the census-HEAD body (dead import per the pos adapter doc) - confirm at claim and drop the import instead of porting a consumer. Sequenced after family 8 because both edit the same JSON contract, Rust struct, and fragment test pins; re-derive at claim HEAD."
+        "nextAction": "Migrated R8-210"
       },
       {
         "goalId": "G4",
@@ -425870,24 +425900,31 @@
         "resources": [
           "owner:platform_administration"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:41:38.052Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "status": "migrated",
+        "claim": null,
+        "baseSha": "a67277716d86e407e88d9901304e40d3832d652c",
+        "implementedCommit": "ea2987425558e4a4959ed09630afd2fcd13f4fb0",
+        "lastPushedSha": "ea2987425558e4a4959ed09630afd2fcd13f4fb0",
+        "checks": [
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "ea2987425558e4a4959ed09630afd2fcd13f4fb0"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/platform-administration/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "ea2987425558e4a4959ed09630afd2fcd13f4fb0",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Census R8W623 at c562cc193884a587f15a9ce016313ff3314ae0cd: 3 bare SELECT occurrences on 3 lines in 1 file (git grep -o ruler, owner total 3); SELECT-space ruler already 0 and strict audit TS_SQL_EXECUTION_AUDIT:0. All 3 are JSDoc comments in release-predicate.ts (line 49 SELECT-head, line 51 SELECT-1 head, line 57 same SELECT-1 head) above releaseTableExistsSql/derivedSourceExistsSql; rendered statement bytes live in platform-read-head-sources.json and release-predicate-sources.json and are unchanged by this family. Reword the three comment mentions only (lowercase select-head wording); do not touch rendered strings, contracts, or the retained renderer. No test pins these comment strings at HEAD. Proposed guard at claim: bare SELECT count 3 before, 0 after over modules/platform-administration/server/src/**/*.ts, with the owner /SELECT /g test pin staying 0. Lead adds claim/baseSha before editing; no composition or register edits by worker."
+        "nextAction": "Migrated R8-212"
       },
       {
         "goalId": "G4",
@@ -427544,22 +427581,34 @@
       {
         "goalId": "G4",
         "owner": "procurement",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:28:09.609Z",
-          "heartbeatAt": "2026-12-14T01:44:44.788Z",
-          "expiresAt": "2026-12-14T02:14:44.788Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "79ef392b50f86c1f8a217c3aa6a55dbbae46bc55",
+        "implementedCommit": "01526ea4e5afd863b5c9a18ba344234e1fb0d31c",
+        "lastPushedSha": "01526ea4e5afd863b5c9a18ba344234e1fb0d31c",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-procurement-server --lib",
+            "result": "passed",
+            "sourceSha": "01526ea4e5afd863b5c9a18ba344234e1fb0d31c"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "01526ea4e5afd863b5c9a18ba344234e1fb0d31c"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/procurement/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "01526ea4e5afd863b5c9a18ba344234e1fb0d31c",
+            "before": 2,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [
           {
             "path": "modules/procurement/server/src/adapters/record-purchases.ts",
@@ -427587,7 +427636,7 @@
         "resources": [
           "owner:procurement"
         ],
-        "nextAction": "Census bound at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (lane R8W686): fam2 migrated (002f930a52) leaves 0 true-executed SELECTs in 74 TS files (split ruler 1 comment at commerce-source-locks.ts:5). Secondary residue is TS predicate composition: record-purchases.ts:41 builds the scope WHERE text and bind tail in TS around Rust fragments (purchase-clock fam2, supplier-bill owner via bill-source-sql.ts) and identity-owned assignmentReadSql (modules/identity-access/server/src/adapters/record-source-authority.ts). Consumers append scope.args as tail binds to mode-selected native kinds (calendar facts) or splice scope.where (procurementSourceReadScope into collaboration inbox/staff-notifications). Plan whole-predicate procurement_frag_* kinds per mode/permission/surface following the fam2 per-alias precedent, then delete the template. Held lead decisions at claim: kind enumeration versus mode binds; owner:identity_access resource for the assignment fragment; owner:collaboration widening for inbox/staff-notifications call sites. Writer surface (rfqs.ts procurement_stmt_* via UI bridge, supplier-promises, employee-request links) is excluded: bound to retire.procurement.rfq-writers, retire.procurement.supplier-promise-evidence and retire.procurement.employee-request-links. Re-derive at claim HEAD."
+        "nextAction": "Migrated R8-211"
       },
       {
         "goalId": "G4",
@@ -427788,20 +427837,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3282,
+      "migratedPackets": 3285,
       "statusCounts": {
         "pending": 62,
-        "in_progress": 16,
+        "in_progress": 13,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3282,
+        "migrated": 3285,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:51:24.023Z",
+    "updatedAt": "2026-12-14T01:55:44.941Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
