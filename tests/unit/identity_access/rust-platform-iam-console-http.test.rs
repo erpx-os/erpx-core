@@ -7,9 +7,8 @@
 //! do not prove the Account session or Platform actor resolution
 //! owned by composition.
 use erpx_identity_access_server::public::iam_console_http::{
-    IamConsoleHttpBackend, IamConsoleHttpCommand, IamConsoleHttpFuture,
-    IamConsoleHttpResponse, IamPlatformConsoleHttpRequest, IamPlatformConsoleHttpTarget,
-    iam_platform_console_http_router,
+    IamConsoleHttpBackend, IamConsoleHttpCommand, IamConsoleHttpFuture, IamConsoleHttpResponse,
+    IamPlatformConsoleHttpRequest, IamPlatformConsoleHttpTarget, iam_platform_console_http_router,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -30,19 +29,33 @@ fn label(command: &IamConsoleHttpCommand) -> String {
         IamConsoleHttpCommand::Inspector { input } => {
             let mut keys: Vec<&String> = input.as_object().unwrap().keys().collect();
             keys.sort();
-            format!("inspector|{}", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(","))
+            format!(
+                "inspector|{}",
+                keys.iter()
+                    .map(|k| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
         }
         IamConsoleHttpCommand::MatrixExport { assignment_ids } => {
             format!("matrix|{}", assignment_ids.join(","))
         }
-        IamConsoleHttpCommand::Grant { idempotency_key, .. } => format!("grant|{idempotency_key}"),
-        IamConsoleHttpCommand::Mapping { idempotency_key, .. } => {
+        IamConsoleHttpCommand::Grant {
+            idempotency_key, ..
+        } => format!("grant|{idempotency_key}"),
+        IamConsoleHttpCommand::Mapping {
+            idempotency_key, ..
+        } => {
             format!("mapping|{idempotency_key}")
         }
-        IamConsoleHttpCommand::Migration { idempotency_key, .. } => {
+        IamConsoleHttpCommand::Migration {
+            idempotency_key, ..
+        } => {
             format!("migration|{idempotency_key}")
         }
-        IamConsoleHttpCommand::Emergency { idempotency_key, .. } => {
+        IamConsoleHttpCommand::Emergency {
+            idempotency_key, ..
+        } => {
             format!("emergency|{idempotency_key}")
         }
         IamConsoleHttpCommand::ReviewEvidence {
@@ -78,10 +91,11 @@ impl IamConsoleHttpBackend for Probe {
     ) -> IamConsoleHttpFuture<'a, IamConsoleHttpResponse> {
         Box::pin(async move {
             let cookie = request.headers.get("cookie").and_then(|v| v.to_str().ok());
-            self.seen
-                .lock()
-                .unwrap()
-                .push(format!("{}|{}|{cookie:?}", request.host, label(&request.command)));
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{cookie:?}",
+                request.host,
+                label(&request.command)
+            ));
             if self.fail {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
@@ -139,18 +153,33 @@ fn platform_console_configuration_requires_distinct_exact_hosts_and_origins() {
     };
     assert!(iam_platform_console_http_router(vec![target(HOST, ORIGIN)]).is_ok());
     assert!(iam_platform_console_http_router(vec![]).is_ok());
-    let duplicate = iam_platform_console_http_router(vec![target(HOST, ORIGIN), target(HOST, ORIGIN)])
-        .unwrap_err();
-    assert_eq!(duplicate.code, "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID");
-    assert_eq!(duplicate.message, "Use exact distinct registered Platform Host targets.");
-    let mismatch = iam_platform_console_http_router(vec![target(HOST, "https://other.example.test")])
-        .unwrap_err();
-    assert_eq!(mismatch.code, "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID");
-    let http = iam_platform_console_http_router(vec![target(HOST, "http://erpx-internal.example.test")])
-        .unwrap_err();
+    let duplicate =
+        iam_platform_console_http_router(vec![target(HOST, ORIGIN), target(HOST, ORIGIN)])
+            .unwrap_err();
+    assert_eq!(
+        duplicate.code,
+        "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID"
+    );
+    assert_eq!(
+        duplicate.message,
+        "Use exact distinct registered Platform Host targets."
+    );
+    let mismatch =
+        iam_platform_console_http_router(vec![target(HOST, "https://other.example.test")])
+            .unwrap_err();
+    assert_eq!(
+        mismatch.code,
+        "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID"
+    );
+    let http =
+        iam_platform_console_http_router(vec![target(HOST, "http://erpx-internal.example.test")])
+            .unwrap_err();
     assert_eq!(http.code, "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID");
     let empty_host = iam_platform_console_http_router(vec![target("", ORIGIN)]).unwrap_err();
-    assert_eq!(empty_host.code, "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID");
+    assert_eq!(
+        empty_host.code,
+        "IAM_PLATFORM_CONSOLE_HTTP_CONFIGURATION_INVALID"
+    );
 }
 
 async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value, String) {
@@ -221,14 +250,24 @@ async fn platform_console_router_forwards_all_commands_with_exact_origin() {
         let (status, value, headers) = http(addr, get(&path, HOST, Some(ORIGIN))).await;
         assert_eq!(status, 200, "{path}");
         assert_eq!(value, ok, "{path}");
-        assert!(headers.contains("cache-control: private, no-store"), "{path}");
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{path}"
+        );
         assert!(headers.contains("referrer-policy: no-referrer"), "{path}");
-        assert!(headers.contains("x-content-type-options: nosniff"), "{path}");
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{path}"
+        );
     }
 
     let (status, _, headers) = http(
         addr,
-        get(&format!("{base}/matrix/export?assignment=a1&assignment=a2"), HOST, Some(ORIGIN)),
+        get(
+            &format!("{base}/matrix/export?assignment=a1&assignment=a2"),
+            HOST,
+            Some(ORIGIN),
+        ),
     )
     .await;
     assert_eq!(status, 200);
@@ -267,8 +306,12 @@ async fn platform_console_router_forwards_all_commands_with_exact_origin() {
                 format!("{HOST}|mapping|platform-mapping-key-1|Some(\"erpx=session\")"),
                 format!("{HOST}|migration|platform-migration-key-1|Some(\"erpx=session\")"),
                 format!("{HOST}|emergency|platform-emergency-key-1|Some(\"erpx=session\")"),
-                format!("{HOST}|review-evidence|rev-1|platform-evidence-key-1|Some(\"erpx=session\")"),
-                format!("{HOST}|migration-evidence|mig-1|platform-evidence-key-2|Some(\"erpx=session\")"),
+                format!(
+                    "{HOST}|review-evidence|rev-1|platform-evidence-key-1|Some(\"erpx=session\")"
+                ),
+                format!(
+                    "{HOST}|migration-evidence|mig-1|platform-evidence-key-2|Some(\"erpx=session\")"
+                ),
             ]
         );
     }
@@ -310,7 +353,11 @@ async fn platform_console_router_rejects_unknown_hosts_origins_keys_bodies_and_q
 
     for raw in [
         get(&format!("{base}/overview"), HOST, None),
-        get(&format!("{base}/overview"), HOST, Some("https://other.example.test")),
+        get(
+            &format!("{base}/overview"),
+            HOST,
+            Some("https://other.example.test"),
+        ),
         post(
             &format!("{base}/assignments"),
             HOST,
@@ -325,15 +372,15 @@ async fn platform_console_router_rejects_unknown_hosts_origins_keys_bodies_and_q
     }
 
     for (path, expected_code) in [
-        (format!("{base}/overview?foo=bar"), "IAM_CONSOLE_INPUT_INVALID"),
+        (
+            format!("{base}/overview?foo=bar"),
+            "IAM_CONSOLE_INPUT_INVALID",
+        ),
         (
             format!("{base}/audit?search=a&search=b"),
             "IAM_CONSOLE_INPUT_INVALID",
         ),
-        (
-            format!("{base}/matrix/export"),
-            "EXPORT_SELECTION_REQUIRED",
-        ),
+        (format!("{base}/matrix/export"), "EXPORT_SELECTION_REQUIRED"),
     ] {
         let (status, body, _) = http(addr, get(&path, HOST, Some(ORIGIN))).await;
         assert_eq!(status, 422, "{path}");
@@ -342,7 +389,13 @@ async fn platform_console_router_rejects_unknown_hosts_origins_keys_bodies_and_q
 
     let (status, body, _) = http(
         addr,
-        post(&format!("{base}/assignments"), HOST, Some(ORIGIN), None, "{}"),
+        post(
+            &format!("{base}/assignments"),
+            HOST,
+            Some(ORIGIN),
+            None,
+            "{}",
+        ),
     )
     .await;
     assert_eq!(status, 422);

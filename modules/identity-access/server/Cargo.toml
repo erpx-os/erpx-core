@@ -323,6 +323,14 @@ name = "account_entry_http"
 path = "../../../tests/unit/identity_access/rust-account-entry-http.test.rs"
 
 [[test]]
+name = "iam_platform_console_http"
+path = "../../../tests/unit/identity_access/rust-platform-iam-console-http.test.rs"
+
+[[test]]
+name = "iam_platform_assignment_user_http"
+path = "../../../tests/unit/identity_access/rust-platform-iam-assignment-user-http.test.rs"
+
+[[test]]
 name = "iam_console"
 path = "tests/iam_console.rs"
 

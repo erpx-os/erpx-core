@@ -10,12 +10,12 @@
 //! composition responsibility, exactly as in `user_access`: these
 //! functions run inside the caller's transaction and never commit.
 use crate::domain::iam_console::{
-    AuditCursor, EvidenceInput, EvidenceTarget, EvaluateActor, IamConsoleActor, InspectorInput,
-    MigrationInput, audit_needle, authorize, bool_of, build_matrix_csv, can_read_company,
-    decision_scope, decision_source, evaluate_access, format_audit_cursor, int_of, my_access_company,
-    my_access_identity, parse_audit_cursor, parse_emergency_target, parse_evidence_input,
-    parse_inspector_input, parse_mapping_input, parse_migration_input, record_permissions,
-    require_fresh, row_is_active, assert_company_scope, iam_permission, text_of,
+    AuditCursor, EvaluateActor, EvidenceInput, EvidenceTarget, IamConsoleActor, InspectorInput,
+    MigrationInput, assert_company_scope, audit_needle, authorize, bool_of, build_matrix_csv,
+    can_read_company, decision_scope, decision_source, evaluate_access, format_audit_cursor,
+    iam_permission, int_of, my_access_company, my_access_identity, parse_audit_cursor,
+    parse_emergency_target, parse_evidence_input, parse_inspector_input, parse_mapping_input,
+    parse_migration_input, record_permissions, require_fresh, row_is_active, text_of,
 };
 use crate::domain::permission_catalog::PermissionNamespace;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -24,7 +24,8 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 
-pub type IamConsoleFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type IamConsoleFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 fn err(kind: FailureKind, code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(kind, code, message)
@@ -41,25 +42,58 @@ fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
 pub trait IamConsoleReadPorts {
     fn ready_control<'a>(&'a mut self) -> IamConsoleFuture<'a, ()>;
     fn role_ids<'a>(&'a mut self, company_id: &'a str) -> IamConsoleFuture<'a, Vec<String>>;
-    fn role<'a>(&'a mut self, company_id: &'a str, id: &'a str) -> IamConsoleFuture<'a, Option<Value>>;
-    fn audit_page<'a>(&'a mut self, actor: &'a IamConsoleActor, needle: &'a str, after: Option<&'a AuditCursor>) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn assignments<'a>(&'a mut self, actor: &'a IamConsoleActor, self_scope: bool) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn role<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<Value>>;
+    fn audit_page<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        needle: &'a str,
+        after: Option<&'a AuditCursor>,
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn assignments<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        self_scope: bool,
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
     fn people<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
     fn nodes<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn migrations<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn migrations<'a>(&'a mut self, actor: &'a IamConsoleActor)
+    -> IamConsoleFuture<'a, Vec<Value>>;
     fn users<'a>(&'a mut self, ids: &'a [String]) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn mfa_status<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Option<bool>>;
+    fn mfa_status<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, Option<bool>>;
     fn campaigns<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn campaign_items<'a>(&'a mut self, actor: &'a IamConsoleActor, campaigns: &'a [Value]) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn campaign_items<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        campaigns: &'a [Value],
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
     fn sessions<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value>;
-    fn connections<'a>(&'a mut self, actor: &'a IamConsoleActor, can_manage_directory: bool) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn connections<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        can_manage_directory: bool,
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
     fn groups<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
     fn previews<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
     fn mappings<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn identities<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn identities<'a>(&'a mut self, actor: &'a IamConsoleActor)
+    -> IamConsoleFuture<'a, Vec<Value>>;
     fn reviews<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn recent_audit<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn assignment_active<'a>(&'a mut self, row_id: &'a str, now: i64) -> IamConsoleFuture<'a, Option<bool>>;
+    fn recent_audit<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn assignment_active<'a>(
+        &'a mut self,
+        row_id: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, Option<bool>>;
 }
 
 fn role_revision(row: &Value) -> (String, Vec<String>, Option<i64>) {
@@ -88,7 +122,10 @@ fn json_field(rows: &mut [Value], key: &str) {
     }
 }
 
-async fn list_roles<P: IamConsoleReadPorts + ?Sized>(ports: &mut P, company_id: &str) -> Result<Vec<Value>, BusinessError> {
+async fn list_roles<P: IamConsoleReadPorts + ?Sized>(
+    ports: &mut P,
+    company_id: &str,
+) -> Result<Vec<Value>, BusinessError> {
     let ids = ports.role_ids(company_id).await?;
     let mut roles = Vec::new();
     for id in &ids {
@@ -118,10 +155,17 @@ pub async fn iam_audit_history<P: IamConsoleReadPorts + ?Sized>(
     let mut rows = ports.audit_page(actor, &needle, after.as_ref()).await?;
     json_field(&mut rows, "evidence");
     let total = rows.len();
-    let last = if total > 100 { rows.get(99).cloned() } else { None };
+    let last = if total > 100 {
+        rows.get(99).cloned()
+    } else {
+        None
+    };
     rows.truncate(100);
     let next_cursor = match &last {
-        Some(row) if total > 100 => Some(format_audit_cursor(int_of(row, "created_at"), &text_of(row, "id"))),
+        Some(row) if total > 100 => Some(format_audit_cursor(
+            int_of(row, "created_at"),
+            &text_of(row, "id"),
+        )),
         _ => None,
     };
     Ok(json!({"items": rows, "nextCursor": next_cursor}))
@@ -137,20 +181,36 @@ pub async fn iam_overview<P: IamConsoleReadPorts + ?Sized>(
     self_scope: bool,
     now: i64,
 ) -> Result<Value, BusinessError> {
-    authorize(definitions, actor, if self_scope { "iam.self" } else { "iam.read" })?;
+    authorize(
+        definitions,
+        actor,
+        if self_scope { "iam.self" } else { "iam.read" },
+    )?;
     let roles = list_roles(ports, &actor.company_id).await?;
     let rows = ports.assignments(actor, self_scope).await?;
-    let people = if !actor.platform && !self_scope { ports.people(actor).await? } else { Vec::new() };
-    let nodes = if !actor.platform { ports.nodes(actor).await? } else { Vec::new() };
+    let people = if !actor.platform && !self_scope {
+        ports.people(actor).await?
+    } else {
+        Vec::new()
+    };
+    let nodes = if !actor.platform {
+        ports.nodes(actor).await?
+    } else {
+        Vec::new()
+    };
     let migrations = if !self_scope && can_read_company(definitions, actor) {
         let mut found = ports.migrations(actor).await?;
         json_field(&mut found, "users_json");
         found
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     let mut ids: Vec<String> = Vec::new();
     for row in &rows {
         let user_id = text_of(row, "user_id");
-        if !ids.contains(&user_id) { ids.push(user_id); }
+        if !ids.contains(&user_id) {
+            ids.push(user_id);
+        }
     }
     for person in &people {
         match person.get("user_id") {
@@ -162,24 +222,66 @@ pub async fn iam_overview<P: IamConsoleReadPorts + ?Sized>(
         ids.push(actor.user_id.clone());
     }
     ports.ready_control().await?;
-    let users = if ids.is_empty() { Vec::new() } else { ports.users(&ids).await? };
+    let users = if ids.is_empty() {
+        Vec::new()
+    } else {
+        ports.users(&ids).await?
+    };
     let own_status = ports.mfa_status(actor).await?;
-    let has_review = crate::domain::iam_console::has_permission(definitions, actor, &iam_permission(actor, "iam.review"));
-    let campaigns = if !actor.platform && !self_scope && has_review { ports.campaigns(actor).await? } else { Vec::new() };
-    let campaign_items = if campaigns.is_empty() { Vec::new() } else { ports.campaign_items(actor, &campaigns).await? };
+    let has_review = crate::domain::iam_console::has_permission(
+        definitions,
+        actor,
+        &iam_permission(actor, "iam.review"),
+    );
+    let campaigns = if !actor.platform && !self_scope && has_review {
+        ports.campaigns(actor).await?
+    } else {
+        Vec::new()
+    };
+    let campaign_items = if campaigns.is_empty() {
+        Vec::new()
+    } else {
+        ports.campaign_items(actor, &campaigns).await?
+    };
     let own_sessions = ports.sessions(actor).await?;
-    let can_manage_directory = crate::domain::iam_console::has_permission(definitions, actor, &iam_permission(actor, "iam.directory.manage"))
-        && ["holding", "platform"].contains(&actor.scope_kind.as_str());
-    let connections = if !self_scope { ports.connections(actor, can_manage_directory).await? } else { Vec::new() };
-    let can_manage_mappings = crate::domain::iam_console::has_permission(definitions, actor, &iam_permission(actor, "iam.manage"));
-    let mut groups = if !self_scope && (can_manage_directory || can_manage_mappings) { ports.groups(actor).await? } else { Vec::new() };
-    let previews = if !self_scope && can_manage_directory { ports.previews(actor).await? } else { Vec::new() };
+    let can_manage_directory = crate::domain::iam_console::has_permission(
+        definitions,
+        actor,
+        &iam_permission(actor, "iam.directory.manage"),
+    ) && ["holding", "platform"].contains(&actor.scope_kind.as_str());
+    let connections = if !self_scope {
+        ports.connections(actor, can_manage_directory).await?
+    } else {
+        Vec::new()
+    };
+    let can_manage_mappings = crate::domain::iam_console::has_permission(
+        definitions,
+        actor,
+        &iam_permission(actor, "iam.manage"),
+    );
+    let mut groups = if !self_scope && (can_manage_directory || can_manage_mappings) {
+        ports.groups(actor).await?
+    } else {
+        Vec::new()
+    };
+    let previews = if !self_scope && can_manage_directory {
+        ports.previews(actor).await?
+    } else {
+        Vec::new()
+    };
     for preview in &previews {
         let connection_id = text_of(preview, "connection_id");
-        if let Some(groups_in_preview) = preview.get("snapshot_json").and_then(|v| v.get("groups")).and_then(Value::as_array) {
+        if let Some(groups_in_preview) = preview
+            .get("snapshot_json")
+            .and_then(|v| v.get("groups"))
+            .and_then(Value::as_array)
+        {
             for group in groups_in_preview {
                 let external_id = text_of(group, "externalId");
-                let known = groups.iter().any(|g| text_of(g, "connection_id") == connection_id && text_of(g, "external_id") == external_id);
+                let known = groups.iter().any(|g| {
+                    text_of(g, "connection_id") == connection_id
+                        && text_of(g, "external_id") == external_id
+                });
                 if !known {
                     groups.push(json!({
                         "connection_id": connection_id,
@@ -192,19 +294,32 @@ pub async fn iam_overview<P: IamConsoleReadPorts + ?Sized>(
             }
         }
     }
-    let mappings = if !self_scope { ports.mappings(actor).await? } else { Vec::new() };
-    let identities = if !self_scope && can_manage_directory { ports.identities(actor).await? } else { Vec::new() };
+    let mappings = if !self_scope {
+        ports.mappings(actor).await?
+    } else {
+        Vec::new()
+    };
+    let identities = if !self_scope && can_manage_directory {
+        ports.identities(actor).await?
+    } else {
+        Vec::new()
+    };
     let reviews = if !self_scope {
         let mut found = ports.reviews(actor).await?;
         json_field(&mut found, "payload");
         found
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     let audit = if !self_scope && ["holding", "platform"].contains(&actor.scope_kind.as_str()) {
         let mut found = ports.recent_audit(actor).await?;
         json_field(&mut found, "evidence");
         found
-    } else { Vec::new() };
-    let catalog: Vec<Value> = definitions.iter()
+    } else {
+        Vec::new()
+    };
+    let catalog: Vec<Value> = definitions
+        .iter()
         .filter(|d| (d.namespace == PermissionNamespace::Platform) == actor.platform)
         .map(|d| serde_json::to_value(d).unwrap_or(Value::Null))
         .collect();
@@ -220,7 +335,10 @@ pub async fn iam_overview<P: IamConsoleReadPorts + ?Sized>(
         let role_id = text_of(row, "role");
         let role = roles.iter().find(|r| text_of(r, "id") == role_id);
         let (permissions, revision) = match role {
-            Some(r) => { let (_, p, rev) = role_revision(r); (p, rev) }
+            Some(r) => {
+                let (_, p, rev) = role_revision(r);
+                (p, rev)
+            }
             None => (Vec::new(), None),
         };
         let source = decision_source(row);
@@ -237,8 +355,18 @@ pub async fn iam_overview<P: IamConsoleReadPorts + ?Sized>(
             assignment_scope: &row_scope_kind,
         };
         let mut items = Vec::new();
-        for def in definitions.iter().filter(|d| (d.namespace == PermissionNamespace::Platform) == actor.platform) {
-            let mut decision = evaluate_access(definitions, &evaluate, &def.id, bool_of(row, "active"), Some(int_of(row, "valid_until")), Some(&source));
+        for def in definitions
+            .iter()
+            .filter(|d| (d.namespace == PermissionNamespace::Platform) == actor.platform)
+        {
+            let mut decision = evaluate_access(
+                definitions,
+                &evaluate,
+                &def.id,
+                bool_of(row, "active"),
+                Some(int_of(row, "valid_until")),
+                Some(&source),
+            );
             decision["scope"] = json!(scope);
             items.push(decision);
         }
@@ -248,7 +376,9 @@ pub async fn iam_overview<P: IamConsoleReadPorts + ?Sized>(
             "decisions": items,
         }));
     }
-    let valid_until = valid_rows.iter().find(|r| text_of(r, "id") == actor.assignment_id)
+    let valid_until = valid_rows
+        .iter()
+        .find(|r| text_of(r, "id") == actor.assignment_id)
         .map(|r| int_of(r, "valid_until"))
         .unwrap_or(now);
     Ok(json!({
@@ -304,9 +434,23 @@ pub fn authorize_matrix_export(
 
 pub trait IamMyAccessPorts {
     fn holdings<'a>(&'a mut self) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn holding_assignments<'a>(&'a mut self, holding_id: &'a str, user_id: &'a str, now: i64) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn platform_assignments<'a>(&'a mut self, user_id: &'a str, now: i64) -> IamConsoleFuture<'a, Vec<Value>>;
-    fn role<'a>(&'a mut self, holding_id: Option<&'a str>, company_id: &'a str, id: &'a str) -> IamConsoleFuture<'a, Option<Value>>;
+    fn holding_assignments<'a>(
+        &'a mut self,
+        holding_id: &'a str,
+        user_id: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn platform_assignments<'a>(
+        &'a mut self,
+        user_id: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, Vec<Value>>;
+    fn role<'a>(
+        &'a mut self,
+        holding_id: Option<&'a str>,
+        company_id: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<Value>>;
 }
 
 pub async fn own_iam_access<P: IamMyAccessPorts + ?Sized>(
@@ -330,7 +474,9 @@ pub async fn own_iam_access<P: IamMyAccessPorts + ?Sized>(
                 permissions = p;
                 revision = rev;
                 let name = text_of(found, "name");
-                if !name.is_empty() { role_name = name; }
+                if !name.is_empty() {
+                    role_name = name;
+                }
             }
             let assignment_id = text_of(&a, "id");
             let scope_kind = text_of(&a, "scope_kind");
@@ -343,9 +489,19 @@ pub async fn own_iam_access<P: IamMyAccessPorts + ?Sized>(
                 assignment_scope: &scope_kind,
             };
             let source = text_of(&a, "source");
-            let decisions: Vec<Value> = definitions.iter()
+            let decisions: Vec<Value> = definitions
+                .iter()
                 .filter(|d| d.namespace == PermissionNamespace::Customer)
-                .map(|d| evaluate_access(definitions, &evaluate, &d.id, bool_of(&a, "active"), Some(int_of(&a, "valid_until")), Some(&source)))
+                .map(|d| {
+                    evaluate_access(
+                        definitions,
+                        &evaluate,
+                        &d.id,
+                        bool_of(&a, "active"),
+                        Some(int_of(&a, "valid_until")),
+                        Some(&source),
+                    )
+                })
                 .collect();
             rows.push(json!({
                 "id": assignment_id,
@@ -369,7 +525,9 @@ pub async fn own_iam_access<P: IamMyAccessPorts + ?Sized>(
             permissions = p;
             revision = rev;
             let name = text_of(found, "name");
-            if !name.is_empty() { role_name = name; }
+            if !name.is_empty() {
+                role_name = name;
+            }
         }
         let assignment_id = text_of(&a, "id");
         let evaluate = EvaluateActor {
@@ -380,9 +538,19 @@ pub async fn own_iam_access<P: IamMyAccessPorts + ?Sized>(
             assignment_id: &assignment_id,
             assignment_scope: "",
         };
-        let decisions: Vec<Value> = definitions.iter()
+        let decisions: Vec<Value> = definitions
+            .iter()
             .filter(|d| d.namespace == PermissionNamespace::Platform)
-            .map(|d| evaluate_access(definitions, &evaluate, &d.id, bool_of(&a, "active"), Some(int_of(&a, "valid_until")), None))
+            .map(|d| {
+                evaluate_access(
+                    definitions,
+                    &evaluate,
+                    &d.id,
+                    bool_of(&a, "active"),
+                    Some(int_of(&a, "valid_until")),
+                    None,
+                )
+            })
             .collect();
         rows.push(json!({
             "id": assignment_id,
@@ -402,11 +570,34 @@ pub async fn own_iam_access<P: IamMyAccessPorts + ?Sized>(
 
 pub trait IamInspectorPorts {
     fn overview<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value>;
-    fn person<'a>(&'a mut self, company_id: &'a str, user_id: &'a str) -> IamConsoleFuture<'a, Option<String>>;
-    fn aliases<'a>(&'a mut self, company_id: &'a str, person_id: &'a str) -> IamConsoleFuture<'a, Vec<String>>;
-    fn access<'a>(&'a mut self, target: &'a Value, kind: &'a str, id: &'a str) -> IamConsoleFuture<'a, Value>;
-    fn record<'a>(&'a mut self, company_id: &'a str, kind: &'a str, id: &'a str) -> IamConsoleFuture<'a, Value>;
-    fn flow<'a>(&'a mut self, target: &'a Value, kind: &'a str, id: &'a str) -> IamConsoleFuture<'a, (bool, Option<String>)>;
+    fn person<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<String>>;
+    fn aliases<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        person_id: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>>;
+    fn access<'a>(
+        &'a mut self,
+        target: &'a Value,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Value>;
+    fn record<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Value>;
+    fn flow<'a>(
+        &'a mut self,
+        target: &'a Value,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, (bool, Option<String>)>;
     /// True when an `access` failure is a retained ApiError (policy
     /// denial) rather than a transport fault, which must propagate.
     fn is_api_error(error: &BusinessError) -> bool;
@@ -431,26 +622,63 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
     let input: InspectorInput = parse_inspector_input(raw_input)?;
     let data = ports.overview(admin).await?;
     let empty = Vec::new();
-    let assignments = data.get("assignments").and_then(Value::as_array).unwrap_or(&empty);
-    let Some(assignment) = assignments.iter().find(|a| text_of(a, "id") == input.assignment_id && text_of(a, "user_id") == input.user_id).cloned() else {
-        return Err(err(FailureKind::NotFound, "ASSIGNMENT_NOT_FOUND", "Choose an assignment within your administration scope."));
+    let assignments = data
+        .get("assignments")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let Some(assignment) = assignments
+        .iter()
+        .find(|a| text_of(a, "id") == input.assignment_id && text_of(a, "user_id") == input.user_id)
+        .cloned()
+    else {
+        return Err(err(
+            FailureKind::NotFound,
+            "ASSIGNMENT_NOT_FOUND",
+            "Choose an assignment within your administration scope.",
+        ));
     };
-    let decisions = data.get("decisions").and_then(Value::as_array).unwrap_or(&empty);
-    let source = decisions.iter()
+    let decisions = data
+        .get("decisions")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let source = decisions
+        .iter()
         .find(|d| text_of(d, "assignmentId") == input.assignment_id)
         .and_then(|d| d.get("decisions"))
         .and_then(Value::as_array)
-        .and_then(|items| items.iter().find(|i| text_of(i, "permission") == input.permission).cloned());
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|i| text_of(i, "permission") == input.permission)
+                .cloned()
+        });
     let Some(mut decision) = source else {
-        return Err(err(FailureKind::InvalidInput, "PERMISSION_UNAVAILABLE", "Choose a catalog action."));
+        return Err(err(
+            FailureKind::InvalidInput,
+            "PERMISSION_UNAVAILABLE",
+            "Choose a catalog action.",
+        ));
     };
     let result = |decision: &Value| {
         let mut out = decision.clone();
         out["executionAuthorized"] = json!(false);
-        out["recordId"] = input.record_id.clone().map(Value::String).unwrap_or(Value::Null);
-        out["recordType"] = input.record_type.clone().map(Value::String).unwrap_or(Value::Null);
-        let workspace = input.workspace_id.clone()
-            .or_else(|| match assignment.get("scope_node_id") { Some(Value::String(s)) => Some(s.clone()), _ => None })
+        out["recordId"] = input
+            .record_id
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        out["recordType"] = input
+            .record_type
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        let workspace = input
+            .workspace_id
+            .clone()
+            .or_else(|| match assignment.get("scope_node_id") {
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => None,
+            })
             .unwrap_or_else(|| admin.company_id.clone());
         out["workspaceId"] = json!(workspace);
         out
@@ -459,19 +687,34 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
         return Ok(result(&decision));
     }
     let mut scope_kind = text_of(&assignment, "scope_kind");
-    let mut branch_id = match assignment.get("branch_id") { Some(Value::String(s)) => Some(s.clone()), _ => None };
+    let mut branch_id = match assignment.get("branch_id") {
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
     let mut department_id = if scope_kind == "department" {
-        match assignment.get("scope_node_id") { Some(Value::String(s)) => Some(s.clone()), _ => None }
-    } else { None };
+        match assignment.get("scope_node_id") {
+            Some(Value::String(s)) => Some(s.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
     if let Some(workspace_id) = &input.workspace_id {
         if workspace_id != &admin.company_id {
-            let nodes = data.get("nodes").and_then(Value::as_array).unwrap_or(&empty);
-            let node = nodes.iter().find(|n| text_of(n, "id") == *workspace_id).cloned();
+            let nodes = data
+                .get("nodes")
+                .and_then(Value::as_array)
+                .unwrap_or(&empty);
+            let node = nodes
+                .iter()
+                .find(|n| text_of(n, "id") == *workspace_id)
+                .cloned();
             let assignment_node = text_of(&assignment, "scope_node_id");
             let denied = match &node {
                 None => true,
                 Some(found) => {
-                    (text_of(&assignment, "scope_kind") == "department" && assignment_node != text_of(found, "id"))
+                    (text_of(&assignment, "scope_kind") == "department"
+                        && assignment_node != text_of(found, "id"))
                         || (text_of(&assignment, "scope_kind") == "branch"
                             && assignment_node != text_of(found, "id")
                             && assignment_node != text_of(found, "branch_id"))
@@ -479,50 +722,85 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
             };
             if denied {
                 decision["result"] = json!("denied");
-                push_reason(&mut decision, "This assignment does not cover the selected workspace.");
+                push_reason(
+                    &mut decision,
+                    "This assignment does not cover the selected workspace.",
+                );
                 return Ok(result(&decision));
             }
             let found = node.unwrap();
             scope_kind = text_of(&found, "kind");
-            department_id = if scope_kind == "department" { Some(text_of(&found, "id")) } else { None };
+            department_id = if scope_kind == "department" {
+                Some(text_of(&found, "id"))
+            } else {
+                None
+            };
             branch_id = if scope_kind == "branch" {
                 Some(text_of(&found, "id"))
             } else {
-                match found.get("branch_id") { Some(Value::String(s)) => Some(s.clone()), _ => None }
+                match found.get("branch_id") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    _ => None,
+                }
             };
         } else if text_of(&assignment, "scope_kind") != "holding" && !admin.platform {
             decision["result"] = json!("denied");
-            push_reason(&mut decision, "A branch or department assignment cannot act at company scope.");
+            push_reason(
+                &mut decision,
+                "A branch or department assignment cannot act at company scope.",
+            );
             return Ok(result(&decision));
         }
     }
     if (department_id.is_some() && input.permission.starts_with("inventory."))
-        || (branch_id.is_some() && input.permission == "inventory.approve") {
+        || (branch_id.is_some() && input.permission == "inventory.approve")
+    {
         decision["result"] = json!("denied");
-        push_reason(&mut decision, "Inventory policy requires branch or company scope; adjustment approval requires company scope.");
+        push_reason(
+            &mut decision,
+            "Inventory policy requires branch or company scope; adjustment approval requires company scope.",
+        );
         return Ok(result(&decision));
     }
     if input.record_id.is_none() {
         if input.record_type.is_some() {
-            push_condition(&mut decision, "Choose a record to evaluate participation and workflow state.");
+            push_condition(
+                &mut decision,
+                "Choose a record to evaluate participation and workflow state.",
+            );
         }
         return Ok(result(&decision));
     }
     if input.record_type.is_none() || admin.platform {
         decision["result"] = json!("conditional");
-        push_condition(&mut decision, "Select a supported customer record type to inspect its policy.");
+        push_condition(
+            &mut decision,
+            "Select a supported customer record type to inspect its policy.",
+        );
         return Ok(result(&decision));
     }
     let record_type = input.record_type.clone().unwrap();
     let record_id = input.record_id.clone().unwrap();
-    let permitted = record_permissions(&record_type).map(|list| list.contains(&input.permission.as_str())).unwrap_or(false);
+    let permitted = record_permissions(&record_type)
+        .map(|list| list.contains(&input.permission.as_str()))
+        .unwrap_or(false);
     if !permitted {
         decision["result"] = json!("unavailable");
-        push_reason(&mut decision, "This action does not apply to the selected record type.");
+        push_reason(
+            &mut decision,
+            "This action does not apply to the selected record type.",
+        );
         return Ok(result(&decision));
     }
-    let roles = data.get("roles").and_then(Value::as_array).unwrap_or(&empty);
-    let role_row = roles.iter().find(|r| text_of(r, "id") == text_of(&assignment, "role")).cloned().unwrap_or(Value::Null);
+    let roles = data
+        .get("roles")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let role_row = roles
+        .iter()
+        .find(|r| text_of(r, "id") == text_of(&assignment, "role"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let (_, role_permissions, role_rev) = role_revision(&role_row);
     let person = ports.person(&admin.company_id, &input.user_id).await?;
     let aliases = match &person {
@@ -531,7 +809,8 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
     };
     let mut person_user_ids = vec![input.user_id.clone()];
     person_user_ids.extend(aliases);
-    let modules: Vec<String> = role_permissions.iter()
+    let modules: Vec<String> = role_permissions
+        .iter()
         .filter_map(|p| p.strip_prefix("module."))
         .map(|p| p.split('.').next().unwrap_or_default().to_owned())
         .collect();
@@ -577,14 +856,33 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
     match ports.access(&target, &record_type, &record_id).await {
         Ok(_) => {
             if is_self {
-                let row = ports.record(&admin.company_id, &record_type, &record_id).await?;
+                let row = ports
+                    .record(&admin.company_id, &record_type, &record_id)
+                    .await?;
                 let fields: Vec<&str> = if record_type == "staff_task" {
-                    vec!["requester_user_id", "claimant_user_id", "creator_user_id", "created_by", "assignee_user_id"]
+                    vec![
+                        "requester_user_id",
+                        "claimant_user_id",
+                        "creator_user_id",
+                        "created_by",
+                        "assignee_user_id",
+                    ]
                 } else {
-                    vec!["requester_user_id", "claimant_user_id", "creator_user_id", "created_by"]
+                    vec![
+                        "requester_user_id",
+                        "claimant_user_id",
+                        "creator_user_id",
+                        "created_by",
+                    ]
                 };
-                let people: BTreeSet<String> = target["iam"]["personUserIds"].as_array()
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                let people: BTreeSet<String> = target["iam"]["personUserIds"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let participant = fields.iter().any(|field| match row.get(*field) {
                     Some(Value::String(s)) => people.contains(s),
@@ -592,32 +890,49 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
                 });
                 if !participant {
                     decision["result"] = json!("denied");
-                    push_reason(&mut decision, "This person is not an owner or assigned participant of this record.");
+                    push_reason(
+                        &mut decision,
+                        "This person is not an owner or assigned participant of this record.",
+                    );
                     return Ok(result(&decision));
                 }
             }
-            push_reason(&mut decision, "The current record read policy permits this person in the selected workspace.");
+            push_reason(
+                &mut decision,
+                "The current record read policy permits this person in the selected workspace.",
+            );
             if is_self || input.permission.ends_with(".read") {
                 decision["result"] = json!("allowed");
                 decision["conditions"] = json!([]);
             } else {
                 let (can_act, blocker) = ports.flow(&target, &record_type, &record_id).await?;
-                push_reason(&mut decision, if can_act {
-                    "The person is eligible for the current workflow step."
-                } else {
-                    "The person cannot execute the current workflow step."
-                });
+                push_reason(
+                    &mut decision,
+                    if can_act {
+                        "The person is eligible for the current workflow step."
+                    } else {
+                        "The person cannot execute the current workflow step."
+                    },
+                );
                 if let Some(blocker) = blocker {
                     push_reason(&mut decision, &blocker);
                 }
                 decision["result"] = json!("conditional");
-                push_condition(&mut decision, "The concrete command must pass its transaction, input, amount and current-record checks.");
+                push_condition(
+                    &mut decision,
+                    "The concrete command must pass its transaction, input, amount and current-record checks.",
+                );
             }
         }
         Err(error) => {
-            if !P::is_api_error(&error) { return Err(error); }
+            if !P::is_api_error(&error) {
+                return Err(error);
+            }
             decision["result"] = json!("denied");
-            push_reason(&mut decision, "The record is unavailable under the selected person, assignment and workspace policy.");
+            push_reason(
+                &mut decision,
+                "The record is unavailable under the selected person, assignment and workspace policy.",
+            );
         }
     }
     Ok(result(&decision))
@@ -630,19 +945,82 @@ pub async fn inspect_iam_access<P: IamInspectorPorts + ?Sized>(
 /// and stamps `expectedRoleRevision`/`validUntil` by validation.
 pub trait IamConsoleCommandPorts {
     fn user_exists<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool>;
-    fn validate_grant<'a>(&'a mut self, actor: &'a IamConsoleActor, grant: &'a Value, parent_id: &'a str, now: i64) -> IamConsoleFuture<'a, Value>;
-    fn insert_review<'a>(&'a mut self, actor: &'a IamConsoleActor, kind: &'a str, payload: &'a Value, reason: &'a str, now: i64, new_id: &'a str) -> IamConsoleFuture<'a, Value>;
-    fn known_group<'a>(&'a mut self, actor: &'a IamConsoleActor, connection_id: &'a str, group_id: &'a str) -> IamConsoleFuture<'a, bool>;
-    fn preview_group_ids<'a>(&'a mut self, actor: &'a IamConsoleActor, connection_id: &'a str) -> IamConsoleFuture<'a, Vec<String>>;
-    fn fresh_connection<'a>(&'a mut self, actor: &'a IamConsoleActor, connection_id: &'a str, observed_now: i64) -> IamConsoleFuture<'a, bool>;
-    fn linked_person<'a>(&'a mut self, actor: &'a IamConsoleActor, person_id: &'a str, local_user_id: &'a str) -> IamConsoleFuture<'a, bool>;
-    fn unlinked_identity<'a>(&'a mut self, actor: &'a IamConsoleActor, identity_id: &'a str, connection_id: &'a str) -> IamConsoleFuture<'a, bool>;
-    fn same_person<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str) -> IamConsoleFuture<'a, bool>;
-    fn protected_identity<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str) -> IamConsoleFuture<'a, bool>;
+    fn validate_grant<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        grant: &'a Value,
+        parent_id: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, Value>;
+    fn insert_review<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        kind: &'a str,
+        payload: &'a Value,
+        reason: &'a str,
+        now: i64,
+        new_id: &'a str,
+    ) -> IamConsoleFuture<'a, Value>;
+    fn known_group<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        connection_id: &'a str,
+        group_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool>;
+    fn preview_group_ids<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        connection_id: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>>;
+    fn fresh_connection<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        connection_id: &'a str,
+        observed_now: i64,
+    ) -> IamConsoleFuture<'a, bool>;
+    fn linked_person<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        person_id: &'a str,
+        local_user_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool>;
+    fn unlinked_identity<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        identity_id: &'a str,
+        connection_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool>;
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool>;
+    fn protected_identity<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool>;
     fn platform_identity<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool>;
-    fn insert_migration_batch<'a>(&'a mut self, actor: &'a IamConsoleActor, id: &'a str, connection_id: &'a str, users_json: &'a Value, now: i64) -> IamConsoleFuture<'a, ()>;
-    fn recovery_owner<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str, owner: &'a str, now: i64) -> IamConsoleFuture<'a, bool>;
-    fn recovery_identity<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str) -> IamConsoleFuture<'a, Option<Value>>;
+    fn insert_migration_batch<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        id: &'a str,
+        connection_id: &'a str,
+        users_json: &'a Value,
+        now: i64,
+    ) -> IamConsoleFuture<'a, ()>;
+    fn recovery_owner<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+        owner: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, bool>;
+    fn recovery_identity<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<Value>>;
     fn local_recovery_ready<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool>;
 }
 
@@ -662,16 +1040,24 @@ pub async fn propose_assignment_grant<P: IamConsoleCommandPorts + ?Sized>(
     new_id: &str,
 ) -> Result<Value, BusinessError> {
     if !ports.user_exists(text_of(input, "userId").as_str()).await? {
-        return Err(err(FailureKind::NotFound, "USER_NOT_FOUND", "Choose an existing account."));
+        return Err(err(
+            FailureKind::NotFound,
+            "USER_NOT_FOUND",
+            "Choose an existing account.",
+        ));
     }
     require_fresh(actor, now)?;
     authorize(definitions, actor, "iam.manage")?;
-    let normalized = ports.validate_grant(actor, input, &actor.assignment_id.clone(), now).await?;
+    let normalized = ports
+        .validate_grant(actor, input, &actor.assignment_id.clone(), now)
+        .await?;
     let mut payload = normalized;
     payload["parentId"] = json!(actor.assignment_id);
     payload["grantablePermissions"] = json!(actor.grantable_permissions);
     let reason = text_of(&payload, "reason");
-    ports.insert_review(actor, "assignment.grant", &payload, &reason, now, new_id).await?;
+    ports
+        .insert_review(actor, "assignment.grant", &payload, &reason, now, new_id)
+        .await?;
     Ok(review_result(new_id))
 }
 
@@ -687,10 +1073,19 @@ pub async fn propose_directory_mapping<P: IamConsoleCommandPorts + ?Sized>(
 ) -> Result<Value, BusinessError> {
     let parsed = parse_mapping_input(input)?;
     authorize(definitions, actor, "iam.manage")?;
-    if !ports.known_group(actor, &parsed.connection_id, &parsed.group_id).await? {
-        let previewed = ports.preview_group_ids(actor, &parsed.connection_id).await?;
+    if !ports
+        .known_group(actor, &parsed.connection_id, &parsed.group_id)
+        .await?
+    {
+        let previewed = ports
+            .preview_group_ids(actor, &parsed.connection_id)
+            .await?;
         if !previewed.iter().any(|g| g == &parsed.group_id) {
-            return Err(err(FailureKind::NotFound, "GROUP_NOT_FOUND", "Test and preview the selected group first."));
+            return Err(err(
+                FailureKind::NotFound,
+                "GROUP_NOT_FOUND",
+                "Test and preview the selected group first.",
+            ));
         }
     }
     let grant = json!({
@@ -702,11 +1097,25 @@ pub async fn propose_directory_mapping<P: IamConsoleCommandPorts + ?Sized>(
         "reason": parsed.reason,
         "expectedRoleRevision": parsed.expected_role_revision,
     });
-    let normalized = ports.validate_grant(actor, &grant, &actor.assignment_id.clone(), now).await?;
+    let normalized = ports
+        .validate_grant(actor, &grant, &actor.assignment_id.clone(), now)
+        .await?;
     let mut payload = parsed.normalized.clone();
-    payload["expectedRoleRevision"] = normalized.get("expectedRoleRevision").cloned().unwrap_or(Value::Null);
+    payload["expectedRoleRevision"] = normalized
+        .get("expectedRoleRevision")
+        .cloned()
+        .unwrap_or(Value::Null);
     payload["parentId"] = json!(actor.assignment_id);
-    ports.insert_review(actor, "mapping.activate", &payload, &parsed.reason.clone(), now, new_id).await?;
+    ports
+        .insert_review(
+            actor,
+            "mapping.activate",
+            &payload,
+            &parsed.reason.clone(),
+            now,
+            new_id,
+        )
+        .await?;
     Ok(review_result(new_id))
 }
 
@@ -727,50 +1136,104 @@ pub async fn prepare_migration<P: IamConsoleCommandPorts + ?Sized>(
     assert_company_scope(actor)?;
     require_fresh(actor, now)?;
     if actor.platform {
-        return Err(err(FailureKind::InvalidInput, "PLATFORM_MIGRATION_UNAVAILABLE", "Customer employee migrations use a company workspace."));
+        return Err(err(
+            FailureKind::InvalidInput,
+            "PLATFORM_MIGRATION_UNAVAILABLE",
+            "Customer employee migrations use a company workspace.",
+        ));
     }
     let mut locals = BTreeSet::new();
     let mut identities = BTreeSet::new();
     for member in &parsed.users {
-        if !locals.insert(member.local_user_id.clone()) || !identities.insert(member.identity_id.clone()) {
-            return Err(err(FailureKind::InvalidInput, "DUPLICATE_MIGRATION_MEMBER", "Each account and directory identity can occur once per batch."));
+        if !locals.insert(member.local_user_id.clone())
+            || !identities.insert(member.identity_id.clone())
+        {
+            return Err(err(
+                FailureKind::InvalidInput,
+                "DUPLICATE_MIGRATION_MEMBER",
+                "Each account and directory identity can occur once per batch.",
+            ));
         }
     }
     authorize(definitions, actor, "iam.manage")?;
-    if !ports.fresh_connection(actor, &parsed.connection_id, now).await? {
-        return Err(conflict("DIRECTORY_NOT_READY", "Activate and synchronize the directory first."));
+    if !ports
+        .fresh_connection(actor, &parsed.connection_id, now)
+        .await?
+    {
+        return Err(conflict(
+            "DIRECTORY_NOT_READY",
+            "Activate and synchronize the directory first.",
+        ));
     }
     let mut stored_users = parsed.users_json.clone();
     for (index, member) in parsed.users.iter().enumerate() {
-        let linked = ports.linked_person(actor, &member.person_id, &member.local_user_id).await?;
-        let unlinked = ports.unlinked_identity(actor, &member.identity_id, &parsed.connection_id).await?;
+        let linked = ports
+            .linked_person(actor, &member.person_id, &member.local_user_id)
+            .await?;
+        let unlinked = ports
+            .unlinked_identity(actor, &member.identity_id, &parsed.connection_id)
+            .await?;
         if !linked || !unlinked {
-            return Err(conflict("IDENTITY_LINK_INVALID", "Choose an active employee and an unlinked directory identity."));
+            return Err(conflict(
+                "IDENTITY_LINK_INVALID",
+                "Choose an active employee and an unlinked directory identity.",
+            ));
         }
-        if member.local_user_id == actor.user_id || ports.same_person(actor, &member.local_user_id).await? {
-            return Err(forbidden("SELF_ACCESS_CHANGE", "Another administrator must migrate your identity."));
+        if member.local_user_id == actor.user_id
+            || ports.same_person(actor, &member.local_user_id).await?
+        {
+            return Err(forbidden(
+                "SELF_ACCESS_CHANGE",
+                "Another administrator must migrate your identity.",
+            ));
         }
-        let protected = ports.protected_identity(actor, &member.local_user_id).await?;
+        let protected = ports
+            .protected_identity(actor, &member.local_user_id)
+            .await?;
         let platform = ports.platform_identity(&member.local_user_id).await?;
         if protected || platform {
-            return Err(forbidden("PROTECTED_IDENTITY", "Emergency and platform identities cannot be replaced."));
+            return Err(forbidden(
+                "PROTECTED_IDENTITY",
+                "Emergency and platform identities cannot be replaced.",
+            ));
         }
         for (grant_index, grant) in member.grants.iter().enumerate() {
             let mut with_user = grant.clone();
             with_user["userId"] = json!(member.local_user_id);
-            let normalized = ports.validate_grant(actor, &with_user, &actor.assignment_id.clone(), now).await?;
-            if let Some(slot) = stored_users.get_mut(index).and_then(|u| u.get_mut("grants")).and_then(Value::as_array_mut).and_then(|a| a.get_mut(grant_index)) {
+            let normalized = ports
+                .validate_grant(actor, &with_user, &actor.assignment_id.clone(), now)
+                .await?;
+            if let Some(slot) = stored_users
+                .get_mut(index)
+                .and_then(|u| u.get_mut("grants"))
+                .and_then(Value::as_array_mut)
+                .and_then(|a| a.get_mut(grant_index))
+            {
                 slot["validUntil"] = normalized.get("validUntil").cloned().unwrap_or(Value::Null);
                 match normalized.get("expectedRoleRevision") {
                     Some(v) => slot["expectedRoleRevision"] = v.clone(),
-                    None => { slot.as_object_mut().map(|o| o.remove("expectedRoleRevision")); }
+                    None => {
+                        slot.as_object_mut()
+                            .map(|o| o.remove("expectedRoleRevision"));
+                    }
                 }
             }
         }
     }
-    ports.insert_migration_batch(actor, batch_id, &parsed.connection_id, &stored_users, now).await?;
+    ports
+        .insert_migration_batch(actor, batch_id, &parsed.connection_id, &stored_users, now)
+        .await?;
     let payload = json!({"id": batch_id, "version": 1, "parentId": actor.assignment_id});
-    ports.insert_review(actor, "migration.activate", &payload, &parsed.reason.clone(), now, new_id).await?;
+    ports
+        .insert_review(
+            actor,
+            "migration.activate",
+            &payload,
+            &parsed.reason.clone(),
+            now,
+            new_id,
+        )
+        .await?;
     let mut result = review_result(new_id);
     result["batchId"] = json!(batch_id);
     Ok(result)
@@ -782,17 +1245,32 @@ async fn validate_recovery<P: IamConsoleCommandPorts + ?Sized>(
     user_id: &str,
     now: i64,
 ) -> Result<(), BusinessError> {
-    let owner = if actor.platform { "platform_admin" } else { "holding_owner" };
+    let owner = if actor.platform {
+        "platform_admin"
+    } else {
+        "holding_owner"
+    };
     if !ports.recovery_owner(actor, user_id, owner, now).await? {
-        return Err(conflict("RECOVERY_ROLE_REQUIRED", "Choose an active owner account."));
+        return Err(conflict(
+            "RECOVERY_ROLE_REQUIRED",
+            "Choose an active owner account.",
+        ));
     }
     if let Some(existing) = ports.recovery_identity(actor, user_id).await? {
-        if text_of(&existing, "login_policy") == "directory" || text_of(&existing, "status") != "active" {
-            return Err(conflict("LOCAL_ACCOUNT_REQUIRED", "Recovery requires an active local identity."));
+        if text_of(&existing, "login_policy") == "directory"
+            || text_of(&existing, "status") != "active"
+        {
+            return Err(conflict(
+                "LOCAL_ACCOUNT_REQUIRED",
+                "Recovery requires an active local identity.",
+            ));
         }
     }
     if !ports.local_recovery_ready(user_id).await? {
-        return Err(conflict("RECOVERY_NOT_READY", "The local administrator must have a password and an enrolled authenticator."));
+        return Err(conflict(
+            "RECOVERY_NOT_READY",
+            "The local administrator must have a password and an enrolled authenticator.",
+        ));
     }
     Ok(())
 }
@@ -813,7 +1291,16 @@ pub async fn propose_emergency<P: IamConsoleCommandPorts + ?Sized>(
     authorize(definitions, actor, "iam.recovery")?;
     validate_recovery(ports, actor, &user_id, now).await?;
     let payload = json!({"userId": user_id});
-    ports.insert_review(actor, "emergency.designate", &payload, "Designate protected local emergency administrator.", now, new_id).await?;
+    ports
+        .insert_review(
+            actor,
+            "emergency.designate",
+            &payload,
+            "Designate protected local emergency administrator.",
+            now,
+            new_id,
+        )
+        .await?;
     Ok(review_result(new_id))
 }
 
@@ -821,12 +1308,39 @@ pub async fn propose_emergency<P: IamConsoleCommandPorts + ?Sized>(
 /// commit belong to the files owner (composition supplies them);
 /// lock/advance execute the owner SQL in the Postgres adapter.
 pub trait IamEvidencePorts {
-    fn authorize_company_with_mfa<'a>(&'a mut self, actor: &'a IamConsoleActor, now: i64) -> IamConsoleFuture<'a, ()>;
-    fn authorize_permission<'a>(&'a mut self, definitions: &'a [crate::domain::permission_catalog::PermissionMetadata], actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, ()>;
-    fn lock_target<'a>(&'a mut self, actor: &'a IamConsoleActor, target: EvidenceTarget, id: &'a str) -> IamConsoleFuture<'a, Option<(i64, String)>>;
-    fn prepare<'a>(&'a mut self, actor: &'a IamConsoleActor, target: EvidenceTarget, id: &'a str, input: &'a EvidenceInput, version: i64, purpose: &'a str, binding_id: &'a str) -> IamConsoleFuture<'a, Value>;
+    fn authorize_company_with_mfa<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        now: i64,
+    ) -> IamConsoleFuture<'a, ()>;
+    fn authorize_permission<'a>(
+        &'a mut self,
+        definitions: &'a [crate::domain::permission_catalog::PermissionMetadata],
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, ()>;
+    fn lock_target<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        target: EvidenceTarget,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<(i64, String)>>;
+    fn prepare<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        target: EvidenceTarget,
+        id: &'a str,
+        input: &'a EvidenceInput,
+        version: i64,
+        purpose: &'a str,
+        binding_id: &'a str,
+    ) -> IamConsoleFuture<'a, Value>;
     fn commit_prepared<'a>(&'a mut self) -> IamConsoleFuture<'a, ()>;
-    fn advance_target<'a>(&'a mut self, actor: &'a IamConsoleActor, target: EvidenceTarget, id: &'a str) -> IamConsoleFuture<'a, ()>;
+    fn advance_target<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        target: EvidenceTarget,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, ()>;
 }
 
 /// `bindIamReviewEvidence` / `bindIamMigrationEvidence` core:
@@ -845,14 +1359,31 @@ pub async fn bind_iam_evidence<P: IamEvidencePorts + ?Sized>(
     ports.authorize_company_with_mfa(actor, now).await?;
     ports.authorize_permission(definitions, actor).await?;
     let Some((version, status)) = ports.lock_target(actor, target, id).await? else {
-        return Err(err(FailureKind::NotFound, "SYSTEM_EVIDENCE_OWNER_NOT_FOUND", "The evidence owner is unavailable in this Company."));
+        return Err(err(
+            FailureKind::NotFound,
+            "SYSTEM_EVIDENCE_OWNER_NOT_FOUND",
+            "The evidence owner is unavailable in this Company.",
+        ));
     };
     if version != input.expected_version {
-        return Err(conflict("STALE_VERSION", "Reload the owner before binding its sanitized evidence."));
+        return Err(conflict(
+            "STALE_VERSION",
+            "Reload the owner before binding its sanitized evidence.",
+        ));
     }
     let next = input.expected_version + 1;
     let binding_id = format!("{id}:evidence:{next}");
-    let manifest = ports.prepare(actor, target, id, &input, next, target.purpose(), &binding_id).await?;
+    let manifest = ports
+        .prepare(
+            actor,
+            target,
+            id,
+            &input,
+            next,
+            target.purpose(),
+            &binding_id,
+        )
+        .await?;
     ports.commit_prepared().await?;
     ports.advance_target(actor, target, id).await?;
     Ok(json!({"id": id, "version": next, "status": status, "manifest": manifest}))

@@ -93,48 +93,222 @@ impl<P, S> ConsoleReadsWithSessions<P, S> {
 impl<P: IamConsoleReadPorts + Send, S: ConsoleSessionSource> IamConsoleReadPorts
     for ConsoleReadsWithSessions<P, S>
 {
-    fn ready_control<'a>(&'a mut self) -> IamConsoleFuture<'a, ()> { self.inner.ready_control() }
-    fn role_ids<'a>(&'a mut self, company_id: &'a str) -> IamConsoleFuture<'a, Vec<String>> { self.inner.role_ids(company_id) }
-    fn role<'a>(&'a mut self, company_id: &'a str, id: &'a str) -> IamConsoleFuture<'a, Option<Value>> { self.inner.role(company_id, id) }
-    fn audit_page<'a>(&'a mut self, actor: &'a IamConsoleActor, needle: &'a str, after: Option<&'a AuditCursor>) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.audit_page(actor, needle, after) }
-    fn assignments<'a>(&'a mut self, actor: &'a IamConsoleActor, self_scope: bool) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.assignments(actor, self_scope) }
-    fn people<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.people(actor) }
-    fn nodes<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.nodes(actor) }
-    fn migrations<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.migrations(actor) }
-    fn users<'a>(&'a mut self, ids: &'a [String]) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.users(ids) }
-    fn mfa_status<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Option<bool>> { self.inner.mfa_status(actor) }
-    fn campaigns<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.campaigns(actor) }
-    fn campaign_items<'a>(&'a mut self, actor: &'a IamConsoleActor, campaigns: &'a [Value]) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.campaign_items(actor, campaigns) }
+    fn ready_control<'a>(&'a mut self) -> IamConsoleFuture<'a, ()> {
+        self.inner.ready_control()
+    }
+    fn role_ids<'a>(&'a mut self, company_id: &'a str) -> IamConsoleFuture<'a, Vec<String>> {
+        self.inner.role_ids(company_id)
+    }
+    fn role<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<Value>> {
+        self.inner.role(company_id, id)
+    }
+    fn audit_page<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        needle: &'a str,
+        after: Option<&'a AuditCursor>,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.audit_page(actor, needle, after)
+    }
+    fn assignments<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        self_scope: bool,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.assignments(actor, self_scope)
+    }
+    fn people<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.people(actor)
+    }
+    fn nodes<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.nodes(actor)
+    }
+    fn migrations<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.migrations(actor)
+    }
+    fn users<'a>(&'a mut self, ids: &'a [String]) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.users(ids)
+    }
+    fn mfa_status<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, Option<bool>> {
+        self.inner.mfa_status(actor)
+    }
+    fn campaigns<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.campaigns(actor)
+    }
+    fn campaign_items<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        campaigns: &'a [Value],
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.campaign_items(actor, campaigns)
+    }
     fn sessions<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value> {
         let user_id = actor.user_id.clone();
         Box::pin(async move { self.source.sessions(&user_id).await })
     }
-    fn connections<'a>(&'a mut self, actor: &'a IamConsoleActor, can_manage_directory: bool) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.connections(actor, can_manage_directory) }
-    fn groups<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.groups(actor) }
-    fn previews<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.previews(actor) }
-    fn mappings<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.mappings(actor) }
-    fn identities<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.identities(actor) }
-    fn reviews<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.reviews(actor) }
-    fn recent_audit<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { self.inner.recent_audit(actor) }
-    fn assignment_active<'a>(&'a mut self, row_id: &'a str, now: i64) -> IamConsoleFuture<'a, Option<bool>> { self.inner.assignment_active(row_id, now) }
+    fn connections<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        can_manage_directory: bool,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.connections(actor, can_manage_directory)
+    }
+    fn groups<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.groups(actor)
+    }
+    fn previews<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.previews(actor)
+    }
+    fn mappings<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.mappings(actor)
+    }
+    fn identities<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.identities(actor)
+    }
+    fn reviews<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.reviews(actor)
+    }
+    fn recent_audit<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        self.inner.recent_audit(actor)
+    }
+    fn assignment_active<'a>(
+        &'a mut self,
+        row_id: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, Option<bool>> {
+        self.inner.assignment_active(row_id, now)
+    }
 }
 
 impl<P: IamConsoleCommandPorts, S> IamConsoleCommandPorts for ConsoleReadsWithSessions<P, S> {
-    fn user_exists<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.user_exists(user_id) }
-    fn validate_grant<'a>(&'a mut self, actor: &'a IamConsoleActor, grant: &'a Value, parent_id: &'a str, now: i64) -> IamConsoleFuture<'a, Value> { self.inner.validate_grant(actor, grant, parent_id, now) }
-    fn insert_review<'a>(&'a mut self, actor: &'a IamConsoleActor, kind: &'a str, payload: &'a Value, reason: &'a str, now: i64, new_id: &'a str) -> IamConsoleFuture<'a, Value> { self.inner.insert_review(actor, kind, payload, reason, now, new_id) }
-    fn known_group<'a>(&'a mut self, actor: &'a IamConsoleActor, connection_id: &'a str, group_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.known_group(actor, connection_id, group_id) }
-    fn preview_group_ids<'a>(&'a mut self, actor: &'a IamConsoleActor, connection_id: &'a str) -> IamConsoleFuture<'a, Vec<String>> { self.inner.preview_group_ids(actor, connection_id) }
-    fn fresh_connection<'a>(&'a mut self, actor: &'a IamConsoleActor, connection_id: &'a str, observed_now: i64) -> IamConsoleFuture<'a, bool> { self.inner.fresh_connection(actor, connection_id, observed_now) }
-    fn linked_person<'a>(&'a mut self, actor: &'a IamConsoleActor, person_id: &'a str, local_user_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.linked_person(actor, person_id, local_user_id) }
-    fn unlinked_identity<'a>(&'a mut self, actor: &'a IamConsoleActor, identity_id: &'a str, connection_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.unlinked_identity(actor, identity_id, connection_id) }
-    fn same_person<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.same_person(actor, user_id) }
-    fn protected_identity<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.protected_identity(actor, user_id) }
-    fn platform_identity<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.platform_identity(user_id) }
-    fn insert_migration_batch<'a>(&'a mut self, actor: &'a IamConsoleActor, id: &'a str, connection_id: &'a str, users_json: &'a Value, now: i64) -> IamConsoleFuture<'a, ()> { self.inner.insert_migration_batch(actor, id, connection_id, users_json, now) }
-    fn recovery_owner<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str, owner: &'a str, now: i64) -> IamConsoleFuture<'a, bool> { self.inner.recovery_owner(actor, user_id, owner, now) }
-    fn recovery_identity<'a>(&'a mut self, actor: &'a IamConsoleActor, user_id: &'a str) -> IamConsoleFuture<'a, Option<Value>> { self.inner.recovery_identity(actor, user_id) }
-    fn local_recovery_ready<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> { self.inner.local_recovery_ready(user_id) }
+    fn user_exists<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> {
+        self.inner.user_exists(user_id)
+    }
+    fn validate_grant<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        grant: &'a Value,
+        parent_id: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, Value> {
+        self.inner.validate_grant(actor, grant, parent_id, now)
+    }
+    fn insert_review<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        kind: &'a str,
+        payload: &'a Value,
+        reason: &'a str,
+        now: i64,
+        new_id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        self.inner
+            .insert_review(actor, kind, payload, reason, now, new_id)
+    }
+    fn known_group<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        connection_id: &'a str,
+        group_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner.known_group(actor, connection_id, group_id)
+    }
+    fn preview_group_ids<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        connection_id: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>> {
+        self.inner.preview_group_ids(actor, connection_id)
+    }
+    fn fresh_connection<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        connection_id: &'a str,
+        observed_now: i64,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner
+            .fresh_connection(actor, connection_id, observed_now)
+    }
+    fn linked_person<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        person_id: &'a str,
+        local_user_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner.linked_person(actor, person_id, local_user_id)
+    }
+    fn unlinked_identity<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        identity_id: &'a str,
+        connection_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner
+            .unlinked_identity(actor, identity_id, connection_id)
+    }
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner.same_person(actor, user_id)
+    }
+    fn protected_identity<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner.protected_identity(actor, user_id)
+    }
+    fn platform_identity<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> {
+        self.inner.platform_identity(user_id)
+    }
+    fn insert_migration_batch<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        id: &'a str,
+        connection_id: &'a str,
+        users_json: &'a Value,
+        now: i64,
+    ) -> IamConsoleFuture<'a, ()> {
+        self.inner
+            .insert_migration_batch(actor, id, connection_id, users_json, now)
+    }
+    fn recovery_owner<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+        owner: &'a str,
+        now: i64,
+    ) -> IamConsoleFuture<'a, bool> {
+        self.inner.recovery_owner(actor, user_id, owner, now)
+    }
+    fn recovery_identity<'a>(
+        &'a mut self,
+        actor: &'a IamConsoleActor,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<Value>> {
+        self.inner.recovery_identity(actor, user_id)
+    }
+    fn local_recovery_ready<'a>(&'a mut self, user_id: &'a str) -> IamConsoleFuture<'a, bool> {
+        self.inner.local_recovery_ready(user_id)
+    }
 }
 
 /// Lane-11 shaping inputs for the console directory/role reads.
@@ -189,11 +363,7 @@ impl<Q: PersonIdentityQuery> Lane11ConsoleShaping<Q> {
     ) -> Result<DirectoryConfigResponse, BusinessError> {
         load_directory_config(&self.query, company, kind, can_manage).await
     }
-    pub async fn role(
-        &self,
-        company: &str,
-        id: &str,
-    ) -> Result<RoleResponse, BusinessError> {
+    pub async fn role(&self, company: &str, id: &str) -> Result<RoleResponse, BusinessError> {
         load_role(&self.query, company, id).await
     }
     pub async fn roles(

@@ -9,9 +9,9 @@ use erpx_identity_access_server::public::iam_console::{
 use erpx_identity_access_server::public::iam_overview_sources::{
     ConsoleReadsWithSessions, ConsoleSessionSource, Lane11ConsoleShaping, Lane45SessionSource,
 };
+use erpx_identity_access_server::public::native_lane_11::PersonIdentityQuery;
 use erpx_identity_access_server::public::native_lane_11::application::PersonIdentityFuture;
 use erpx_identity_access_server::public::native_lane_11::domain::{RoleRevision, SuccessorRow};
-use erpx_identity_access_server::public::native_lane_11::PersonIdentityQuery;
 use erpx_identity_access_server::public::native_lane_45::{
     SessionListFuture, SessionListRead, SessionRow, invalid as session_invalid,
 };
@@ -53,50 +53,211 @@ impl InnerProbe {
 }
 
 impl IamConsoleReadPorts for InnerProbe {
-    fn ready_control<'a>(&'a mut self) -> IamConsoleFuture<'a, ()> { self.note("ready_control"); Box::pin(async move { Ok(()) }) }
-    fn role_ids<'a>(&'a mut self, _c: &'a str) -> IamConsoleFuture<'a, Vec<String>> { self.note("role_ids"); Box::pin(async move { Ok(vec!["finance_role".into()]) }) }
-    fn role<'a>(&'a mut self, _c: &'a str, _id: &'a str) -> IamConsoleFuture<'a, Option<Value>> { Box::pin(async move { Ok(None) }) }
-    fn audit_page<'a>(&'a mut self, _a: &'a IamConsoleActor, _n: &'a str, _after: Option<&'a AuditCursor>) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn assignments<'a>(&'a mut self, _a: &'a IamConsoleActor, _s: bool) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn people<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn nodes<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn migrations<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn users<'a>(&'a mut self, _ids: &'a [String]) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn mfa_status<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Option<bool>> { Box::pin(async move { Ok(None) }) }
-    fn campaigns<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn campaign_items<'a>(&'a mut self, _a: &'a IamConsoleActor, _c: &'a [Value]) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
+    fn ready_control<'a>(&'a mut self) -> IamConsoleFuture<'a, ()> {
+        self.note("ready_control");
+        Box::pin(async move { Ok(()) })
+    }
+    fn role_ids<'a>(&'a mut self, _c: &'a str) -> IamConsoleFuture<'a, Vec<String>> {
+        self.note("role_ids");
+        Box::pin(async move { Ok(vec!["finance_role".into()]) })
+    }
+    fn role<'a>(&'a mut self, _c: &'a str, _id: &'a str) -> IamConsoleFuture<'a, Option<Value>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn audit_page<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _n: &'a str,
+        _after: Option<&'a AuditCursor>,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn assignments<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _s: bool,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn people<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn nodes<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn migrations<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn users<'a>(&'a mut self, _ids: &'a [String]) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn mfa_status<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Option<bool>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn campaigns<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn campaign_items<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _c: &'a [Value],
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
     fn sessions<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value> {
         self.note("inner_sessions");
         Box::pin(async move {
-            Err(BusinessError::new(FailureKind::Unavailable, "NATIVE_SESSION_LIST_REQUIRED", "required"))
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "NATIVE_SESSION_LIST_REQUIRED",
+                "required",
+            ))
         })
     }
-    fn connections<'a>(&'a mut self, _a: &'a IamConsoleActor, _m: bool) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn groups<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn previews<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn mappings<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn identities<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn reviews<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn recent_audit<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> { Box::pin(async move { Ok(vec![]) }) }
-    fn assignment_active<'a>(&'a mut self, _id: &'a str, _now: i64) -> IamConsoleFuture<'a, Option<bool>> { Box::pin(async move { Ok(Some(true)) }) }
+    fn connections<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _m: bool,
+    ) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn groups<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn previews<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn mappings<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn identities<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn reviews<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn recent_audit<'a>(&'a mut self, _a: &'a IamConsoleActor) -> IamConsoleFuture<'a, Vec<Value>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn assignment_active<'a>(
+        &'a mut self,
+        _id: &'a str,
+        _now: i64,
+    ) -> IamConsoleFuture<'a, Option<bool>> {
+        Box::pin(async move { Ok(Some(true)) })
+    }
 }
 
 impl IamConsoleCommandPorts for InnerProbe {
-    fn user_exists<'a>(&'a mut self, _u: &'a str) -> IamConsoleFuture<'a, bool> { self.note("user_exists"); Box::pin(async move { Ok(true) }) }
-    fn validate_grant<'a>(&'a mut self, _a: &'a IamConsoleActor, _g: &'a Value, _p: &'a str, _n: i64) -> IamConsoleFuture<'a, Value> { Box::pin(async move { Ok(json!({})) }) }
-    fn insert_review<'a>(&'a mut self, _a: &'a IamConsoleActor, _k: &'a str, _p: &'a Value, _r: &'a str, _n: i64, _id: &'a str) -> IamConsoleFuture<'a, Value> { Box::pin(async move { Ok(json!({})) }) }
-    fn known_group<'a>(&'a mut self, _a: &'a IamConsoleActor, _c: &'a str, _g: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn preview_group_ids<'a>(&'a mut self, _a: &'a IamConsoleActor, _c: &'a str) -> IamConsoleFuture<'a, Vec<String>> { Box::pin(async move { Ok(vec![]) }) }
-    fn fresh_connection<'a>(&'a mut self, _a: &'a IamConsoleActor, _c: &'a str, _o: i64) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn linked_person<'a>(&'a mut self, _a: &'a IamConsoleActor, _p: &'a str, _l: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn unlinked_identity<'a>(&'a mut self, _a: &'a IamConsoleActor, _i: &'a str, _c: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn same_person<'a>(&'a mut self, _a: &'a IamConsoleActor, _u: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn protected_identity<'a>(&'a mut self, _a: &'a IamConsoleActor, _u: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn platform_identity<'a>(&'a mut self, _u: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn insert_migration_batch<'a>(&'a mut self, _a: &'a IamConsoleActor, _id: &'a str, _c: &'a str, _u: &'a Value, _n: i64) -> IamConsoleFuture<'a, ()> { Box::pin(async move { Ok(()) }) }
-    fn recovery_owner<'a>(&'a mut self, _a: &'a IamConsoleActor, _u: &'a str, _o: &'a str, _n: i64) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
-    fn recovery_identity<'a>(&'a mut self, _a: &'a IamConsoleActor, _u: &'a str) -> IamConsoleFuture<'a, Option<Value>> { Box::pin(async move { Ok(None) }) }
-    fn local_recovery_ready<'a>(&'a mut self, _u: &'a str) -> IamConsoleFuture<'a, bool> { Box::pin(async move { Ok(false) }) }
+    fn user_exists<'a>(&'a mut self, _u: &'a str) -> IamConsoleFuture<'a, bool> {
+        self.note("user_exists");
+        Box::pin(async move { Ok(true) })
+    }
+    fn validate_grant<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _g: &'a Value,
+        _p: &'a str,
+        _n: i64,
+    ) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { Ok(json!({})) })
+    }
+    fn insert_review<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _k: &'a str,
+        _p: &'a Value,
+        _r: &'a str,
+        _n: i64,
+        _id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { Ok(json!({})) })
+    }
+    fn known_group<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _c: &'a str,
+        _g: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn preview_group_ids<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _c: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>> {
+        Box::pin(async move { Ok(vec![]) })
+    }
+    fn fresh_connection<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _c: &'a str,
+        _o: i64,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn linked_person<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _p: &'a str,
+        _l: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn unlinked_identity<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _i: &'a str,
+        _c: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn same_person<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _u: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn protected_identity<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _u: &'a str,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn platform_identity<'a>(&'a mut self, _u: &'a str) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn insert_migration_batch<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _id: &'a str,
+        _c: &'a str,
+        _u: &'a Value,
+        _n: i64,
+    ) -> IamConsoleFuture<'a, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+    fn recovery_owner<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _u: &'a str,
+        _o: &'a str,
+        _n: i64,
+    ) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn recovery_identity<'a>(
+        &'a mut self,
+        _a: &'a IamConsoleActor,
+        _u: &'a str,
+    ) -> IamConsoleFuture<'a, Option<Value>> {
+        Box::pin(async move { Ok(None) })
+    }
+    fn local_recovery_ready<'a>(&'a mut self, _u: &'a str) -> IamConsoleFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
 }
 
 struct SessionProbe {
@@ -122,7 +283,9 @@ async fn wrapper_serves_sessions_from_lane45_and_delegates_the_rest() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut ports = ConsoleReadsWithSessions::new(
-        InnerProbe { calls: calls.clone() },
+        InnerProbe {
+            calls: calls.clone(),
+        },
         Lane45SessionSource::new(SessionProbe { seen: seen.clone() }),
     );
     let actor = actor();
@@ -138,7 +301,10 @@ async fn wrapper_serves_sessions_from_lane45_and_delegates_the_rest() {
     );
     assert_eq!(seen.lock().unwrap().as_slice(), &["actor-1".to_owned()]);
     assert!(!calls.lock().unwrap().iter().any(|c| c == "inner_sessions"));
-    assert_eq!(ports.role_ids("co-1").await.expect("role ids"), ["finance_role"]);
+    assert_eq!(
+        ports.role_ids("co-1").await.expect("role ids"),
+        ["finance_role"]
+    );
     assert!(ports.user_exists("actor-1").await.expect("user exists"));
     assert_eq!(
         calls.lock().unwrap().as_slice(),
@@ -150,7 +316,10 @@ async fn wrapper_serves_sessions_from_lane45_and_delegates_the_rest() {
 async fn session_source_rejects_an_invalid_actor_before_the_reader() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut source = Lane45SessionSource::new(SessionProbe { seen: seen.clone() });
-    let err = source.sessions("not a user").await.expect_err("invalid actor");
+    let err = source
+        .sessions("not a user")
+        .await
+        .expect_err("invalid actor");
     assert_eq!(err, session_invalid());
     assert!(seen.lock().unwrap().is_empty());
 }
@@ -175,21 +344,45 @@ fn role_revision(id: &str) -> RoleRevision {
 }
 
 impl PersonIdentityQuery for Lane11Probe {
-    fn aliases<'a>(&'a self, _c: &'a str, _ids: &'a [String]) -> PersonIdentityFuture<'a, Vec<String>> {
+    fn aliases<'a>(
+        &'a self,
+        _c: &'a str,
+        _ids: &'a [String],
+    ) -> PersonIdentityFuture<'a, Vec<String>> {
         Box::pin(async move { Ok(vec![]) })
     }
-    fn successors<'a>(&'a self, _c: &'a str, _ids: Option<&'a [String]>) -> PersonIdentityFuture<'a, Vec<SuccessorRow>> {
+    fn successors<'a>(
+        &'a self,
+        _c: &'a str,
+        _ids: Option<&'a [String]>,
+    ) -> PersonIdentityFuture<'a, Vec<SuccessorRow>> {
         Box::pin(async move { Ok(vec![]) })
     }
-    fn directory_rows<'a>(&'a self, company: &'a str, kind: &'a str, can_manage: bool) -> PersonIdentityFuture<'a, Vec<Value>> {
-        self.directory.lock().unwrap().push((company.to_owned(), kind.to_owned(), can_manage));
+    fn directory_rows<'a>(
+        &'a self,
+        company: &'a str,
+        kind: &'a str,
+        can_manage: bool,
+    ) -> PersonIdentityFuture<'a, Vec<Value>> {
+        self.directory
+            .lock()
+            .unwrap()
+            .push((company.to_owned(), kind.to_owned(), can_manage));
         Box::pin(async move { Ok(vec![json!({"id": "conn-1", "name": "Main"})]) })
     }
-    fn role_one<'a>(&'a self, _c: &'a str, id: &'a str) -> PersonIdentityFuture<'a, Option<RoleRevision>> {
+    fn role_one<'a>(
+        &'a self,
+        _c: &'a str,
+        id: &'a str,
+    ) -> PersonIdentityFuture<'a, Option<RoleRevision>> {
         let id = id.to_owned();
         Box::pin(async move { Ok(Some(role_revision(&id))) })
     }
-    fn role_list<'a>(&'a self, _c: &'a str, ids: &'a [String]) -> PersonIdentityFuture<'a, Vec<RoleRevision>> {
+    fn role_list<'a>(
+        &'a self,
+        _c: &'a str,
+        ids: &'a [String],
+    ) -> PersonIdentityFuture<'a, Vec<RoleRevision>> {
         let rows: Vec<RoleRevision> = ids.iter().map(|id| role_revision(id)).collect();
         Box::pin(async move { Ok(rows) })
     }
@@ -203,8 +396,14 @@ async fn lane11_shaping_forwards_company_kind_and_can_manage() {
     let probe = Lane11Probe::default();
     let seen = probe.directory.clone();
     let shaping = Lane11ConsoleShaping::new(probe);
-    let restricted = shaping.connections("co-1", false).await.expect("restricted");
-    assert_eq!(restricted.rows, vec![json!({"id": "conn-1", "name": "Main"})]);
+    let restricted = shaping
+        .connections("co-1", false)
+        .await
+        .expect("restricted");
+    assert_eq!(
+        restricted.rows,
+        vec![json!({"id": "conn-1", "name": "Main"})]
+    );
     shaping.groups("co-1", true).await.expect("manage");
     shaping.identities("co-1", false).await.expect("identities");
     assert_eq!(
@@ -234,9 +433,15 @@ async fn lane11_shaping_rejects_unknown_kind_and_bad_company_before_the_source()
             "Use one bounded person identity read.",
         )
     };
-    let err = shaping.directory("co-1", "everything", true).await.expect_err("bad kind");
+    let err = shaping
+        .directory("co-1", "everything", true)
+        .await
+        .expect_err("bad kind");
     assert_eq!(err, invalid());
-    let err = shaping.connections("bad company", true).await.expect_err("bad company");
+    let err = shaping
+        .connections("bad company", true)
+        .await
+        .expect_err("bad company");
     assert_eq!(err, invalid());
     assert!(seen.lock().unwrap().is_empty());
 }
