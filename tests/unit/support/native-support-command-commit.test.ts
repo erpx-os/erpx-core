@@ -12,6 +12,10 @@ const ledger = src('../../../modules/support/server/src/adapters/native_command_
 const mount = src('../../../platform/composition/src/native_lane_mounts.rs');
 const readBridge = src('../../../modules/support/server/src/adapters/native-support-read.ts');
 const metricsBridge = src('../../../platform/runtime/server/src/adapters/executive/metrics.ts');
+const serviceAccess = src('../../../modules/support/server/src/adapters/service-access.ts');
+const portalSources = src('../../../modules/support/server/src/adapters/ticket-portal-sources.ts');
+const appCommand = src('../../../modules/support/server/src/application/command.ts');
+const appServiceAccess = src('../../../modules/support/server/src/application/service-access.ts');
 
 const index = (source: string, pattern: RegExp): number => {
   const at = source.search(pattern);
@@ -137,5 +141,37 @@ describe('native Support workflow receipt ledger', () => {
     expect(metricsBridge).toContain('const { values, results: raw } = plan;');
     const occurrences = (s: string) => s.split('.sql').length - 1;
     expect(occurrences(readBridge) + occurrences(commit)).toBe(3);
+  });
+
+  it('pins the remaining four audit hits and the held transport inventory', () => {
+    const count = (s: string): number =>
+      [...s.matchAll(/\b(?:SELECT|INSERT\s+INTO|UPDATE\s+[^\s]+\s+SET|DELETE\s+FROM|TRUNCATE|LOCK\s+TABLE|FOR\s+UPDATE|FOR\s+SHARE|pg_advisory_xact_lock|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE\s+SAVEPOINT|SET\s+(?:LOCAL\s+)?)\b/gi)].length;
+    expect(count(runtime)).toBe(1);
+    expect(count(commit)).toBe(0);
+    expect(count(serviceAccess)).toBe(0);
+    expect(count(portalSources)).toBe(0);
+    expect(count(appCommand)).toBe(1);
+    expect(count(appServiceAccess)).toBe(2);
+    expect(runtime).toContain('commit: async');
+    expect(runtime).toContain('inside the native call');
+    expect(runtime).not.toContain('inside the native commit');
+    expect(commit).toContain('Native Support finalize.');
+    expect(commit).not.toContain('Native Support commit.');
+    expect(serviceAccess).toContain('team-collection');
+    expect(serviceAccess).not.toContain('team-set');
+    expect(portalSources).toContain('binding-id collection');
+    expect(portalSources).not.toContain('binding-id set');
+    expect(appCommand).toContain('commit(command: SupportCommand');
+    expect(appServiceAccess).toContain('Select an active branch.');
+    expect(appServiceAccess).toContain('Select a department in this branch.');
+    expect(commit.split('executeCommand').length - 1).toBe(1);
+    expect(commit).not.toMatch(/\bexecuteCommand\s*\(/);
+    for (const text of [runtime, commit, serviceAccess, portalSources, appCommand, appServiceAccess])
+      expect(text).not.toMatch(/\bSELECT\b/);
+    const occurrences = (s: string) => s.split('.sql').length - 1;
+    expect(occurrences(readBridge)).toBe(2);
+    expect(occurrences(commit)).toBe(1);
+    expect(readBridge).toContain("typeof statement.sql !== 'string'");
+    expect([...readBridge.matchAll(/return \{ plan: \{ sql: statement\.sql, values: statement\.values \} \};/g)]).toHaveLength(1);
   });
 });

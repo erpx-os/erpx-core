@@ -24,7 +24,7 @@ export function nativeSupportRuntime(actor:WorkContext,supplied?:SqlDatabase){co
     commit: async (command, mutation) => {
       const write = await database(), mode = await supportPackageEnforcementMode();
       const scope = { companyId: command.actor.companyId, ...supportCommandPurchase(command.operation) };
-      // A receipt may win the race inside the native commit. Require history here;
+      // A receipt may win the race inside the native call. Require history here;
       // new effects alone execute the protected purchase guards in that batch.
       await checkPurchasedCapability(write, mode, { ...scope, purpose: "history" });
       const boundary = purchaseCommandBoundary(write, mode, command.key, scope);

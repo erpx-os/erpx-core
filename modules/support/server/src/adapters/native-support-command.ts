@@ -208,7 +208,7 @@ async function fingerprint(actor: WorkContext, operation: string, recordId: stri
 }
 
 /**
- * Native Support commit. Replay and caller purchase/guard effects stay in
+ * Native Support finalize. Replay and caller purchase/guard effects stay in
  * TypeScript; the workflow receipt/audit/outbox executes in Rust under the
  * caller Idempotency-Key. There is no TypeScript `executeCommand` fallback.
  */

@@ -40,7 +40,7 @@ export async function validateServiceScope(db: SqlDatabase, actor: WorkContext, 
 export async function serviceOwner(db: SqlDatabase, actor: WorkContext) {
     return companyAuthority(db, actor, ["holding_owner"]);
 }
-/** One parameterized team-set aggregate family: teams/members/coverage differ
+/** One parameterized team-collection aggregate family: teams/members/coverage differ
  * only by table, projected fields and order. Rendering stays byte-identical and
  * the native service-team authority snapshot remains the authority. */
 export async function serviceAuthoritySnapshot(db: SqlDatabase, companyId: string) {

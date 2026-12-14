@@ -213,6 +213,23 @@ describe('nativeSupportReadPlan narrowed return shape', () => {
   });
 });
 
+describe('native plan reply shape check (transport pin)', () => {
+  it('rejects a planned statement lacking statement text before any batch runs', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      fetchBodies.push(JSON.parse(String(init.body)));
+      return new Response(
+        JSON.stringify({ data: { statements: [{ values: GUARD_VALUES }] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }));
+    const db = fakeDb('shape-check');
+    await expect(
+      nativeSupportReadPlan<Record<string, unknown>>('support_rd_exec_ticket_metric', ['label-1'], asDb(db)),
+    ).rejects.toMatchObject({ status: 503, code: 'SUPPORT_NATIVE_READ_UNAVAILABLE' });
+    expect(workflow.calls).toHaveLength(0);
+  });
+});
+
 describe('nativeSupportGuardEffect through the Collaboration guard flush', () => {
   it('runs on the flush caller unit (not the creation database) via withContext', async () => {
     const captured = fakeDb('captured');
