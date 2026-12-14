@@ -131,7 +131,36 @@ pub fn mount(
     );
     let forecast = billing_forecast_router(forecast_targets)
         .map_err(|_| "PRIVATE_API_BILLING_R3_FORECAST_INVALID")?;
-    Ok(router.merge(target).merge(forecast))
+    let usage_bindings = config
+        .holdings
+        .iter()
+        .filter(|holding| holding.registration.holding_id.as_str() != "h003")
+        .map(|holding| erpx_commercial_server::public::usage_report::UsageBinding {
+            id: holding.registration.holding_id.as_str().to_owned(),
+            slug: holding.registration.slug.clone(),
+            // Composition registration carries no display name; the slug is
+            // bound as the display name (platform-administration precedent).
+            display_name: holding.registration.slug.clone(),
+        })
+        .collect::<Vec<_>>();
+    let usage_platforms = target_hosts()
+        .into_iter()
+        .map(|host| erpx_commercial_server::public::usage_report::UsagePlatformTarget {
+            host,
+            bindings: usage_bindings.clone(),
+            reader: Arc::new(
+                erpx_commercial_server::public::usage_report::PgPlatformUsageRead::new(
+                    control.clone(),
+                ),
+            ) as Arc<dyn erpx_commercial_server::public::usage_report::PlatformUsageRead>,
+        })
+        .collect();
+    let usage = erpx_commercial_server::public::usage_report::router_with_readers(
+        vec![],
+        usage_platforms,
+    )
+    .map_err(|_| "PRIVATE_API_PLATFORM_BILLING_USAGE_INVALID")?;
+    Ok(router.merge(target).merge(forecast).merge(usage))
 }
 
 #[cfg(test)]

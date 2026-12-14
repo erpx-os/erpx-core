@@ -174,7 +174,6 @@
     "./routes/api/v1/platform/commercial/[[...path]]/route": "./src/routes/api/v1/platform/commercial/[[...path]]/route.ts",
     "./routes/api/v1/platform/iam/[[...path]]/route": "./src/routes/api/v1/platform/iam/[[...path]]/route.ts",
     "./routes/api/v1/platform/billing/[[...path]]/route": "./src/routes/api/v1/platform/billing/[[...path]]/route.ts",
-    "./routes/api/v1/platform/billing/usage/route": "./src/routes/api/v1/platform/billing/usage/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route": "./src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/beta/[[...path]]/route.ts",
     "./routes/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/technology/[[...path]]/route.ts",

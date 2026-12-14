@@ -46,12 +46,8 @@ vi.mock("@erpx/commercial-server/public/usage", () => ({
     };
   },
 }));
-vi.mock("@erpx/commercial-server/public/usage-projection", () => ({
-  readPlatformUsageProjection: async () => ({ holdings: [], items: [], unavailable: [] }),
-}));
 
 import { GET as holdingGet } from "@erpx/product-admin-ui/routes/api/v1/holdings/[holdingSlug]/usage/route";
-import { GET as platformGet } from "@erpx/product-admin-ui/routes/api/v1/platform/billing/usage/route";
 
 const context = { params: Promise.resolve({ holdingSlug: "acme" }) };
 const request = () => new Request("http://localhost:3100/api/v1/holdings/acme/usage?month=2026-09");
@@ -102,12 +98,3 @@ it("denies a manager using Holding scope or a different Branch assignment", asyn
   expect(state.readBranch).toBeNull();
 });
 
-it("allows Platform Admin and Auditor, while denying another Platform role", async () => {
-  const platformRequest = new Request("http://localhost:3100/api/v1/platform/billing/usage?month=2026-09");
-  for (const role of ["platform_admin", "platform_auditor"]) {
-    state.platformRole = role;
-    expect((await platformGet(platformRequest)).status).toBe(200);
-  }
-  state.platformRole = "platform_support";
-  expect((await platformGet(platformRequest)).status).toBe(403);
-});

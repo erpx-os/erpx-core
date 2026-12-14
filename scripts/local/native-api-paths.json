@@ -1903,6 +1903,16 @@
     {
       "host": "admin.jesadakorn.com",
       "method": "GET",
+      "path": "/api/v1/platform/billing/usage"
+    },
+    {
+      "host": "erpx-internal.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/billing/usage"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
       "path": "/api/v1/platform/context"
     },
     {

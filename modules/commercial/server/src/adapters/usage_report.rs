@@ -25,9 +25,10 @@
 //!   month even though the route discards it — a failed history or cutoff
 //!   read fails the whole report.
 //!
-//! Actor authority (platform role, `billing.usage.read`, owner vs branch
-//! assignment) stays a composition responsibility, as in sibling Commercial
-//! readers. This router binds exact registered Host+Holding targets and
+//! The platform route enforces its `x-erpx-platform-role` gate in-router
+//! (`platform_admin`/`platform_auditor`, mirroring the retained TS route);
+//! `billing.usage.read` and owner vs branch assignment stay a composition
+//! responsibility, as in sibling Commercial readers. This router binds exact registered Host+Holding targets and
 //! requires the verified actor headers the gateway forwards:
 //! `x-erpx-context-holding` repeating the target Holding id,
 //! `x-erpx-context-scope` (`holding`|`branch`) and, for branch scope,
@@ -64,6 +65,7 @@ use crate::adapters::native_lane_37::postgres::PgSeatHistoryRead;
 const CONTEXT_HOLDING: HeaderName = HeaderName::from_static("x-erpx-context-holding");
 const CONTEXT_SCOPE: HeaderName = HeaderName::from_static("x-erpx-context-scope");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
+const PLATFORM_ROLE: HeaderName = HeaderName::from_static("x-erpx-platform-role");
 
 /// Holding-filtered projection statements: the lane 37 month statements with
 /// one additional exact Holding bind, keeping column order byte-identical.
@@ -278,6 +280,14 @@ fn request_invalid() -> BusinessError {
     invalid(
         "USAGE_REPORT_REQUEST_INVALID",
         "Use one bounded Commercial usage report read.",
+    )
+}
+
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FORBIDDEN",
+        "Platform billing permission required.",
     )
 }
 
@@ -572,14 +582,27 @@ fn optional_text(
         .map_err(|_| unavailable())
 }
 fn integer(row: &sqlx::postgres::PgRow, column: &str) -> Result<i64, BusinessError> {
-    row.try_get::<i64, _>(column).map_err(|_| unavailable())
+    // Control snapshot counters are INT4 while meter quantities are INT8;
+    // sqlx refuses an i64 decode of an INT4 column, so widen INT4 on miss.
+    match row.try_get::<i64, _>(column) {
+        Ok(value) => Ok(value),
+        Err(_) => row
+            .try_get::<i32, _>(column)
+            .map(i64::from)
+            .map_err(|_| unavailable()),
+    }
 }
 fn optional_integer(
     row: &sqlx::postgres::PgRow,
     column: &str,
 ) -> Result<Option<i64>, BusinessError> {
-    row.try_get::<Option<i64>, _>(column)
-        .map_err(|_| unavailable())
+    match row.try_get::<Option<i64>, _>(column) {
+        Ok(value) => Ok(value),
+        Err(_) => row
+            .try_get::<Option<i32>, _>(column)
+            .map(|value| value.map(i64::from))
+            .map_err(|_| unavailable()),
+    }
 }
 
 fn snapshot(row: &sqlx::postgres::PgRow) -> Result<SnapshotHeaderFact, BusinessError> {
@@ -2096,6 +2119,11 @@ async fn platform_usage(State(state): State<Arc<UsageReportState>>, request: Req
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?;
         let target = state.platforms.get(host).ok_or_else(missing)?;
+        let role = unique_header(request.headers(), PLATFORM_ROLE)?
+            .ok_or_else(request_invalid)?;
+        if role != "platform_admin" && role != "platform_auditor" {
+            return Err(forbidden());
+        }
         let (month_value, holding_id) = report_query(request.uri().query(), true)?;
         let now = (state.now_ms)();
         let month = resolve_month(month_value.as_deref(), &billing_month(now))?;
@@ -3057,7 +3085,7 @@ mod tests {
 
     fn platform_request(query: &str) -> String {
         format!(
-            "GET /api/v1/platform/billing/usage{query} HTTP/1.1\r\nHost: admin.jesadakorn.com\r\nConnection: close\r\n\r\n"
+            "GET /api/v1/platform/billing/usage{query} HTTP/1.1\r\nHost: admin.jesadakorn.com\r\nx-erpx-platform-role: platform_admin\r\nConnection: close\r\n\r\n"
         )
     }
 
@@ -3188,6 +3216,38 @@ mod tests {
                 .len(),
             1
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn platform_role_gate_over_http() {
+        let seen_h: HoldingSeen = Arc::new(Mutex::new(None));
+        let seen_p: PlatformSeen = Arc::new(Mutex::new(None));
+        let (addr, server) = serve(test_router(seen_h, seen_p)).await;
+        let raw = |headers: &str| {
+            format!(
+                "GET /api/v1/platform/billing/usage HTTP/1.1\r\nHost: admin.jesadakorn.com\r\n{headers}Connection: close\r\n\r\n"
+            )
+        };
+        let auditor = http(addr, &raw("x-erpx-platform-role: platform_auditor\r\n")).await;
+        assert_eq!(auditor.0, 200);
+        let support = http(addr, &raw("x-erpx-platform-role: platform_support\r\n")).await;
+        assert_eq!(support.0, 403);
+        assert_eq!(support.2["error"]["code"], "FORBIDDEN");
+        assert_eq!(
+            support.2["error"]["message"],
+            "Platform billing permission required."
+        );
+        let missing = http(addr, &raw("")).await;
+        assert_eq!(missing.0, 422);
+        assert_eq!(missing.2["error"]["code"], "USAGE_REPORT_REQUEST_INVALID");
+        let dup = http(
+            addr,
+            &raw("x-erpx-platform-role: platform_admin\r\nx-erpx-platform-role: platform_admin\r\n"),
+        )
+        .await;
+        assert_eq!(dup.0, 422);
+        assert_eq!(dup.2["error"]["code"], "USAGE_REPORT_REQUEST_INVALID");
         server.abort();
     }
 

@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "a1614b41afa77199edc36d3d3fad0ebbb314cb62",
-  "generatedAt": "2026-12-14T21:42:42Z",
+  "sourceSha": "1886081b866e5a550c1546edee7fc0d1f5d438ac",
+  "generatedAt": "2026-12-14T22:07:36Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 159,
-    "remaining": 89,
+    "retired": 160,
+    "remaining": 88,
     "deleteReady": 0,
     "catchAlls": 34,
     "R3-ts-read": 122,
@@ -3789,10 +3789,10 @@
       ],
       "class": "R3-ts-read",
       "catchAll": false,
-      "deleteReady": false,
+      "deleteReady": true,
       "rust": [
         {
-          "path": "/api/v1/platform/usage/executive",
+          "path": "/api/v1/platform/billing/usage",
           "methods": [
             "GET"
           ],
@@ -3803,16 +3803,16 @@
       "consumers": [
         "apps/admin/src/app/api/v1/platform/billing/usage/route.ts"
       ],
-      "blockers": [
-        "R3: readPlatformUsageProjection computes and queries usage in TypeScript",
-        "Native usage executive route is a different path and payload"
+      "blockers": [],
+      "gatewayEntries": [
+        "admin.jesadakorn.com|GET|/api/v1/platform/billing/usage",
+        "erpx-internal.jesadakorn.com|GET|/api/v1/platform/billing/usage"
       ],
-      "gatewayEntries": [],
       "deletionPlan": [
         "Port platform usage projection to Rust and repoint usage-console.tsx"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -12862,9 +12862,9 @@
     }
   ],
   "routeFiles": {
-    "current": 415,
-    "app": 326,
-    "handlers": 89,
+    "current": 413,
+    "app": 325,
+    "handlers": 88,
     "baseline": {
       "app": 1044,
       "handlers": 181,
