@@ -53,7 +53,20 @@ pub fn verify_stripe_webhook(
     body: &[u8],
     now: TimestampMillis,
 ) -> Result<VerifiedStripeEvent, BusinessError> {
-    if body.is_empty() || body.len() > MAX_WEBHOOK_BODY || signature.len() > 2048 {
+    verify_stripe_webhook_with_limit(secret, signature, body, now, MAX_WEBHOOK_BODY)
+}
+
+/// Same authentication with a caller-bounded body ceiling. The host-routed
+/// top-level endpoint keeps the TS 1,000,000-byte capture limit, while the
+/// holding-scoped router keeps `MAX_WEBHOOK_BODY` above.
+pub fn verify_stripe_webhook_with_limit(
+    secret: &StripeWebhookSecret,
+    signature: &str,
+    body: &[u8],
+    now: TimestampMillis,
+    max_body: usize,
+) -> Result<VerifiedStripeEvent, BusinessError> {
+    if body.is_empty() || body.len() > max_body || signature.len() > 2048 {
         return Err(invalid());
     }
     let mut time = None;

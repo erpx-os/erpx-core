@@ -38,4 +38,5 @@ pub mod stripe;
 pub mod stripe_webhook;
 
 pub mod stripe_http;
+pub(crate) mod stripe_host_webhook;
 pub(crate) mod startup_http;
