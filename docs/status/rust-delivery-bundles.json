@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41375,
+    "revision": 41381,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -423050,13 +423050,20 @@
       {
         "goalId": "G4",
         "owner": "finance",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.finance.supplier-payment-correction-sql"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:49:12.001Z",
+          "heartbeatAt": "2026-12-14T02:49:12.001Z",
+          "expiresAt": "2026-12-14T03:19:12.001Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -423064,7 +423071,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.finance.read-tail-fragments-sql",
         "title": "Retire finance read-tail fragment and purchase-predicate SQL",
         "kind": "migration",
@@ -423085,12 +423092,34 @@
           "modules/finance/server/src/adapters/pos-initial-stock-journal-sources.ts",
           "modules/finance/server/src/adapters/service-initial-stock-journal-sources.ts",
           "modules/finance/server/src/adapters/native_finance_read_sql.rs",
-          "tests/unit/finance/**"
+          "modules/finance/server/package.json",
+          "modules/finance/server/src/public/sales-receipt-read-sources.ts",
+          "tests/unit/finance/native-finance-read-plan.test.ts",
+          "tests/unit/finance/read-tail-r43-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r44-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r45-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r46-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r48-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r49-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r50-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r51-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r52-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r55-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r56-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r57-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r58-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r59-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r60-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r61-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r62-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r63-dedupe.test.ts",
+          "tests/unit/finance/read-tail-r64-dedupe.test.ts",
+          "tests/unit/finance/initial-stock-journal-filter.test.ts"
         ],
         "resources": [
           "owner:finance"
         ],
-        "nextAction": "Decomposes retire.finance.next-sql-residual (79 split bound at b52fef8cf8): 28 true SELECTs (29 split incl. 1 comment at document-purchases:313) in read-tail helpers r19/r22/r23/r43/r44/r50, calendar/group/supplier-batch/sales-completion/sales-receipt purchase predicates, and document-purchases non-notification lines only. Held out: financeNotificationReadScope body at HEAD lines 242-277 (11 SELECTs) stays with retire.finance.supplier-payment-correction-sql. Reuse finance_rd_sales_completion_receipt and existing document whole kinds after byte checks; r22/r43 expansions already verbatim in HEAD kinds; remaining fragments need new fragment kinds per claim-time consumer design. Re-derive at claim HEAD (supplier slice worktree may already sever sales-receipt-sources commerce import)."
+        "nextAction": "Refined by prep R8W975 at HEAD 032e1ffb209a05d04186367f6ed232baa6a7611e (post-workspace e85edf7bb8 with split 58->46 and registry 1110; lead pins baseSha at claim and re-derives every count there). Census modules/finance/server/src/**/*.ts at HEAD: 532 files, 46 split in 18 files, 48 word in 20 files, 41 true. This row owns 39 true in three landings: family-14 deletable set (4 true, no new kind): delete sales-receipt-sources.ts, finance-read-tail-r22-sql.ts, finance-read-tail-r43-sql.ts, the public/sales-receipt-read-sources.ts barrel and the sales-receipt package.json exports (neighbour public/sales-receipt-sources stays), zero live production callers verified at HEAD. Family-15 (22 true): r19/r23 helpers and the 3 initial-stock journal predicate bodies become async zero-bind fragment-backed (sole production consumer document-purchases.ts); calendar-purchases keeps its {clock,where,args} shape and mode check with facts files untouched (args-only use), supplierBatchOwnedSql export deleted; group-purchase-sources becomes a TRUE-sentinel mode probe (29 historySql comparison sites, value discarded, no new kind); sales-completion-proof deleted after one new zero-bind alias-d fragment kind (existing whole kind finance_rd_sales_completion_receipt wraps the fragment; the d render is verified verbatim in registry text at HEAD); document-purchases non-notification literals (roots, payment, asset, filter, workspace initial) become concrete-pair zero-bind fragment kinds with golden renders captured before any delete. Family-16 (13 true): financeNotificationReadScope body plus r44/r50 helpers via finance_rd_document_notification_* kinds (zero-bind clock kind, 6-bind current kind, 12 zero-bind purchase-probe kinds, per-surface branch/wrapper kinds; collision-free at HEAD), contract to collaboration inbox/staff via public/document-purchases byte-identical ({clock,where,args,alternatives}); r19/r23 helpers delete at this closure. Held out of this slice: commerce-page-sources.ts (S4, 1 true) and crm-purchase-sources.ts (S5, 1 true) stay bound to retire.finance.next-read-family-14 (row absent at HEAD; consumers outside stamped paths); 5 split comment mentions (document-purchases:331, attachment-read:36, native-lane-6/client:10, service-no-charge-sources:9, application/workspace:88) carry 0 true. Pins move together per landing: census toBe(46) x39 in 19 suites -> 42 after family-14, 20 after family-15, 7 after family-16; READS.len() 1110 (assert native_finance_read_sql.rs:17533) and 29 plan-suite pins -> 1110+N (N frozen by golden enumeration at claim; family-14 adds none). Scheduled-feature env shapes (production vs dev TRUE) pinned per branch at claim, never baked silently. Serialize on native_finance_read_sql.rs, native-finance-read-plan.test.ts and document-purchases.ts; re-derive census, hashes, registry and consumers at claim HEAD; edited TS must not reintroduce the counted token in comments or strings."
       },
       {
         "goalId": "G4",
@@ -423285,24 +423314,48 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.quality.next-read-family-4"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:30:31.450Z",
-          "heartbeatAt": "2026-12-14T02:46:09.111Z",
-          "expiresAt": "2026-12-14T03:16:09.111Z",
-          "generation": 356
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "1bf46fc74b121afde5f63c835779dd382243edb2",
+        "lastPushedSha": "1bf46fc74b121afde5f63c835779dd382243edb2",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/quality/server/src",
+            "result": "passed",
+            "sourceSha": "1bf46fc74b121afde5f63c835779dd382243edb2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Split SELECT ruler re-derived at lane-start d4975f16 vs stamp HEAD (W965): bespoke TS hold file + Rust builder deleted, four plan-only registry kinds sha256-pinned; quality.ts nativeStatement 3->0."
+          },
+          {
+            "command": "cargo test -p erpx-quality-server --lib + quality suites + cargo check -p erpx-platform-composition (default + private-development-api)",
+            "result": "passed",
+            "sourceSha": "1bf46fc74b121afde5f63c835779dd382243edb2",
+            "note": "Cargo lib 75 passed; guard-context 12, transport 22, final-head-audit 13, dedupe 8/5/8/4/10/9 passed; composition check exit 0 both feature sets after held patch items 1-6 applied by lead."
+          },
+          {
+            "command": "retirement:ts-statements modules/quality/server/src",
+            "result": "passed",
+            "sourceSha": "1bf46fc74b121afde5f63c835779dd382243edb2",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "Split SELECT ruler re-derived at lane-start d4975f16 vs stamp HEAD (W965): bespoke TS hold file + Rust builder deleted, four plan-only registry kinds sha256-pinned; quality.ts nativeStatement 3->0."
+          },
+          {
+            "command": "cargo test -p erpx-quality-server --lib + quality suites + cargo check -p erpx-platform-composition (default + private-development-api)",
+            "result": "passed",
+            "sourceSha": "1bf46fc74b121afde5f63c835779dd382243edb2",
+            "note": "Cargo lib 75 passed; guard-context 12, transport 22, final-head-audit 13, dedupe 8/5/8/4/10/9 passed; composition check exit 0 both feature sets after held patch items 1-6 applied by lead."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -423329,7 +423382,7 @@
           "owner:quality",
           "heavy-build"
         ],
-        "nextAction": "Refined R8W924 at HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (census .scratch/dev/lanes/R8W924/REPORT.md; design .scratch/dev/lanes/R8W583/REPORT.md; ledger HEAD revision 41269, worktree revision 41272 at prep, target row identical in both). Lead: accept or amend the two recorded tradeoffs (no quality.hold permission check and holdings[0] selection on the read-plan route; witness read during preparation vs deferred-witness composite), then refine this task from .scratch/dev/lanes/R8W924/refine-ready.json, re-check claim conflicts, validate, and claim. Re-run the sha-pinned census at the claim HEAD before editing (statement hashes, TS rulers including split SELECT and executeCommand, anchor lines; pin private_development_api.rs mount lines from the claim HEAD blob) and baseline the TS SQL execution audit; never copy fam4, R8W583, W862, or R8W924 numbers without re-derivation. Sequence: registry kinds plus hash pins first, TS receiptHold cutover second, bespoke TS/Rust/composition deletions last in the same task; update the six read-tail dedupe pins, the domain rejection pin, and the guard-context harness in existing suites only. Record checks with actual results and sourceShas: cargo test -p erpx-quality-server --lib, cargo check -p erpx-platform-composition, bun scripts/testing/test.ts unit --suite=quality.native-quality-guard-context.unit, bun scripts/testing/test.ts unit --suite=quality.final-head-audit.unit, bun scripts/testing/ts-sql-execution-audit.ts (expect 0 after the bespoke TS deletion), bun run typecheck, bun run structure:check, bun run test:catalogue. Keep the fam4 retainedLegacy writes:1 reads:0 entry accurate until this task stamps migrated, then remove it by ledger edit at the stamp.",
+        "nextAction": "closed customer-return hold descriptor retirement",
         "planRef": "docs/production-plan.md#rust-migration-current",
         "procedureRef": "executionPlan.sliceProcedure"
       },
@@ -428084,7 +428137,7 @@
         "owner": "identity_access",
         "workflowIds": [],
         "kind": "migration",
-        "title": "Identity Access read-tail builder fragments (r34/r35/r36 probes)",
+        "title": "Identity Access read-tail builder fragments (r34/r35/r36 probes, splice awaits, comment residue)",
         "dependsOn": [
           "retire.identity_access.next-read-family-6"
         ],
@@ -428095,7 +428148,20 @@
           "modules/identity-access/server/src/adapters/read-tail-family-r36.ts",
           "modules/identity-access/server/src/adapters/control_read_plan.rs",
           "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
-          "tests/unit/identity_access/**"
+          "modules/identity-access/server/src/adapters/record-source-authority.ts",
+          "modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+          "modules/collaboration/server/src/adapters/work-social-purchases.ts",
+          "modules/identity-access/server/src/adapters/directory-lookup.ts",
+          "modules/identity-access/server/src/public/native-session-list.ts",
+          "tests/unit/identity_access/read-tail-r34-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r35-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r36-dedupe.test.ts",
+          "tests/unit/identity_access/native-control-read-plan-literalize.test.ts",
+          "tests/unit/identity_access/read-tail-r46-native-retirement.test.ts",
+          "tests/unit/identity_access/native-connection-read-transport.test.ts",
+          "tests/unit/identity_access/native-session-list-transport.test.ts",
+          "tests/unit/collaboration/native-queued-reply-guard.test.ts",
+          "tests/unit/collaboration/read-tail-r39-dedupe.test.ts"
         ],
         "resources": [
           "owner:identity_access"
@@ -428109,8 +428175,8 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
-        "nextAction": "R8W699 census at c562cc193884a587f15a9ce016313ff3314ae0cd: 3 split SELECT in 3 files beyond the W642/W608 owner-write defect class (read-tail-family-r34 iamMemberVersionProbeSql x1, r35 hrSeatExistsSql x1, r36 revokedSessionHeadSql x1), parameterized builders spliced only by queued-social-source-authority and record-source-authority inside the owner plus dedupe tests. Claim after family-6 so its guard rewires settle the splice points first. Move exact bytes to Rust-owned pc_* kinds in control_read_plan.rs with PLAN_SHAS/BINDS entries, or retire to the family-6 native guard surface if builders become unreachable; byte-check at claim. removalCondition: git grep -o -I 'SELECT ' HEAD -- modules/identity-access/server/src/adapters/read-tail-family-r34.ts modules/identity-access/server/src/adapters/read-tail-family-r35.ts modules/identity-access/server/src/adapters/read-tail-family-r36.ts returns no lines (3 before, 0 after), comment-aware true count 0, queued-social and record-source callers unchanged in shape, read-tail-r34/r35/r36-dedupe pins re-derived. Re-derive at claim HEAD; no public barrels exist for these three files and no package.json exports name them at HEAD."
+        "scopeRefinementRequired": false,
+        "nextAction": "Refined R8W983 at census HEAD 22ab4dfbf7d30a37fc092b46f5ada55900c38267 (HEAD-blob census over modules/identity-access/server/src/**/*.ts; census.py and census.json beside REPORT.md in this lane; ledger revision 41368 at final read): owner split SELECT = 18 in 393 TS files, word 20, word-CI 53, executeCommand 0, String.fromCharCode 0, exactly the R8W931 pin. Ledger states: fam6 (index 4002) in_progress under muse-lead with refinement applied and 44 exact paths, implementation W966 running in the working tree; fam7 (index 4003) pending, refinement required, dependsOn fam6, draft paths r34/r35/r36 plus control_read_plan.rs plus native-control-read-plan.ts plus tests glob; fam8 (index 4004) pending, refinement required, dependsOn empty, owns the verified() first-token validator in native-control-read-plan.ts (function line 935, regex line 946 at HEAD). Owner resource owner:identity_access is held by the fam6 claim until fam6 lands; fam7 claims only after fam6. Residual 6 after fam6 (18 minus fam6 12): read-tail-family-r34.ts x1 line 35, read-tail-family-r35.ts x1 line 16, read-tail-family-r36.ts x1 line 31, directory-lookup.ts x2 lines 15 and 117 (doc comments, comment-aware true count 0), public/native-session-list.ts x1 line 9 (doc comment, true count 0). Design on the fam5 pc_src and fam6 pc_guard_ patterns, zero-bind at plan time (plan(kind, &[]) in Rust, BINDS [] and PLAN_SHAS in TS, sha/length pin test in the fam5 shape in control_read_plan.rs, consumed through cached identitySourceSql at native-control-read-plan.ts line 1003; kind names below are proposals for the lead to settle): r34 iamMemberVersionProbeSql has a closed 5-value shape union (cast, plain, grant, interp, report) at r34 lines 17-35; home cast, plain, grant and report as whole fixed-statement kinds pc_tail_r34_member_version_cast, pc_tail_r34_member_version_plain, pc_tail_r34_member_version_grant, pc_tail_r34_member_version_report, and interp as head kind pc_tail_r34_member_version_interp_head with bytes SELECT version FROM iam_members m WHERE m.company_id= plus TS tail ${company} AND m.user_id=${user}; production shapes at HEAD are plain (record-source line 28) and interp (queued-social line 16), the other three shapes are test-only at HEAD but stay in the export. r35 hrSeatExistsSql at r35 lines 15-16: head kind pc_tail_r35_hr_seat_head with bytes SELECT 1, TS appends the three caller fragments and fixed ON text unchanged. r36 revokedSessionHeadSql at r36 lines 18-31 with closed 5-value shape union: head kind pc_tail_r36_revoked_session_head with bytes SELECT 1 FROM , TS keeps the from, alias, gap and predicate-order assembly and appends ${from} WHERE ${where}; production shape at HEAD is aliased-session-first (queued-social line 15) only. Every kind head starts with SELECT so verified() admits it today; fam8 does not gate fam7. Async ripple (required because identitySourceSql returns a cached promise and no sync variant exists): the three builders become async exports; record-source-authority.ts splice lines 28 and 31 gain await inside currentAssignmentReadScope, which fam6 (W966, already in the working tree) made async, so fam7 sequencing after fam6 is load-bearing; queued-social-source-authority.ts splice lines 15, 16 and 19 gain await and queuedSocialReplyAuthorityPredicate becomes async (only those lines plus the async keyword; its own 3 split hits on lines 14 and 18 stay in TS, held separately per the R8W931 validator note because the predicate starts with a CASE actor expression and mid segments start with AND or a closing paren, neither admitted by verified() today; validator admission is fam8 scope, the other R8W931 options are consumer restructure or a whole-predicate kind, lead picks outside fam7); collaboration work-social-purchases.ts line 152 gains await on the predicate call inside async queuedReplyRead (cross-owner widening included in allowedPaths for the lead to confirm or split instead). Comment residue: reword the three doc-comment lines in directory-lookup.ts and native-session-list.ts to drop the split token while keeping the stated native ownership meaning; no kinds, no behavior change; if the lead prefers zero comment edits, drop those two paths and stamp the split residue as comment-only with true count 0. Sequencing with fam8: preferred order fam6 then fam7 then fam8, serialized on owner:identity_access because all three edit native-control-read-plan.ts and control_read_plan.rs; if fam8 lands first, fam7 is unchanged in kind design (heads pass either validator regime) and only the BINDS, PLAN_SHAS and verified line anchors are re-derived at claim; if fam7 lands first, fam8 later removes the regex behind the same PLAN_SHAS pins. removalCondition: split SELECT over r34/r35/r36 goes 3 to 0, directory-lookup 2 to 0 and native-session-list 1 to 0 by comment reword, comment-aware true count 0 in all five files after; queued-social stays 3 before and 3 after as the separately held residue, so the owner split stamp after fam6 (9 of its 12, queued held) plus fam7 is 18 to 3 held, or 18 to 0 if the lead also settles queued-social in the fam8 era; caller statement shapes and ? bind order unchanged (interp and r36 expressions were caller fragments in TS before and stay TS, now after await); the 9 listed pinning suites re-derived (read-tail-r34, r35, r36 dedupe render builders directly and count splice calls in record-source and queued-social; native-control-read-plan-literalize pins the registry and mentions r35 and directory-lookup; read-tail-r46-native-retirement pins pc_connection_lookup against directory-lookup; native-connection-read-transport and native-session-list-transport import the two comment files; native-queued-reply-guard and collaboration read-tail-r39-dedupe pin the exact queuedReplyRead predicate line). Re-derive every count, shape and line anchor at claim HEAD, which must be a post-fam6 tree."
       },
       {
         "id": "retire.identity_access.next-read-family-8",
@@ -429662,20 +429728,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3523,
-      "migratedPackets": 3306,
+      "migratedPackets": 3307,
       "statusCounts": {
-        "pending": 57,
+        "pending": 56,
         "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3306,
+        "migrated": 3307,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:47:37.322Z",
+    "updatedAt": "2026-12-14T02:49:12.018Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
