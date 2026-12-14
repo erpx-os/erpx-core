@@ -10,7 +10,6 @@ import { QuickAccessShelf } from "@erpx/work-projection-ui/components/quick-acce
 import rail from "@erpx/work-projection-ui/components/quick-access/area-rail.module.css";
 
 import { customerPortalQuickAccess } from "@erpx/work-projection-server/public/portal-quick-access";
-import { customerPortalQuickAccessRequest } from "@erpx/customer-360-server/public/portal-quick-access-request";
 import { holdingBindingBySlug } from "../../../../../../../platform/runtime/server/src/public/runtime";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { PageContent, Card } from "@erpx/platform-ui/components/foundation";
@@ -77,7 +76,7 @@ async function nativeCustomerPortalProjection(holdingSlug: string): Promise<{ it
   const origin = incoming.get('origin'); if (origin) out.origin = origin;
   const cookie = incoming.get('cookie'); if (cookie) out.cookie = cookie;
   let response: Response;
-  try { response = await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/customer-portal`, config.base), { method: 'GET', headers: out }, config.timeoutMs); }
+  try { response = await nativeRequest(new URL(`/api/customer-portal/${encodeURIComponent(target.holdingSlug)}`, config.base), { method: 'GET', headers: out }, config.timeoutMs); }
   catch { throw new ApiError(503, 'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE', 'The native customer portal service is unavailable.'); }
   if (!response.ok) {
     const value = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
@@ -88,6 +87,39 @@ async function nativeCustomerPortalProjection(holdingSlug: string): Promise<{ it
   if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray((data as { items?: unknown }).items))
     throw new ApiError(503, 'NATIVE_CUSTOMER_PORTAL_RESPONSE_INVALID', 'The native customer portal reply was invalid.');
   return data as { items: PortalRecord[] };
+}
+
+/** The verified session cookie is forwarded over the same private loopback
+ * transport as the projection above; the native quick-access owner performs
+ * the session, binding and preference authority. The reply keeps the
+ * retired transport bounds (at most six unique pins of at most 200 UTF-16
+ * units and a non-negative safe-integer version). */
+async function nativeQuickAccessPreference(holdingSlug: string): Promise<{ pinnedIds: string[] | null; version: number }> {
+  const config = nativeConfiguration();
+  const target = config.holdings.find((holding) => holding.holdingSlug === holdingSlug);
+  if (!target) throw new ApiError(503, 'NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID', 'The native customer portal transport is misconfigured.');
+  const incoming = await headers();
+  const out: Record<string, string> = { host: target.host, accept: 'application/json', 'cache-control': 'no-cache' };
+  const origin = incoming.get('origin'); if (origin) out.origin = origin;
+  const cookie = incoming.get('cookie'); if (cookie) out.cookie = cookie;
+  let response: Response;
+  try { response = await nativeRequest(new URL(`/api/customer-portal/${encodeURIComponent(target.holdingSlug)}/quick-access`, config.base), { method: 'GET', headers: out }, config.timeoutMs); }
+  catch { throw new ApiError(503, 'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE', 'The native customer portal service is unavailable.'); }
+  if (!response.ok) {
+    const value = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(response.status, value?.error?.code ?? 'NATIVE_CUSTOMER_PORTAL_FAILED', value?.error?.message ?? 'The native customer portal service is unavailable.');
+  }
+  const value = await response.json().catch(() => null) as { data?: unknown } | null;
+  const data = value?.data;
+  const invalid = () => { throw new ApiError(503, 'NATIVE_CUSTOMER_PORTAL_RESPONSE_INVALID', 'The native customer portal reply was invalid.'); };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) invalid();
+  const row = data as { pinnedIds?: unknown; version?: unknown };
+  let pinnedIds: string[] | null;
+  if (row.pinnedIds === null) pinnedIds = null;
+  else if (Array.isArray(row.pinnedIds) && row.pinnedIds.length <= 6 && row.pinnedIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200) && new Set(row.pinnedIds).size === row.pinnedIds.length) pinnedIds = row.pinnedIds as string[];
+  else return invalid();
+  if (!Number.isSafeInteger(row.version) || (row.version as number) < 0) invalid();
+  return { pinnedIds, version: row.version as number };
 }
 
 export default async function Page({ params }: { params: Promise<{ holdingSlug: string }> }) {
@@ -104,7 +136,7 @@ export default async function Page({ params }: { params: Promise<{ holdingSlug: 
       throw error;
     });
     const items = customerPortalQuickAccess(holdingSlug, data.items);
-    const preferences = await customerPortalQuickAccessRequest(holdingSlug);
+    const preferences = await nativeQuickAccessPreference(holdingSlug);
     const accountKey = createHash('sha256').update(JSON.stringify(['customer-portal',binding.id,actor.userId,actor.email.toLowerCase()])).digest('hex');
     return { data, items, preferences: portalPreferenceDisplay(preferences), accountKey };
   })().catch((error) => pageError(error));

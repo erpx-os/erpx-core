@@ -49,7 +49,7 @@ async function nativeCustomerPortal(request:Request,holdingSlug:string,method:'G
  if(key)out['idempotency-key']=key;
  if(body!==undefined)out['content-type']='application/json';
  let response:Response;
- try{response=await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(target.holdingSlug)}/customer-portal`,config.base),{method,headers:out,body},config.timeoutMs);}
+ try{response=await nativeRequest(new URL(`/api/customer-portal/${encodeURIComponent(target.holdingSlug)}`,config.base),{method,headers:out,body},config.timeoutMs);}
  catch{throw new ApiError(503,'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE','The native customer portal service is unavailable.');}
  if(!response.ok){
   const value=await response.json().catch(()=>null) as {error?:{code?:string;message?:string}}|null;
