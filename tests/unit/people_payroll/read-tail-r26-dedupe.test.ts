@@ -64,6 +64,6 @@ describe('People Payroll read-tail r26 parameterized family dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1448);
-    expect(total).toBe(137);
+    expect(total).toBe(14);
   });
 });

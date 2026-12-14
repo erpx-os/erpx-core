@@ -41,7 +41,7 @@ describe('People Payroll round-5 by-id/status guard family', () => {
     expect(src('people-payroll.ts')).toContain('"pp_guard_posted_payroll_run"');
     const canonical = src('pp-read-tail-round5-sources.ts');
     expect((canonical.match(/export const /g) ?? []).length).toBe(1);
-    expect((canonical.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((canonical.match(/SELECT /g) ?? []).length).toBe(0);
     expect(canonical).not.toContain('@erpx/server-');
   });
 

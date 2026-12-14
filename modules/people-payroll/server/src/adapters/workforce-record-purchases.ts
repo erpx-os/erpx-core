@@ -1,4 +1,4 @@
-import { PP_RD21_CLOCK_NOW_MS_SQL } from './pp-read-tail-r21-sources';
+import contract from './workforce-record-purchase-sources.json' with { type: 'json' };
 import {nativePpLock,nativePpGuard} from '@erpx/people-payroll-server/adapters/native-people-payroll-command';
 import {PP_LOCK_LEGAL_APPROVALS_SRE} from './pp-lock-tail-r68-native';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
@@ -26,8 +26,13 @@ import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/comma
 type Kind='time'|'leave'|'overtime';
 const tables={time:'hr_time_entries',leave:'leave_requests',overtime:'overtime_requests'} as const;
 type Fragment={where:string;args:(string|number|null)[]};
+function render(template:string,subs:readonly (readonly [string,string])[]){
+ let sql=template;
+ for(const [name,value] of subs)sql=sql.split(`{${name}}`).join(value);
+ return sql;
+}
 function source(actor:StaffActor,kind:Kind,id:string,company:string,purchased=true){
- const leave=kind==='leave',time=kind==='time',scope=time?'workforce_engagement':'workforce_native',current=currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const leave=kind==='leave',time=kind==='time',current=currentAssignmentReadScope(actor,'workforce_actor_scope');
  let policy:Fragment;
  if(time){
   const permissions=(['people.time.manage','people.compensation.read','people.compensation.payroll'] as const).map(permission=>currentAssignmentReadScope(actor,'workforce_actor_scope',permission));
@@ -36,20 +41,14 @@ function source(actor:StaffActor,kind:Kind,id:string,company:string,purchased=tr
   const evidence=currentAssignmentReadScope(actor,'workforce_actor_scope','leave.evidence.read');
   policy={where:`(workforce_native.created_by=? OR workforce_native.decided_by=? OR ${participantSql('leave','workforce_native','?','?')} OR ${participantSql('leave_cancellation','workforce_native','?','?')} OR (${evidence.where}))`,args:[actor.userId,actor.userId,actor.userId,actor.assignmentId,actor.userId,actor.assignmentId,...evidence.args]};
  }else policy={where:`(workforce_native.created_by=? OR ${participantSql('overtime','workforce_native','?','?')})`,args:[actor.userId,actor.userId,actor.assignmentId]};
- const state=time?'workforce_native.status':'workforce_native.state',purpose=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN 'settle-existing' ELSE 'new-work' END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN 'new-work' ELSE 'settle-existing' END`,purchase=(purpose:CapabilityPurpose)=>purchased?purchasedCapabilityPredicate('workforce_native.company_id','people.workforce',purpose,'workforce_source_clock.now_ms'):'TRUE';
+ const purpose=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN 'settle-existing' ELSE 'new-work' END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN 'new-work' ELSE 'settle-existing' END`,purchase=(purpose:CapabilityPurpose)=>purchased?purchasedCapabilityPredicate('workforce_native.company_id','people.workforce',purpose,'workforce_source_clock.now_ms'):'TRUE';
  const canAct=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN ${purchase('settle-existing')} ELSE ${purchase('new-work')} END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN ${purchase('new-work')} ELSE ${purchase('settle-existing')} END`;
- return {sql:`SELECT workforce_native.id,workforce_native.company_id,${scope}.branch_id,${scope}.department_id,${state} state,${canAct} can_act,jsonb_build_object('source',to_jsonb(workforce_native),'engagement',to_jsonb(workforce_engagement),'person',jsonb_build_object('id',workforce_person.id,'companyId',workforce_person.company_id,'userId',workforce_person.user_id,'status',workforce_person.status,'mergedIntoId',workforce_person.merged_into_id))::text image
- FROM ${tables[kind]} workforce_native ${leave?'LEFT JOIN employees legacy ON legacy.id=workforce_native.employee_id AND legacy.company_id=workforce_native.company_id':''}
- LEFT JOIN hr_engagements workforce_engagement ON workforce_engagement.id=workforce_native.engagement_id AND workforce_engagement.company_id=workforce_native.company_id
- LEFT JOIN hr_people workforce_person ON workforce_person.id=${leave?'COALESCE(workforce_native.person_id,workforce_engagement.person_id,legacy.person_id)':'workforce_engagement.person_id'} AND workforce_person.company_id=workforce_native.company_id
- CROSS JOIN workforce_source_clock CROSS JOIN LATERAL(SELECT workforce_native.company_id,${scope}.branch_id,${scope}.department_id)workforce_actor_scope
- WHERE workforce_native.id=${id} AND workforce_native.company_id=${company} AND ${leave?"(workforce_native.engagement_id IS NULL OR workforce_engagement.id IS NOT NULL) AND (workforce_person.id IS NOT NULL OR legacy.id IS NOT NULL)":"workforce_engagement.id IS NOT NULL AND workforce_person.id IS NOT NULL"}
- AND (?::text IS NULL OR ${scope}.branch_id=?) AND (?::text IS NULL OR ${scope}.department_id=?) AND (${current.where}) AND (${policy.where}) AND ${purchase('history')}`,
+ return {sql:render(time?contract.workforceSourceTime:leave?contract.workforceSourceLeave:contract.workforceSourceOvertime,[['canAct',canAct],['id',id],['company',company],['current',current.where],['policy',policy.where],['purchase',purchase('history')]]),
  args:[...(time?[actor.userId,actor.userId]:[]),actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,...current.args,...policy.args],purpose,current,policy};
 }
 const kinds=Object.keys(tables) as Kind[];
-function queries(actor:StaffActor,selected:Kind[],id:string,company:string,purchased=true){const values=selected.map(kind=>source(actor,kind,id,company,purchased));return {sql:`WITH workforce_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL} ${values.map(value=>value.sql).join(' UNION ALL ')}`,args:values.flatMap(value=>value.args)};}
-function actual(id:string){return kinds.map(kind=>`EXISTS(SELECT 1 FROM ${tables[kind]} actual_workforce WHERE actual_workforce.id=${id})`).join(' OR ');}
+function queries(actor:StaffActor,selected:Kind[],id:string,company:string,purchased=true){const values=selected.map(kind=>source(actor,kind,id,company,purchased));return {sql:`${contract.workforceSourceClock} ${values.map(value=>value.sql).join(' UNION ALL ')}`,args:values.flatMap(value=>value.args)};}
+function actual(id:string){return kinds.map(kind=>render(contract.workforceActual,[['table',tables[kind]],['id',id]])).join(' OR ');}
 /** Exact persisted owner IDs only; unrelated People, Projects worker and
  * Learning learner foundations retain their original contracts. */
 export async function workforceSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){

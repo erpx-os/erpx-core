@@ -30,7 +30,7 @@ describe('People Payroll round-2b cross-builder not-exists family', () => {
     expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r63-sources.ts', import.meta.url))).toBe(false);
     const canonical = src('pp-read-tail-round2b-sources.ts');
     expect((canonical.match(/export const /g) ?? []).length).toBe(1);
-    expect((canonical.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((canonical.match(/SELECT /g) ?? []).length).toBe(0);
     expect(canonical).not.toContain('@erpx/server-');
   });
 

@@ -1,6 +1,6 @@
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {PP_LOCK_TABLE_EXPENSE_RECORD, ppLockRows} from './pp-lock-tail-r68-native';
-import { PP_RD21_CLOCK_NOW_MS_SQL } from './pp-read-tail-r21-sources';
+import contract from './expense-record-purchase-sources.json' with { type: 'json' };
 import 'server-only';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
@@ -19,13 +19,18 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {expenseAuthoritySnapshot} from '@erpx/people-payroll-server/adapters/expense-routing';
 /** Closed source IDs resolve only actual claims or their own payment drafts.
  * No physical HR payment table or generic People label supplies this source. */
-function actual(id:string,company:string){return `SELECT claim.* FROM finance_expenses claim WHERE claim.company_id=${company} AND (claim.id=${id} OR EXISTS(SELECT 1 FROM expense_payment_drafts payment WHERE payment.id=${id} AND payment.expense_id=claim.id AND payment.company_id=claim.company_id))`;}
+function render(template:string,subs:readonly (readonly [string,string])[]){
+ let sql=template;
+ for(const [name,value] of subs)sql=sql.split(`{${name}}`).join(value);
+ return sql;
+}
+function actual(id:string,company:string){return render(contract.expenseClaimSource,[['id',id],['company',company]]);}
 export async function expenseSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
  const mode=await peoplePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'people.expenses'});return {where:'TRUE',args:[] as unknown[]};}
  const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='records'?'workspace_records.company_id':surface==='staff'?'staff_notifications.company_id':'e.company_id';
- const unit=surface==='records'?recordReadUnits.get(database):undefined,recordScope=surface==='records'?{where:unit?.actor===recordActor(actor)&&unit.companyId===actor.companyId?'workspace_records.id IN(SELECT value FROM erpx_json_each(?))':'FALSE',args:unit?.actor===recordActor(actor)&&unit.companyId===actor.companyId?[JSON.stringify(unit.ids)]:[]}: {where:'TRUE',args:[]};
+ const unit=surface==='records'?recordReadUnits.get(database):undefined,recordScope=surface==='records'?{where:unit?.actor===recordActor(actor)&&unit.companyId===actor.companyId?contract.expenseRecordScopeIds:'FALSE',args:unit?.actor===recordActor(actor)&&unit.companyId===actor.companyId?[JSON.stringify(unit.ids)]:[]}: {where:'TRUE',args:[]};
  const current=currentAssignmentReadScope(actor,'workforce_actor_scope'),purchase=purchasedCapabilityPredicate('expense_source.company_id','people.expenses','history','expense_source_clock.now_ms');
- return {where:`(NOT EXISTS(${actual(id,company)}) OR EXISTS(WITH expense_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL} SELECT 1 FROM (${actual(id,company)}) expense_source CROSS JOIN expense_source_clock CROSS JOIN LATERAL(SELECT expense_source.company_id,expense_source.branch_id,expense_source.department_id) workforce_actor_scope WHERE ${purchase} AND ${current.where} AND ${recordScope.where}))`,args:[...current.args,...recordScope.args]};
+ return {where:render(contract.expenseSourceScope,[['actual',actual(id,company)],['purchase',purchase],['current',current.where],['recordScope',recordScope.where]]),args:[...current.args,...recordScope.args]};
 }
 /** The native current-reviewer policy is asynchronous. Its permitted IDs are
  * usable ONLY while this same owner unit still holds all native source leases;

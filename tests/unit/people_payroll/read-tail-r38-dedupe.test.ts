@@ -60,6 +60,6 @@ describe('People Payroll read-tail r38 single-predicate-tail dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1351);
-    expect(total).toBe(137);
+    expect(total).toBe(14);
   });
 });

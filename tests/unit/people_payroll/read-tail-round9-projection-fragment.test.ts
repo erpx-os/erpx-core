@@ -33,7 +33,7 @@ describe('People Payroll round-9 quoted projection fragment family', () => {
     expect(s.split('JOIN (SELECT \\"id\\", \\"person_id\\"')).toHaveLength(1);
     const canonical = src('pp-read-tail-round9-sources.ts');
     expect((canonical.match(/export const /g) ?? []).length).toBe(1);
-    expect((canonical.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((canonical.match(/SELECT /g) ?? []).length).toBe(0);
     expect(canonical).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|pg_advisory|INSERT INTO|DELETE FROM/i);
     expect(canonical).not.toContain('@erpx/server-');
   });

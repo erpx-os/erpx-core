@@ -1,0 +1,5 @@
+{
+  "expenseClaimSource": "SELECT claim.* FROM finance_expenses claim WHERE claim.company_id={company} AND (claim.id={id} OR EXISTS(SELECT 1 FROM expense_payment_drafts payment WHERE payment.id={id} AND payment.expense_id=claim.id AND payment.company_id=claim.company_id))",
+  "expenseRecordScopeIds": "workspace_records.id IN(SELECT value FROM erpx_json_each(?))",
+  "expenseSourceScope": "(NOT EXISTS({actual}) OR EXISTS(WITH expense_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM ({actual}) expense_source CROSS JOIN expense_source_clock CROSS JOIN LATERAL(SELECT expense_source.company_id,expense_source.branch_id,expense_source.department_id) workforce_actor_scope WHERE {purchase} AND {current} AND {recordScope}))"
+}

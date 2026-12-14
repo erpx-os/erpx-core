@@ -4,6 +4,11 @@ import { packageClockSql } from '@erpx/commercial-server/public/purchased-capabi
 import {
   PP_RD21_CLOCK_NOW_MS_SQL,
 } from '../../../modules/people-payroll/server/src/adapters/pp-read-tail-r21-sources';
+import { rosterNotificationReadScope } from '../../../modules/people-payroll/server/src/adapters/roster-notification-purchases';
+import { currentAssignmentReadScope } from '@erpx/identity-access-server/public/record-source-authority';
+import { activeStaffSelect } from '@erpx/operations-server/public/staff-policy';
+import { rosterCoverageGapSql, rosterNotificationDepartmentScope, rosterNotificationDepartmentSource } from '@erpx/organization-server/public/roster-source-scope';
+import { purchasedCapabilityPredicate } from '@erpx/commercial-server/public/purchased-capability-sql';
 
 // Retired fragments now owned by the Rust registries. Byte-identity oracles only.
 const SCOPE_COMPANY = 'WITH scope AS(SELECT ?::text company_id';
@@ -35,10 +40,7 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
 
   test('each family has one shared symbol and composed callers keep no local copy', () => {
     const families = [
-      { name: 'PP_RD21_CLOCK_NOW_MS_SQL', literal: PP_RD21_CLOCK_NOW_MS_SQL, callers: [
-        ['expense-record-purchases.ts', 1],
-        ['record-purchases.ts', 2], ['roster-notification-purchases.ts', 1], ['workforce-record-purchases.ts', 1],
-      ] as [string, number][] },
+      { name: 'PP_RD21_CLOCK_NOW_MS_SQL', literal: PP_RD21_CLOCK_NOW_MS_SQL, callers: [] as [string, number][] },
     ];
     for (const f of families) {
       for (const [name, count] of f.callers) {
@@ -47,7 +49,19 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
         expect(s.match(new RegExp(f.name, 'g')) ?? [], name).toHaveLength(count + 1);
       }
     }
-    expect(src('record-purchases.ts')).toContain('MATERIALIZED ${PP_RD21_CLOCK_NOW_MS_SQL}');
+    expect(src('record-purchases.ts')).not.toContain('MATERIALIZED ${PP_RD21_CLOCK_NOW_MS_SQL}');
+    expect(src('record-purchases.ts')).not.toContain('PP_RD21_CLOCK_NOW_MS_SQL');
+    expect(src('record-purchases.ts')).not.toContain('SELECT ');
+    expect(src('record-purchases.ts')).toContain("from './record-purchase-sources.json'");
+    expect(src('expense-record-purchases.ts')).not.toContain('PP_RD21_CLOCK_NOW_MS_SQL');
+    expect(src('expense-record-purchases.ts')).not.toContain('SELECT ');
+    expect(src('expense-record-purchases.ts')).toContain("from './expense-record-purchase-sources.json'");
+    expect(src('workforce-record-purchases.ts')).not.toContain('PP_RD21_CLOCK_NOW_MS_SQL');
+    expect(src('workforce-record-purchases.ts')).not.toContain('SELECT ');
+    expect(src('workforce-record-purchases.ts')).toContain("from './workforce-record-purchase-sources.json'");
+    expect(src('roster-notification-purchases.ts')).not.toContain('PP_RD21_CLOCK_NOW_MS_SQL');
+    expect(src('roster-notification-purchases.ts')).not.toContain('SELECT ');
+    expect(src('roster-notification-purchases.ts')).toContain("from './roster-notification-sources.json'");
     expect(src('expense-company-history-scope.ts')).not.toContain('PP_RD21_CLOCK_NOW_MS_SQL');
     expect(src('expense-company-history-scope.ts')).toContain('"ENFORCED"');
     expect(src('package-obligations.ts')).not.toContain('PP_RD21_SCOPE_COMPANY_SQL');
@@ -73,6 +87,25 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     expect(s).not.toContain('WITH scope AS(SELECT ?::text company_id');
   });
 
+  test('roster notification scope renders byte-identical to the retired TS composition', () => {
+    const base = { companyId: 'co1', userId: 'u1', branchId: 'b1', departmentId: 'd1', assignmentId: 'a1', role: 'manager', holdingId: 'h1' };
+    const actors = [
+      { ...base },
+      { ...base, authority: { sessionId: 's1', assignmentId: 'a1', companyId: 'co1', userId: 'u1', revision: 3, assignmentVersion: 7 } },
+      { ...base, iam: { hrAppointmentVersion: 5, roleRevision: 11, queuedAssignmentVersion: 9, identityVersion: 13, emergencyUntil: 99 } },
+      { ...base, authority: { sessionId: 's1', assignmentId: 'a1', companyId: 'co1', userId: 'u1', revision: 3, assignmentVersion: 7 }, iam: { hrAppointmentVersion: 5, roleRevision: 11, queuedAssignmentVersion: 9, identityVersion: 13, emergencyUntil: 99 } },
+      { ...base, permissions: ['roster.read', 'roster.manage', 'roster.approve'] },
+      { ...base, iam: { permissions: [] } },
+    ] as unknown as Parameters<typeof rosterNotificationReadScope>[0][];
+    for (const actor of actors) {
+      for (const surface of ['staff', 'inbox'] as const) {
+        for (const coverageAsOf of [undefined, 1700000000000] as const) {
+          expect(rosterNotificationReadScope(actor, surface, coverageAsOf)).toEqual(expectedRosterScope(actor, surface, coverageAsOf));
+        }
+      }
+    }
+  });
+
   test('worktree read-only SELECT count is strictly lower than the recorded 1523 r20 baseline', () => {
     const root = new URL('../../../modules/people-payroll/server/src/', import.meta.url);
     const files: URL[] = [];
@@ -86,6 +119,50 @@ describe('People Payroll read-tail r21 byte-identical dedupe', () => {
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1523);
-    expect(total).toBe(105);
+    expect(total).toBe(14);
   });
 });
+
+// Retired TS composition oracle for rosterNotificationReadScope (HEAD
+// roster-notification-purchases.ts), kept here so the Rust-owned contract
+// templates stay byte-identical to the builders they froze.
+function expectedRosterScope(actor: Parameters<typeof rosterNotificationReadScope>[0], surface: 'staff' | 'inbox', coverageAsOf?: number) {
+  const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type';
+  const id = surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id';
+  const company = surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id';
+  const source = (kind: 'week' | 'request' | 'coverage') => {
+    const department = rosterNotificationDepartmentScope(actor);
+    const current = currentAssignmentReadScope(actor, 'workforce_actor_scope');
+    const permissions = (['roster.read', 'roster.manage', 'roster.approve'] as const).map((permission) => currentAssignmentReadScope(actor, 'workforce_actor_scope', permission));
+    const manager = `(${permissions.map((permission) => `(${permission.where})`).join(' OR ')})`;
+    let parameter = 0;
+    const staff = activeStaffSelect.replace(/\?/g, () => (parameter++ === 0 ? '?' : '(SELECT now_ms FROM roster_source_clock)'));
+    const cte = `WITH roster_source_clock AS MATERIALIZED${PP_RD21_CLOCK_NOW_MS_SQL},roster_actor_candidates AS MATERIALIZED(${staff} AND p.user_id=?),roster_self AS(SELECT person_id,department_id FROM roster_actor_candidates WHERE (SELECT count(*) FROM roster_actor_candidates)=1)`;
+    let from: string, policy: string, policyArgs: (string | number | null)[];
+    if (kind === 'coverage') {
+      const manage = currentAssignmentReadScope(actor, 'workforce_actor_scope', 'roster.manage');
+      from = `(SELECT parsed.parts[1] department_id,CASE WHEN pg_input_is_valid(parsed.parts[2],'date') THEN parsed.parts[2]::date::text END week_start,parsed.parts[3] person_id,${company} company_id FROM(SELECT regexp_match(${id},'^(.*):([0-9]{4}-[0-9]{2}-[0-9]{2}):([^:]+)$') parts)parsed) coverage_input JOIN(${rosterNotificationDepartmentSource()})roster_department ON roster_department.id=coverage_input.department_id AND roster_department.company_id=coverage_input.company_id CROSS JOIN LATERAL(SELECT coverage_input.*,roster_department.branch_id)roster_source`;
+      const coverageClock = coverageAsOf === undefined ? 'to_timestamp((SELECT now_ms FROM roster_source_clock)::double precision/1000.0)' : 'to_timestamp(?::double precision/1000.0)';
+      const localWeek = `date_trunc('week',${coverageClock} AT TIME ZONE 'Asia/Bangkok')`;
+      policy = `(${manage.where}) AND roster_source.week_start IN(to_char(${localWeek},'YYYY-MM-DD'),to_char(${localWeek}+interval '7 days','YYYY-MM-DD')) AND EXISTS(SELECT 1 FROM(${rosterCoverageGapSql('notification')})current_gap WHERE current_gap.person_id=roster_source.person_id)`;
+      policyArgs = [...manage.args, ...(coverageAsOf === undefined ? [] : [coverageAsOf, coverageAsOf])];
+    } else {
+      from = kind === 'week'
+        ? `people_roster_weeks roster_week CROSS JOIN LATERAL(SELECT roster_week.id,roster_week.company_id,roster_week.branch_id,roster_week.department_id,roster_week.state)roster_source`
+        : `people_roster_requests roster_request JOIN people_roster_shifts roster_shift ON roster_shift.id=roster_request.target_shift_id JOIN people_roster_weeks roster_week ON roster_week.id=roster_shift.week_id AND roster_week.company_id=roster_request.company_id CROSS JOIN LATERAL(SELECT roster_request.id,roster_request.company_id,roster_week.branch_id,roster_week.department_id,roster_week.state)roster_source`;
+      policy = kind === 'week'
+        ? `(${manager} OR roster_source.state='published' AND EXISTS(SELECT 1 FROM roster_self WHERE roster_self.department_id=roster_source.department_id))`
+        : `(${manager} OR EXISTS(SELECT 1 FROM roster_self WHERE roster_self.department_id=roster_source.department_id) AND EXISTS(SELECT 1 FROM hr_people participant WHERE participant.company_id=roster_source.company_id AND participant.id IN(roster_request.requester_person_id,roster_request.coworker_person_id) AND iam_same_person(participant.user_id,?,participant.company_id)))`;
+      policyArgs = [...permissions.flatMap((permission) => permission.args), ...(kind === 'request' ? [actor.userId] : [])];
+    }
+    return {
+      sql: `${cte} SELECT 1 FROM ${from} CROSS JOIN roster_source_clock CROSS JOIN LATERAL(SELECT roster_source.company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE ${kind === 'coverage' ? 'TRUE' : `roster_source.id=${id}`} AND roster_source.company_id=${company} AND (${current.where}) AND (${department.where}) AND (${policy}) AND ${purchasedCapabilityPredicate('roster_source.company_id', 'people.workforce', 'history', 'roster_source_clock.now_ms')}`,
+      args: [actor.companyId, actor.userId, actor.branchId, actor.departmentId, ...current.args, ...department.args, ...policyArgs],
+    };
+  };
+  const queries = (['week', 'request', 'coverage'] as const).map((kind) => source(kind));
+  return {
+    where: `(${type} NOT IN('roster_week','roster_request','roster_coverage') OR ${queries.map((query, index) => `(${type}='roster_${(['week', 'request', 'coverage'] as const)[index]}' AND EXISTS(${query.sql}))`).join(' OR ')})`,
+    args: queries.flatMap((query) => query.args),
+  };
+}

@@ -64,7 +64,7 @@ describe('People Payroll read-tail r24 byte-identical / parameterized family ded
   test('each family has one shared symbol and composed callers keep no local copy', () => {
     const families = [
       // expense-ai.ts keeps no lease-guard import or literal (native plan owns it).
-      { name: 'PP_RD24_TARGET_ID_SQL', literal: PP_RD24_TARGET_ID_SQL, callers: [['record-purchases.ts', 2]] as [string, number][] },
+      { name: 'PP_RD24_TARGET_ID_SQL', literal: PP_RD24_TARGET_ID_SQL, callers: [] as [string, number][] },
     ];
     for (const f of families) {
       for (const [name, count] of f.callers) {
@@ -78,9 +78,9 @@ describe('People Payroll read-tail r24 byte-identical / parameterized family ded
   test('the shared module declares each retained fragment exactly once and no retired literal', () => {
     const s = src('pp-read-tail-r24-sources.ts');
     expect(src('expense-ai.ts')).not.toContain('PP_RD24_EXPENSE_AI_JOB_LEASE_GUARD');
-    for (const literal of [PP_RD24_TARGET_ID_SQL]) {
-      expect(s.split(literal)).toHaveLength(2);
-    }
+    expect(s).not.toContain('SELECT ');
+    expect(JSON.parse(src('pp-read-tail-r24-sources.json')).ppRd24TargetId).toBe('SELECT s.id target_id');
+    expect(PP_RD24_TARGET_ID_SQL).toBe('SELECT s.id target_id');
     for (const literal of [UNCLAIMED, TIME_ENTRY_REVIEWABLE, STATUTORY_PACK, APPROVED_RUN_EVIDENCE]) {
       expect(s).not.toContain(quoted(literal));
     }
@@ -101,6 +101,6 @@ describe('People Payroll read-tail r24 byte-identical / parameterized family ded
     walk(root);
     const total = files.reduce((n, p) => n + (readFileSync(p, 'utf8').match(/SELECT /g) ?? []).length, 0);
     expect(total).toBeLessThan(1467);
-    expect(total).toBe(137);
+    expect(total).toBe(14);
   });
 });

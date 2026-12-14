@@ -41,7 +41,7 @@ describe('People Payroll round-2c cross-builder row-list family', () => {
     expect(existsSync(new URL('../../../modules/people-payroll/server/src/adapters/pp-read-tail-r59-sources.ts', import.meta.url))).toBe(false);
     const canonical = src('pp-read-tail-round2c-sources.ts');
     expect((canonical.match(/export const /g) ?? []).length).toBe(1);
-    expect((canonical.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((canonical.match(/SELECT /g) ?? []).length).toBe(0);
     expect(canonical).not.toMatch(/FOR\s+UPDATE|FOR\s+SHARE|pg_advisory|nativePpStatement/i);
     expect(canonical).not.toContain('@erpx/server-');
   });

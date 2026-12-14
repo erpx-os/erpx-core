@@ -8378,6 +8378,667 @@ pub fn render_roster_notification_coverage(
     )
 }
 
+/// Rust-owned expense record purchase scope templates
+/// (`expense-record-purchase-sources`). Exact template bytes live in
+/// `expense-record-purchase-sources.json`, bound with `include_str!`; the
+/// TypeScript adapter carries no statement token and keeps its exported
+/// scope shape. Renderers substitute only the record expressions, the
+/// purchase predicate and the actor-varying scopes, in caller order,
+/// byte-identically to the TypeScript adapter.
+pub const EXPENSE_RECORD_PURCHASE_SOURCES_JSON: &str =
+    include_str!("expense-record-purchase-sources.json");
+
+#[derive(serde::Deserialize)]
+struct ExpenseRecordPurchaseSources {
+    #[serde(rename = "expenseClaimSource")]
+    expense_claim_source: String,
+    #[serde(rename = "expenseRecordScopeIds")]
+    expense_record_scope_ids: String,
+    #[serde(rename = "expenseSourceScope")]
+    expense_source_scope: String,
+}
+
+static EXPENSE_RECORD_PURCHASE_SOURCES: std::sync::OnceLock<ExpenseRecordPurchaseSources> =
+    std::sync::OnceLock::new();
+
+fn expense_record_purchase_sources() -> &'static ExpenseRecordPurchaseSources {
+    EXPENSE_RECORD_PURCHASE_SOURCES.get_or_init(|| {
+        serde_json::from_str(EXPENSE_RECORD_PURCHASE_SOURCES_JSON)
+            .expect("expense record purchase sources SQL contract must be valid JSON")
+    })
+}
+
+pub fn expense_claim_source_template() -> &'static str {
+    &expense_record_purchase_sources().expense_claim_source
+}
+
+pub fn expense_record_scope_ids_template() -> &'static str {
+    &expense_record_purchase_sources().expense_record_scope_ids
+}
+
+pub fn expense_source_scope_template() -> &'static str {
+    &expense_record_purchase_sources().expense_source_scope
+}
+
+fn render_expense_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+/// Render the expense claim source byte-identically to the TypeScript adapter.
+pub fn render_expense_claim_source(id: &str, company: &str) -> String {
+    render_expense_record_purchase_template(
+        expense_claim_source_template(),
+        &[("id", id), ("company", company)],
+    )
+}
+
+/// Render the expense source scope byte-identically to the TypeScript adapter.
+pub fn render_expense_source_scope(
+    actual: &str,
+    purchase: &str,
+    current: &str,
+    record_scope: &str,
+) -> String {
+    render_expense_record_purchase_template(
+        expense_source_scope_template(),
+        &[
+            ("actual", actual),
+            ("purchase", purchase),
+            ("current", current),
+            ("recordScope", record_scope),
+        ],
+    )
+}
+
+/// Rust-owned workforce record purchase scope templates
+/// (`workforce-record-purchase-sources`). Exact template bytes live in
+/// `workforce-record-purchase-sources.json`, bound with `include_str!`; the
+/// TypeScript adapter carries no statement token and keeps its exported
+/// scope shape. Policy composition stays in the adapter; renderers
+/// substitute only the can-act CASE, the record expressions and the
+/// actor-varying scopes, in caller order, byte-identically.
+pub const WORKFORCE_RECORD_PURCHASE_SOURCES_JSON: &str =
+    include_str!("workforce-record-purchase-sources.json");
+
+#[derive(serde::Deserialize)]
+struct WorkforceRecordPurchaseSources {
+    #[serde(rename = "workforceSourceTime")]
+    workforce_source_time: String,
+    #[serde(rename = "workforceSourceLeave")]
+    workforce_source_leave: String,
+    #[serde(rename = "workforceSourceOvertime")]
+    workforce_source_overtime: String,
+    #[serde(rename = "workforceSourceClock")]
+    workforce_source_clock: String,
+    #[serde(rename = "workforceActual")]
+    workforce_actual: String,
+}
+
+static WORKFORCE_RECORD_PURCHASE_SOURCES: std::sync::OnceLock<WorkforceRecordPurchaseSources> =
+    std::sync::OnceLock::new();
+
+fn workforce_record_purchase_sources() -> &'static WorkforceRecordPurchaseSources {
+    WORKFORCE_RECORD_PURCHASE_SOURCES.get_or_init(|| {
+        serde_json::from_str(WORKFORCE_RECORD_PURCHASE_SOURCES_JSON)
+            .expect("workforce record purchase sources SQL contract must be valid JSON")
+    })
+}
+
+pub fn workforce_source_time_template() -> &'static str {
+    &workforce_record_purchase_sources().workforce_source_time
+}
+
+pub fn workforce_source_leave_template() -> &'static str {
+    &workforce_record_purchase_sources().workforce_source_leave
+}
+
+pub fn workforce_source_overtime_template() -> &'static str {
+    &workforce_record_purchase_sources().workforce_source_overtime
+}
+
+pub fn workforce_source_clock_template() -> &'static str {
+    &workforce_record_purchase_sources().workforce_source_clock
+}
+
+pub fn workforce_actual_template() -> &'static str {
+    &workforce_record_purchase_sources().workforce_actual
+}
+
+fn render_workforce_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+fn render_workforce_source(
+    template: &str,
+    can_act: &str,
+    id: &str,
+    company: &str,
+    current: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_workforce_record_purchase_template(
+        template,
+        &[
+            ("canAct", can_act),
+            ("id", id),
+            ("company", company),
+            ("current", current),
+            ("policy", policy),
+            ("purchase", purchase),
+        ],
+    )
+}
+
+/// Render the time source byte-identically to the TypeScript adapter.
+pub fn render_workforce_source_time(
+    can_act: &str,
+    id: &str,
+    company: &str,
+    current: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_workforce_source(
+        workforce_source_time_template(),
+        can_act,
+        id,
+        company,
+        current,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the leave source byte-identically to the TypeScript adapter.
+pub fn render_workforce_source_leave(
+    can_act: &str,
+    id: &str,
+    company: &str,
+    current: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_workforce_source(
+        workforce_source_leave_template(),
+        can_act,
+        id,
+        company,
+        current,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the overtime source byte-identically to the TypeScript adapter.
+pub fn render_workforce_source_overtime(
+    can_act: &str,
+    id: &str,
+    company: &str,
+    current: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_workforce_source(
+        workforce_source_overtime_template(),
+        can_act,
+        id,
+        company,
+        current,
+        policy,
+        purchase,
+    )
+}
+
+/// Render one actual-source probe byte-identically to the TypeScript adapter.
+pub fn render_workforce_actual(table: &str, id: &str) -> String {
+    render_workforce_record_purchase_template(
+        workforce_actual_template(),
+        &[("table", table), ("id", id)],
+    )
+}
+
+/// Rust-owned record purchase authority and source scope templates
+/// (`record-purchase-sources`). Exact template bytes live in
+/// `record-purchase-sources.json`, bound with `include_str!`; the
+/// TypeScript adapter carries no statement token and keeps its exported
+/// scope shapes. Policy composition stays in the adapter; renderers
+/// substitute only the record expressions, the purchase predicates and
+/// the actor-varying authority fragments, in caller order,
+/// byte-identically to the TypeScript adapter.
+pub const RECORD_PURCHASE_SOURCES_JSON: &str = include_str!("record-purchase-sources.json");
+
+#[derive(serde::Deserialize)]
+struct RecordPurchaseSources {
+    #[serde(rename = "payrollAuthority")]
+    payroll_authority: String,
+    #[serde(rename = "payrollAssignmentInline")]
+    payroll_assignment_inline: String,
+    #[serde(rename = "payrollSourceClock")]
+    payroll_source_clock: String,
+    #[serde(rename = "payrollSourceRun")]
+    payroll_source_run: String,
+    #[serde(rename = "payrollSourceCorrection")]
+    payroll_source_correction: String,
+    #[serde(rename = "payrollSourceAdvance")]
+    payroll_source_advance: String,
+    #[serde(rename = "payrollSourceFinalPay")]
+    payroll_source_final_pay: String,
+    #[serde(rename = "payrollSourcePayment")]
+    payroll_source_payment: String,
+    #[serde(rename = "peopleSourceClock")]
+    people_source_clock: String,
+    #[serde(rename = "peopleSourcePerson")]
+    people_source_person: String,
+    #[serde(rename = "peopleSourceEngagement")]
+    people_source_engagement: String,
+    #[serde(rename = "peopleSourceCompensation")]
+    people_source_compensation: String,
+    #[serde(rename = "peopleSourceLifecycle")]
+    people_source_lifecycle: String,
+    #[serde(rename = "peopleSourceClearance")]
+    people_source_clearance: String,
+    #[serde(rename = "peopleWorkLifecycle")]
+    people_work_lifecycle: String,
+    #[serde(rename = "peopleWorkClearance")]
+    people_work_clearance: String,
+    #[serde(rename = "peopleWorkPreparation")]
+    people_work_preparation: String,
+    #[serde(rename = "peopleWorkReviews")]
+    people_work_reviews: String,
+    #[serde(rename = "peopleWorkOperations")]
+    people_work_operations: String,
+}
+
+static RECORD_PURCHASE_SOURCES: std::sync::OnceLock<RecordPurchaseSources> =
+    std::sync::OnceLock::new();
+
+fn record_purchase_sources() -> &'static RecordPurchaseSources {
+    RECORD_PURCHASE_SOURCES.get_or_init(|| {
+        serde_json::from_str(RECORD_PURCHASE_SOURCES_JSON)
+            .expect("record purchase sources SQL contract must be valid JSON")
+    })
+}
+
+pub fn payroll_authority_template() -> &'static str {
+    &record_purchase_sources().payroll_authority
+}
+
+pub fn payroll_assignment_inline_template() -> &'static str {
+    &record_purchase_sources().payroll_assignment_inline
+}
+
+pub fn payroll_source_clock_template() -> &'static str {
+    &record_purchase_sources().payroll_source_clock
+}
+
+pub fn payroll_source_run_template() -> &'static str {
+    &record_purchase_sources().payroll_source_run
+}
+
+pub fn payroll_source_correction_template() -> &'static str {
+    &record_purchase_sources().payroll_source_correction
+}
+
+pub fn payroll_source_advance_template() -> &'static str {
+    &record_purchase_sources().payroll_source_advance
+}
+
+pub fn payroll_source_final_pay_template() -> &'static str {
+    &record_purchase_sources().payroll_source_final_pay
+}
+
+pub fn payroll_source_payment_template() -> &'static str {
+    &record_purchase_sources().payroll_source_payment
+}
+
+pub fn people_source_clock_template() -> &'static str {
+    &record_purchase_sources().people_source_clock
+}
+
+pub fn people_source_person_template() -> &'static str {
+    &record_purchase_sources().people_source_person
+}
+
+pub fn people_source_engagement_template() -> &'static str {
+    &record_purchase_sources().people_source_engagement
+}
+
+pub fn people_source_compensation_template() -> &'static str {
+    &record_purchase_sources().people_source_compensation
+}
+
+pub fn people_source_lifecycle_template() -> &'static str {
+    &record_purchase_sources().people_source_lifecycle
+}
+
+pub fn people_source_clearance_template() -> &'static str {
+    &record_purchase_sources().people_source_clearance
+}
+
+pub fn people_work_lifecycle_template() -> &'static str {
+    &record_purchase_sources().people_work_lifecycle
+}
+
+pub fn people_work_clearance_template() -> &'static str {
+    &record_purchase_sources().people_work_clearance
+}
+
+pub fn people_work_preparation_template() -> &'static str {
+    &record_purchase_sources().people_work_preparation
+}
+
+pub fn people_work_reviews_template() -> &'static str {
+    &record_purchase_sources().people_work_reviews
+}
+
+pub fn people_work_operations_template() -> &'static str {
+    &record_purchase_sources().people_work_operations
+}
+
+fn render_record_purchase_template(template: &str, subs: &[(&str, &str)]) -> String {
+    let mut sql = template.to_string();
+    for (name, value) in subs {
+        sql = sql.replace(&format!("{{{name}}}"), value);
+    }
+    sql
+}
+
+/// Render the payroll authority fragment byte-identically to the adapter.
+pub fn render_payroll_authority(
+    assignment: &str,
+    company: &str,
+    branch: &str,
+    department: &str,
+) -> String {
+    render_record_purchase_template(
+        payroll_authority_template(),
+        &[
+            ("assignment", assignment),
+            ("company", company),
+            ("branch", branch),
+            ("department", department),
+        ],
+    )
+}
+
+/// Render the no-permission inline assignment byte-identically to the adapter.
+pub fn render_payroll_assignment_inline(package_clock: &str) -> String {
+    render_record_purchase_template(
+        payroll_assignment_inline_template(),
+        &[("packageClock", package_clock)],
+    )
+}
+
+fn render_record_source(
+    template: &str,
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_purchase_template(
+        template,
+        &[
+            ("id", id),
+            ("company", company),
+            ("policy", policy),
+            ("purchase", purchase),
+        ],
+    )
+}
+
+/// Render the payroll run source byte-identically to the TypeScript adapter.
+pub fn render_payroll_source_run(id: &str, company: &str, policy: &str, purchase: &str) -> String {
+    render_record_source(payroll_source_run_template(), id, company, policy, purchase)
+}
+
+/// Render the payroll correction source byte-identically to the adapter.
+pub fn render_payroll_source_correction(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        payroll_source_correction_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the payroll advance source byte-identically to the adapter.
+pub fn render_payroll_source_advance(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        payroll_source_advance_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the payroll final-pay source byte-identically to the adapter.
+pub fn render_payroll_source_final_pay(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        payroll_source_final_pay_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the payroll payment source byte-identically to the adapter.
+pub fn render_payroll_source_payment(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        payroll_source_payment_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the people person source byte-identically to the adapter.
+pub fn render_people_source_person(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        people_source_person_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the people engagement source byte-identically to the adapter.
+pub fn render_people_source_engagement(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        people_source_engagement_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the people compensation source byte-identically to the adapter.
+pub fn render_people_source_compensation(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        people_source_compensation_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the people lifecycle source byte-identically to the adapter.
+pub fn render_people_source_lifecycle(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        people_source_lifecycle_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the people clearance source byte-identically to the adapter.
+pub fn render_people_source_clearance(
+    id: &str,
+    company: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_source(
+        people_source_clearance_template(),
+        id,
+        company,
+        policy,
+        purchase,
+    )
+}
+
+/// Render the people-work lifecycle source byte-identically to the adapter.
+pub fn render_people_work_lifecycle(
+    purchase_settle: &str,
+    purchase_new: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_purchase_template(
+        people_work_lifecycle_template(),
+        &[
+            ("purchaseSettle", purchase_settle),
+            ("purchaseNew", purchase_new),
+            ("policy", policy),
+            ("purchase", purchase),
+        ],
+    )
+}
+
+/// Render the people-work clearance source byte-identically to the adapter.
+pub fn render_people_work_clearance(
+    purchase_settle: &str,
+    policy: &str,
+    purchase: &str,
+) -> String {
+    render_record_purchase_template(
+        people_work_clearance_template(),
+        &[
+            ("purchaseSettle", purchase_settle),
+            ("policy", policy),
+            ("purchase", purchase),
+        ],
+    )
+}
+
+/// Render the people-work preparation source byte-identically to the adapter.
+pub fn render_people_work_preparation(
+    foundation_settle: &str,
+    lifecycle_settle: &str,
+    lifecycle_new: &str,
+    foundation_history: &str,
+    lifecycle_history: &str,
+    foundation: &str,
+    hr: &str,
+    organization: &str,
+) -> String {
+    render_record_purchase_template(
+        people_work_preparation_template(),
+        &[
+            ("foundationSettle", foundation_settle),
+            ("lifecycleSettle", lifecycle_settle),
+            ("lifecycleNew", lifecycle_new),
+            ("foundationHistory", foundation_history),
+            ("lifecycleHistory", lifecycle_history),
+            ("foundation", foundation),
+            ("hr", hr),
+            ("organization", organization),
+        ],
+    )
+}
+
+/// Render the people-work reviews source byte-identically to the adapter.
+pub fn render_people_work_reviews(
+    lifecycle_settle: &str,
+    lifecycle_new: &str,
+    review: &str,
+    lifecycle_history: &str,
+) -> String {
+    render_record_purchase_template(
+        people_work_reviews_template(),
+        &[
+            ("lifecycleSettle", lifecycle_settle),
+            ("lifecycleNew", lifecycle_new),
+            ("review", review),
+            ("lifecycleHistory", lifecycle_history),
+        ],
+    )
+}
+
+/// Render the people-work operations source byte-identically to the adapter.
+pub fn render_people_work_operations(
+    foundation_settle: &str,
+    directory: &str,
+    foundation_history: &str,
+) -> String {
+    render_record_purchase_template(
+        people_work_operations_template(),
+        &[
+            ("foundationSettle", foundation_settle),
+            ("directory", directory),
+            ("foundationHistory", foundation_history),
+        ],
+    )
+}
+
 /// Rust-owned pp-read-tail fragment templates (r24, r36, r42, r44, r45,
 /// round2b, round2c, round2d, round4, round5, round9). Exact template bytes
 /// live in the sibling `pp-read-tail-*-sources.json` contracts, bound with
@@ -9964,6 +10625,223 @@ mod tests {
         let ts = include_str!("roster-notification-purchases.ts");
         assert!(!ts.contains("SELECT "), "TS adapter must not own SQL text");
         assert!(!ts.contains("activeStaffSelect"));
+    }
+
+    #[test]
+    fn record_purchase_templates_are_the_contract_values() {
+        let expense: serde_json::Value =
+            serde_json::from_str(EXPENSE_RECORD_PURCHASE_SOURCES_JSON).expect("valid JSON contract");
+        for (key, template) in [
+            ("expenseClaimSource", expense_claim_source_template()),
+            (
+                "expenseRecordScopeIds",
+                expense_record_scope_ids_template(),
+            ),
+            ("expenseSourceScope", expense_source_scope_template()),
+        ] {
+            assert_eq!(template, expense[key].as_str().expect("string"), "{key}");
+        }
+        let workforce: serde_json::Value = serde_json::from_str(
+            WORKFORCE_RECORD_PURCHASE_SOURCES_JSON,
+        )
+        .expect("valid JSON contract");
+        for (key, template) in [
+            ("workforceSourceTime", workforce_source_time_template()),
+            ("workforceSourceLeave", workforce_source_leave_template()),
+            (
+                "workforceSourceOvertime",
+                workforce_source_overtime_template(),
+            ),
+            ("workforceSourceClock", workforce_source_clock_template()),
+            ("workforceActual", workforce_actual_template()),
+        ] {
+            assert_eq!(template, workforce[key].as_str().expect("string"), "{key}");
+        }
+        let record: serde_json::Value =
+            serde_json::from_str(RECORD_PURCHASE_SOURCES_JSON).expect("valid JSON contract");
+        for (key, template) in [
+            ("payrollAuthority", payroll_authority_template()),
+            (
+                "payrollAssignmentInline",
+                payroll_assignment_inline_template(),
+            ),
+            ("payrollSourceClock", payroll_source_clock_template()),
+            ("payrollSourceRun", payroll_source_run_template()),
+            (
+                "payrollSourceCorrection",
+                payroll_source_correction_template(),
+            ),
+            ("payrollSourceAdvance", payroll_source_advance_template()),
+            (
+                "payrollSourceFinalPay",
+                payroll_source_final_pay_template(),
+            ),
+            ("payrollSourcePayment", payroll_source_payment_template()),
+            ("peopleSourceClock", people_source_clock_template()),
+            ("peopleSourcePerson", people_source_person_template()),
+            (
+                "peopleSourceEngagement",
+                people_source_engagement_template(),
+            ),
+            (
+                "peopleSourceCompensation",
+                people_source_compensation_template(),
+            ),
+            ("peopleSourceLifecycle", people_source_lifecycle_template()),
+            ("peopleSourceClearance", people_source_clearance_template()),
+            ("peopleWorkLifecycle", people_work_lifecycle_template()),
+            ("peopleWorkClearance", people_work_clearance_template()),
+            (
+                "peopleWorkPreparation",
+                people_work_preparation_template(),
+            ),
+            ("peopleWorkReviews", people_work_reviews_template()),
+            (
+                "peopleWorkOperations",
+                people_work_operations_template(),
+            ),
+        ] {
+            assert_eq!(template, record[key].as_str().expect("string"), "{key}");
+        }
+        assert_eq!(expense_claim_source_template().len(), 245);
+        assert_eq!(expense_record_scope_ids_template().len(), 60);
+        assert_eq!(expense_source_scope_template().len(), 398);
+        assert_eq!(workforce_source_time_template().len(), 1342);
+        assert_eq!(workforce_source_leave_template().len(), 1559);
+        assert_eq!(workforce_source_overtime_template().len(), 1319);
+        assert_eq!(workforce_source_clock_template().len(), 116);
+        assert_eq!(workforce_actual_template().len(), 77);
+        assert_eq!(payroll_authority_template().len(), 198);
+        assert_eq!(payroll_assignment_inline_template().len(), 552);
+        assert_eq!(payroll_source_clock_template().len(), 115);
+        assert_eq!(payroll_source_run_template().len(), 149);
+        assert_eq!(payroll_source_correction_template().len(), 230);
+        assert_eq!(payroll_source_advance_template().len(), 385);
+        assert_eq!(payroll_source_final_pay_template().len(), 393);
+        assert_eq!(payroll_source_payment_template().len(), 253);
+        assert_eq!(people_source_clock_template().len(), 113);
+        assert_eq!(people_source_person_template().len(), 413);
+        assert_eq!(people_source_engagement_template().len(), 147);
+        assert_eq!(people_source_compensation_template().len(), 252);
+        assert_eq!(people_source_lifecycle_template().len(), 279);
+        assert_eq!(people_source_clearance_template().len(), 359);
+        assert_eq!(people_work_lifecycle_template().len(), 413);
+        assert_eq!(people_work_clearance_template().len(), 419);
+        assert_eq!(people_work_preparation_template().len(), 739);
+        assert_eq!(people_work_reviews_template().len(), 412);
+        assert_eq!(people_work_operations_template().len(), 232);
+        assert_eq!(expense_claim_source_template().matches("SELECT ").count(), 2);
+        assert_eq!(expense_source_scope_template().matches("SELECT ").count(), 3);
+        assert_eq!(workforce_source_time_template().matches("SELECT ").count(), 2);
+        assert_eq!(payroll_authority_template().matches("SELECT ").count(), 2);
+        assert_eq!(people_source_person_template().matches("SELECT ").count(), 2);
+        assert_eq!(people_work_preparation_template().matches("SELECT ").count(), 1);
+        assert_eq!(expense_claim_source_template().matches("{id}").count(), 2);
+        assert_eq!(expense_source_scope_template().matches("{actual}").count(), 2);
+        assert_eq!(payroll_authority_template().matches("{branch}").count(), 2);
+        assert_eq!(payroll_authority_template().matches("{department}").count(), 2);
+        assert_eq!(
+            payroll_assignment_inline_template()
+                .matches("{packageClock}")
+                .count(),
+            2
+        );
+        assert_eq!(
+            workforce_source_leave_template().matches("{canAct}").count(),
+            1
+        );
+        assert!(payroll_source_clock_template().starts_with(
+            "WITH payroll_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
+        ));
+        assert!(people_source_clock_template().starts_with(
+            "WITH people_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
+        ));
+        assert!(workforce_source_clock_template().starts_with(
+            "WITH workforce_source_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
+        ));
+        assert!(
+            expense_record_scope_ids_template()
+                .starts_with("workspace_records.id IN(SELECT value FROM erpx_json_each(?))")
+        );
+        for (file, _contract) in [
+            (
+                include_str!("expense-record-purchases.ts"),
+                "expense-record-purchase-sources.json",
+            ),
+            (
+                include_str!("workforce-record-purchases.ts"),
+                "workforce-record-purchase-sources.json",
+            ),
+            (
+                include_str!("record-purchases.ts"),
+                "record-purchase-sources.json",
+            ),
+        ] {
+            assert!(!file.contains("SELECT "), "TS adapter must not own SQL text");
+            assert!(file.contains(_contract), "contract import");
+        }
+    }
+
+    #[test]
+    fn record_purchase_renders_substitute_caller_fragments_only() {
+        let claim = render_expense_claim_source("IDX", "COX");
+        assert_eq!(claim.matches("IDX").count(), 2);
+        assert!(claim.contains("claim.company_id=COX"));
+        assert!(!claim.contains("{id}") && !claim.contains("{company}"));
+        let scope = render_expense_source_scope("ACT", "PUR", "CUR", "REC");
+        assert!(scope.contains("NOT EXISTS(ACT)"));
+        assert!(scope.contains("WHERE PUR AND CUR AND REC"));
+        for marker in ["{actual}", "{purchase}", "{current}", "{recordScope}"] {
+            assert!(!scope.contains(marker), "{marker}");
+        }
+        let leave = render_workforce_source_leave("CAN", "IDX", "COX", "CUR", "POL", "PUR");
+        assert!(leave.contains("workforce_native.id=IDX"));
+        assert!(leave.contains("AND (CUR) AND (POL) AND PUR"));
+        assert_eq!(
+            leave.matches('?').count(),
+            workforce_source_leave_template().matches('?').count()
+        );
+        for marker in ["{canAct}", "{id}", "{company}", "{current}", "{policy}", "{purchase}"] {
+            assert!(!leave.contains(marker), "{marker}");
+        }
+        assert_eq!(
+            render_workforce_actual("hr_time_entries", "IDX"),
+            "EXISTS(SELECT 1 FROM hr_time_entries actual_workforce WHERE actual_workforce.id=IDX)"
+        );
+        let authority = render_payroll_authority("ASN", "COX", "BR", "DE");
+        assert!(authority.contains(
+            "(SELECT ASN FROM (SELECT COX company_id,BR branch_id,DE department_id) payroll_actor_scope) AND (?::text IS NULL OR BR=?) AND (?::text IS NULL OR DE=?)"
+        ));
+        let inline = render_payroll_assignment_inline("CLK");
+        assert_eq!(inline.matches("CLK").count(), 2);
+        assert!(!inline.contains("{packageClock}"));
+        let correction = render_payroll_source_correction("IDX", "COX", "POL", "PUR");
+        assert!(correction.contains(
+            "SELECT s.run_id target_id FROM hr_payroll_corrections s JOIN hr_payroll_runs r ON r.id=s.run_id AND r.company_id=s.company_id CROSS JOIN payroll_source_clock WHERE s.id=IDX AND s.company_id=COX AND (POL) AND PUR"
+        ));
+        let compensation = render_people_source_compensation("IDX", "COX", "POL", "PUR");
+        assert!(compensation.contains("people_engagement.company_id=COX"));
+        assert!(compensation.contains("AND (POL) AND PUR"));
+        let lifecycle = render_people_work_lifecycle("PS", "PN", "POL", "PUR");
+        assert!(lifecycle.contains("THEN PS ELSE PN END can_act"));
+        assert!(!lifecycle.contains("{purchaseSettle}"));
+        let preparation = render_people_work_preparation(
+            "FS", "LS", "LN", "FH", "LH", "FO", "HR", "OR",
+        );
+        assert!(preparation.contains("THEN FS WHEN"));
+        assert!(preparation.contains("AND ((FO) OR (HR) OR (OR))"));
+        for marker in [
+            "{foundationSettle}",
+            "{lifecycleSettle}",
+            "{lifecycleNew}",
+            "{foundationHistory}",
+            "{lifecycleHistory}",
+            "{foundation}",
+            "{hr}",
+            "{organization}",
+        ] {
+            assert!(!preparation.contains(marker), "{marker}");
+        }
     }
 
     #[test]

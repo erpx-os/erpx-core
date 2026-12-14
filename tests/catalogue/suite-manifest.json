@@ -100687,6 +100687,35 @@
    },
    "ci": {
     "critical": true,
+    "reason": "Payroll r72 record purchase scopes must render byte-identical from Rust-owned contracts."
+   },
+   "apps": [
+    "people"
+   ],
+   "packages": [
+    "@erpx/commercial-server",
+    "@erpx/people-payroll-server",
+    "@erpx/platform-contracts"
+   ],
+   "id": "people_payroll.read-tail-r72-record-purchase-scopes.unit",
+   "files": [
+    "tests/unit/people_payroll/read-tail-r72-record-purchase-scopes.test.ts"
+   ],
+   "framework": "vitest"
+  },
+  {
+   "lane": "unit",
+   "owner": "people_payroll",
+   "modules": [
+    "people_payroll"
+   ],
+   "fixture": "none",
+   "requires": {
+    "jobs": false,
+    "scanner": false
+   },
+   "ci": {
+    "critical": true,
     "reason": "Payroll r22 read families must remain byte-identical."
    },
    "apps": [
