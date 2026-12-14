@@ -78,6 +78,12 @@ describe('runtime r19 migration control reads cut over to the native port', () =
     expect(postgres).not.toContain('migrationControlReadSql');
     expect(src('executive/reports.ts')).toContain('reportLockSql');
     expect(src('executive/reports.ts')).not.toContain('SELECT id FROM executive_reports WHERE id=? FOR UPDATE');
+    // fam4: report suffixes are contract segments; the dead builder is gone.
+    expect(src('read-tail-sql.ts')).not.toContain('executiveExternalTokensSql');
+    expect(src('executive/reports.ts')).toContain('reportByIdCompany');
+    expect(src('executive/reports.ts')).not.toContain(" WHERE id=? AND company_id=?");
+    expect(src('executive/access.ts')).toContain('reportShareForUser');
+    expect(src('executive/mcp.ts')).toContain('reportShareForReportAlias');
     expect(src('runtime/jobs.ts')).not.toContain('migrationControlReadSql');
   });
 

@@ -25,8 +25,8 @@ describe('Procurement read-tail r39 retired to Rust fragment kinds (native-read-
 
   test('the record-source call site plans fragments in Rust and keeps no inline witness', () => {
     const file = src('record-purchases.ts');
-    expect(file).toContain('procurement_frag_actual_source_rfq');
-    expect(file).toContain('procurement_frag_actual_source_bill');
+    expect(file).toContain('procurement_frag_scope_${surface}_${variant}');
+    expect(file).not.toContain('procurement_frag_actual_source_rfq');
     expect(file).not.toContain('actualSourceExists(');
     expect(file).not.toContain('SELECT 1 FROM procurement_rfqs actual_rfq WHERE');
     expect(file).not.toContain('SELECT 1 FROM procurement_bill_matches actual_bill WHERE');

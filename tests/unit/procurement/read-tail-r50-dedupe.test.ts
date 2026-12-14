@@ -38,7 +38,7 @@ describe('Procurement read-tail r50 retired to Rust fragment kinds (native-read-
     const sb = src('supplier-bills.ts');
     expect(sb).toContain('procurement_rd_supplier_bill_capture_options');
     expect(sb).not.toContain('SELECT 1 FROM procurement_bill_match_receipts br');
-    expect(src('bill-source-sql.ts')).toContain('procurement_frag_supplier_bill_owner_');
+    expect(src('bill-source-sql.ts')).toContain('procurement_frag_bill_');
     expect(src('bill-source-sql.ts')).not.toContain('SELECT ');
     expect(src('record-purchases.ts')).not.toContain('billMatchReceiptHead(');
   });

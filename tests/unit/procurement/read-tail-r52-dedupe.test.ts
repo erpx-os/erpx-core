@@ -32,10 +32,9 @@ describe('Procurement read-tail r52 retired to Rust fragment kinds (native-read-
 
   test('call sites plan fragments in Rust and keep binds and tails at the caller', () => {
     const record = src('record-purchases.ts');
-    expect(record).toContain('nativeProcurementFragment("procurement_frag_source_visible_rfq")');
-    expect(record).toContain('nativeProcurementFragment("procurement_frag_source_visible_bill")');
-    expect(record).toContain('${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})');
-    expect(record).toContain('${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})');
+    expect(record).toContain('procurement_frag_scope_${surface}_${variant}');
+    expect(record).not.toContain('${rfqHead}${id} AND procurement_source.company_id=${company} AND ${rfq.where})');
+    expect(record).not.toContain('${billHead}${id} AND procurement_bill_source.company_id=${company} AND ${bill.where})');
     expect(record).not.toContain('byIdExistsHead(');
     expect(record).not.toContain('sourceVisible(');
     expect(src('rfqs.ts')).toContain('procurement_rd_rfq_version_guard');

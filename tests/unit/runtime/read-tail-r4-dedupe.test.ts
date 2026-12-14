@@ -23,7 +23,7 @@ const tsFiles = () => {
   return found;
 };
 
-// r4 (BEFORE=54, blocked with evidence at e4cc41bc3: 58 distinct literals, no
+// r4 (BEFORE=54, held with evidence at e4cc41bc3: 58 distinct literals, no
 // safe family) is closed by the later rounds: every runtime-owned read now
 // composes the native-bound read-tail contract or plans a native control-plane
 // kind. No SELECT-bearing TypeScript remains: the dev-only ezze demo carrier
@@ -125,7 +125,6 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
   test('the native-bound read-tail contract is intact and authors no SQL in TS', () => {
     expect(Object.keys(tails()).sort()).toEqual([
       'executiveConnectionHoldingBinding',
-      'executiveExternalTokens',
       'executiveGenerationJobs',
       'executiveReportRevisions',
       'executiveReportShares',
@@ -136,13 +135,28 @@ describe('Runtime read-tail r4 closure: no runtime-owned TS read remains', () =>
       'jobsActiveHoldingBindings',
       'jobsHoldingBindingById',
       'jobsUsageHoldingBindings',
+      'mcpDashboardHead',
+      'mcpDashboardTail',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',
       'projectOwnerOrMemberColumn',
+      'reportByIdCompany',
+      'reportByIdVersion',
+      'reportLibraryJoin',
       'reportLock',
+      'reportRevisionByVersion',
+      'reportRevisionsRecent',
+      'reportShareByIdVersion',
+      'reportShareByRecipient',
+      'reportShareForReportAlias',
+      'reportShareForUser',
+      'reportSharesById',
+      'reportSharesByReport',
+      'reportSharesSet',
       'reportVersionGuard',
       'runtimeHealth',
     ]);
+    expect(tails()).not.toHaveProperty('executiveExternalTokens');
     const shared = src('read-tail-sql.ts');
     expect(shared).toContain('read-tail-sources.json');
     expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);

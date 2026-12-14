@@ -19,7 +19,21 @@ import {
   jobsActiveHoldingBindingsSql,
   jobsHoldingBindingByIdSql,
   jobsUsageHoldingBindingsSql,
+  mcpDashboardHead,
+  mcpDashboardTail,
+  reportByIdCompany,
+  reportByIdVersion,
+  reportLibraryJoin,
   reportLockSql,
+  reportRevisionByVersion,
+  reportRevisionsRecent,
+  reportShareByIdVersion,
+  reportShareByRecipient,
+  reportShareForReportAlias,
+  reportShareForUser,
+  reportSharesById,
+  reportSharesByReport,
+  reportSharesSet,
   reportVersionGuardSql,
 } from '../../../platform/runtime/server/src/adapters/read-tail-sql';
 import {
@@ -108,7 +122,6 @@ describe('runtime r18 catalog-presence family cut over to the native port', () =
       ['holdingBindings', 'holding_bindings'],
       ['executiveGenerationJobs', 'executive_generation_jobs'],
       ['runtimeHealth', 'runtime_health'],
-      ['executiveExternalTokens', 'executive_external_tokens'],
       ['executiveReportShares', 'executive_report_shares'],
       ['executiveReportRevisions', 'executive_report_revisions'],
       ['executiveReports', 'executive_reports'],
@@ -460,8 +473,6 @@ describe('runtime read-tail builders and report guards own a native include_str!
       'e020849b356c816f1a8d7491299686617ac3ec1fa8d9174ef9ac4ac421d079f2'],
     ['runtimeHealth', 'SELECT {columns} FROM runtime_health{suffix}', 44,
       'eb435fb5a73703cdb575e7fe29099ce6c481b9911e5e1b3cac9531d798599dcd'],
-    ['executiveExternalTokens', 'SELECT {columns} FROM executive_external_tokens{suffix}', 55,
-      'c727e6dbf89015e7e1620c10a2995804757c7d0f4eb0e4049390810fb0369d4c'],
     ['executiveReportShares', 'SELECT {columns} FROM executive_report_shares{suffix}', 53,
       '9f35b62c461ad16a8d831e8206fa10bb13c45904c8af698794810f9044ace1be'],
     ['executiveReportRevisions', 'SELECT {columns} FROM executive_report_revisions WHERE report_id=?{suffix}', 74,
@@ -521,21 +532,37 @@ describe('runtime read-tail builders and report guards own a native include_str!
     expect(reports).not.toContain('EXISTS(SELECT 1 FROM executive_reports WHERE id=? AND owner_id=? AND version=?)');
   });
 
-  test('the native module and public facade expose all nine frozen shapes', () => {
+  test('the native module and public facade expose all frozen shapes and segments', () => {
     const native = rust('adapters/read_tail.rs');
     for (const field of shapes.map(([key]) => `[serde(rename = "${key}")]`)) expect(native).toContain(field);
+    expect(native).not.toContain('[serde(rename = "executiveExternalTokens")]');
+    expect(native).not.toContain('pub fn executive_external_tokens');
     const port = rust('public/read_tail.rs');
     for (const symbol of [
       'holding_bindings',
       'executive_generation_jobs',
       'runtime_health',
-      'executive_external_tokens',
       'executive_report_shares',
       'executive_report_revisions',
       'executive_reports',
       'report_lock',
       'report_version_guard',
+      'report_by_id_company',
+      'report_share_by_recipient',
+      'report_shares_by_report',
+      'report_revisions_recent',
+      'report_library_join',
+      'report_by_id_version',
+      'report_share_by_id_version',
+      'report_revision_by_version',
+      'report_shares_by_id',
+      'report_shares_set',
+      'report_share_for_user',
+      'report_share_for_report_alias',
+      'mcp_dashboard_head',
+      'mcp_dashboard_tail',
     ]) expect(port).toContain(symbol);
+    expect(port).not.toContain('executive_external_tokens');
   });
 
   test('the cross-owner dynamic metric-source builder delegates to the native endpoint', () => {
@@ -638,9 +665,8 @@ describe('runtime r43 Projects cohort fragments retired into the native contract
 });
 
 // Byte oracles rendered from the retired connections.ts literals at base
-// cf56f52b: executiveExternalTokensSql(tokenColumns, ' WHERE secret_hash=?'),
-// executiveExternalTokensSql(tokenColumns, ' WHERE id=? AND
-// revoked_at IS NULL AND expires_at>?') and holdingBindingsSql('slug',
+// cf56f52b: the external-token projection with the secret-hash suffix, the
+// same projection with the active-token suffix, and holdingBindingsSql('slug',
 // " WHERE holding_id=? AND status='active'"). The three statements now live
 // verbatim in the native-bound read-tail-sources.json contract; the TS
 // connection unit executes the frozen constants with the same binds.
@@ -716,11 +742,11 @@ describe('runtime next-read-family-1 executive connection reads', () => {
       expect(port).toContain(symbol);
   });
 
-  test('the generic projection builders are retained for their other callers', () => {
+  test('the dead external-token builder is retired; live builders stay', () => {
     const shared = src('read-tail-sql.ts');
-    expect(shared).toContain('executiveExternalTokensSql');
+    expect(shared).not.toContain('executiveExternalTokensSql');
     expect(shared).toContain('holdingBindingsSql');
-    expect(tails().executiveExternalTokens).toBe('SELECT {columns} FROM executive_external_tokens{suffix}');
+    expect(tails()).not.toHaveProperty('executiveExternalTokens');
     expect(tails().holdingBindings).toBe('SELECT {columns} FROM holding_bindings{suffix}');
     expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
   });
@@ -820,6 +846,89 @@ describe('runtime next-read-family-2 jobs holding-binding reads', () => {
     expect(shared).toContain('holdingBindingsSql');
     expect(tails().holdingBindings).toBe('SELECT {columns} FROM holding_bindings{suffix}');
     expect(src('platform-owner-projection-sources.ts')).toContain('holdingBindingsSql(');
+    expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
+  });
+
+  test('retirement:ts-statements stays at 0', () => {
+    expect(kpi()).toBe(0);
+  });
+});
+
+// fam4: the dead external-token builder is retired and the fixed report
+// suffixes move into the contract as named segments. Byte oracles are the
+// retired inline literals; renders and bind order stay identical.
+describe('runtime next-read-family-4 report suffix segments', () => {
+  const segments = [
+    ['reportByIdCompany', ' WHERE id=? AND company_id=?', 28, 2, reportByIdCompany],
+    ['reportShareByRecipient', ' WHERE report_id=? AND company_id=? AND recipient_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)', 118, 4, reportShareByRecipient],
+    ['reportSharesByReport', ' WHERE report_id=? AND revoked_at IS NULL ORDER BY created_at', 61, 1, reportSharesByReport],
+    ['reportRevisionsRecent', ' ORDER BY version DESC LIMIT 30', 31, 0, reportRevisionsRecent],
+    ['reportLibraryJoin', ' r LEFT JOIN executive_report_shares s ON s.report_id=r.id AND s.recipient_id=? AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at>?) WHERE r.company_id=? AND ((r.owner_id=? AND ?=1) OR s.id IS NOT NULL) ORDER BY r.updated_at DESC LIMIT 200', 256, 5, reportLibraryJoin],
+    ['reportByIdVersion', ' WHERE id=? AND version=?', 25, 2, reportByIdVersion],
+    ['reportShareByIdVersion', ' WHERE id=? AND version=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)', 89, 3, reportShareByIdVersion],
+    ['reportRevisionByVersion', ' AND version=?', 14, 1, reportRevisionByVersion],
+    ['reportSharesById', ' WHERE report_id=? AND revoked_at IS NULL ORDER BY id', 53, 1, reportSharesById],
+    ['reportSharesSet', ' WHERE report_id=? AND revoked_at IS NULL', 41, 1, reportSharesSet],
+    ['reportShareForUser', ' WHERE company_id=? AND recipient_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) LIMIT 1', 110, 3, reportShareForUser],
+    ['reportShareForReportAlias', ' s WHERE s.report_id=r.id AND s.company_id=r.company_id AND s.recipient_id=? AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at>?)', 146, 2, reportShareForReportAlias],
+    ['mcpDashboardHead', ' r WHERE r.company_id=? AND r.id>?\n      AND (r.owner_id=? OR ', 62, 3, mcpDashboardHead],
+    ['mcpDashboardTail', ')\n      ORDER BY r.id LIMIT ?', 29, 1, mcpDashboardTail],
+  ] as const;
+
+  test('every segment is owned verbatim by the contract and the helper', () => {
+    const contract = tails();
+    for (const [key, text, length, bindCount, exported] of segments) {
+      expect(contract[key], key).toBe(text);
+      expect(exported, key).toBe(text);
+      expect(text.length, key).toBe(length);
+      expect((text.match(/\?/g) ?? []).length, key).toBe(bindCount);
+    }
+    expect(contract).not.toHaveProperty('executiveExternalTokens');
+  });
+
+  test('segment renders stay byte-identical at every former call site', () => {
+    expect(executiveReportsSql('*', reportByIdCompany)).toBe('SELECT * FROM executive_reports WHERE id=? AND company_id=?');
+    expect(executiveReportSharesSql('*', reportShareByRecipient)).toBe('SELECT * FROM executive_report_shares WHERE report_id=? AND company_id=? AND recipient_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)');
+    expect(executiveReportSharesSql('*', reportSharesByReport)).toBe('SELECT * FROM executive_report_shares WHERE report_id=? AND revoked_at IS NULL ORDER BY created_at');
+    expect(executiveReportRevisionsSql('version,created_at', reportRevisionsRecent)).toBe('SELECT version,created_at FROM executive_report_revisions WHERE report_id=? ORDER BY version DESC LIMIT 30');
+    expect(executiveReportsSql('1', reportByIdVersion)).toBe('SELECT 1 FROM executive_reports WHERE id=? AND version=?');
+    expect(executiveReportRevisionsSql('definition_json,filters_json', reportRevisionByVersion)).toBe('SELECT definition_json,filters_json FROM executive_report_revisions WHERE report_id=? AND version=?');
+    expect(executiveReportSharesSql('1', reportShareForUser)).toBe('SELECT 1 FROM executive_report_shares WHERE company_id=? AND recipient_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?) LIMIT 1');
+    const inner = executiveReportSharesSql('1', reportShareForReportAlias);
+    expect(executiveReportsSql('r.id', mcpDashboardHead + inner + mcpDashboardTail)).toBe(
+      'SELECT r.id FROM executive_reports r WHERE r.company_id=? AND r.id>?\n      AND (r.owner_id=? OR SELECT 1 FROM executive_report_shares s WHERE s.report_id=r.id AND s.company_id=r.company_id AND s.recipient_id=? AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at>?))\n      ORDER BY r.id LIMIT ?',
+    );
+  });
+
+  test('the three callers pass segments and keep their compositions', () => {
+    const reports = src('executive/reports.ts');
+    const access = src('executive/access.ts');
+    const mcp = src('executive/mcp.ts');
+    for (const [key, text] of segments) {
+      expect(reports + access + mcp, key).toContain(key);
+      expect(reports + access + mcp, key).not.toContain(text);
+    }
+    expect(reports).toContain('EXISTS(${executiveReportsSql(\'1\', reportByIdVersion)})');
+    expect(reports).toContain('EXISTS(${executiveReportSharesSql(\'1\', reportShareByIdVersion)})');
+    expect(reports).toContain("COALESCE((${executiveReportSharesSql(\"jsonb_agg(jsonb_build_object('id',id,'version',version) ORDER BY id)\", reportSharesSet)}),'[]'::jsonb)=?::jsonb");
+    expect(access).toContain('executiveReportSharesSql(\'1\', reportShareForUser)');
+    expect(mcp).toContain('mcpDashboardHead + executiveReportSharesSql(\'1\', reportShareForReportAlias) + mcpDashboardTail');
+  });
+
+  test('the dead builder is absent from helper, contract and Rust ports', () => {
+    const shared = src('read-tail-sql.ts');
+    expect(shared).not.toContain('executiveExternalTokensSql');
+    expect(shared).not.toContain('executiveExternalTokens');
+    const native = rust('adapters/read_tail.rs');
+    const port = rust('public/read_tail.rs');
+    expect(native).not.toContain('[serde(rename = "executiveExternalTokens")]');
+    expect(native).not.toContain('pub fn executive_external_tokens');
+    expect(port).not.toContain('executive_external_tokens');
+    expect(port).not.toContain('executiveExternalTokens');
+    for (const symbol of ['report_by_id_company', 'report_share_by_recipient', 'report_shares_by_report', 'report_revisions_recent', 'report_library_join', 'report_by_id_version', 'report_share_by_id_version', 'report_revision_by_version', 'report_shares_by_id', 'report_shares_set', 'report_share_for_user', 'report_share_for_report_alias', 'mcp_dashboard_head', 'mcp_dashboard_tail']) {
+      expect(native, symbol).toContain(`pub fn ${symbol}()`);
+      expect(port, symbol).toContain(symbol);
+    }
     expect(shared).not.toMatch(/SELECT |INSERT |DELETE |UPDATE /);
   });
 

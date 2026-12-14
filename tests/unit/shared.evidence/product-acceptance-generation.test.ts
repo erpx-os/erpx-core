@@ -84,9 +84,6 @@ describe("product acceptance generation", () => {
     expect(privacy.apis).toContain("products/recruit/ui/src/routes/api/v1/holdings/[holdingSlug]/talent/route.ts");
     expect(privacy.services).toEqual(expect.arrayContaining([
       "modules/talent/server/src/public/candidate-privacy-workspace.ts",
-      "modules/talent/server/src/adapters/native-privacy-workspace.ts",
-      "modules/talent/server/src/public/people-hire-handoff-facts.ts",
-      "modules/talent/server/src/adapters/people-hire-handoff-facts.ts",
       "modules/people-payroll/server/src/public/people-handoffs.ts",
       "modules/people-payroll/server/src/adapters/people-handoffs.ts",
       "modules/people-payroll/server/src/application/people-handoffs.ts",

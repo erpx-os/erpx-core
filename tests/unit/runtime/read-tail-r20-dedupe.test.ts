@@ -66,11 +66,15 @@ describe('runtime r20 bare-head family retired into the native port', () => {
       holdingBindings: 'SELECT {columns} FROM holding_bindings{suffix}',
       executiveGenerationJobs: 'SELECT {columns} FROM executive_generation_jobs{suffix}',
       runtimeHealth: 'SELECT {columns} FROM runtime_health{suffix}',
-      executiveExternalTokens: 'SELECT {columns} FROM executive_external_tokens{suffix}',
       executiveReportShares: 'SELECT {columns} FROM executive_report_shares{suffix}',
       executiveReportRevisions: 'SELECT {columns} FROM executive_report_revisions WHERE report_id=?{suffix}',
       executiveReports: 'SELECT {columns} FROM executive_reports{suffix}',
     })) expect(tails()[key]).toBe(template);
+    // fam4: the dead external-token shape is gone from the contract.
+    expect(tails()).not.toHaveProperty('executiveExternalTokens');
+    expect(shared).not.toContain('executiveExternalTokensSql');
+    expect(rust('adapters/read_tail.rs')).not.toContain('pub fn executive_external_tokens');
+    expect(rust('public/read_tail.rs')).not.toContain('executive_external_tokens');
   });
 
   test('migrations.ts plans every retired statement and inlines none', () => {

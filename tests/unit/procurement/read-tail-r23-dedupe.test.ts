@@ -33,10 +33,11 @@ describe('Procurement read-tail r23 retired to Rust fragment kinds (native-read-
   test('callers plan the fragment in Rust and keep no inline binding bytes', () => {
     expect(src('executive-main-evidence-sources.ts')).not.toContain('returnedWithoutReplacement("latest")');
     expect(src('executive-metric-projections.ts')).toContain('procurement_rd_exec_metric_invoice_match_exceptions_default');
-    expect(src('bill-source-sql.ts')).toContain('procurement_frag_supplier_bill_owner_r');
+    expect(src('bill-source-sql.ts')).toContain('procurement_frag_bill_');
     expect(src('bill-source-sql.ts')).not.toContain('billReceiptBinding');
     expect(src('bill-source-sql.ts')).not.toContain('br.match_id=${alias}.id AND br.fulfillment_id=${alias}.fulfillment_id)');
-    expect(src('record-purchases.ts')).toContain('await supplierBillOwnerPredicate(alias)');
+    expect(src('record-purchases.ts')).toContain('supplierBillFragment(alias');
+    expect(src('record-purchases.ts')).not.toContain('supplierBillOwnerPredicate');
     expect(src('bill-purchases.ts')).toContain('procurement_rd_supplier_bill_purchase_image');
     expect(src('package-obligations.ts')).not.toContain('billReceiptBinding(true,"binding","bill")');
     expect(src('package-obligations.ts')).toContain('procurement_rd_supply_package_obligations');

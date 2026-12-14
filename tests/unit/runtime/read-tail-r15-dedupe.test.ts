@@ -105,7 +105,6 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
   test('r1-r14 helpers are not re-deduped', () => {
     expect(Object.keys(tails()).sort()).toEqual([
       'executiveConnectionHoldingBinding',
-      'executiveExternalTokens',
       'executiveGenerationJobs',
       'executiveReportRevisions',
       'executiveReportShares',
@@ -116,13 +115,28 @@ describe('Runtime read-tail r15 report guards/share jsonb and holding bindings r
       'jobsActiveHoldingBindings',
       'jobsHoldingBindingById',
       'jobsUsageHoldingBindings',
+      'mcpDashboardHead',
+      'mcpDashboardTail',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',
       'projectOwnerOrMemberColumn',
+      'reportByIdCompany',
+      'reportByIdVersion',
+      'reportLibraryJoin',
       'reportLock',
+      'reportRevisionByVersion',
+      'reportRevisionsRecent',
+      'reportShareByIdVersion',
+      'reportShareByRecipient',
+      'reportShareForReportAlias',
+      'reportShareForUser',
+      'reportSharesById',
+      'reportSharesByReport',
+      'reportSharesSet',
       'reportVersionGuard',
       'runtimeHealth',
     ]);
+    expect(tails()).not.toHaveProperty('executiveExternalTokens');
   });
 
   test('retirement:ts-statements records BEFORE=36 strictly lower to 0', () => {

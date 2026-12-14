@@ -46,34 +46,31 @@ describe('Procurement native-read r46 fragment retirement', () => {
     expect(rust).not.toContain('FRAGMENT_SUPPLIER_BILL_OWNER_R: NativeFragmentStatement = NativeFragmentStatement {\n    kind: RD_');
   });
 
-  test('bill-source-sql plans the owner fragment per alias and fails closed otherwise', () => {
+  test('bill-source-sql plans the bill predicate fragment per alias and fails closed otherwise', () => {
     const bill = src('bill-source-sql.ts');
-    expect(bill).toContain('procurement_frag_supplier_bill_owner_r');
-    expect(bill).toContain('procurement_frag_supplier_bill_owner_bill_source');
-    expect(bill).toContain('nativeProcurementFragment(kind)');
+    expect(bill).toContain('procurement_frag_bill_denied_');
+    expect(bill).toContain('supplierBillFragment');
+    expect(bill).toContain('nativeProcurementFragment(');
     expect(bill).toContain('PROCUREMENT_NATIVE_READ_UNAVAILABLE');
     expect(count(bill, 'SELECT ')).toBe(0);
     expect(bill).not.toContain('read-tail-r23');
     expect(bill).not.toContain('read-tail-r25');
+    expect(bill).not.toContain('supplierBillOwnerPredicate');
   });
 
-  test('record-purchases splices only refs, tails and binds around planned fragments', () => {
+  test('record-purchases plans whole-predicate fragments and keeps only binds at the caller', () => {
     const record = src('record-purchases.ts');
-    for (const kind of [
-      'procurement_frag_source_visible_rfq',
-      'procurement_frag_source_visible_bill',
-      'procurement_frag_promise_source_visible',
-      'procurement_frag_actual_source_rfq',
-      'procurement_frag_actual_source_bill',
-    ])
+    for (const kind of ['procurement_frag_scope_${surface}_${variant}', 'procurement_frag_src_${alias}_'])
       expect(record, kind).toContain(kind);
-    expect(record).toContain('await supplierBillOwnerPredicate(alias)');
+    expect(record).toContain('supplierBillFragment(alias');
+    expect(record).not.toContain('supplierBillOwnerPredicate');
+    expect(record).not.toContain('assignmentReadSql');
     expect(record).not.toContain('read-tail-r25');
     expect(record).not.toContain('read-tail-r39');
     expect(record).not.toContain('sourceVisible(');
     expect(record).not.toContain('actualSourceExists(');
-    // Company/scope predicates and bind order stay at the caller.
-    expect(record).toContain('AND procurement_source.company_id=${company} AND ${rfq.where})');
+    // Company/scope predicates plan in Rust; bind order stays at the caller.
+    expect(record).not.toContain('AND procurement_source.company_id=${company} AND ${rfq.where})');
     expect(record).not.toContain('procurement_rd_record_bill_scoped');
     expect(record).not.toContain('procurement_rd_record_rfq_denied');
   });

@@ -67,7 +67,6 @@ describe('Runtime read-tail r14 executive_generation_jobs', () => {
   test('r1-r13 helpers are not re-deduped', () => {
     expect(Object.keys(tails()).sort()).toEqual([
       'executiveConnectionHoldingBinding',
-      'executiveExternalTokens',
       'executiveGenerationJobs',
       'executiveReportRevisions',
       'executiveReportShares',
@@ -78,13 +77,28 @@ describe('Runtime read-tail r14 executive_generation_jobs', () => {
       'jobsActiveHoldingBindings',
       'jobsHoldingBindingById',
       'jobsUsageHoldingBindings',
+      'mcpDashboardHead',
+      'mcpDashboardTail',
       'projectDependencyRowsHead',
       'projectOwnerOrMember',
       'projectOwnerOrMemberColumn',
+      'reportByIdCompany',
+      'reportByIdVersion',
+      'reportLibraryJoin',
       'reportLock',
+      'reportRevisionByVersion',
+      'reportRevisionsRecent',
+      'reportShareByIdVersion',
+      'reportShareByRecipient',
+      'reportShareForReportAlias',
+      'reportShareForUser',
+      'reportSharesById',
+      'reportSharesByReport',
+      'reportSharesSet',
       'reportVersionGuard',
       'runtimeHealth',
     ]);
+    expect(tails()).not.toHaveProperty('executiveExternalTokens');
   });
 
   test('retirement:ts-statements stays strictly below the r14 AFTER=36 pin', () => {

@@ -1,114 +1,86 @@
-import { beforeEach, expect, it, vi } from "vitest";
-import { ApiError } from "@erpx/platform-runtime-server/adapters/http";
-import { GET, POST } from "@erpx/product-account-ui/routes/api/v1/account/quick-access/[area]/route";
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+vi.mock('server-only',()=>({}));
+const owner=vi.hoisted(()=>({native:vi.fn()}));
+vi.mock("@erpx/platform-runtime-server/public/native-http",()=>({nativeRequest:owner.native}));
+vi.mock("@erpx/manage-erpx-server/public/public-origin",()=>({requestPublicOrigin:()=>'https://acme.example.test'}));
 
-const state = vi.hoisted(() => ({
-  userId: "account-user",
-  choices: [{ kind: "holding" }],
-  rejectSession: false,
-  rejectRole: false,
-  read: vi.fn(),
-  save: vi.fn(),
-  native: vi.fn(),
-}));
+import {GET,POST} from '@erpx/product-account-ui/routes/api/v1/account/quick-access/[area]/route';
 
-vi.mock("@erpx/identity-access-server/adapters/authorization", () => ({
-  currentSession: async () => {
-    if (state.rejectSession) throw new Error("UNAUTHENTICATED");
-    return { session: { user: { id: state.userId }, session: { id: "account-session" } },
-      requestHeaders: new Headers({ host: "localhost:3100" }) };
-  },
-}));
-vi.mock("@erpx/organization-server/public/workspace-choices", () => ({ workspaceChoices: async () => state.choices }));
-vi.mock("@erpx/work-projection-server/public/work-role-options", () => ({
-  workRoleOptions: async () => {
-    if (state.rejectRole) throw new ApiError(403, "FORBIDDEN", "Work role unavailable.");
-    return { access: { userId: state.userId }, options: [{ id: "assignment" }] };
-  },
-}));
-// The whole picker command now runs on the mounted native session-preferences
-// route. This mock is the transport boundary: it records the exact request the
-// caller renders and returns the native reply, so every assertion below proves
-// the native payload is the primary result and nothing prepares SQL here.
-vi.mock("@erpx/platform-runtime-server/public/native-http", () => ({
-  nativeRequest: async (url: URL, init: { method?: string; headers: Record<string, string>; body?: string }) => {
-    const body = JSON.parse(String(init.body)) as { pinnedIds?: string[] | null; expectedVersion?: number; requestKey?: string };
-    state.native({ url, method: init.method ?? "GET", headers: init.headers, raw: init.body, body });
-    const reply = body.pinnedIds === undefined ? await state.read() : await state.save(body);
-    return new Response(JSON.stringify({ data: reply }), { status: 200 });
-  },
-}));
+const config=()=>vi.stubEnv('ERPX_NATIVE_ACCOUNT_ENTRY_CONFIG',JSON.stringify({privateBaseUrl:'http://127.0.0.1:44997',timeoutMs:1000,accountQuickAccess:[{origin:'https://acme.example.test'}]}));
+const route=(area:string)=>({params:Promise.resolve({area})});
+function request(method:string,area:string,opts:{body?:unknown;key?:string;from?:string;origin?:string|null}={}){
+ const headers=new Headers({host:'acme.example.test',cookie:'session=fixture'});
+ if(opts.origin!==null)headers.set('origin',opts.origin??'https://acme.example.test');
+ if(opts.key)headers.set('Idempotency-Key',opts.key);
+ const query=opts.from?`?from=${encodeURIComponent(opts.from)}`:'';
+ return new Request(`https://acme.example.test/api/v1/account/quick-access/${area}${query}`,{method,headers,body:opts.body===undefined?undefined:typeof opts.body==='string'?opts.body:JSON.stringify(opts.body)});
+}
+beforeEach(()=>{vi.resetAllMocks();config();owner.native.mockResolvedValue(Response.json({data:{pinnedIds:['access'],version:1}}));});
+afterEach(()=>{vi.unstubAllEnvs();});
 
-const route = (area: string) => ({ params: Promise.resolve({ area }) });
-const url = (area: string, from = "") => `http://localhost:3100/api/v1/account/quick-access/${area}${from ? `?from=${encodeURIComponent(from)}` : ""}`;
-
-beforeEach(() => {
-  // The native session-preferences command fails closed without its loopback
-  // transport; the fixture names one so the caller reaches the mocked boundary.
-  process.env.ERPX_NATIVE_ACCOUNT_PROFILE_CONFIG = JSON.stringify({
-    privateBaseUrl: "http://127.0.0.1:9",
-    host: "acme.jesadakorn.com",
-    holdingSlug: "acme",
-    timeoutMs: 250,
-  });
-  state.userId = "account-user";
-  state.choices = [{ kind: "holding" }];
-  state.rejectSession = false;
-  state.rejectRole = false;
-  state.read.mockReset().mockResolvedValue({ pinnedIds: null, version: 0 });
-  state.save.mockReset().mockResolvedValue({ pinnedIds: ["access"], version: 1 });
-  state.native.mockReset();
-});
-
-it("scopes work-role preferences to the authorized workspace from the return path", async () => {
-  const from = "/holdings/acme/branches/east/home";
-  const get = await GET(new Request(url("work-role", from)), route("work-role"));
-  expect(get.status).toBe(200);
-  expect(state.native).toHaveBeenCalledTimes(1);
-  expect(state.native.mock.calls[0][0].method).toBe("POST");
-  expect(state.native.mock.calls[0][0].headers["x-erpx-context-user"]).toBe("account-user");
-  expect(state.native.mock.calls[0][0].headers["x-erpx-context-session"]).toBe("account-session");
-  expect(JSON.parse(String(state.native.mock.calls[0][0].raw))).toEqual({
-    surface: "account-work-role",
-    contextKey: "/holdings/acme/branches/east",
-    availableIds: ["choose-role", "workspaces", "access", "security"],
-  });
-  const response = await POST(new Request(url("work-role", from), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": "account-save-001" },
-    body: JSON.stringify({ pinnedIds: ["access"], expectedVersion: 0 }),
-  }), route("work-role"));
+describe('account quick-access route native forward',()=>{
+ it('GET forwards host, origin, cookie and from to the exact native path',async()=>{
+  const response=await GET(request('GET','work-role',{from:'/holdings/acme/branches/east/home'}),route('work-role'));
   expect(response.status).toBe(200);
-  expect(state.native).toHaveBeenCalledTimes(2);
-  expect(state.native.mock.calls[1][0].method).toBe("PATCH");
-  expect(JSON.parse(String(state.native.mock.calls[1][0].raw))).toEqual({
-    surface: "account-work-role",
-    contextKey: "/holdings/acme/branches/east",
-    availableIds: ["choose-role", "workspaces", "access", "security"],
-    pinnedIds: ["access"],
-    expectedVersion: 0,
-    requestKey: "account-save-001",
-  });
-  // The route answers with the native reply, not a TypeScript projection.
-  expect(await response.json()).toEqual({ data: { pinnedIds: ["access"], version: 1 } });
-});
-
-it("never offers a workspace shortcut without an authorized workspace", async () => {
-  state.choices = [];
-  await POST(new Request(url("my-access"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Idempotency-Key": "account-save-002" },
-    body: JSON.stringify({ pinnedIds: ["security"], expectedVersion: 0 }),
-  }), route("my-access"));
-  expect(JSON.parse(String(state.native.mock.calls[0][0].raw))).toMatchObject({ availableIds: ["roles", "security"] });
-});
-
-it("rejects invalid contexts and unauthenticated preference reads", async () => {
-  expect((await GET(new Request(url("unknown")), route("unknown"))).status).toBe(404);
-  expect((await GET(new Request(url("work-role", "/platform/home")), route("work-role"))).status).toBe(422);
-  state.rejectRole = true;
-  expect((await GET(new Request(url("work-role", "/holdings/acme/home")), route("work-role"))).status).toBe(403);
-  state.rejectSession = true;
-  expect((await GET(new Request(url("security")), route("security"))).status).toBe(401);
-  expect(state.native).not.toHaveBeenCalled();
+  expect(await response.json()).toEqual({data:{pinnedIds:['access'],version:1}});
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(owner.native).toHaveBeenCalledTimes(1);
+  const [url,init,timeoutMs]=owner.native.mock.calls[0]!;
+  expect(String(url)).toBe('http://127.0.0.1:44997/api/v1/account/quick-access/work-role?from=%2Fholdings%2Facme%2Fbranches%2Feast%2Fhome');
+  expect(init).toMatchObject({method:'GET',headers:{host:'acme.example.test',cookie:'session=fixture',origin:'https://acme.example.test'}});
+  expect(timeoutMs).toBe(1000);
+ });
+ it('POST forwards the strict body and command key to the exact native path',async()=>{
+  const response=await POST(request('POST','security',{body:{pinnedIds:null,expectedVersion:0},key:'account-save-001'}),route('security'));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({data:{pinnedIds:['access'],version:1}});
+  const [url,init]=owner.native.mock.calls[0]!;
+  expect(String(url)).toBe('http://127.0.0.1:44997/api/v1/account/quick-access/security');
+  expect(init.method).toBe('POST');
+  expect(init.headers).toMatchObject({'content-type':'application/json','idempotency-key':'account-save-001'});
+  expect(JSON.parse(init.body)).toEqual({pinnedIds:null,expectedVersion:0});
+ });
+ it('POST rejects a foreign origin and a malformed command key before any native call',async()=>{
+  const foreign=await POST(request('POST','security',{body:{pinnedIds:null,expectedVersion:0},key:'account-save-001',origin:'https://outside.example.test'}),route('security'));
+  expect(foreign.status).toBe(403);
+  expect(await foreign.json()).toMatchObject({error:{code:'ORIGIN_FORBIDDEN'}});
+  const keyless=await POST(request('POST','security',{body:{pinnedIds:null,expectedVersion:0},key:'short'}),route('security'));
+  expect(keyless.status).toBe(422);
+  expect(await keyless.json()).toMatchObject({error:{code:'COMMAND_KEY_REQUIRED'}});
+  expect(owner.native).not.toHaveBeenCalled();
+ });
+ it('POST rejects duplicate pins, invalid JSON and an over-limit body before any native call',async()=>{
+  const dupe=await POST(request('POST','my-access',{body:{pinnedIds:['access','access'],expectedVersion:0},key:'account-save-002'}),route('my-access'));
+  expect(dupe.status).toBe(422);
+  expect(await dupe.json()).toMatchObject({error:{code:'VALIDATION_FAILED',message:'Choose each shortcut once.'}});
+  const invalidJson=await POST(request('POST','my-access',{body:'{nope',key:'account-save-002'}),route('my-access'));
+  expect(invalidJson.status).toBe(422);
+  expect(await invalidJson.json()).toMatchObject({error:{code:'INVALID_JSON'}});
+  const oversized=await POST(request('POST','my-access',{body:'x'.repeat(192_001),key:'account-save-002'}),route('my-access'));
+  expect(oversized.status).toBe(413);
+  expect(owner.native).not.toHaveBeenCalled();
+ });
+ it('rejects an unknown area before any native call',async()=>{
+  const response=await GET(request('GET','unknown'),route('unknown'));
+  expect(response.status).toBe(404);
+  expect(await response.json()).toMatchObject({error:{code:'NOT_FOUND',message:'Unknown account area.'}});
+  expect(owner.native).not.toHaveBeenCalled();
+ });
+ it('maps a native work-role refusal and fails closed on an invalid preference reply',async()=>{
+  owner.native.mockResolvedValueOnce(Response.json({error:{code:'VALIDATION_FAILED',message:'Select a current workspace to save your shortcuts.'}},{status:422}));
+  const denied=await GET(request('GET','work-role',{from:'/platform/home'}),route('work-role'));
+  expect(denied.status).toBe(422);
+  expect(await denied.json()).toMatchObject({error:{code:'VALIDATION_FAILED',message:'Select a current workspace to save your shortcuts.'}});
+  owner.native.mockResolvedValueOnce(Response.json({data:{pinnedIds:['a','a'],version:1}}));
+  const invalid=await GET(request('GET','my-access'),route('my-access'));
+  expect(invalid.status).toBe(503);
+  expect(await invalid.json()).toMatchObject({error:{code:'NATIVE_ACCOUNT_ENTRY_RESPONSE_INVALID'}});
+ });
+ it('fails closed when the native entry configuration is absent',async()=>{
+  vi.unstubAllEnvs();
+  const response=await GET(request('GET','security'),route('security'));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({error:{code:'NATIVE_ACCOUNT_ENTRY_UNAVAILABLE'}});
+  expect(owner.native).not.toHaveBeenCalled();
+ });
 });
