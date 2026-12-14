@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41025,
+    "revision": 41030,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261213-muse-lead-r8",
       "agentId": "muse-lead",
       "startedAt": "2026-12-13T20:07:53.214Z",
-      "heartbeatAt": "2026-12-14T01:09:21.844Z",
-      "expiresAt": "2026-12-14T01:39:21.844Z",
+      "heartbeatAt": "2026-12-14T01:10:32.368Z",
+      "expiresAt": "2026-12-14T01:40:32.368Z",
       "generation": 356,
       "tokenHash": "0d9eea74e092e6427f3cfc0ab7d963b85336d9486d0db7fd753d272f123c0a91"
     },
@@ -52314,8 +52314,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:11:09.984Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -289547,8 +289547,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T20:32:01.548Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -421044,8 +421044,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-13T21:24:42.353Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -422999,8 +422999,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:16.181Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423036,8 +423036,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:42:13.593Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423342,8 +423342,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:46.418Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -423822,8 +423822,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:46:22.891Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424055,8 +424055,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:07:41.099Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424377,8 +424377,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T01:06:37.854Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424495,8 +424495,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:55:01.392Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424674,8 +424674,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:53:47.745Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -424886,8 +424886,8 @@
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T00:58:56.445Z",
-          "heartbeatAt": "2026-12-14T01:09:21.844Z",
-          "expiresAt": "2026-12-14T01:39:21.844Z",
+          "heartbeatAt": "2026-12-14T01:10:32.368Z",
+          "expiresAt": "2026-12-14T01:40:32.368Z",
           "generation": 356
         },
         "baseSha": null,
@@ -425265,12 +425265,13 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.field_service.next-read-family-3",
         "title": "Repin finance journal-source integration pin after field lineage inline (next-read family 3)",
         "kind": "migration",
         "allowedPaths": [
-          "tests/integration/finance/rust-journal-source-postgres.test.rs"
+          "tests/integration/finance/rust-journal-source-postgres.test.rs",
+          "modules/finance/server/Cargo.toml"
         ],
         "resources": [
           "owner:field_service",
@@ -425420,6 +425421,115 @@
           "owner:benefits"
         ],
         "nextAction": "Re-derive at claim HEAD from committed blobs (split, word, substring rulers plus bun scripts/testing/ts-sql-execution-audit.ts). At c562cc1938 benefits TS (25 files, 1507 lines) reads 5/5/5 on 4 lines in adapters/native-benefit-read.ts (319,320,332x2,404), true executed 0. removalCondition: Rust validate_eng_scheduled and validate_roster_identity in native_owner_read_sql.rs are already authoritative and line-identical; delete the TS mirror in validateEngScheduled/validateRosterIdentity and stamp 5-to-0 on split/word/substring (audit 0-to-0) only after (a) internal callers nativeBenefitEngReadFirst/nativeBenefitEngReadPlan and executive-metric-projections.ts callers at 210/228 rely on Rust planner rejection with error parity, (b) tests/unit/benefits/exec-metric-engineering-fallback.test.ts pin at 151-157 is flipped and mirror behavior cases are retired or moved to Rust, and (c) no runtime assembly of the literal is introduced. One family only: heads, roster marker and tail share one byte-exact reconstruction in one exported function, so a per-site split would stamp partial counts on the same lines."
+      },
+      {
+        "goalId": "G4",
+        "owner": "talent",
+        "status": "pending",
+        "dependsOn": [
+          "retire.talent.caller-unit-planned-reads"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.talent.detail-page-planned-reads",
+        "title": "Retire talent detail-page bridge reads (direct native planned reads)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/talent/server/src/public/native-talent-detail-page.ts",
+          "tests/unit/talent/**"
+        ],
+        "resources": [
+          "owner:talent"
+        ],
+        "nextAction": "R8W687 census at a6521153a4: sub-slice of pending retire.talent.detail-page-composition. public/native-talent-detail-page.ts (186 lines) holds the last 2 talent-owner bridge async reads: nativeTalentReadAll talent_rd_recruiter_references (line 162) and nativeTalentReadFirst talent_rd_consume_hire_handoff_receipt (line 171). Convert both to executeNativeAll/executeNativeFirst over await nativeTalentPlan from @erpx/platform-runtime-server/public/native-plan, the exact W632 caller-unit pattern; keep binds, row shapes, TalentDetailView and the fetch/validation/composition untouched. removalCondition: zero nativeTalentReadFirst/nativeTalentReadAll invocations remain in the file, both kinds and bind tuples byte-identical, talent unit pins pass at claim HEAD. Stamp this slice before retire.talent.detail-page-composition is claimed; the two tasks touch the same file. Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "talent",
+        "status": "pending",
+        "dependsOn": [
+          "retire.talent.caller-unit-planned-reads"
+        ],
+        "requiredPorts": [
+          "people-payroll"
+        ],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.talent.external-hire-planned-reads",
+        "title": "Retire external people-payroll hire bridge reads (direct native planned reads)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/people-handoffs.ts",
+          "modules/people-payroll/server/src/adapters/hire-handoff-pay-group.ts",
+          "modules/people-payroll/server/src/adapters/hire-handoff-workspace.ts",
+          "tests/unit/talent/**",
+          "tests/unit/people_payroll/**"
+        ],
+        "resources": [
+          "owner:talent",
+          "owner:people-payroll"
+        ],
+        "nextAction": "R8W687 census at a6521153a4: 8 async bridge reads outside the talent owner duplicate the W632 slice in the people-payroll hire-consume repository: people-handoffs.ts nativeTalentReadFirst x5 (talent_rd_hire_source_row line 35, talent_rd_consume_hire_handoff_receipt line 37, talent_rd_scope_people_manage line 80, talent_rd_handoff_source_image line 95, talent_rd_command_receipt line 103) and nativeTalentReadAll x1 (talent_rd_hire_handoff_queue line 36), hire-handoff-pay-group.ts ReadFirst x1 (talent_rd_hire_source_row line 34), hire-handoff-workspace.ts ReadFirst x1 (talent_rd_hire_source_row line 21). Convert all 8 to executeNativeFirst/executeNativeAll over await nativeTalentPlan from @erpx/platform-runtime-server/public/native-plan, keeping kinds, binds and repository shapes. The held sync descriptor sites in the same files (people-handoffs.ts statement/guard/write lines 56-58, 66, 114; pay-group lease helper) stay byte-stable on the bridge and retire with the W654 owner-route-transports slice, so stamp this task only after that lane settles its edits to people-handoffs.ts. removalCondition: zero nativeTalentReadFirst/nativeTalentReadAll invocations remain in the 3 files, held descriptor sites unchanged, talent and people-payroll unit pins pass at claim HEAD. Re-derive counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "talent",
+        "status": "pending",
+        "dependsOn": [
+          "retire.talent.detail-page-composition",
+          "retire.talent.owner-route-transports"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.talent.standing-delegation-residue",
+        "title": "Retire talent standing delegation residue (orchestration, pure helpers, Draft 1 barrels)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/talent/server/src/adapters/attachment-read.ts",
+          "modules/talent/server/src/adapters/product-presentation-request.ts",
+          "modules/talent/server/src/domain/product-entry.ts",
+          "modules/talent/server/src/public/candidate-privacy-workspace.ts",
+          "modules/talent/server/src/public/attachment-purchases.ts",
+          "modules/talent/server/src/public/attachment-read.ts",
+          "modules/talent/server/src/public/metric-purchases.ts",
+          "modules/talent/server/src/public/package-obligations.ts",
+          "modules/talent/server/src/public/people-hire-handoff-facts.ts",
+          "modules/talent/server/src/public/product-entry.ts",
+          "modules/talent/server/src/public/product-presentation-request.ts",
+          "modules/talent/server/src/public/purchases.ts",
+          "modules/talent/server/src/public/rules/product-entry.ts",
+          "tests/unit/talent/**"
+        ],
+        "resources": [
+          "owner:talent"
+        ],
+        "nextAction": "R8W687 census at a6521153a4: 13 zero-bridge-site files left byte-stable by W632: attachment-read.ts (53 lines, transactional leased private-read orchestration over the converted attachment-read-sources), product-presentation-request.ts (8, host-header options), domain/product-entry.ts (14, pure path regex helpers), public/candidate-privacy-workspace.ts (14, type-only declare), and 9 Draft 1 public barrels. removalCondition, per file: attachment-read.ts deletes only after its sole external consumer modules/files/server/src/adapters/attachments/service.ts cuts to a composition-owned native unit that owns the transaction lease read; product-presentation-request.ts and domain/product-entry.ts delete only after identity-access product-workspace (adapter+application), work-projection destination-registry and talent UI privacy/hire-handoff pages cut over; candidate-privacy-workspace.ts deletes after the talent UI candidate-privacy editor/page typeof projections cut over; each barrel deletes with its adapter's last package-export importer (zero remaining importers). Lead decision still open: standing delegation register versus retirement stages per consumer; do not stamp as plain SQL retirement (0 SELECT literals). Re-derive consumer counts at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -425428,10 +425538,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3475,
+      "totalPackets": 3478,
       "migratedPackets": 3257,
       "statusCounts": {
-        "pending": 60,
+        "pending": 63,
         "in_progress": 12,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -425442,7 +425552,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:09:24.594Z",
+    "updatedAt": "2026-12-14T01:10:35.436Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
