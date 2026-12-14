@@ -82,7 +82,7 @@ describe('Commerce read-tail r22 noop-delegation retirement', () => {
       }
     };
     walk(src);
-    expect(total).toBe(54);
+    expect(total).toBe(53);
   });
 });
 

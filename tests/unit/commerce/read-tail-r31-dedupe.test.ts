@@ -3,9 +3,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import {
+  COMMERCE_FULFILLMENT_EVIDENCE_SQL,
   COMMERCE_FULFILLMENT_LINES_SQL,
   COMMERCE_FULFILLMENTS_SQL,
   COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL,
+  COMMERCE_ORDER_LINES_SQL,
   COMMERCE_ORDERS_SQL,
   COMMERCE_RETURNS_SQL,
   COMMERCE_SETTINGS_SQL,
@@ -127,10 +129,28 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(textCopies('lot_ordinal::text hold_id,r.company_id')).toBe(0);
   });
 
+  test('closed-projection singles heads live once (family-5)', () => {
+    const dedupe = read('projection-source-dedupe-sql.ts');
+    const hospitality = read('hospitality-owner-projection-sources.ts');
+    const platform = read('platform-owner-projection-sources.ts');
+    expect(textCopies('`SELECT ${columns} FROM ${table}`')).toBe(1);
+    expect(textCopies('SELECT "fulfillment_id","attachment_id","linked_by","linked_at" FROM commerce_fulfillment_evidence')).toBe(0);
+    expect(textCopies('SELECT "id","order_id","product_id","description","quantity_milli","fulfilled_milli","price_minor","tax_bps","subtotal_minor","tax_minor","ordinal","list_price_minor","discount_bps" FROM commerce_order_lines')).toBe(0);
+    expect(sha(COMMERCE_FULFILLMENT_EVIDENCE_SQL)).toBe('971d10a8e73be458f3da3c303b5e996a411359a5575472ad0d5b8c212f7aa286');
+    expect(sha(COMMERCE_ORDER_LINES_SQL)).toBe('5c9dda705f1b4e5d3825561dbce6fe6c40d92a5454924070e92d52fb8ce0b4b9');
+    expect(dedupe).toContain('const closedProjectionHead = (columns: string, table: string) => `SELECT ${columns} FROM ${table}`;');
+    expect(dedupe).toContain("COMMERCE_FULFILLMENT_EVIDENCE_SQL = closedProjectionHead(");
+    expect(dedupe).toContain("COMMERCE_ORDER_LINES_SQL = closedProjectionHead(");
+    expect(hospitality).toContain('COMMERCE_FULFILLMENT_EVIDENCE_SQL');
+    expect(platform).toContain('COMMERCE_ORDER_LINES_SQL');
+    expect(hospitality).not.toContain('SELECT ');
+    expect(platform).not.toContain('SELECT ');
+  });
+
   test('exports and SELECT census are preserved at the deduped total', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(54);
+    expect(count(src, /SELECT /g)).toBe(53);
   });
 });

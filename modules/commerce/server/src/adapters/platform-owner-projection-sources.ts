@@ -3,6 +3,7 @@ import {
   COMMERCE_FULFILLMENT_LINES_SQL,
   COMMERCE_FULFILLMENTS_SQL,
   COMMERCE_ORDERS_SQL,
+  COMMERCE_ORDER_LINES_SQL,
   COMMERCE_PRODUCTS_SQL,
   COMMERCE_SETTINGS_SQL,
   COMMERCE_WAREHOUSES_SQL,
@@ -11,7 +12,7 @@ import {
 export const platformOwnerProjectionSources = Object.freeze({
   commerce_fulfillment_lines: COMMERCE_FULFILLMENT_LINES_SQL,
   commerce_fulfillments: COMMERCE_FULFILLMENTS_SQL,
-  commerce_order_lines: "SELECT \"id\",\"order_id\",\"product_id\",\"description\",\"quantity_milli\",\"fulfilled_milli\",\"price_minor\",\"tax_bps\",\"subtotal_minor\",\"tax_minor\",\"ordinal\",\"list_price_minor\",\"discount_bps\" FROM commerce_order_lines",
+  commerce_order_lines: COMMERCE_ORDER_LINES_SQL,
   commerce_orders: COMMERCE_ORDERS_SQL,
   commerce_products: COMMERCE_PRODUCTS_SQL,
   commerce_settings: COMMERCE_SETTINGS_SQL,

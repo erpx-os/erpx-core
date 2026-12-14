@@ -1,5 +1,6 @@
 import "server-only";
 import {
+  COMMERCE_FULFILLMENT_EVIDENCE_SQL,
   COMMERCE_ORDERS_SQL,
   COMMERCE_PRODUCTS_SQL,
   COMMERCE_SETTINGS_SQL,
@@ -8,7 +9,7 @@ import {
 import {COMMERCE_LOCK_WAREHOUSE_PRODUCT_SHARE,nativeCommerceLockContract} from "./native-commerce-lock";
 /** Closed owner projections for hospitality, Files and Runtime native joins. Callers retain original guards, filters and binds in one supplied statement/transaction. No SQL or table input is accepted. */
 export const hospitalityOwnerProjectionSources = {
-  commerce_fulfillment_evidence: "SELECT \"fulfillment_id\",\"attachment_id\",\"linked_by\",\"linked_at\" FROM commerce_fulfillment_evidence",
+  commerce_fulfillment_evidence: COMMERCE_FULFILLMENT_EVIDENCE_SQL,
   commerce_orders: COMMERCE_ORDERS_SQL,
   commerce_products: COMMERCE_PRODUCTS_SQL,
   commerce_settings: COMMERCE_SETTINGS_SQL,
