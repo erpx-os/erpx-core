@@ -556,7 +556,8 @@ impl<C: Clock + Sync + Send> InitialCommandFlowPort for InitialFlowPortImpl<'_, 
             );
             let names = read_service_count_member_names(
                 connection,
-                &record.company_id,
+                &CompanyId::new(&record.company_id)
+                    .map_err(|_| PgTransactionError::Business(command_unavailable()))?,
                 &[actor.user_id.clone()],
             )
             .await?;

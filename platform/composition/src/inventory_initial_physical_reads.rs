@@ -315,8 +315,7 @@ pub(crate) async fn flow_purchase_allowed(
             InventoryEnforcementMode::Enforced,
             now,
         )
-        .await
-        .map_err(PgTransactionError::Business)?;
+        .await?;
     let denied = InventoryPurchasedAccess {
         new_work: false,
         settle_existing: false,
