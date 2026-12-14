@@ -1831,6 +1831,16 @@
       "path": "/api/v1/platform/context"
     },
     {
+      "host": "admin.jesadakorn.com",
+      "method": "GET",
+      "path": "/api/v1/platform/assignments/active"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/v1/platform/assignments/active"
+    },
+    {
       "host": "account-dev-erpx.jesadakorn.com",
       "method": "GET",
       "path": "/api/v1/account/profile"

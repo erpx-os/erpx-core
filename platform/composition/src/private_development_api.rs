@@ -6729,6 +6729,59 @@ async fn assemble_checked(
                     .or_insert_with(|| format!("https://{}", holding.host));
             }
         }
+        let mut platform_assignments_active_targets:
+            Vec<erpx_identity_access_server::public::platform_assignments_active::PlatformAssignmentsActiveTarget> =
+            Vec::new();
+        if let Some((index, holding)) = config
+            .holdings
+            .iter()
+            .enumerate()
+            .find(|(_, holding)| holding.registration.holding_id.as_str() == "h003")
+        {
+            let inspector = Arc::new(
+                erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                    pools[0].clone(),
+                    pools[index + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_PLATFORM_ASSIGNMENTS_ACTIVE_CONFIGURATION_INVALID")?,
+            );
+            let mut assignment_targets: std::collections::BTreeMap<String, (String, bool)> =
+                std::collections::BTreeMap::new();
+            for product in &config.policy.products {
+                if product.audience == "admin" {
+                    assignment_targets
+                        .entry(product.host.clone())
+                        .or_insert_with(|| (product.origin.clone(), true));
+                }
+            }
+            assignment_targets
+                .entry(holding.host.clone())
+                .or_insert_with(|| (format!("https://{}", holding.host), false));
+            platform_assignments_active_targets = assignment_targets
+                .into_iter()
+                .map(|(host, (origin, is_admin_host))| {
+                    erpx_identity_access_server::public::platform_assignments_active::PlatformAssignmentsActiveTarget {
+                        host,
+                        origin,
+                        port: Arc::new(
+                            crate::platform_assignments_active_http::PlatformAssignmentsActiveBackend::new(
+                                config.policy.clone(),
+                                config.holdings_registry.clone(),
+                                pools[0].clone(),
+                                pools[index + 1].clone(),
+                                inspector.clone(),
+                                clock.clone(),
+                                is_admin_host,
+                            ),
+                        ),
+                    }
+                })
+                .collect();
+        }
         for (i, holding) in config.holdings.iter().enumerate() {
             let Some(companies) = config
                 .assets_companies
@@ -11434,6 +11487,14 @@ async fn assemble_checked(
                     provider_context_public_targets.into_iter().collect(),
                 )
                 .map_err(|_| "PRIVATE_API_PROVIDER_CONTEXT_PUBLIC_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !platform_assignments_active_targets.is_empty() {
+            router = router.merge(
+                erpx_identity_access_server::public::platform_assignments_active::platform_assignments_active_router(
+                    platform_assignments_active_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PLATFORM_ASSIGNMENTS_ACTIVE_CONFIGURATION_INVALID")?,
             );
         }
         router = router.merge(
