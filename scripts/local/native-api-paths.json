@@ -188,6 +188,10 @@
       "path": "crm/leads"
     },
     {
+      "method": "GET",
+      "path": "crm"
+    },
+    {
       "method": "POST",
       "path": "crm"
     },
