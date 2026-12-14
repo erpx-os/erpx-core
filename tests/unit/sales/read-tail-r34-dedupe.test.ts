@@ -32,7 +32,7 @@ function rustSql(constant: string): string {
 
 const oracle = [
   ['SQL_NOTIFICATION_BY_FULFILLMENT', 69, '88c9880faee3b78165f52cde602412cdfd77d3474014d8595efdba5effcd868b'],
-  ['SQL_FOLLOWUP_EVENTS', 80, '940dfc690909479731137f4425caab98b4d6a4d77407a902627df9c361624e16'],
+  ['SQL_FOLLOWUP_EVENTS', 123, 'e407e3a8a706a4d11516115fbb6c72d061562c85a4beeb30c32633e51f4fcb76'],
   ['SQL_NOTIFICATION_SETTINGS', 72, '8f3843b3d170743fc12de888c4e4845da326bcd815db695c6986f02481a53242'],
 ] as const;
 
@@ -54,7 +54,7 @@ describe('Sales read-tail r34 pointRead folded onto native reads', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/by-key.ts'))).toBe(false);
     expect(workflowSource).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflowSource).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
-    expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
+    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
     expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
   });
 });

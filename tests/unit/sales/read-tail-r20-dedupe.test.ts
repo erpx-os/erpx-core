@@ -15,13 +15,13 @@ describe('Sales read-tail r20 pointRead single-key family retired', () => {
     expect(registry).toContain('pub const RD_NOTIFICATION_BY_FULFILLMENT: &str = "sales_rd_notification_by_fulfillment";');
     expect(registry).toContain('SELECT id FROM commerce_customer_notifications WHERE fulfillment_id=?');
     expect(registry).toContain('pub const RD_FOLLOWUP_EVENTS: &str = "sales_rd_followup_events";');
-    expect(registry).toContain('SELECT * FROM customer_followup_events WHERE followup_id=? ORDER BY version DESC');
+    expect(registry).toContain('SELECT * FROM customer_followup_events WHERE followup_id=? AND (?::text IS NULL OR version<?) ORDER BY version DESC LIMIT ?');
   });
 
   test('callers transport identities and keep the retired literals out of TS', () => {
     expect(workflow).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
-    expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
+    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
     expect(workflow).not.toContain('SELECT id FROM commerce_customer_notifications');
     expect(followups).not.toContain('SELECT * FROM customer_followup_events');
     expect(existsSync(resolve(srcRoot, 'adapters/point-read.ts'))).toBe(false);

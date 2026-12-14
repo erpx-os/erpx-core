@@ -51,7 +51,7 @@ function rustSql(text: string, constant: string): string {
 const reads = [
   ['SQL_NOTIFICATION_SETTINGS', 72, '8f3843b3d170743fc12de888c4e4845da326bcd815db695c6986f02481a53242', 1],
   ['SQL_NOTIFICATION_BY_FULFILLMENT', 69, '88c9880faee3b78165f52cde602412cdfd77d3474014d8595efdba5effcd868b', 1],
-  ['SQL_FOLLOWUP_EVENTS', 80, '940dfc690909479731137f4425caab98b4d6a4d77407a902627df9c361624e16', 1],
+  ['SQL_FOLLOWUP_EVENTS', 123, 'e407e3a8a706a4d11516115fbb6c72d061562c85a4beeb30c32633e51f4fcb76', 4],
   ['SQL_FOLLOWUP_GUARD', 43, 'fcdcadb09e06f2afd13d38d5ea1041d98c17d85fd63e78198c995b7824d0f4a8', 1],
   ['SQL_PRICING_SCOPE_READ', 672, '172d6ec948d417cbe094a4f2680dff96c5807b1ae3749da9036868635e4da27d', 4],
   ['SQL_PRICING_SCOPE_SALES', 673, '7615bc154c1cc18a3597d1ec696a9a7e0b35f6dc1f35490b517162caa56984ab', 4],
@@ -97,7 +97,7 @@ describe('Sales read-tail r18 native cutover', () => {
     expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
     expect(workflow).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
-    expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
+    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
     expect(purchases).toContain("'sales_rd_followup_authority'");
     expect(purchases).not.toContain("'sales_rd_followup_guard'");
     expect(metric).toContain("'sales_rd_metric_authority'");

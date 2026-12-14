@@ -23,30 +23,30 @@ const recipientEligibility = `EXISTS(SELECT 1 FROM (${identity.assignments}) a J
 
 /** The exact pre-cut rendered TypeScript statement, recomputed from owner-local
  * projections. No bind, alias, permission or column may drift under the cut. */
-const rendered = `SELECT DISTINCT c.owner_id id,p.legal_name name FROM (SELECT DISTINCT user_id owner_id FROM (${identity.assignments}) assignments WHERE company_id=?) c JOIN (${payroll.hr_people}) p ON p.user_id=c.owner_id AND p.company_id=? JOIN (${commerce.commerce_orders}) o ON o.id=? WHERE ${scope} AND ${recipientEligibility} ORDER BY p.legal_name`;
+const rendered = `SELECT DISTINCT c.owner_id id,p.legal_name name FROM (SELECT DISTINCT user_id owner_id FROM (${identity.assignments}) assignments WHERE company_id=?) c JOIN (${payroll.hr_people}) p ON p.user_id=c.owner_id AND p.company_id=? JOIN (${commerce.commerce_orders}) o ON o.id=? WHERE ${scope} AND ${recipientEligibility} AND (p.legal_name,c.owner_id)>(?,?) ORDER BY p.legal_name,c.owner_id LIMIT ?`;
 
 describe('native Sales followup recipients read', () => {
   test('Rust registry owns the byte-identical retired statement', () => {
-    expect(rendered).toHaveLength(2774);
-    expect((rendered.match(/\?/g) ?? []).length).toBe(8);
+    expect(rendered).toHaveLength(2829);
+    expect((rendered.match(/\?/g) ?? []).length).toBe(11);
     expect(createHash('sha256').update(rendered).digest('hex')).toBe(
-      'afbc62b98feb6c454dd818d17f53d4882191b25ce507642430140d9f7e8147c6',
+      'cd6867469efd7f40def8cd1c4760c25b18301feb3676150ca775996ce252d781',
     );
     const escaped = rendered.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     expect(source).toContain(`pub const RD_FOLLOWUP_RECIPIENTS: &str = "sales_rd_followup_recipients";`);
     expect(source).toContain(`"${escaped}"`);
-    expect(source).toContain('bind_count: 8,');
+    expect(source).toContain('bind_count: 11,');
     expect(source.match(/READ_FOLLOWUP_RECIPIENTS,/g) ?? []).toHaveLength(1); // registry entry
     for (const word of ['INSERT', 'UPDATE ', 'DELETE', 'LOCK TABLE']) expect(rendered.toUpperCase()).not.toContain(word);
   });
 
   test('TS adapter transports bounded identities with no SQL mirror', () => {
     expect(transport).not.toContain('SALES_RD_FOLLOWUP_RECIPIENTS');
-    expect(followups).toContain("nativeSalesReadAll<{id:string;name:string}>('sales_rd_followup_recipients',[a.companyId,a.companyId,orderId,...args(a)],db)");
+    expect(followups).toContain("nativeSalesReadRows<{id:string;name:string}>('sales_rd_followup_recipients',[...binds,name,owner,500])");
     expect(followups).not.toContain('SELECT DISTINCT c.owner_id');
     expect(followups).not.toContain('identity_accessProjectionSources');
     expect(followups).not.toContain('people_payrollProjectionSources');
-    expect(followups).toContain("nativeSalesReadAll<Row>('sales_rd_followup_events',[id],write)");
+    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
   });
 
   test('r7-r17 generators and source locks stay untouched', () => {
