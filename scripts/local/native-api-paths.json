@@ -125,6 +125,10 @@
     },
     {
       "method": "GET",
+      "path": "profiles/{userId}/media/{kind}"
+    },
+    {
+      "method": "GET",
       "path": "billing/target"
     },
     {
