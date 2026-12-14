@@ -153,7 +153,7 @@ describe('Sales read-tail r31 tail-parameterized followup order join', () => {
     expect(calendarHead.endsWith('AND PURCHASE ORDER BY c.due_date,c.id LIMIT ?')).toBe(true);
     expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
     expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
-    expect(calendar).toContain('...purchase.args, facts.value11');
+    expect(calendar).toContain('...purchase.args],rows:Row[]=[]');
   });
 });
 

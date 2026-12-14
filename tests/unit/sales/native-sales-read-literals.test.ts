@@ -126,14 +126,18 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
 
-  test('executive search and pricing-resolver families execute in Rust; calendar/package stay caller-unit', () => {
+  test('executive search and pricing-resolver families execute in Rust; calendar pages in Rust; package stays caller-unit', () => {
     expect(executive).toContain('nativeSalesReadRows<FollowupRow>(kind,values)');
     expect(executive).not.toContain('nativeSalesReadAll');
     expect(executive).toContain('salesFollowupMetricSource(db,actor)');
     expect(executive).toContain('values.push(input.limit + 1);');
-    // Calendar LIMIT bind is cursor+limit+1 (schema maxima 10000+200), so
-    // it cannot prove the 500-row read-execute cap and stays plan-only.
-    expect(calendar).toContain('nativeSalesReadAll<');
+    // Calendar pages the pool read-execute transport on the
+    // (due_date,id) cursor (page size 500 capped by the remaining
+    // packet total), so each execute stays under the 500-row cap
+    // while the packet total (cursor+limit+1, max 10201) holds.
+    expect(calendar).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,size])');
+    expect(calendar).toContain('Math.min(500,facts.value11-rows.length)');
+    expect(calendar).not.toContain('nativeSalesReadAll');
     // Package settlement reads run inside the asserted active transaction
     // after source locks on the caller's unit; they stay plan-only.
     expect(obligations).toContain("nativeSalesReadAll<{kind:string;id:string;fact:unknown;pending:boolean}>(kind,[_companyId],database)");
@@ -178,7 +182,7 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     };
     walk(srcRoot);
     expect(files).toBe(51);
-    expect(lines).toBe(1565);
+    expect(lines).toBe(1556);
     expect(selects).toBe(0);
     // guard-split-1: one retained sync guard contract, five binds.
     const guardText = read('sales-guard-plans.json');

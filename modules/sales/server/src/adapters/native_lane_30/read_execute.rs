@@ -12,7 +12,8 @@
 //! family (active-list `LIMIT 1` reads; items filtered to the ordered
 //! products by a joined-id `ANY` bind) and the price-list family
 //! (cursor `LIMIT ?` paged adapter-side at 500; the transaction arm
-//! stays on caller-unit plan pages).
+//! stays on caller-unit plan pages) and the calendar followup family
+//! (cursor `LIMIT ?` paged adapter-side at 500 honoring the packet total).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
 //! `native_sales_read_sql`; this module executes them on the Holding pool
@@ -80,10 +81,16 @@ pub trait SalesReadExecute: Send + Sync {
 /// `LIMIT ?` behind a cursor predicate — NULLS-LAST-safe arms over
 /// the nullable `customer_id`, null-guard row-value over
 /// `UNIQUE(price_list_id,ordinal)`; the TS facts adapter pages at
-/// 500 on the autocommit arm and on the transaction arm alike)
+/// 500 on the autocommit arm and on the transaction arm alike) and
+/// calendar followup family (every statement ends
+/// `ORDER BY c.due_date,c.id LIMIT ?` behind the (due_date,id) cursor
+/// predicate; the TS facts adapter binds page size 500 capped by the
+/// remaining packet total (legal packet maximum cursor 10000 + limit 200
+/// + 1) and loops until a short page or the total is met, so each execute
+/// stays under the transport cap while the packet contract holds)
 /// migrated from caller-unit plan transport to Rust row transport.
 /// Every other registered kind stays plan-only here.
-pub const READ_EXECUTE_KINDS: [&str; 43] = [
+pub const READ_EXECUTE_KINDS: [&str; 46] = [
     "sales_rd_notification_settings",
     "sales_rd_notification_by_fulfillment",
     "sales_rd_notification_source_dev",
@@ -108,6 +115,9 @@ pub const READ_EXECUTE_KINDS: [&str; 43] = [
     "sales_rd_customer_followup_heads_true",
     "sales_rd_customer_followup_heads_purchase_read",
     "sales_rd_customer_followup_heads_purchase_deny",
+    "sales_rd_calendar_followups_true",
+    "sales_rd_calendar_followups_purchase_read",
+    "sales_rd_calendar_followups_purchase_deny",
     "sales_rd_followup_list_true",
     "sales_rd_followup_list_purchase_read",
     "sales_rd_followup_list_purchase_deny",
@@ -373,12 +383,11 @@ mod tests {
         // executive-search family test below (schema-capped LIMIT), the
         // followup heads moved in the heads family test below
         // (directory-page bound), the followup list moved in the list
-        // family test below (adapter-paged cursor LIMIT), and the
+        // family test below (adapter-paged cursor LIMIT), the
         // recipients/events history reads moved in the history family
-        // test below (adapter-paged cursor LIMIT).
-        for kind in ["sales_rd_calendar_followups_true"] {
-            assert!(!is_read_execute_kind(kind), "{kind}");
-        }
+        // test below (adapter-paged cursor LIMIT), and the calendar
+        // followups moved in the calendar family test below
+        // (adapter-paged cursor LIMIT honoring the packet total).
     }
 
     #[test]
@@ -445,13 +454,12 @@ mod tests {
         }
         // Siblings whose LIMIT bind is not schema-capped under the cap,
         // or whose caller runs on an open transaction unit, stay
-        // plan-only: calendar cursor+limit can reach 10201. The pricing
-        // resolver moved to read-execute in the pricing-resolver family
-        // test below.
+        // plan-only. The pricing resolver moved to read-execute in the
+        // pricing-resolver family test below; calendar moved in the
+        // calendar family test below behind its adapter-paged cursor
+        // LIMIT (packet cursor+limit+1 can reach 10201, so it stays safe
+        // only behind the 500-row page cap there).
         for kind in [
-            "sales_rd_calendar_followups_true",
-            "sales_rd_calendar_followups_purchase_read",
-            "sales_rd_calendar_followups_purchase_deny",
             "sales_rd_package_settlement_sales",
             "sales_rd_package_settlement_ecommerce",
         ] {
@@ -477,6 +485,45 @@ mod tests {
             ("sales_rd_followup_list_purchase_deny", 20),
         ] {
             let statement = read_statement(kind).expect("list kind is registered");
+            assert_eq!(statement.bind_count, binds, "{kind}");
+            assert!(
+                statement.sql.ends_with("ORDER BY c.due_date,c.id LIMIT ?"),
+                "{kind}"
+            );
+            assert!(
+                statement
+                    .sql
+                    .contains("(c.due_date>? OR (c.due_date=? AND c.id>?)) ORDER BY"),
+                "{kind}"
+            );
+            assert!(is_read_execute_kind(kind), "{kind}");
+            assert!(statement_for(kind, binds).is_ok(), "{kind}");
+            assert!(statement_for(kind, binds + 1).is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn calendar_followups_family_kinds_are_bounded_by_limit_bind() {
+        // Every calendar followup statement ends in
+        // `ORDER BY c.due_date,c.id LIMIT ?` behind the same
+        // (due_date,id) cursor predicate as the followup-list family.
+        // The packet total reaching this read is cursor+limit+1
+        // (schema maxima 10000+200+1), so the statement has no schema
+        // row bound: the TS facts adapter binds page size 500 capped
+        // by the remaining packet total and loops on the last row's
+        // (due_date,id) until a short page or the total is met, so
+        // each execute returns at most 500 rows — safely under the
+        // transport cap — while the packet contract (order, total,
+        // short-page end) holds. First page binds '' sentinels:
+        // due_date is TEXT NOT NULL and id is the primary key, so
+        // every row satisfies
+        // `due_date>'' OR (due_date='' AND id>'')`.
+        for (kind, binds) in [
+            ("sales_rd_calendar_followups_true", 19),
+            ("sales_rd_calendar_followups_purchase_read", 26),
+            ("sales_rd_calendar_followups_purchase_deny", 26),
+        ] {
+            let statement = read_statement(kind).expect("calendar kind is registered");
             assert_eq!(statement.bind_count, binds, "{kind}");
             assert!(
                 statement.sql.ends_with("ORDER BY c.due_date,c.id LIMIT ?"),

@@ -104,7 +104,7 @@ describe('Sales read-tail r33 folded followup order-join generator', () => {
     expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
     expect(followups).not.toContain('scope,purchase.where,`(?::text IS NULL OR c.id=?)');
     expect(calendar).not.toContain("purchase.where,'ORDER BY c.due_date,c.id LIMIT ?')");
-    expect(calendar).toContain('facts.value10, facts.value10,...purchase.args, facts.value11],db)');
+    expect(calendar).toContain('...purchase.args],rows:Row[]=[];let due=\'\',cursor=\'\';while(rows.length<facts.value11)');
   });
 });
 

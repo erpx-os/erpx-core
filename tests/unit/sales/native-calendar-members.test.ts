@@ -46,7 +46,7 @@ describe('native Sales calendar membership fragments', () => {
     // registry); the fragment kinds stay registered for their other callers.
     expect(facts).toContain("'sales_rd_calendar_followups_purchase_read':'sales_rd_calendar_followups_purchase_deny'");
     expect(facts).toContain("'sales_rd_calendar_followups_true'");
-    expect(facts).toContain('nativeSalesReadAll<{');
+    expect(facts).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,size])');
     expect(facts).not.toContain('nativeSalesPlan(SALES_RD_CALENDAR_JSONB_MEMBER,[])');
     expect(facts).not.toContain('followupCustomerOrderTailRead(');
     expect(facts).not.toContain('jsonb_array_elements_text');
