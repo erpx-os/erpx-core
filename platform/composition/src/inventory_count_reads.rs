@@ -4,6 +4,9 @@
 //! `read_count_*_pg` producers on the caller's connection.
 
 use crate::http_scope::BusinessScopeSlugs;
+#[cfg(feature = "field-service-http")]
+use crate::service_initial_physical_stock_record::read_service_count_generic_detail;
+use axum::http::HeaderMap;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseInspection, PurchaseRequest, lock_commercial_authority_sources,
@@ -30,18 +33,20 @@ use erpx_inventory_server::public::marked_count_authority::{
     MarkedCountAuthorityPort, PgMarkedCountAuthorityPort,
 };
 use erpx_inventory_server::public::native_count_reads::{
-    CountDetail, CountDetailHttpFuture, CountDetailHttpRequest, CountListHttpFuture,
-    CountListHttpRequest, CountOptionsData, CountOptionsHttpFuture, CountOptionsReadPort,
-    CountPage, CountPageHttpFuture, CountPageHttpRequest, CountPageQuery, CountHistoryReadPort,
+    CountDetail, CountDetailHttpFuture, CountDetailHttpRequest, CountHistoryReadPort,
+    CountListHttpFuture, CountListHttpRequest, CountOptionsData, CountOptionsHttpFuture,
+    CountOptionsReadPort, CountPage, CountPageHttpFuture, CountPageHttpRequest, CountPageQuery,
     InventoryCountReadHttpBackend, PgCountHistoryReadPort, PgCountOptionsReadPort,
     read_count_detail_pg, read_count_list_pg, read_count_options_pg, read_count_page_pg,
     unavailable as count_unavailable,
+};
+use erpx_inventory_server::public::native_service_count_dispatch::{
+    ServiceCountScope, WriterOwner, classify_service_count_writer_pg,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
-use axum::http::HeaderMap;
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -83,7 +88,10 @@ impl InventoryPurchaseAccessPort for CountPurchasedAccess {
                 InventoryEnforcementMode::Shadow => PackageEnforcementMode::Shadow,
                 InventoryEnforcementMode::Enforced => PackageEnforcementMode::Enforced,
             };
-            let owned: Vec<String> = capabilities.iter().map(|value| (*value).to_owned()).collect();
+            let owned: Vec<String> = capabilities
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect();
             let mut reader = PgCompanyPurchaseReader::new(
                 self.holding.clone(),
                 company_id,
@@ -132,15 +140,25 @@ impl InventoryPurchaseAccessPort for CountPurchasedAccess {
 }
 
 #[derive(Clone)]
-struct CountSources;
+struct CountReadSources(
+    Option<crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment>,
+);
 
-impl HoldingWorkSourcePreparation for CountSources {
+impl HoldingWorkSourcePreparation for CountReadSources {
     fn prepare<'c>(
         &'c self,
         connection: &'c mut PgConnection,
     ) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
             lock_commercial_authority_sources(connection).await?;
+            if let Some(environment) = &self.0 {
+                environment
+                    .sources()
+                    .lock_sources(connection)
+                    .await?
+                    .bind()
+                    .await?;
+            }
             Ok(())
         })
     }
@@ -173,6 +191,9 @@ pub struct InventoryCountReadService<C> {
     pub companies: Vec<CompanyId>,
     pub catalogue: Arc<CommercialCatalogue>,
     pub clock: Arc<C>,
+    pub env: Option<
+        crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment,
+    >,
 }
 
 impl<C: Clock + Send + Sync + 'static> InventoryCountReadService<C> {
@@ -181,7 +202,11 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadService<C> {
     fn resolve_company(&self, headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
         let requested = unique_request_header(headers, "x-erpx-context-company")?;
         if let Some(hint) = &requested {
-            if let Some(company) = self.companies.iter().find(|company| company.as_str() == *hint) {
+            if let Some(company) = self
+                .companies
+                .iter()
+                .find(|company| company.as_str() == *hint)
+            {
                 return Ok(company.clone());
             }
             if self.companies.len() == 1 {
@@ -234,6 +259,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadService<C> {
         let expected_company = company.clone();
         let expected_company_text = company.as_str().to_owned();
         let clock = self.clock.clone();
+        let env = self.env.clone();
         let facts = CountPurchasedAccess {
             holding: self.holding.clone(),
             catalogue: self.catalogue.clone(),
@@ -253,15 +279,15 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadService<C> {
                     destination: destination.into(),
                     api: true,
                 },
-                CountSources,
+                CountReadSources(self.env.clone()),
                 move |connection: &mut PgConnection, current: &AuthorizedWorkContext| {
                     let clock = clock.clone();
+                    let env = env.clone();
                     let facts = facts.clone();
                     let op = op.clone();
                     let expected_company_text = expected_company_text.clone();
                     Box::pin(async move {
-                        let actor = count_actor(current)
-                            .map_err(PgTransactionError::Business)?;
+                        let actor = count_actor(current).map_err(PgTransactionError::Business)?;
                         if actor.company_id != expected_company_text {
                             return Err(BusinessError::new(
                                 FailureKind::Forbidden,
@@ -270,17 +296,12 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadService<C> {
                             )
                             .into());
                         }
-                        let mode =
-                            count_mode().map_err(PgTransactionError::Business)?;
+                        let mode = count_mode().map_err(PgTransactionError::Business)?;
                         let now = clock.now();
-                        let authority_current = count_authority_current(
-                            connection,
-                            current,
-                            &actor,
-                            now,
-                        )
-                        .await
-                        .map_err(PgTransactionError::Business)?;
+                        let authority_current =
+                            count_authority_current(connection, current, &actor, now)
+                                .await
+                                .map_err(PgTransactionError::Business)?;
                         match &op {
                             CountOp::List => read_count_list_pg(
                                 connection,
@@ -303,17 +324,80 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadService<C> {
                             )
                             .await
                             .map(CountOutcome::Page),
-                            CountOp::Detail(id) => read_count_detail_pg(
-                                connection,
-                                &actor,
-                                id,
-                                now,
-                                &facts,
-                                &marked,
-                                &history,
-                            )
-                            .await
-                            .map(CountOutcome::Detail),
+                            CountOp::Detail(id) => {
+                                let owner = classify_service_count_writer_pg(
+                                    connection,
+                                    &ServiceCountScope {
+                                        id,
+                                        company_id: &actor.company_id,
+                                        branch_id: actor.branch_id.as_deref(),
+                                    },
+                                )
+                                .await?;
+                                match owner {
+                                    WriterOwner::Service => {
+                                        #[cfg(feature = "field-service-http")]
+                                        {
+                                            let Some(environment) = &env else {
+                                                return Err(count_unavailable().into());
+                                            };
+                                            let mut value = read_service_count_generic_detail(
+                                                connection,
+                                                current,
+                                                clock.as_ref(),
+                                                id,
+                                                environment,
+                                            )
+                                            .await?;
+                                            let object = value
+                                                .as_object_mut()
+                                                .ok_or_else(count_unavailable)?;
+                                            let array =
+                                                |object: &mut serde_json::Map<
+                                                    String,
+                                                    serde_json::Value,
+                                                >,
+                                                 key: &str|
+                                                 -> Result<
+                                                    Vec<serde_json::Value>,
+                                                    BusinessError,
+                                                > {
+                                                    match object.remove(key) {
+                                                        Some(serde_json::Value::Array(items)) => {
+                                                            Ok(items)
+                                                        }
+                                                        _ => Err(count_unavailable()),
+                                                    }
+                                                };
+                                            let count = object
+                                                .remove("count")
+                                                .filter(serde_json::Value::is_object)
+                                                .ok_or_else(count_unavailable)?;
+                                            let lines = array(object, "lines")?;
+                                            let lot_lines = array(object, "lotLines")?;
+                                            let history = array(object, "history")?;
+                                            let decisions = array(object, "decisions")?;
+                                            Ok(CountOutcome::Detail(CountDetail {
+                                                count,
+                                                lines,
+                                                lot_lines,
+                                                history,
+                                                decisions,
+                                            }))
+                                        }
+                                        #[cfg(not(feature = "field-service-http"))]
+                                        {
+                                            let _ = id;
+                                            Err(count_unavailable().into())
+                                        }
+                                    }
+                                    WriterOwner::Other => read_count_detail_pg(
+                                        connection, &actor, id, now, &facts, &marked, &history,
+                                    )
+                                    .await
+                                    .map(CountOutcome::Detail),
+                                }
+                            }
                             CountOp::Options => read_count_options_pg(connection, &actor, &options)
                                 .await
                                 .map(CountOutcome::Options),
@@ -354,11 +438,13 @@ fn count_actor(current: &AuthorizedWorkContext) -> Result<InventoryFlowActor, Bu
 }
 
 fn count_mode() -> Result<InventoryEnforcementMode, BusinessError> {
-    Ok(match crate::work_probe::package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")? {
-        PackageEnforcementMode::Disabled => InventoryEnforcementMode::Disabled,
-        PackageEnforcementMode::Shadow => InventoryEnforcementMode::Shadow,
-        PackageEnforcementMode::Enforced => InventoryEnforcementMode::Enforced,
-    })
+    Ok(
+        match crate::work_probe::package_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")? {
+            PackageEnforcementMode::Disabled => InventoryEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow => InventoryEnforcementMode::Shadow,
+            PackageEnforcementMode::Enforced => InventoryEnforcementMode::Enforced,
+        },
+    )
 }
 
 /// Retained queued-authority outcome for `inventory.read`: a 401/403
@@ -431,10 +517,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadHttpBackend
         })
     }
 
-    fn detail<'a>(
-        &'a self,
-        request: &'a CountDetailHttpRequest<'a>,
-    ) -> CountDetailHttpFuture<'a> {
+    fn detail<'a>(&'a self, request: &'a CountDetailHttpRequest<'a>) -> CountDetailHttpFuture<'a> {
         Box::pin(async move {
             match self
                 .execute(
@@ -450,10 +533,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountReadHttpBackend
         })
     }
 
-    fn options<'a>(
-        &'a self,
-        request: &'a CountListHttpRequest<'a>,
-    ) -> CountOptionsHttpFuture<'a> {
+    fn options<'a>(&'a self, request: &'a CountListHttpRequest<'a>) -> CountOptionsHttpFuture<'a> {
         Box::pin(async move {
             match self
                 .execute(request.host, request.headers, CountOp::Options)

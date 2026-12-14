@@ -45,10 +45,12 @@ describe('stock-counts native POST command exists and is merged', () => {
     expect(http).toContain('id == "initial-physical"');
   });
 
-  it('fails closed for Service-owned counts on generic save and transition', () => {
+  it('routes Service-owned counts to the native service branch', () => {
     const commands = read(NATIVE_COMMANDS);
-    expect(commands).toContain("'_serviceInitialPhysicalStockCount'");
-    expect(commands).toContain('service_count_marked');
+    const reads = read('platform/composition/src/inventory_count_reads.rs');
+    expect(commands).toContain('classify_service_count_writer_pg');
+    expect(reads).toContain('classify_service_count_writer_pg');
+    expect(commands).not.toContain('service_count_marked');
     expect(commands).toContain('"COUNT_NOT_FOUND"');
   });
 
@@ -101,9 +103,6 @@ describe('stock-counts deletion blockers (route must stay today)', () => {
       'initialPhysicalStockCountFlow',
       'transitionInitialPhysicalStockCount',
       'assignInitialPhysicalStockCountFlow',
-      'serviceCountWriterOwner',
-      'serviceCountCommand',
-      'serviceCountRead',
       'nativeStockCountSave',
       'nativeStockCountTransition',
     ]) {

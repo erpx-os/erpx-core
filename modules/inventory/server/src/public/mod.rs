@@ -90,6 +90,7 @@ pub mod native_r3_initial_stock_detail;
 pub mod native_landed_cost_detail;
 pub mod native_count_reads;
 pub mod native_initial_physical_reads;
+pub mod native_service_count_dispatch;
 pub mod native_transit_reads;
 pub mod native_reorder_reads;
 pub mod native_transfer_options;

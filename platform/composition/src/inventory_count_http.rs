@@ -1,8 +1,6 @@
 //! Private HTTP ingress for the native generic stock-count save command.
 use crate::http_scope::{BusinessScopeSlugs, selected_company_target};
-use crate::inventory_count_commands::{
-    CountSeedInput, CountTransitionInput, InventoryCountCommand,
-};
+use crate::inventory_count_commands::{CountSeedInput, InventoryCountCommand};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -17,7 +15,6 @@ use erpx_identity_access_server::public::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
 };
-use erpx_inventory_server::public::counts::CountSaveInput;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind};
 use erpx_workflow_server::public::commands::CommandJson;
@@ -266,12 +263,6 @@ async fn run_transition<C: Clock + Send + Sync + 'static>(
         let (branch, department) = state.scopes.slugs(&headers)?;
         let captured = CapturedHoldingMutation::capture(&headers, branch, department);
         let facts = request_facts(&headers, &body)?;
-        let input: CountTransitionInput = serde_json::from_value(facts.value).map_err(|_| {
-            BusinessError::invalid(
-                "INVENTORY_COUNT_INPUT_INVALID",
-                "Provide a valid stock Count command.",
-            )
-        })?;
         let outcome = target
             .transition(
                 host,
@@ -279,7 +270,7 @@ async fn run_transition<C: Clock + Send + Sync + 'static>(
                 move || captured.resolve(),
                 id,
                 action,
-                input,
+                facts.value,
                 facts.wire,
                 facts.key,
             )
@@ -346,19 +337,13 @@ async fn run<C: Clock + Send + Sync + 'static>(
                 })?,
             ),
         };
-        let input: CountSaveInput = serde_json::from_value(facts.value).map_err(|_| {
-            BusinessError::invalid(
-                "INVENTORY_COUNT_INPUT_INVALID",
-                "Provide a valid stock Count command.",
-            )
-        })?;
         let outcome = target
             .save(
                 host,
                 inbound.into_proof(),
                 move || captured.resolve(),
                 id,
-                input,
+                facts.value,
                 seed,
                 facts.wire,
                 facts.key,

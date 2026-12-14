@@ -14562,6 +14562,19 @@ async fn assemble_checked(
                             clock: Arc::new(SharedClock(clock.clone())),
                         }),
                     });
+                    let service_initial_count = config
+                        .field_service_initial_counts
+                        .get(holding_id)
+                        .map(|files| {
+                            (
+                                crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment::new(
+                                    erpx_pms_server::public::initial_count_modules::InitialCountModuleMode::Development,
+                                    "private-development-initial-count".into(),
+                                    None,
+                                ),
+                                files.clone(),
+                            )
+                        });
                     count_targets.push(InventoryCountHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
@@ -14571,6 +14584,12 @@ async fn assemble_checked(
                             company: company.clone(),
                             catalogue: catalogue.clone(),
                             clock: Arc::new(SharedClock(clock.clone())),
+                            environment: service_initial_count
+                                .as_ref()
+                                .map(|(environment, _)| environment.clone()),
+                            files_features: service_initial_count
+                                .as_ref()
+                                .map(|(_, files)| files.clone()),
                         }),
                     });
                     transfer_targets.push(InventoryTransferHttpTarget {
@@ -14655,6 +14674,16 @@ async fn assemble_checked(
                             companies: companies.iter().cloned().collect(),
                             catalogue: catalogue.clone(),
                             clock: Arc::new(SharedClock(clock.clone())),
+                            env: config
+                                .field_service_initial_counts
+                                .get(holding_id)
+                                .map(|_| {
+                                    crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment::new(
+                                        erpx_pms_server::public::initial_count_modules::InitialCountModuleMode::Development,
+                                        "private-development-initial-count".into(),
+                                        None,
+                                    )
+                                }),
                         }),
                     },
                 );

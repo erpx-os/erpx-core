@@ -6,6 +6,13 @@
 //! existing Service Count native path or their retained adapter until a native
 //! transition effect port exists; this mount owns draft create/revision only.
 use crate::finance_journal_actor::{command_actor, finance_actor};
+use crate::service_initial_physical_stock_action::{
+    ServiceCountActionCommand, execute_service_count_action,
+};
+use crate::service_initial_physical_stock_command::normalize_generic_initial_count_action;
+use crate::service_initial_physical_stock_update::{
+    ServiceCountUpdateCommand, execute_service_initial_count_update,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageDecisionCode, PackageEnforcementMode,
     PgCompanyPurchaseReader, PurchaseRequest, PurchaseWitness, current_package_catalogue,
@@ -33,15 +40,19 @@ use erpx_inventory_server::public::counts::{
     plan_count_transition, plan_count_transition_effects, read_count_save_source,
     read_count_transition_source,
 };
+use erpx_inventory_server::public::native_service_count_dispatch::{
+    ServiceCountScope, WriterOwner, classify_service_count_writer_pg, parse_generic_action_input,
+    parse_service_update_input,
+};
 use erpx_inventory_server::public::service_initial_physical_count::{
     CountAction, CountAuthority, CountStatus,
-};
-use erpx_records_server::public::business_evidence::{
-    BusinessEvidenceRequest, prepare_business_evidence,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
+};
+use erpx_records_server::public::business_evidence::{
+    BusinessEvidenceRequest, prepare_business_evidence,
 };
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandJson, PgCommandAuthority, PgCommandLedger,
@@ -63,35 +74,6 @@ fn changed() -> BusinessError {
     )
 }
 
-/// Service-owned Counts keep the field-service writer (N260 P2): the
-/// retained TS owner split routes marked ids there before any generic
-/// save. This generic command has no service-source recheck, so it
-/// fails closed with the retained 404 shape when the create receipt
-/// carries the service seed marker. Detection ignores Company by
-/// design (routing hint only, exactly like the retained TS check);
-/// the scoped source reads still decide existence for generic ids.
-async fn service_count_marked(c: &mut PgConnection, id: &str) -> Result<bool, Error> {
-    let row: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM command_receipts \
-         WHERE operation='inventory.count.create' \
-         AND jsonb_exists(result_json::jsonb, '_serviceInitialPhysicalStockCount') \
-         AND record_id=$1 LIMIT 1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *c)
-    .await?;
-    Ok(row.is_some())
-}
-
-fn service_count_guard() -> Error {
-    BusinessError::new(
-        FailureKind::NotFound,
-        "COUNT_NOT_FOUND",
-        "Stock count not found in this workspace.",
-    )
-    .into()
-}
-
 #[derive(Clone)]
 pub struct InventoryCountCommand<C> {
     pub authorizer: Arc<HoldingWorkAuthorizer>,
@@ -99,6 +81,10 @@ pub struct InventoryCountCommand<C> {
     pub company: CompanyId,
     pub catalogue: Arc<CommercialCatalogue>,
     pub clock: Arc<C>,
+    pub environment: Option<
+        crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment,
+    >,
+    pub files_features: Option<crate::service_initial_physical_stock::CountBindingFeatures>,
 }
 
 #[derive(Serialize)]
@@ -123,7 +109,9 @@ pub struct CountSeedInput {
 fn strip_seed_marker(result: CommandJson) -> Result<CommandJson, Error> {
     let mut value: serde_json::Value = serde_json::from_str(result.as_str()).map_err(|_| {
         PgTransactionError::Persistence(
-            erpx_platform_runtime_server::public::postgres::PersistenceError::new("COUNT_RESULT_INVALID"),
+            erpx_platform_runtime_server::public::postgres::PersistenceError::new(
+                "COUNT_RESULT_INVALID",
+            ),
         )
     })?;
     if let Some(object) = value.as_object_mut() {
@@ -140,7 +128,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
         proof: DeviceProof,
         workspace: Input,
         id: Option<String>,
-        input: CountSaveInput,
+        body: serde_json::Value,
         seed: Option<CountSeedInput>,
         wire: CommandJson,
         key: CommandKey,
@@ -177,6 +165,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
         let expected_company = self.company.clone();
         let company = self.company.clone();
         let clock = self.clock.clone();
+        let environment = self.environment.clone();
         let operation = if id.is_some() {
             "inventory.count.update"
         } else {
@@ -200,13 +189,14 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                     destination: operation,
                     api: true,
                 },
-                CountSources,
+                CountSourcesWithService(environment.clone()),
                 move |c, current| {
                     let expected_company = expected_company.clone();
                     let company = company.clone();
                     let clock = clock.clone();
                     let request = request.clone();
-                    let input = input.clone();
+                    let body = body.clone();
+                    let environment = environment.clone();
                     let seed = seed.clone();
                     let record_id = record_id.clone();
                     Box::pin(async move {
@@ -219,6 +209,53 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             .into());
                         }
                         current.require_permission("inventory.prepare")?;
+                        let mut ids = Ids;
+                        if request.operation == "inventory.count.update" {
+                            let workspace = current.selection().workspace();
+                            let owner = classify_service_count_writer_pg(
+                                c,
+                                &ServiceCountScope {
+                                    id: &record_id,
+                                    company_id: expected_company.as_str(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|branch| branch.as_str()),
+                                },
+                            )
+                            .await?;
+                            if owner == WriterOwner::Service {
+                                let Some(environment) = &environment else {
+                                    return Err(BusinessError::new(
+                                        FailureKind::Forbidden,
+                                        "FIELD_SERVICE_CONFIGURATION_SCOPE_CHANGED",
+                                        "The configured Field Service scope changed.",
+                                    )
+                                    .into());
+                                };
+                                parse_service_update_input(&body)?;
+                                let result = execute_service_initial_count_update(
+                                    c,
+                                    current,
+                                    clock.as_ref(),
+                                    &mut ids,
+                                    ServiceCountUpdateCommand {
+                                        key: &request.key,
+                                        id: &record_id,
+                                        raw: request.input.as_str(),
+                                    },
+                                    environment,
+                                )
+                                .await?;
+                                return strip_seed_marker(CommandJson::from_serializable(&result)?);
+                            }
+                        }
+                        let input: CountSaveInput = serde_json::from_value(body).map_err(|_| {
+                            BusinessError::invalid(
+                                "INVENTORY_COUNT_INPUT_INVALID",
+                                "Provide a valid stock Count command.",
+                            )
+                        })?;
                         let mut authority = Authority {
                             current,
                             request: &request,
@@ -239,7 +276,6 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             plan: None,
                             seed_plan: None,
                         };
-                        let mut ids = Ids;
                         let outcome = PgCommandLedger::new(
                             company.clone(),
                             c,
@@ -444,7 +480,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
         workspace: Input,
         id: String,
         action: CountAction,
-        input: CountTransitionInput,
+        body: serde_json::Value,
         wire: CommandJson,
         key: CommandKey,
     ) -> Result<CommandJson, Error>
@@ -462,6 +498,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
         let expected_company = self.company.clone();
         let company = self.company.clone();
         let clock = self.clock.clone();
+        let environment = self.environment.clone();
+        let files_features = self.files_features.clone();
         let operation = format!("inventory.count.{}", action_name(action));
         let permission = action_permission(action).to_owned();
         let request = WorkflowRequest {
@@ -481,13 +519,15 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                     destination: operation,
                     api: true,
                 },
-                CountTransitionSources,
+                CountTransitionSourcesWithService(environment.clone()),
                 move |c, current| {
                     let expected_company = expected_company.clone();
                     let company = company.clone();
                     let clock = clock.clone();
                     let request = request.clone();
-                    let input = input.clone();
+                    let body = body.clone();
+                    let environment = environment.clone();
+                    let files_features = files_features.clone();
                     let id = id.clone();
                     let permission = permission.clone();
                     Box::pin(async move {
@@ -500,6 +540,62 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             .into());
                         }
                         current.require_permission(&permission)?;
+                        let mut ids = Ids;
+                        let workspace = current.selection().workspace();
+                        let owner = classify_service_count_writer_pg(
+                            c,
+                            &ServiceCountScope {
+                                id: &id,
+                                company_id: expected_company.as_str(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|branch| branch.as_str()),
+                            },
+                        )
+                        .await?;
+                        if owner == WriterOwner::Service {
+                            let (environment, files_features) =
+                                match (&environment, &files_features) {
+                                    (Some(environment), Some(files_features)) => {
+                                        (environment, files_features.clone())
+                                    }
+                                    _ => {
+                                        return Err(BusinessError::new(
+                                            FailureKind::Forbidden,
+                                            "FIELD_SERVICE_CONFIGURATION_SCOPE_CHANGED",
+                                            "The configured Field Service scope changed.",
+                                        )
+                                        .into());
+                                    }
+                                };
+                            parse_generic_action_input(&body)?;
+                            let normalized =
+                                normalize_generic_initial_count_action(request.input.as_str())?;
+                            let result = execute_service_count_action(
+                                c,
+                                current,
+                                clock.as_ref(),
+                                &mut ids,
+                                ServiceCountActionCommand {
+                                    key: &request.key,
+                                    id: &id,
+                                    action,
+                                    input: &normalized,
+                                    files_features,
+                                },
+                                environment,
+                            )
+                            .await?;
+                            return CommandJson::from_serializable(&result).map_err(Into::into);
+                        }
+                        let input: CountTransitionInput =
+                            serde_json::from_value(body).map_err(|_| {
+                                BusinessError::invalid(
+                                    "INVENTORY_COUNT_INPUT_INVALID",
+                                    "Provide a valid stock Count command.",
+                                )
+                            })?;
                         let mut authority = Authority {
                             current,
                             request: &request,
@@ -523,7 +619,6 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             journal: None,
                             evidence: None,
                         };
-                        let mut ids = Ids;
                         let outcome = PgCommandLedger::new(
                             company.clone(),
                             c,
@@ -582,6 +677,61 @@ impl HoldingWorkSourcePreparation for CountTransitionSources {
             erpx_workflow_server::public::quality_return_receipts::lock_quality_scrap_request_receipts(c).await?;
             sqlx::query("LOCK TABLE finance_journals,finance_journal_lines,finance_periods,finance_accounts,finance_charts IN SHARE ROW EXCLUSIVE MODE").execute(&mut *c).await?;
             lock_business_evidence_sources(c).await?;
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CountSourcesWithService(
+    Option<crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment>,
+);
+
+impl HoldingWorkSourcePreparation for CountSourcesWithService {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            // Ordered owner fences: Commercial -> Inventory.
+            lock_commercial_authority_sources(c).await?;
+            lock_count_sources(c).await?;
+            sqlx::query(
+                "LOCK TABLE finance_journals,finance_journal_lines,finance_periods,\
+                 finance_accounts,finance_charts IN SHARE ROW EXCLUSIVE MODE",
+            )
+            .execute(&mut *c)
+            .await?;
+            lock_business_evidence_sources(c).await?;
+            if let Some(environment) = &self.0 {
+                environment.sources().lock_sources(c).await?.bind().await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone)]
+struct CountTransitionSourcesWithService(
+    Option<crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment>,
+);
+
+impl HoldingWorkSourcePreparation for CountTransitionSourcesWithService {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_commercial_authority_sources(c).await?;
+            erpx_commerce_server::public::quality_return_origin::lock_quality_return_commerce(c)
+                .await?;
+            erpx_inventory_server::public::quality_fulfillment_allocation::lock_quality_fulfillment_allocations(c).await?;
+            lock_count_sources(c).await?;
+            erpx_inventory_server::public::counts::lock_count_transition_guard_sources(c).await?;
+            erpx_quality_server::public::quality_commands::lock_quality_count_disposition_sources(
+                c,
+            )
+            .await?;
+            erpx_workflow_server::public::quality_return_receipts::lock_quality_scrap_request_receipts(c).await?;
+            sqlx::query("LOCK TABLE finance_journals,finance_journal_lines,finance_periods,finance_accounts,finance_charts IN SHARE ROW EXCLUSIVE MODE").execute(&mut *c).await?;
+            lock_business_evidence_sources(c).await?;
+            if let Some(environment) = &self.0 {
+                environment.sources().lock_sources(c).await?.bind().await?;
+            }
             Ok(())
         })
     }
@@ -814,11 +964,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
         _: &WorkflowRequest,
     ) -> Result<WorkflowOutput, Error> {
         let workspace = self.current.selection().workspace();
-        if self.request.operation == "inventory.count.update"
-            && service_count_marked(c, self.record_id).await?
-        {
-            return Err(service_count_guard());
-        }
         let product_ids: Vec<String> = self
             .input
             .lines
@@ -977,9 +1122,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
         _: &CommandActor,
         _: &WorkflowRequest,
     ) -> Result<WorkflowOutput, Error> {
-        if service_count_marked(c, self.id).await? {
-            return Err(service_count_guard());
-        }
         let now = self.clock.now();
         let workspace = self.current.selection().workspace();
         let (record, lines) = read_count_transition_source(
