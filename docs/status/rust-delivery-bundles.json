@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41097,
+    "revision": 41100,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426892,6 +426892,132 @@
           "owner:customer_authority"
         ],
         "nextAction": "Census at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (R8W685): fam2 froze 2 fragments in adapters/read-head-sources.json beside the selectHead template (3 SELECT occurrences in JSON, 0 assembly in TS); the last-audit TS map re-exports both fragments through the public barrel and package exports, and Rust read_head.rs render_select plus the two projection functions have only in-owner test callers (0 external Rust references). No production TS consumer exists at HEAD. removalCondition: Delete the TS fragment map, public barrel, package export entries, JSON contract and Rust head helpers only after claim-time re-proof confirms zero production consumers in TS and Rust; if a consumer surfaces, convert the two values to Rust-rendered fragment kinds and narrow this scope instead. Re-derive consumer counts at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "procurement",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [
+          {
+            "path": "modules/procurement/server/src/adapters/record-purchases.ts",
+            "removalTaskId": "retire.procurement.next-read-family-3",
+            "removalCondition": "Whole-predicate native kinds return {where,args} for every enforcement mode (disabled/shadow/enforced), permission (commerce.read/finance.read) and surface (staff/inbox/records) combination; in-owner consumers (attachment-purchases, three calendar facts files) and cross-owner collaboration inbox/staff-notifications pass planned tail binds unchanged; the identity-owned assignmentReadSql text is inside the native predicate bytes or replaced by a native identity fragment kind; then the TS template composition at record-purchases.ts:41 and the alias maps are deleted."
+          }
+        ],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.procurement.next-read-family-3",
+        "title": "Retire procurement TS predicate composition in record-purchases",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/procurement/server/src/adapters/record-purchases.ts",
+          "modules/procurement/server/src/adapters/bill-source-sql.ts",
+          "modules/procurement/server/src/adapters/native-procurement-read.ts",
+          "modules/procurement/server/src/adapters/native_read_sql.rs",
+          "modules/procurement/server/src/adapters/attachment-purchases.ts",
+          "modules/procurement/server/src/adapters/calendar-procurement-rfqs-facts.ts",
+          "modules/procurement/server/src/adapters/calendar-supplier-bills-facts.ts",
+          "modules/procurement/server/src/adapters/calendar-supplier-promises-facts.ts",
+          "tests/unit/procurement/**"
+        ],
+        "resources": [
+          "owner:procurement"
+        ],
+        "nextAction": "Census bound at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (lane R8W686): fam2 migrated (002f930a52) leaves 0 true-executed SELECTs in 74 TS files (split ruler 1 comment at commerce-source-locks.ts:5). Secondary residue is TS predicate composition: record-purchases.ts:41 builds the scope WHERE text and bind tail in TS around Rust fragments (purchase-clock fam2, supplier-bill owner via bill-source-sql.ts) and identity-owned assignmentReadSql (modules/identity-access/server/src/adapters/record-source-authority.ts). Consumers append scope.args as tail binds to mode-selected native kinds (calendar facts) or splice scope.where (procurementSourceReadScope into collaboration inbox/staff-notifications). Plan whole-predicate procurement_frag_* kinds per mode/permission/surface following the fam2 per-alias precedent, then delete the template. Held lead decisions at claim: kind enumeration versus mode binds; owner:identity_access resource for the assignment fragment; owner:collaboration widening for inbox/staff-notifications call sites. Writer surface (rfqs.ts procurement_stmt_* via UI bridge, supplier-promises, employee-request links) is excluded: bound to retire.procurement.rfq-writers, retire.procurement.supplier-promise-evidence and retire.procurement.employee-request-links. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "procurement",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [
+          {
+            "path": "modules/procurement/server/src/adapters/lock-plan-sources.json",
+            "removalTaskId": "retire.procurement.next-read-family-4",
+            "removalCondition": "The synchronous commerce lock chain (modules/commerce/server/src/adapters/owner-source-locks.ts:25) accepts an async lock-plan route statement or a Rust-planned synchronous statement, all 8 lock kinds are served from native_lock_plan.rs without the JSON dual source, and the JSON file is deleted with its TS import at native-procurement-read.ts:7."
+          },
+          {
+            "path": "modules/procurement/server/src/adapters/owner-projection-head-sources.json",
+            "removalTaskId": "retire.procurement.next-read-family-4",
+            "removalCondition": "Cross-owner consumers (modules/commerce/server/src/adapters/commerce.ts projection sources, modules/records/server/src/adapters/commerce-final-owner-projection-sources.ts) take the three heads as native fragment kinds from owner_projection_head.rs, the JSON dual source and its TS import at commerce-final-owner-projection-sources.ts:2 are deleted, and composed statements stay byte-identical."
+          }
+        ],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.procurement.next-read-family-4",
+        "title": "Retire JSON-carried procurement SQL contracts (lock-plan and projection heads)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/procurement/server/src/adapters/lock-plan-sources.json",
+          "modules/procurement/server/src/adapters/owner-projection-head-sources.json",
+          "modules/procurement/server/src/adapters/native-procurement-read.ts",
+          "modules/procurement/server/src/adapters/commerce-source-locks.ts",
+          "modules/procurement/server/src/adapters/commerce-final-owner-projection-sources.ts",
+          "modules/procurement/server/src/adapters/native_lock_plan.rs",
+          "modules/procurement/server/src/adapters/owner_projection_head.rs",
+          "tests/unit/procurement/**"
+        ],
+        "resources": [
+          "owner:procurement"
+        ],
+        "nextAction": "Census bound at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (lane R8W686): SQL text outside the .ts glob lives in two JSON contracts dual-bound into Rust via include_str!. lock-plan-sources.json: 8 keys, 17 SELECT and 3 LOCK TABLE occurrences, read synchronously by nativeProcurementLockStatement (native-procurement-read.ts:138; sole procurement caller commerce-source-locks.ts:7, consumed by commerce owner-source-locks.ts:25) and include_str! in native_lock_plan.rs. owner-projection-head-sources.json: 3 keys, 3 SELECT occurrences, exported by commerce-final-owner-projection-sources.ts for caller-side composition and include_str! in owner_projection_head.rs. Plan: move lock bytes solely behind the lock-plan route (async) or a Rust-planned sync statement; move heads to native fragment kinds; delete both JSON files and TS imports in the same slice. Held lead decisions at claim: owner:commerce widening for the sync lock chain; owner:commerce and owner:records resources for head consumers. The held comment SELECT at commerce-source-locks.ts:5 dies with this slice. Re-derive at claim HEAD."
+      },
+      {
+        "goalId": "G4",
+        "owner": "procurement",
+        "status": "pending",
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [
+          {
+            "path": "modules/procurement/server/src/adapters/executive-metric-projections.ts",
+            "removalTaskId": "retire.procurement.next-read-family-5",
+            "removalCondition": "The native bridge gains a read-execute or PlanAll shape returning rows plus planned values for source attribution (or the platform metric dispatcher adopts row transport with planned-value echo); then the nativeProcurementReadPlan plus executeNativeAll pair at lines 21-22 is deleted."
+          },
+          {
+            "path": "modules/procurement/server/src/adapters/native-supplier-bill-policy-read.ts",
+            "removalTaskId": "retire.procurement.next-read-family-5",
+            "removalCondition": "The mounted owner policy route gains caller-unit execution behind the native bridge, or workplace presenters consume the bridge read shape directly; then the bespoke GET fetch transport at line 144 is deleted. Until then retained-live: the owner route is sole read authority and no TS SQL is prepared or executed here."
+          }
+        ],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.procurement.next-read-family-5",
+        "title": "Classify procurement bespoke plan and row transports (zero-census closure)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/procurement/server/src/adapters/executive-metric-projections.ts",
+          "modules/procurement/server/src/adapters/native-supplier-bill-policy-read.ts",
+          "tests/unit/procurement/**"
+        ],
+        "resources": [
+          "owner:procurement"
+        ],
+        "nextAction": "Census bound at HEAD a6521153a4e94d5980b3a756d9434c360d607ec4 (lane R8W686): no SELECT cluster remains post-fam2 (0 true-executed in 74 TS files; audit TS_SQL_EXECUTION_AUDIT:0). Two bespoke transports stay outside the bridge pattern and are this family's whole scope: executive-metric-projections.ts:21-22 is the sole outside-bridge nativeProcurementReadPlan consumer (needs planned.values for nativeMetricSources attribution; sole importer is the platform dispatcher metrics.ts via the public barrel) and native-supplier-bill-policy-read.ts:144 is a bespoke row GET against the mounted owner policy route (verify.procurement.supplier-bill-policy-public done). Close as zero-census closure (before 0 / after 0) with both entries retained-live under the removalConditions in retainedLegacy, or split a descriptor-port follow-up id at insert: lead decision. No other procurement TS statement path sits outside the bridge (nativeStatement( occurs only bridge-internal at native-procurement-read.ts:130,146). Re-derive at claim HEAD."
       }
     ],
     "migrationProgress": {
@@ -426900,10 +427026,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3500,
+      "totalPackets": 3503,
       "migratedPackets": 3267,
       "statusCounts": {
-        "pending": 78,
+        "pending": 81,
         "in_progress": 9,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -426914,7 +427040,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:27:15.785Z",
+    "updatedAt": "2026-12-14T01:27:41.309Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
