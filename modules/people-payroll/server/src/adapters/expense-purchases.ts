@@ -28,7 +28,7 @@ const identity=(actor:StaffActor)=>JSON.stringify(actor);
 /** Current native assignment, principal, selected session and IAM are checked
  * without inventing a role or requiring full People. The image is private. */
 async function authority(database:SqlDatabase,actor:StaffActor){
- const scope=currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const scope=await currentAssignmentReadScope(actor,'workforce_actor_scope');
  const kind=actor.authority?'people_payroll_rd_expense_purchase_authority_context':'people_payroll_rd_expense_purchase_authority';
  const row=await nativePeoplePayrollReadAll<{image:string}>(kind,[actor.companyId,actor.branchId,actor.departmentId,actor.assignmentId,actor.authority?.sessionId??null,...scope.args],database).then(result=>result.results[0]?.image??null);
  if(!row)throw new ApiError(403,'EXPENSE_ACCESS_CHANGED','The original Expense assignment or session is no longer current.');

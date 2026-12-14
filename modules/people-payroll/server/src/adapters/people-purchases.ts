@@ -34,7 +34,7 @@ async function source(database:SqlDatabase,target:Target):Promise<Source|null>{
 async function current(database:SqlDatabase,actor:WorkContext,key:string,permission?:string){
  if(permission)requirePermission(actor,permission);
  const binds=[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId];
- const row=permission?(await nativePeoplePayrollReadAll<{allowed:boolean}>('people_payroll_rd_people_current_allowed_frag',binds,database,assignmentReadSql("people_owner_scope",permission))).results[0]??null:(await nativePeoplePayrollReadAll<{allowed:boolean}>('people_payroll_rd_people_current_allowed',binds,database)).results[0]??null;
+ const row=permission?(await nativePeoplePayrollReadAll<{allowed:boolean}>('people_payroll_rd_people_current_allowed_frag',binds,database,await assignmentReadSql("people_owner_scope",permission))).results[0]??null:(await nativePeoplePayrollReadAll<{allowed:boolean}>('people_payroll_rd_people_current_allowed',binds,database)).results[0]??null;
  if(!row?.allowed)throw new ApiError(403,"PEOPLE_ACCESS_CHANGED","Choose a current authorized People work role.");
  await runPpEffects(database,actor,[...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)]);
 }

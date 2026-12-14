@@ -41,7 +41,7 @@ async function verify(plan: DemoStaff[], ceoUser: string) {
     const actual = roster.people.find(p => p.person_id === person.personId);
     if (!actual || actual.user_id !== person.userId || actual.status !== "active") throw new Error(`Missing active fixture: ${person.key}`);
     if (!await control.prepare("SELECT u.id FROM \"user\" u JOIN account a ON a.userId=u.id AND a.providerId='credential' JOIN principals p ON p.user_id=u.id AND p.status='active' WHERE u.id=? AND a.password IS NOT NULL").bind(person.userId).first()) throw new Error(`Missing login: ${person.key}`);
-    const memberships = (await db.prepare(`SELECT n.id FROM organization_nodes n WHERE n.company_id=? AND n.status='active' AND ${organizationMemberSql("n", "?")}`).bind(demoCompany, person.userId).all<{ id: string }>()).results;
+    const memberships = (await db.prepare(`SELECT n.id FROM organization_nodes n WHERE n.company_id=? AND n.status='active' AND ${await organizationMemberSql("n", "?")}`).bind(demoCompany, person.userId).all<{ id: string }>()).results;
     const expected = [demoCompany, actual.branch_id, actual.department_id].sort();
     if (JSON.stringify(memberships.map(m => m.id).sort()) !== JSON.stringify(expected)) throw new Error(`Unexpected channel eligibility: ${person.key}`);
   }

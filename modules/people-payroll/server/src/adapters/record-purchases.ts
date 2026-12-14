@@ -21,30 +21,30 @@ function render(template:string,subs:readonly (readonly [string,string])[]){
 }
 /** Notification self-service keeps its original employee-owned policy. A
  * different assignment held by the same account cannot elevate this context. */
-function authority(actor:WorkContext,company:string,branch:string="NULL::text",department:string="NULL::text",permission?:string):Fragment{
+async function authority(actor:WorkContext,company:string,branch:string="NULL::text",department:string="NULL::text",permission?:string):Promise<Fragment>{
  if(permission&&!hasPermission(actor,permission))return {where:"FALSE",args:[]};
- const assignment=permission?assignmentReadSql("payroll_actor_scope",permission):render(contract.payrollAssignmentInline,[['packageClock',packageClockSql]]);
+ const assignment=permission?await assignmentReadSql("payroll_actor_scope",permission):render(contract.payrollAssignmentInline,[['packageClock',packageClockSql]]);
  return {where:render(contract.payrollAuthority,[['assignment',assignment],['company',company],['branch',branch],['department',department]]),args:[actor.assignmentId,actor.userId,actor.role,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId]};
 }
-function companyAuthority(actor:WorkContext,company:string,permission:string):Fragment{
- return actor.branchId||actor.departmentId?{where:"FALSE",args:[]}:authority(actor,company,"NULL::text","NULL::text",permission);
+async function companyAuthority(actor:WorkContext,company:string,permission:string):Promise<Fragment>{
+ return actor.branchId||actor.departmentId?{where:"FALSE",args:[]}:await authority(actor,company,"NULL::text","NULL::text",permission);
 }
-function sourceQuery(actor:WorkContext,kind:SourceKind,id:string,company:string,purchased:boolean):{sql:string;args:unknown[]}{
+async function sourceQuery(actor:WorkContext,kind:SourceKind,id:string,company:string,purchased:boolean):Promise<{sql:string;args:unknown[]}>{
  const purchase=purchased?purchasedCapabilityPredicate("s.company_id","people.payroll","history","payroll_source_clock.now_ms"):"TRUE";
  let policy:Fragment;
  if(kind==="advance"){
-  const self=authority(actor,"s.company_id","payroll_engagement.branch_id","payroll_engagement.department_id"),privileged=companyAuthority(actor,"s.company_id","payroll.read");
+  const self=await authority(actor,"s.company_id","payroll_engagement.branch_id","payroll_engagement.department_id"),privileged=await companyAuthority(actor,"s.company_id","payroll.read");
   policy={where:`((p.user_id=? AND ${self.where}) OR (${privileged.where}))`,args:[actor.userId,...self.args,...privileged.args]};
  }else if(kind==="final-pay"){
-  const documents=companyAuthority(actor,"s.company_id","payroll.documents.read"),preparer=companyAuthority(actor,"s.company_id","payroll.prepare");
+  const documents=await companyAuthority(actor,"s.company_id","payroll.documents.read"),preparer=await companyAuthority(actor,"s.company_id","payroll.prepare");
   policy={where:`t.clearance_type='payroll' AND (t.assignee_id=? OR t.completed_by=?) AND ${documents.where} AND ${preparer.where}`,args:[actor.userId,actor.userId,...documents.args,...preparer.args]};
  }else{
-  policy=companyAuthority(actor,"s.company_id",kind==="payment"?"payroll.payment.read":"payroll.read");
+  policy=await companyAuthority(actor,"s.company_id",kind==="payment"?"payroll.payment.read":"payroll.read");
  }
  return {sql:render(kind==="advance"?contract.payrollSourceAdvance:kind==="final-pay"?contract.payrollSourceFinalPay:kind==="correction"?contract.payrollSourceCorrection:kind==="payment"?contract.payrollSourcePayment:contract.payrollSourceRun,[['id',id],['company',company],['policy',policy.where],['purchase',purchase]]),args:policy.args};
 }
-function visible(actor:WorkContext,kinds:readonly SourceKind[],id:string,company:string,purchased:boolean){
- const queries=kinds.map(kind=>sourceQuery(actor,kind,id,company,purchased));
+async function visible(actor:WorkContext,kinds:readonly SourceKind[],id:string,company:string,purchased:boolean){
+ const queries=await Promise.all(kinds.map(kind=>sourceQuery(actor,kind,id,company,purchased)));
  return {sql:`${contract.payrollSourceClock} ${queries.map(query=>query.sql).join(" UNION ALL ")}`,args:queries.flatMap(query=>query.args)};
 }
 const allKinds=Object.keys(tables) as SourceKind[];
@@ -58,16 +58,16 @@ async function payrollSourceReadScopeBase(database:SqlDatabase,actor:WorkContext
   return {where:"TRUE",args:[] as unknown[]};
  }
  if(surface==="records"){
-  const query=visible(actor,allKinds,"workspace_records.id","workspace_records.company_id",true);
+  const query=await visible(actor,allKinds,"workspace_records.id","workspace_records.company_id",true);
   return {where:`(NOT (module_id='people_payroll' AND (${actualSource("workspace_records.id")})) OR EXISTS(${query.sql}))`,args:query.args};
  }
  const type=surface==="staff"?"staff_notifications.record_type":"e.source_type",id=surface==="staff"?"staff_notifications.record_id":"e.source_id",company=surface==="staff"?"staff_notifications.company_id":"e.company_id";
- const correction=visible(actor,["correction"],id,company,true),advance=visible(actor,["advance"],id,company,true);
+ const correction=await visible(actor,["correction"],id,company,true),advance=await visible(actor,["advance"],id,company,true);
  return {where:`(${type} NOT IN ('payroll_correction','payroll_advance') OR (${type}='payroll_correction' AND EXISTS(${correction.sql})) OR (${type}='payroll_advance' AND EXISTS(${advance.sql})))`,args:[...correction.args,...advance.args]};
 }
 export async function payrollNotificationTarget(database:SqlDatabase,actor:WorkContext,kind:"correction"|"advance",id:string){
  if(await peoplePackageEnforcementMode()!=="enforced")return undefined;
- const query=visible(actor,[kind],"payroll_input.id","payroll_input.company_id",true),privileged=!actor.branchId&&!actor.departmentId&&hasPermission(actor,"payroll.read"),readKind=kind==="correction"?(privileged?'people_payroll_rd_payroll_notification_correction_authorized':'people_payroll_rd_payroll_notification_correction_denied'):(privileged?'people_payroll_rd_payroll_notification_advance_authorized':'people_payroll_rd_payroll_notification_advance_denied');
+ const query=await visible(actor,[kind],"payroll_input.id","payroll_input.company_id",true),privileged=!actor.branchId&&!actor.departmentId&&hasPermission(actor,"payroll.read"),readKind=kind==="correction"?(privileged?'people_payroll_rd_payroll_notification_correction_authorized':'people_payroll_rd_payroll_notification_correction_denied'):(privileged?'people_payroll_rd_payroll_notification_advance_authorized':'people_payroll_rd_payroll_notification_advance_denied');
  return (await nativePeoplePayrollReadAll<{target:string}>(readKind,[id,actor.companyId,...query.args],database).then(result=>result.results[0]?.target??null))??null;
 }
 
@@ -75,27 +75,27 @@ type PeopleSourceKind="person"|"engagement"|"compensation"|"lifecycle"|"clearanc
 const peopleSourceTables={person:"hr_people",engagement:"hr_engagements",compensation:"hr_compensation_revisions",lifecycle:"people_lifecycle_cases",clearance:"people_preparation_tasks"} as const;
 const baseKinds=Object.keys(peopleSourceTables) as PeopleSourceKind[];
 function baseActual(id:string){return baseKinds.map(kind=>ppRd28SourceExistsByIdSql(peopleSourceTables[kind], id, kind==="clearance"?" AND s.clearance_type IS NOT NULL":"")).join(" OR ");}
-function baseSourceQuery(actor:WorkContext,kind:PeopleSourceKind,id:string,company:string,purchased:boolean,work=false){
+async function baseSourceQuery(actor:WorkContext,kind:PeopleSourceKind,id:string,company:string,purchased:boolean,work=false){
  const capability=kind==="lifecycle"||kind==="clearance"?"people.lifecycle":"people.directory";let branch="NULL::text",department="NULL::text",policy:Fragment;
  if(kind==="engagement"){branch="s.branch_id";department="s.department_id";}else{branch="people_engagement.branch_id";department="people_engagement.department_id";}
  const ownerCompany=kind==="compensation"?"people_engagement.company_id":"s.company_id";
  if(kind==="compensation"){
-  const reader=authority(actor,ownerCompany,branch,department,"people.compensation.read"),payroll=authority(actor,ownerCompany,branch,department,"people.compensation.payroll");policy={where:`((${reader.where}) OR (${payroll.where}))`,args:[...reader.args,...payroll.args]};
+  const reader=await authority(actor,ownerCompany,branch,department,"people.compensation.read"),payroll=await authority(actor,ownerCompany,branch,department,"people.compensation.payroll");policy={where:`((${reader.where}) OR (${payroll.where}))`,args:[...reader.args,...payroll.args]};
  }else if(kind==="clearance"){
-  const required:Record<string,string|undefined>={hr:"people.manage",handover:undefined,equipment:undefined,directory:"iam.directory.manage",payroll:"payroll.prepare",finance:"finance.write"};const scopes=Object.entries(required).map(([kind,permission])=>{const access=["payroll","finance","directory"].includes(kind)&&Boolean(actor.branchId||actor.departmentId)?{where:"FALSE",args:[]}:authority(actor,ownerCompany,branch,department,permission);return {where:`(s.clearance_type='${kind}' AND ${access.where})`,args:access.args};});const hr=authority(actor,ownerCompany,branch,department,"people.manage");policy=work?{where:`s.clearance_type IS NOT NULL AND ((s.assignee_id=? AND (${scopes.map(s=>s.where).join(" OR ")})) OR (${hr.where}) OR (${scopes.filter((_s,index)=>Object.values(required)[index]!==undefined).map(s=>s.where).join(" OR ")}))`,args:[actor.userId,...scopes.flatMap(s=>s.args),...hr.args,...scopes.filter((_s,index)=>Object.values(required)[index]!==undefined).flatMap(s=>s.args)]}:{where:`s.clearance_type IS NOT NULL AND (s.assignee_id=? OR s.completed_by=?) AND (${scopes.map(s=>s.where).join(" OR ")})`,args:[actor.userId,actor.userId,...scopes.flatMap(s=>s.args)]};
+  const required:Record<string,string|undefined>={hr:"people.manage",handover:undefined,equipment:undefined,directory:"iam.directory.manage",payroll:"payroll.prepare",finance:"finance.write"};const scopes=await Promise.all(Object.entries(required).map(async([kind,permission])=>{const access=["payroll","finance","directory"].includes(kind)&&Boolean(actor.branchId||actor.departmentId)?{where:"FALSE",args:[]}:await authority(actor,ownerCompany,branch,department,permission);return {where:`(s.clearance_type='${kind}' AND ${access.where})`,args:access.args};}));const hr=await authority(actor,ownerCompany,branch,department,"people.manage");policy=work?{where:`s.clearance_type IS NOT NULL AND ((s.assignee_id=? AND (${scopes.map(s=>s.where).join(" OR ")})) OR (${hr.where}) OR (${scopes.filter((_s,index)=>Object.values(required)[index]!==undefined).map(s=>s.where).join(" OR ")}))`,args:[actor.userId,...scopes.flatMap(s=>s.args),...hr.args,...scopes.filter((_s,index)=>Object.values(required)[index]!==undefined).flatMap(s=>s.args)]}:{where:`s.clearance_type IS NOT NULL AND (s.assignee_id=? OR s.completed_by=?) AND (${scopes.map(s=>s.where).join(" OR ")})`,args:[actor.userId,actor.userId,...scopes.flatMap(s=>s.args)]};
  }else if(work&&kind==="lifecycle"){
-  const hr=authority(actor,ownerCompany,branch,department,"people.manage"),it=authority(actor,ownerCompany,branch,department,"iam.read");policy={where:`((${hr.where}) OR (${it.where}))`,args:[...hr.args,...it.args]};
- }else policy=authority(actor,ownerCompany,branch,department,"people.manage");
+  const hr=await authority(actor,ownerCompany,branch,department,"people.manage"),it=await authority(actor,ownerCompany,branch,department,"iam.read");policy={where:`((${hr.where}) OR (${it.where}))`,args:[...hr.args,...it.args]};
+ }else policy=await authority(actor,ownerCompany,branch,department,"people.manage");
  const purchase=purchased?purchasedCapabilityPredicate(ownerCompany,capability,"history","people_source_clock.now_ms"):"TRUE";
  return {sql:render(kind==="person"?contract.peopleSourcePerson:kind==="engagement"?contract.peopleSourceEngagement:kind==="compensation"?contract.peopleSourceCompensation:kind==="lifecycle"?contract.peopleSourceLifecycle:contract.peopleSourceClearance,[['id',id],['company',company],['policy',policy.where],['purchase',purchase]]),args:policy.args,policy};
 }
-function baseVisible(actor:WorkContext,kinds:readonly PeopleSourceKind[],id:string,company:string,purchased:boolean,work=false){const queries=kinds.map(kind=>baseSourceQuery(actor,kind,id,company,purchased,work));return {sql:`${contract.peopleSourceClock} ${queries.map(q=>q.sql).join(" UNION ALL ")}`,args:queries.flatMap(q=>q.args)};}
+async function baseVisible(actor:WorkContext,kinds:readonly PeopleSourceKind[],id:string,company:string,purchased:boolean,work=false){const queries=await Promise.all(kinds.map(kind=>baseSourceQuery(actor,kind,id,company,purchased,work)));return {sql:`${contract.peopleSourceClock} ${queries.map(q=>q.sql).join(" UNION ALL ")}`,args:queries.flatMap(q=>q.args)};}
 /** Actual People identities only. Generic imported records and Organization,
  * Projects worker and Learning learner foundation references retain owners. */
 export async function peopleSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:"records"|"staff"|"inbox"){
  const mode=await peoplePackageEnforcementMode();if(mode!=="enforced"){if(mode==="shadow")for(const capability of ["people.directory","people.lifecycle"])await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability});return {where:"TRUE",args:[] as unknown[]};}
- if(surface==="records"){const visible=baseVisible(actor,baseKinds,"workspace_records.id","workspace_records.company_id",true);return {where:`(NOT(module_id='people_payroll' AND (${baseActual("workspace_records.id")})) OR EXISTS(${visible.sql}))`,args:visible.args};}
- const type=surface==="staff"?"staff_notifications.record_type":"e.source_type",id=surface==="staff"?"staff_notifications.record_id":"e.source_id",company=surface==="staff"?"staff_notifications.company_id":"e.company_id",visible=baseVisible(actor,["clearance"],id,company,true);
+ if(surface==="records"){const visible=await baseVisible(actor,baseKinds,"workspace_records.id","workspace_records.company_id",true);return {where:`(NOT(module_id='people_payroll' AND (${baseActual("workspace_records.id")})) OR EXISTS(${visible.sql}))`,args:visible.args};}
+ const type=surface==="staff"?"staff_notifications.record_type":"e.source_type",id=surface==="staff"?"staff_notifications.record_id":"e.source_id",company=surface==="staff"?"staff_notifications.company_id":"e.company_id",visible=await baseVisible(actor,["clearance"],id,company,true);
  return {where:`(${type}<>'retirement_clearance' OR EXISTS(${visible.sql}))`,args:visible.args};
 }
 
@@ -104,10 +104,10 @@ export async function peopleSourceReadScope(database:SqlDatabase,actor:WorkConte
 async function peopleWorkSourceAccess(database:SqlDatabase,actor:WorkContext,ids:readonly string[]){
  const mode=await peoplePackageEnforcementMode();if(mode==="disabled"||!ids.length)return null;
  if(mode==="shadow"){for(const capability of ["people.directory","people.lifecycle","foundation.identity"])await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability});return null;}
- const now="people_source_clock.now_ms",lifecycle=baseSourceQuery(actor,"lifecycle","people_work_input.id","people_work_input.company_id",true,true),clearance=baseSourceQuery(actor,"clearance","people_work_input.id","people_work_input.company_id",true,true);
+ const now="people_source_clock.now_ms",lifecycle=await baseSourceQuery(actor,"lifecycle","people_work_input.id","people_work_input.company_id",true,true),clearance=await baseSourceQuery(actor,"clearance","people_work_input.id","people_work_input.company_id",true,true);
  lifecycle.sql=render(contract.peopleWorkLifecycle,[['purchaseSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['purchaseNew',purchasedCapabilityPredicate("s.company_id","people.lifecycle","new-work",now)],['policy',lifecycle.policy.where],['purchase',purchasedCapabilityPredicate("s.company_id","people.lifecycle","history",now)]]);
  clearance.sql=render(contract.peopleWorkClearance,[['purchaseSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['policy',clearance.policy.where],['purchase',purchasedCapabilityPredicate("s.company_id","people.lifecycle","history",now)]]);
- const foundation=authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","iam.read"),hr=authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","people.manage"),organization=authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","organization.manage"),review=companyAuthority(actor,"s.company_id","iam.review"),directory=companyAuthority(actor,"s.company_id","iam.read");
+ const foundation=await authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","iam.read"),hr=await authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","people.manage"),organization=await authority(actor,"s.company_id","COALESCE(p.branch_id,ce.branch_id)","COALESCE(p.department_id,ce.department_id)","organization.manage"),review=await companyAuthority(actor,"s.company_id","iam.review"),directory=await companyAuthority(actor,"s.company_id","iam.read");
  const foundationHistory=purchasedCapabilityPredicate("s.company_id","foundation.identity","history",now),foundationSettle=purchasedCapabilityPredicate("s.company_id","foundation.identity","settle-existing",now),lifecycleHistory=purchasedCapabilityPredicate("s.company_id","people.lifecycle","history",now),lifecycleNew=purchasedCapabilityPredicate("s.company_id","people.lifecycle","new-work",now);
  const preparation=render(contract.peopleWorkPreparation,[['foundationSettle',foundationSettle],['lifecycleSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['lifecycleNew',lifecycleNew],['foundationHistory',foundationHistory],['lifecycleHistory',lifecycleHistory],['foundation',foundation.where],['hr',hr.where],['organization',organization.where]]);
  const reviews=render(contract.peopleWorkReviews,[['lifecycleSettle',purchasedCapabilityPredicate("s.company_id","people.lifecycle","settle-existing",now)],['lifecycleNew',lifecycleNew],['review',review.where],['lifecycleHistory',lifecycleHistory]]);

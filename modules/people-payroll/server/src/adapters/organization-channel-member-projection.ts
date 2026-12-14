@@ -5,6 +5,6 @@ function render(template:string,subs:readonly (readonly [string,string])[]){
  for(const [name,value] of subs)sql=sql.split(`{${name}}`).join(value);
  return sql;
 }
-export function organizationChannelEngagementSql(node:string,user:string){
-  return render(contract.organizationChannelEngagement,[['node',node],['user',user],['assignment',organizationChannelAssignmentSql]]);
+export async function organizationChannelEngagementSql(node:string,user:string){
+  return render(contract.organizationChannelEngagement,[['node',node],['user',user],['assignment',await organizationChannelAssignmentSql]]);
 }

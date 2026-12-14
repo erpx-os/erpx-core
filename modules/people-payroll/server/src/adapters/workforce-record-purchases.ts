@@ -31,14 +31,14 @@ function render(template:string,subs:readonly (readonly [string,string])[]){
  for(const [name,value] of subs)sql=sql.split(`{${name}}`).join(value);
  return sql;
 }
-function source(actor:StaffActor,kind:Kind,id:string,company:string,purchased=true){
- const leave=kind==='leave',time=kind==='time',current=currentAssignmentReadScope(actor,'workforce_actor_scope');
+async function source(actor:StaffActor,kind:Kind,id:string,company:string,purchased=true){
+ const leave=kind==='leave',time=kind==='time',current=await currentAssignmentReadScope(actor,'workforce_actor_scope');
  let policy:Fragment;
  if(time){
-  const permissions=(['people.time.manage','people.compensation.read','people.compensation.payroll'] as const).map(permission=>currentAssignmentReadScope(actor,'workforce_actor_scope',permission));
+  const permissions=await Promise.all((['people.time.manage','people.compensation.read','people.compensation.payroll'] as const).map(permission=>currentAssignmentReadScope(actor,'workforce_actor_scope',permission)));
   policy={where:`(workforce_person.user_id=? OR workforce_native.submitted_by=? OR ${permissions.map(permission=>`(${permission.where})`).join(' OR ')})`,args:[actor.userId,actor.userId,...permissions.flatMap(permission=>permission.args)]};
  }else if(leave){
-  const evidence=currentAssignmentReadScope(actor,'workforce_actor_scope','leave.evidence.read');
+  const evidence=await currentAssignmentReadScope(actor,'workforce_actor_scope','leave.evidence.read');
   policy={where:`(workforce_native.created_by=? OR workforce_native.decided_by=? OR ${participantSql('leave','workforce_native','?','?')} OR ${participantSql('leave_cancellation','workforce_native','?','?')} OR (${evidence.where}))`,args:[actor.userId,actor.userId,actor.userId,actor.assignmentId,actor.userId,actor.assignmentId,...evidence.args]};
  }else policy={where:`(workforce_native.created_by=? OR ${participantSql('overtime','workforce_native','?','?')})`,args:[actor.userId,actor.userId,actor.assignmentId]};
  const purpose=time?`CASE WHEN workforce_native.status='submitted' AND workforce_native.submitted_by<>? AND workforce_person.user_id<>? THEN 'settle-existing' ELSE 'new-work' END`:`CASE WHEN workforce_native.state IN ('draft','rejected') THEN 'new-work' ELSE 'settle-existing' END`,purchase=(purpose:CapabilityPurpose)=>purchased?purchasedCapabilityPredicate('workforce_native.company_id','people.workforce',purpose,'workforce_source_clock.now_ms'):'TRUE';
@@ -47,19 +47,19 @@ function source(actor:StaffActor,kind:Kind,id:string,company:string,purchased=tr
  args:[...(time?[actor.userId,actor.userId]:[]),actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,...current.args,...policy.args],purpose,current,policy};
 }
 const kinds=Object.keys(tables) as Kind[];
-function queries(actor:StaffActor,selected:Kind[],id:string,company:string,purchased=true){const values=selected.map(kind=>source(actor,kind,id,company,purchased));return {sql:`${contract.workforceSourceClock} ${values.map(value=>value.sql).join(' UNION ALL ')}`,args:values.flatMap(value=>value.args)};}
+async function queries(actor:StaffActor,selected:Kind[],id:string,company:string,purchased=true){const values=await Promise.all(selected.map(kind=>source(actor,kind,id,company,purchased)));return {sql:`${contract.workforceSourceClock} ${values.map(value=>value.sql).join(' UNION ALL ')}`,args:values.flatMap(value=>value.args)};}
 function actual(id:string){return kinds.map(kind=>render(contract.workforceActual,[['table',tables[kind]],['id',id]])).join(' OR ');}
 /** Exact persisted owner IDs only; unrelated People, Projects worker and
  * Learning learner foundations retain their original contracts. */
 export async function workforceSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
  const mode=await peoplePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'people.workforce'});return {where:'TRUE',args:[] as unknown[]};}
  const id=surface==='records'?'workspace_records.id':surface==='staff'?'staff_notifications.record_id':'e.source_id',company=surface==='records'?'workspace_records.company_id':surface==='staff'?'staff_notifications.company_id':'e.company_id';
- if(surface==='records'){const visible=queries(actor,kinds,id,company);return {where:`(NOT(module_id='people_payroll' AND (${actual(id)})) OR EXISTS(${visible.sql}))`,args:visible.args};}
- const roster=rosterNotificationReadScope(actor,surface);
- const type=surface==='staff'?'staff_notifications.record_type':'e.source_type',leave=queries(actor,['leave'],id,company),overtime=queries(actor,['overtime'],id,company),time=queries(actor,['time'],id,company);
+ if(surface==='records'){const visible=await queries(actor,kinds,id,company);return {where:`(NOT(module_id='people_payroll' AND (${actual(id)})) OR EXISTS(${visible.sql}))`,args:visible.args};}
+ const roster=await rosterNotificationReadScope(actor,surface);
+ const type=surface==='staff'?'staff_notifications.record_type':'e.source_type',leave=await queries(actor,['leave'],id,company),overtime=await queries(actor,['overtime'],id,company),time=await queries(actor,['time'],id,company);
  return {where:`(${type} NOT IN ('leave','leave_cancellation','overtime','time_entry') OR (${type} IN ('leave','leave_cancellation') AND EXISTS(${leave.sql})) OR (${type}='overtime' AND EXISTS(${overtime.sql})) OR (${type}='time_entry' AND EXISTS(${time.sql}))) AND ${roster.where}`,args:[...leave.args,...overtime.args,...time.args,...roster.args]};
 }
-async function read(database:SqlDatabase,actor:StaffActor,kind:Kind,id:string,purchased=true){const src=source(actor,kind,'workforce_input.id','workforce_input.company_id',purchased),readKind=kind==='time'?(purchased?'people_payroll_rd_workforce_record_time_purchased_frag':'people_payroll_rd_workforce_record_time_unpurchased_frag'):kind==='leave'?(purchased?'people_payroll_rd_workforce_record_leave_purchased_frag':'people_payroll_rd_workforce_record_leave_unpurchased_frag'):(purchased?'people_payroll_rd_workforce_record_overtime_purchased_frag':'people_payroll_rd_workforce_record_overtime_unpurchased_frag');return nativePeoplePayrollReadAll<{id:string;company_id:string;branch_id:string|null;department_id:string|null;state:string;can_act:boolean;image:string}>(readKind,[id,actor.companyId,...src.args],database,`${src.current.where}) AND (${src.policy.where}`).then(result=>result.results[0]??null);}
+async function read(database:SqlDatabase,actor:StaffActor,kind:Kind,id:string,purchased=true){const src=await source(actor,kind,'workforce_input.id','workforce_input.company_id',purchased),readKind=kind==='time'?(purchased?'people_payroll_rd_workforce_record_time_purchased_frag':'people_payroll_rd_workforce_record_time_unpurchased_frag'):kind==='leave'?(purchased?'people_payroll_rd_workforce_record_leave_purchased_frag':'people_payroll_rd_workforce_record_leave_unpurchased_frag'):(purchased?'people_payroll_rd_workforce_record_overtime_purchased_frag':'people_payroll_rd_workforce_record_overtime_unpurchased_frag');return nativePeoplePayrollReadAll<{id:string;company_id:string;branch_id:string|null;department_id:string|null;state:string;can_act:boolean;image:string}>(readKind,[id,actor.companyId,...src.args],database,`${src.current.where}) AND (${src.policy.where}`).then(result=>result.results[0]??null);}
 /** Repeated after generic Flow enrichment so stale flags and private sources
  * cannot be resurrected by a later shared presentation pass. */
 export async function filterWorkforceWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){
@@ -90,7 +90,7 @@ export async function withWorkforceFlowAssignment<Result>(owner:SqlDatabase,acto
   const replay=await nativePeoplePayrollReadAll<Record<string,unknown>>('people_payroll_rd_workforce_flow_assign_receipt',[command.key,id,actor.userId,actor.companyId],database).then(result=>result.results[0]),purpose=replay?'history' as const:command.saveDefault||['draft','rejected'].includes(before.state)||command.stepKey==='draft'?'new-work' as const:'settle-existing' as const,scope={companyId:actor.companyId,capability:'people.workforce',purpose},key=`workforce-flow:${randomUUID()}`,boundary=purchaseCommandBoundary(database,mode,key,scope)!;
   await checkPurchasedCapability(database,mode,scope);await runPurchaseBoundary(database, boundary.before);const result=await run(database);await flushFinanceDeferredEffects(database);
   const after=await read(database,actor,'leave',id,false);if(!after||after.image!==before.image)throw new ApiError(409,'WORKFORCE_SOURCE_CHANGED','The actual Leave source or current role changed before routing committed.');
-   const final=queries(actor,['leave'],'workforce_input.id','workforce_input.company_id',false);const observations=await executeWithNativeEffects(database,[...boundary.after,nativePpGuard(workforceFlowSourceKind(actor),key,'workforce-flow-source',[id,actor.companyId,...final.args,before.image]),clearWorkflowCommandAssertions(database, key)],{db:database,companyId:actor.companyId,key,now:Date.now()});boundary.observe?.(observations);return result;
+   const final=await queries(actor,['leave'],'workforce_input.id','workforce_input.company_id',false);const observations=await executeWithNativeEffects(database,[...boundary.after,nativePpGuard(workforceFlowSourceKind(actor),key,'workforce-flow-source',[id,actor.companyId,...final.args,before.image]),clearWorkflowCommandAssertions(database, key)],{db:database,companyId:actor.companyId,key,now:Date.now()});boundary.observe?.(observations);return result;
  });}catch(error){throw purchaseCommandFailure(error)??financialConstraintError(error)??error;}
 }
 
