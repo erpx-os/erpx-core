@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, request as httpRequest, type Server } from 'node:http';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Pool } from 'pg';
 
@@ -170,6 +170,10 @@ async function start(): Promise<Started> {
     // company here; the command body/headers still carry the real company.
     financeJournalReads: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
     operationsCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
+    // Mounts the Maintenance router (incl. command-plan) on this instance;
+    // without a registered company the router never mounts and every
+    // Maintenance plan read 404s before reaching plan_read.
+    maintenanceCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
   };
   writeFileSync(path, JSON.stringify(configuration, null, 2) + '\n', { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -411,6 +415,16 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     origin: firstOrigin,
     timeoutMs: 10_000,
   });
+  // Learning owner-read transport (record-purchases.ts): same singular
+  // primary-Holding shape as Benefits above; without this publication
+  // enforced collab reads fail closed on missing config in this harness.
+  process.env.ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    host: HOLDING_HOSTS[first.id],
+    holdingSlug: firstSlug,
+    origin: firstOrigin,
+    timeoutMs: 10_000,
+  });
   // Operations command-plan reads (native-operations-read.ts): without this
   // publication the ambient .env.local dev-PDA config (127.0.0.1:3197) wins,
   // so staff-people reads 404 on the shared PDA while the leased suite
@@ -505,19 +519,6 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       companyId: 'acme-co',
     })),
   });
-  // Projects command-plan reads (native-projects-read.ts): without this
-  // publication the ambient .env.local config points at the live dev PDA,
-  // so leased runs fail closed PROJECTS_NATIVE_READ_UNAVAILABLE.
-  process.env.ERPX_NATIVE_PROJECTS_CONFIG = JSON.stringify({
-    privateBaseUrl: proxyBaseUrl,
-    timeoutMs: 10_000,
-    holdings: holdings.map(slot => ({
-      host: HOLDING_HOSTS[slot.id],
-      origin: `https://${HOLDING_HOSTS[slot.id]}`,
-      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
-      holdingId: slot.id,
-    })),
-  });
   // The Position GPO transport (native-position-gpo) reads
   // ERPX_NATIVE_IDENTITY_ACCESS_CONFIG by holdingId. Without this publication
   // the ambient .env.local value wins and the overview GET goes to the
@@ -555,6 +556,76 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       })),
       // The expense fixture keeps the historical 'test' Holding slug while the
       // native routes are registered under the manifest slug for h001.
+      { origin: `https://${HOLDING_HOSTS.h001}`, holdingSlug: 'test', holdingId: 'h001' },
+    ],
+  });
+  // Legal runtime-mutation dispatch (native-legal-mutation.ts): the
+  // messaging upload rollback cleanup asserts through the native
+  // `legal-destruction-dispatch` binary, which fails closed
+  // (LEGAL_RUNTIME_MUTATION_DISPATCH_UNAVAILABLE) without this private
+  // runtime config, so newly written quarantine objects are never
+  // deleted. Publish a leased-database config beside the proxy configs;
+  // skip publication when the dispatch binary or document tools are
+  // absent so the fail-closed behavior is unchanged there.
+  {
+    const databases = manifest().databases;
+    const root = resolve(process.env.ERPX_DATA_DIR ?? process.cwd());
+    const bin = resolve(process.env.ERPX_NATIVE_ACCOUNT_BIN ?? join(process.cwd(), 'target/debug/erpx-server'));
+    const tools = {
+      pdftotext: process.env.ERPX_PDFTOTEXT_BIN ?? '/opt/homebrew/bin/pdftotext',
+      pdfinfo: process.env.ERPX_PDFINFO_BIN ?? '/opt/homebrew/bin/pdfinfo',
+      pdftoppm: process.env.ERPX_PDFTOPPM_BIN ?? '/opt/homebrew/bin/pdftoppm',
+      tesseract: process.env.ERPX_TESSERACT_BIN ?? '/opt/homebrew/bin/tesseract',
+      tessdata: process.env.ERPX_TESSDATA_DIR ?? '/opt/homebrew/share/tessdata',
+      languages: 'eng',
+    };
+    const legalHoldings = holdings.filter(slot => databases[slot.write]);
+    if (databases.CONTROL_DB && legalHoldings.length === holdings.length && existsSync(bin) &&
+      Object.values(tools).every((value, index) => index === 5 || existsSync(value)) &&
+      existsSync(join(tools.tessdata, 'eng.traineddata'))) {
+      const legalPath = join(root, `native-legal-runtime-${process.pid}.json`);
+      writeFileSync(legalPath, JSON.stringify({
+        version: 1,
+        mode: 'runtime',
+        environment: 'development',
+        accountHost: ACCOUNT_HOST,
+        commercialMode: 'enforced',
+        controlDatabaseUrl: databases.CONTROL_DB,
+        temporaryRoot: root,
+        documentBinary: process.execPath,
+        pdfBinary: null,
+        tools,
+        holdings: legalHoldings.map(slot => ({
+          holdingId: slot.id,
+          slug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+          host: HOLDING_HOSTS[slot.id],
+          companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
+          databaseUrl: databases[slot.write],
+          filesRoot: root,
+          writeBinding: slot.write,
+          readBinding: slot.read,
+          filesBinding: slot.files,
+        })),
+      }) + '\n', { mode: 0o600 });
+      chmodSync(legalPath, 0o600);
+      process.env.ERPX_LEGAL_DESTRUCTION_RUNTIME_CONFIG = legalPath;
+      process.env.ERPX_LEGAL_DESTRUCTION_DISPATCH_BIN = bin;
+    }
+  }
+  // Maintenance plan reads (finance-record-sources.ts target()): without this
+  // publication the ambient .env.local config (registered acme/northstar
+  // slugs against the dev PDA) wins and the fixture 'test' slug never
+  // resolves. The proxy rewrites /holdings/test/ to the manifest slug for
+  // the h001 Host, so the plan fetch lands on the registered route.
+  process.env.ERPX_NATIVE_MAINTENANCE_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [
+      ...holdings.map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        holdingId: slot.id,
+      })),
       { origin: `https://${HOLDING_HOSTS.h001}`, holdingSlug: 'test', holdingId: 'h001' },
     ],
   });
@@ -735,14 +806,24 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
   });
   // Migration lock/coverage planning is native-only; publish the loopback
   // proxy so disposable suite databases never depend on the live PDA.
+  // Register the fixture 'test' slug for h001 beside the manifest slug,
+  // as the sibling owner configs do; the proxy rewrites /holdings/test/
+  // to the manifest slug for the h001 Host.
   process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
     timeoutMs: 10_000,
-    holdings: holdings.map(slot => ({
-      origin: `https://${HOLDING_HOSTS[slot.id]}`,
-      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
-      holdingId: slot.id,
-    })),
+    holdings: [
+      ...holdings.map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        holdingId: slot.id,
+      })),
+      ...holdings.filter(slot => slot.id === 'h001').map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: 'test',
+        holdingId: slot.id,
+      })),
+    ],
   });
   // Portal attachment commands/reads/content resolve the incoming Host against
   // this envelope. Product hosts share the first Holding in the fixture.

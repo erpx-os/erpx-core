@@ -295,6 +295,7 @@ function ephemeralConfiguration(port: number, control: Lease, holdings: Record<s
     holdings: holdingEntries,
     financeJournalReads: [{ holdingId: 'h001', companyId: PROBE_COMPANY }],
     operationsCompanies: [{ holdingId: 'h001', companyId: PROBE_COMPANY }],
+    maintenanceCompanies: [{ holdingId: 'h001', companyId: PROBE_COMPANY }],
   };
 }
 
@@ -388,6 +389,9 @@ function testConfiguration(port: number, control: Lease, controlRead: Lease, hol
     // saved TS-signed reviews verify against the native signer.
     commercialPackageGrants: { reviewSecret: process.env.ERPX_TEST_COMMERCIAL_REVIEW_SECRET ?? 'fictional-commercial-review-secret-for-native-tests' },
     operationsCompanies: [{ holdingId: 'h001', companyId: 'acme-co' }],
+    // Mounts the Maintenance router (incl. command-plan); without a
+    // registered company the router never mounts and plan reads 404.
+    maintenanceCompanies: [{ holdingId: 'h001', companyId: 'acme-co' }],
   };
 }
 
@@ -417,8 +421,8 @@ async function ensureBinary(): Promise<void> {
   }
   // At most one cargo build per run; the heavy-build queue stays untouched otherwise.
   const log = join(root, '.scratch/dev', `boot-suite-composition.build.${process.pid}.log`);
-  console.log(`BOOT_SUITE_BUILD_START:cargo build -p erpx-platform-composition --features private-development-api --bin erpx-server (log ${log})`);
-  const child = spawn('cargo', ['build', '-p', 'erpx-platform-composition', '--features', 'private-development-api', '--bin', 'erpx-server'], {
+  console.log(`BOOT_SUITE_BUILD_START:cargo build -p erpx-platform-composition --features private-development-api,legal-document-worker --bin erpx-server (log ${log})`);
+  const child = spawn('cargo', ['build', '-p', 'erpx-platform-composition', '--features', 'private-development-api,legal-document-worker', '--bin', 'erpx-server'], {
     cwd: root,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -598,6 +602,9 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
       // Holding slug (seedExpenseCompany actors) rides the acme registration;
       // startCommercialProxy rewrites /holdings/test/ paths to /holdings/acme/.
       ERPX_NATIVE_COLLABORATION_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }, { origin: acme.origin, holdingSlug: 'test', holdingId: 'h001' }] },
+      // Mirrors tests/support/native-account-sso.ts: the fixture 'test' slug
+      // rides the acme registration so Maintenance target() resolves it.
+      ERPX_NATIVE_MAINTENANCE_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }, { origin: acme.origin, holdingSlug: 'test', holdingId: 'h001' }] },
       ERPX_NATIVE_POS_OWNER_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000 },
       ERPX_NATIVE_SUPPORT_PLAN_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001', companyId: 'acme-co' }] },
       ERPX_NATIVE_SUPPORT_READ_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, production: false, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }, { origin: acme.origin, holdingSlug: 'test', holdingId: 'h001' }] },
@@ -666,6 +673,7 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
     ERPX_NATIVE_INVENTORY_STOCK_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
     ERPX_NATIVE_INVENTORY_AVAILABILITY_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
     ERPX_NATIVE_COLLABORATION_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000 },
+    ERPX_NATIVE_MAINTENANCE_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }, { origin: acme.origin, holdingSlug: 'test', holdingId: 'h001' }] },
     ERPX_NATIVE_COMMERCE_WAVE2_CONFIG: { privateBaseUrl: baseUrl, host: 'acme.jesadakorn.com', holdingSlug: 'acme', origin: 'https://acme.jesadakorn.com', timeoutMs: 10000 },
     ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG: { privateBaseUrl: baseUrl, host: 'acme.jesadakorn.com', holdingSlug: 'acme', origin: 'https://acme.jesadakorn.com', timeoutMs: 10000 },
     ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG: { privateBaseUrl: baseUrl, host: 'acme.jesadakorn.com', holdingSlug: 'acme', origin: 'https://acme.jesadakorn.com', timeoutMs: 10000 },
