@@ -10,6 +10,9 @@ vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeReque
 vi.mock('@erpx/commercial-server/public/purchase-command-boundary', () => ({
   talentPackageEnforcementMode: enforcementMode,
 }));
+vi.mock('@erpx/commercial-server/adapters/development-package-enforcement', () => ({
+  talentPackageEnforcementMode: enforcementMode,
+}));
 vi.mock('@erpx/platform-catalogue/module-access', () => ({
   hasModuleAccess: () => true,
 }));
@@ -219,5 +222,63 @@ describe('talent lane 892 exec evidence/metric native cutover', () => {
     expect(detail.match(/talentPurchaseControls/g) ?? []).toHaveLength(0);
     expect(transport).toContain('/talent/executive-evidence/');
     expect(transport).toContain('/talent/executive-metrics/');
+  });
+
+  // retire.talent.owner-route-transports census guard (W108): the 7 stamped
+  // transport files (491 lines) emit no SQL and keep no TS fallback; the
+  // mounted axum owner plans (command-plan) and executes (evidence/metric
+  // routes, mounted in native_lane_mounts.rs). All 7 stay caller-held by 13
+  // production callers outside this stamp (files sensitive-policy,
+  // people-payroll hire handoffs x3, talent internal x7, platform-runtime
+  // talent-evidence + metrics), so this guard fails first at last-caller
+  // cutover, when the files, barrels and this pin are deleted together.
+  it('pins the owner-route transport family census, fail-closed config and Rust parity', async () => {
+    const read = (path: string) =>
+      readFile(new URL(`../../../${path}`, import.meta.url), 'utf8');
+    const stamped = [
+      'modules/talent/server/src/adapters/native-talent-read.ts',
+      'modules/talent/server/src/adapters/native-talent-exec.ts',
+      'modules/talent/server/src/adapters/executive-evidence-sources.ts',
+      'modules/talent/server/src/adapters/executive-metric-projections.ts',
+      'modules/talent/server/src/public/native-talent-read.ts',
+      'modules/talent/server/src/public/executive-evidence-sources.ts',
+      'modules/talent/server/src/public/executive-metric-projections.ts',
+    ];
+    for (const path of stamped) {
+      const text = await read(path);
+      expect(text.match(/\bSELECT\b|\bINSERT\b|\bUPDATE\b|\bDELETE\b/g) ?? [], path).toEqual([]);
+      for (const word of ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
+        expect(text.includes(word), `${path}:${word}`).toBe(false);
+      expect(text, path).not.toContain('executeCommand');
+      expect(text, path).not.toContain('.prepare(');
+    }
+    const bridge = await read(stamped[0]!);
+    expect(bridge.match(/export (?:async )?function nativeTalent\w+/g) ?? []).toHaveLength(6);
+    expect(bridge).toContain("new ApiError(503, 'NATIVE_TALENT_READ_UNAVAILABLE'");
+    expect(bridge).toContain('ERPX_NATIVE_TALENT_READ_CONFIG');
+    expect(bridge).toContain('new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080])');
+    expect(bridge).toContain('/talent/command-plan');
+    expect(bridge).toContain('statements.length !== 1');
+    expect(bridge).toContain('entry.values.length > 64');
+    expect(bridge).toContain('{ kind, values, write: true }');
+    expect(bridge).toContain('{ kind, values, guard: true }');
+    const transport = await read(stamped[1]!);
+    expect(transport.match(/export async function nativeTalent\w+/g) ?? []).toHaveLength(2);
+    expect(transport).toContain('talentPackageEnforcementMode()');
+    expect(transport).toContain("'x-erpx-talent-enforcement': mode");
+    expect(transport).toContain("'x-erpx-talent-module'");
+    expect(transport).toContain("'x-erpx-records-read'");
+    expect(transport).toContain("'x-erpx-records-review'");
+    expect(transport).toContain('response.status');
+    expect(transport).toContain("'NATIVE_TALENT_READ_UNAVAILABLE'");
+    expect(transport).not.toContain('nativeTalentPlan');
+    expect(await read('modules/talent/server/src/adapters/requisition_http.rs'))
+      .toContain('/api/v1/holdings/{holding_slug}/talent/command-plan');
+    const evidenceRust = await read('modules/talent/server/src/adapters/native_talent_evidence/http.rs');
+    expect(evidenceRust).toContain('/api/v1/holdings/{holding_slug}/talent/executive-evidence/{metric}/search');
+    expect(evidenceRust).toContain('/api/v1/holdings/{holding_slug}/talent/executive-metrics/{metric}');
+    expect(await read('platform/composition/src/native_lane_mounts.rs'))
+      .toContain('native_talent_evidence::router_for_holdings');
+    expect(await read(stamped[4]!)).toContain("from '../adapters/native-talent-read'");
   });
 });
