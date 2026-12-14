@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41132,
+    "revision": 41136,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426136,7 +426136,7 @@
         "owner": "brand",
         "title": "Brand next-read lane-39 evidence family (0 TS SQL verbs at census HEAD)",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -426148,21 +426148,33 @@
         "resources": [
           "owner:brand"
         ],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:27:55.827Z",
-          "heartbeatAt": "2026-12-14T01:27:55.827Z",
-          "expiresAt": "2026-12-14T01:57:55.827Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "8aad10e7e28f97cbbf3713d8bfa11d30e810054a",
+        "implementedCommit": "f221c286c42e34721c77dacac2dd97bb2e41e3b3",
+        "lastPushedSha": "f221c286c42e34721c77dacac2dd97bb2e41e3b3",
+        "checks": [
+          {
+            "command": "bun run test:unit -- tests/unit/brand/native-lane-39.test.ts",
+            "result": "passed",
+            "sourceSha": "f221c286c42e34721c77dacac2dd97bb2e41e3b3"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "f221c286c42e34721c77dacac2dd97bb2e41e3b3"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/brand/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "f221c286c42e34721c77dacac2dd97bb2e41e3b3",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "Held for lead stamp decision after R8W621 census at c562cc193884a587f15a9ce016313ff3314ae0cd: this family carries 0 SELECT/INSERT/UPDATE/DELETE word literals across 2 file(s); exports: nativeBrandEvidence. At claim time re-run the git grep union on the claim HEAD; if still 0, close as a zero-residual verification with no source change; if above 0, design the native Rust kind per statement before editing and re-split the family. Re-derive at claim HEAD. Census evidence held for claim-time attach (a new pending task must add with empty checks; see add gate in scripts/testing/rust-migration-work.ts): `git grep -w -i -o -e SELECT -e INSERT -e UPDATE -e DELETE c562cc193884a587f15a9ce016313ff3314ae0cd -- modules/brand/server/src/adapters/native-lane-39/evidence-client.ts modules/brand/server/src/public/native-lane-39/evidence-client.ts` result observed, sourceSha c562cc193884a587f15a9ce016313ff3314ae0cd, before 0, after 0. Full census: .scratch/dev/lanes/R8W621/census.json.",
+        "nextAction": "Migrated Train R8-198 zero-residual W772",
         "handoff": null,
         "scopeRefinementRequired": false
       },
@@ -426172,7 +426184,7 @@
         "owner": "brand",
         "title": "Brand next-read management guards family (0 TS SQL verbs at census HEAD)",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -426184,7 +426196,14 @@
         "resources": [
           "owner:brand"
         ],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T01:31:03.988Z",
+          "heartbeatAt": "2026-12-14T01:31:03.988Z",
+          "expiresAt": "2026-12-14T02:01:03.988Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -427266,20 +427285,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3270,
+      "migratedPackets": 3271,
       "statusCounts": {
-        "pending": 74,
+        "pending": 73,
         "in_progress": 15,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3270,
+        "migrated": 3271,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:30:46.871Z",
+    "updatedAt": "2026-12-14T01:31:03.998Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
