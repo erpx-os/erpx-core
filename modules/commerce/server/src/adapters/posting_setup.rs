@@ -10,13 +10,18 @@
 //! charts/accounts enumeration stay with the composition backend (see the
 //! HTTP transport); this adapter runs only on the caller's serializable
 //! unit and takes the backend-computed `context_key` as a bind.
+use crate::application::pos_posting_setup::{
+    PosPostingActor, PosPostingFinanceAuthorityPort, PosPostingLeasesPort, PosPostingPurchasesPort,
+    PosPostingSourcesPort,
+};
 use crate::domain::posting_setup::{
     MANUFACTURING_OPERATION, MAPPING_FIELDS, POSTING_OPERATION, PostingSetupInput,
-    SALES_GOODS_OPERATION, SalesGoodsPostingSetupInput, conflict, configured_result,
+    SALES_GOODS_OPERATION, SalesGoodsPostingSetupInput, configured_result, conflict,
     parse_posting_setup, parse_sales_goods_posting_setup,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_pos_server::public::startup_http::PostingSetupView;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, Row};
@@ -63,7 +68,10 @@ fn canonical(input: &PostingSetupInput) -> Value {
 }
 
 /// Current `commerce_settings` mapping for one Company, or `None`.
-pub async fn current_mapping(c: &mut PgConnection, company_id: &str) -> Result<Option<Value>, Error> {
+pub async fn current_mapping(
+    c: &mut PgConnection,
+    company_id: &str,
+) -> Result<Option<Value>, Error> {
     serializable(c).await?;
     let row = sqlx::query(
         "SELECT chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id, \
@@ -128,11 +136,13 @@ async fn receipt(
 
 fn receipt_matches(r: &Value, request_hash: &str, company_id: &str) -> bool {
     r.get("request_hash").and_then(Value::as_str) == Some(request_hash)
-        && r.get("result_json").and_then(Value::as_str).is_some_and(|s| {
-            serde_json::from_str::<Value>(s)
-                .ok()
-                .is_some_and(|j| j.get("id").and_then(Value::as_str) == Some(company_id))
-        })
+        && r.get("result_json")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                serde_json::from_str::<Value>(s)
+                    .ok()
+                    .is_some_and(|j| j.get("id").and_then(Value::as_str) == Some(company_id))
+            })
 }
 
 /// TS `assertNoHistory` / `commerce_rd_posting_history_state`: any Commerce
@@ -153,9 +163,20 @@ const GOODS_HISTORY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM commerce_fulfillmen
      OR EXISTS(SELECT 1 FROM inventory_ledger l JOIN commerce_warehouses w ON w.id=l.warehouse_id WHERE w.company_id=$1) \
      OR EXISTS(SELECT 1 FROM inventory_lot_balances b JOIN commerce_warehouses w ON w.id=b.warehouse_id WHERE w.company_id=$1 AND (b.quantity_milli<>0 OR b.value_minor<>0))";
 
-async fn has_history(c: &mut PgConnection, company_id: &str, goods_only: bool) -> Result<bool, Error> {
-    let sql = if goods_only { GOODS_HISTORY_SQL } else { HISTORY_SQL };
-    let history: bool = sqlx::query_scalar(sql).bind(company_id).fetch_one(&mut *c).await?;
+async fn has_history(
+    c: &mut PgConnection,
+    company_id: &str,
+    goods_only: bool,
+) -> Result<bool, Error> {
+    let sql = if goods_only {
+        GOODS_HISTORY_SQL
+    } else {
+        HISTORY_SQL
+    };
+    let history: bool = sqlx::query_scalar(sql)
+        .bind(company_id)
+        .fetch_one(&mut *c)
+        .await?;
     Ok(history)
 }
 
@@ -228,7 +249,11 @@ async fn initialize(
     .map_err(|_| unavailable())?
     .rows_affected();
     if inserted != 1 {
-        return Err(conflict(already_code, "The existing Company posting mapping is retained.").into());
+        return Err(conflict(
+            already_code,
+            "The existing Company posting mapping is retained.",
+        )
+        .into());
     }
     let authority = json!({"companyId": company_id});
     let receipt_rows = sqlx::query(
@@ -354,6 +379,51 @@ pub async fn initialize_manufacturing_posting_setup(
         true,
     )
     .await
+}
+
+/// Pg wrapper for the POS posting-setup read assembler: the
+/// `current` future is backed by the existing `current_mapping` row
+/// read and polled only at the TS `current()` step, so gate 1 and the
+/// purchase gate never touch SQL. The caller owns the serializable
+/// Holding write unit; persistence failures (e.g. missing
+/// transaction) collapse to the assembler's unavailable error.
+pub async fn pos_posting_setup_read<L, A, P, S>(
+    c: &mut PgConnection,
+    actor: &PosPostingActor,
+    leases: &L,
+    finance_authority: &A,
+    purchases: &P,
+    sources: &S,
+) -> Result<PostingSetupView, Error>
+where
+    L: PosPostingLeasesPort,
+    A: PosPostingFinanceAuthorityPort,
+    P: PosPostingPurchasesPort,
+    S: PosPostingSourcesPort,
+{
+    let company_id = actor.company_id.clone();
+    let connection = &mut *c;
+    let current = async move {
+        match current_mapping(connection, &company_id).await {
+            Ok(value) => Ok(value),
+            Err(PgTransactionError::Business(error)) => Err(error),
+            Err(PgTransactionError::Persistence(_)) => Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "COMMERCE_POS_POSTING_SETUP_UNAVAILABLE",
+                "The POS posting setup is unavailable.",
+            )),
+        }
+    };
+    crate::application::pos_posting_setup::assemble(
+        actor,
+        leases,
+        finance_authority,
+        purchases,
+        sources,
+        current,
+    )
+    .await
+    .map_err(Error::from)
 }
 
 #[cfg(test)]

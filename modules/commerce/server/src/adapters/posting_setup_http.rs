@@ -30,10 +30,22 @@ pub struct PostingSetupHttpRequest<'a> {
 }
 
 pub trait PostingSetupHttpBackend: Send + Sync {
-    fn get_posting<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value>;
-    fn init_posting<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value>;
-    fn get_sales_goods<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value>;
-    fn init_sales_goods<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value>;
+    fn get_posting<'a>(
+        &'a self,
+        request: PostingSetupHttpRequest<'a>,
+    ) -> PostingSetupHttpFuture<'a, Value>;
+    fn init_posting<'a>(
+        &'a self,
+        request: PostingSetupHttpRequest<'a>,
+    ) -> PostingSetupHttpFuture<'a, Value>;
+    fn get_sales_goods<'a>(
+        &'a self,
+        request: PostingSetupHttpRequest<'a>,
+    ) -> PostingSetupHttpFuture<'a, Value>;
+    fn init_sales_goods<'a>(
+        &'a self,
+        request: PostingSetupHttpRequest<'a>,
+    ) -> PostingSetupHttpFuture<'a, Value>;
 }
 
 pub struct PostingSetupHttpTarget {
@@ -76,7 +88,9 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     if values.next().is_some() {
         return Err(malformed());
     }
-    first.map(|v| v.to_str().map_err(|_| malformed())).transpose()
+    first
+        .map(|v| v.to_str().map_err(|_| malformed()))
+        .transpose()
 }
 
 fn valid_origin(origin: &str) -> bool {
@@ -86,7 +100,9 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
                 (1..=5).contains(&p.len())
                     && p.bytes().all(|b| b.is_ascii_digit())
@@ -98,7 +114,9 @@ fn valid_origin(origin: &str) -> bool {
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 128
-        && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -127,7 +145,9 @@ fn bounded(body: Value) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -159,7 +179,9 @@ pub fn commerce_posting_setup_http_router(
             "/api/v1/holdings/{holding_slug}/commerce/sales-goods-posting-setup",
             get(get_sales_goods).post(init_sales_goods),
         )
-        .with_state(Arc::new(State2 { targets: configured })))
+        .with_state(Arc::new(State2 {
+            targets: configured,
+        })))
 }
 
 async fn resolve(
@@ -167,7 +189,16 @@ async fn resolve(
     slug: String,
     request: Request,
     is_post: bool,
-) -> Result<(Arc<dyn PostingSetupHttpBackend>, HeaderMap, Option<Value>, Option<CommandKey>, PostingSetupHttpTarget), BusinessError> {
+) -> Result<
+    (
+        Arc<dyn PostingSetupHttpBackend>,
+        HeaderMap,
+        Option<Value>,
+        Option<CommandKey>,
+        PostingSetupHttpTarget,
+    ),
+    BusinessError,
+> {
     if request.uri().query().is_some() {
         return Err(malformed());
     }
@@ -176,10 +207,7 @@ async fn resolve(
         .filter(|v| !v.is_empty())
         .ok_or_else(missing)?
         .to_owned();
-    let target = state
-        .targets
-        .get(&(host, slug))
-        .ok_or_else(missing)?;
+    let target = state.targets.get(&(host, slug)).ok_or_else(missing)?;
     // TS route parity (commerce [...path] route): absent Origin is
     // served; a present Origin must be the exact registered origin.
     let origin = unique_header(&headers, ORIGIN_HEADER)?;
@@ -253,16 +281,32 @@ async fn handle(state: Arc<State2>, slug: String, request: Request, op: Op) -> R
     }
 }
 
-async fn get_posting(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn get_posting(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     handle(state, slug, request, Op::GetPosting).await
 }
-async fn init_posting(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn init_posting(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     handle(state, slug, request, Op::InitPosting).await
 }
-async fn get_sales_goods(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn get_sales_goods(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     handle(state, slug, request, Op::GetSalesGoods).await
 }
-async fn init_sales_goods(State(state): State<Arc<State2>>, Path(slug): Path<String>, request: Request) -> Response {
+async fn init_sales_goods(
+    State(state): State<Arc<State2>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
     handle(state, slug, request, Op::InitSalesGoods).await
 }
 
@@ -272,16 +316,28 @@ mod tests {
 
     struct Noop;
     impl PostingSetupHttpBackend for Noop {
-        fn get_posting<'a>(&'a self, _: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn get_posting<'a>(
+            &'a self,
+            _: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn init_posting<'a>(&'a self, _: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn init_posting<'a>(
+            &'a self,
+            _: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn get_sales_goods<'a>(&'a self, _: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn get_sales_goods<'a>(
+            &'a self,
+            _: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
-        fn init_sales_goods<'a>(&'a self, _: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn init_sales_goods<'a>(
+            &'a self,
+            _: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             Box::pin(async { Err(missing()) })
         }
     }
@@ -299,37 +355,57 @@ mod tests {
     }
 
     impl Probe {
-        fn run(&self, op: &str, request: &PostingSetupHttpRequest<'_>) -> Result<Value, BusinessError> {
+        fn run(
+            &self,
+            op: &str,
+            request: &PostingSetupHttpRequest<'_>,
+        ) -> Result<Value, BusinessError> {
             let key = request.key.map_or("-", |k| k.as_str());
-            self.seen
-                .lock()
-                .unwrap()
-                .push(format!("{op}|{}|{}|{key}", request.host, request.holding_slug));
+            self.seen.lock().unwrap().push(format!(
+                "{op}|{}|{}|{key}",
+                request.host, request.holding_slug
+            ));
             if let Some(error) = &self.fail {
                 return Err(error.clone());
             }
             Ok(match op {
-                "get-posting" => serde_json::json!({"companyId":"acme","configured":false,"version":0,"configuration":null}),
-                "get-sales-goods" => serde_json::json!({"companyId":"acme","configured":true,"version":1}),
+                "get-posting" => {
+                    serde_json::json!({"companyId":"acme","configured":false,"version":0,"configuration":null})
+                }
+                "get-sales-goods" => {
+                    serde_json::json!({"companyId":"acme","configured":true,"version":1})
+                }
                 _ => serde_json::json!({"id":"acme","status":"configured","version":1}),
             })
         }
     }
 
     impl PostingSetupHttpBackend for Probe {
-        fn get_posting<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn get_posting<'a>(
+            &'a self,
+            request: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             let result = self.run("get-posting", &request);
             Box::pin(async move { result })
         }
-        fn init_posting<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn init_posting<'a>(
+            &'a self,
+            request: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             let result = self.run("init-posting", &request);
             Box::pin(async move { result })
         }
-        fn get_sales_goods<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn get_sales_goods<'a>(
+            &'a self,
+            request: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             let result = self.run("get-sales-goods", &request);
             Box::pin(async move { result })
         }
-        fn init_sales_goods<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
+        fn init_sales_goods<'a>(
+            &'a self,
+            request: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
             let result = self.run("init-sales-goods", &request);
             Box::pin(async move { result })
         }
@@ -346,7 +422,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
         });
         addr
     }
@@ -365,7 +442,11 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(Value::Null), text)
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(Value::Null),
+            text,
+        )
     }
 
     fn get(path: &str, host: &str, origin: Option<&str>) -> String {
@@ -385,70 +466,158 @@ mod tests {
     #[tokio::test]
     async fn get_success_exact_bodies_and_headers() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen: seen.clone(), fail: None }).await;
+        let addr = server(Probe {
+            seen: seen.clone(),
+            fail: None,
+        })
+        .await;
         let (status, body, headers) = http(addr, get(POSTING, "acme.example.test", None)).await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"companyId":"acme","configured":false,"version":0,"configuration":null}}));
-        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
-        assert!(headers.contains("referrer-policy: no-referrer"), "{headers}");
-        assert!(headers.contains("x-content-type-options: nosniff"), "{headers}");
-        let (status, body, _) = http(addr, get(SALES_GOODS, "acme.example.test", Some(ORIGIN))).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"companyId":"acme","configured":false,"version":0,"configuration":null}})
+        );
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
+        let (status, body, _) =
+            http(addr, get(SALES_GOODS, "acme.example.test", Some(ORIGIN))).await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"companyId":"acme","configured":true,"version":1}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"companyId":"acme","configured":true,"version":1}})
+        );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["get-posting|acme.example.test|acme|-", "get-sales-goods|acme.example.test|acme|-"]
+            [
+                "get-posting|acme.example.test|acme|-",
+                "get-sales-goods|acme.example.test|acme|-"
+            ]
         );
     }
 
     #[tokio::test]
     async fn post_success_exact_bodies_absent_origin_served() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen: seen.clone(), fail: None }).await;
+        let addr = server(Probe {
+            seen: seen.clone(),
+            fail: None,
+        })
+        .await;
         // TS route parity: absent Origin is served on POST too.
-        let (status, body, headers) = http(addr, post(POSTING, None, Some("setup-key-0001"), BODY)).await;
+        let (status, body, headers) =
+            http(addr, post(POSTING, None, Some("setup-key-0001"), BODY)).await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"acme","status":"configured","version":1}}));
-        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
-        let (status, body, _) = http(addr, post(SALES_GOODS, Some(ORIGIN), Some("setup-key-0002"), BODY)).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"acme","status":"configured","version":1}})
+        );
+        assert!(
+            headers.contains("cache-control: private, no-store"),
+            "{headers}"
+        );
+        let (status, body, _) = http(
+            addr,
+            post(SALES_GOODS, Some(ORIGIN), Some("setup-key-0002"), BODY),
+        )
+        .await;
         assert_eq!(status, 200);
-        assert_eq!(body, serde_json::json!({"data":{"id":"acme","status":"configured","version":1}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"data":{"id":"acme","status":"configured","version":1}})
+        );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["init-posting|acme.example.test|acme|setup-key-0001", "init-sales-goods|acme.example.test|acme|setup-key-0002"]
+            [
+                "init-posting|acme.example.test|acme|setup-key-0001",
+                "init-sales-goods|acme.example.test|acme|setup-key-0002"
+            ]
         );
     }
 
     #[tokio::test]
     async fn error_branches_exact_bodies() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen: seen.clone(), fail: None }).await;
+        let addr = server(Probe {
+            seen: seen.clone(),
+            fail: None,
+        })
+        .await;
         let forbidden = serde_json::json!({"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}});
         let key_required = serde_json::json!({"error":{"code":"COMMAND_KEY_REQUIRED","message":"Use a valid Idempotency-Key for this action."}});
         let malformed_body = serde_json::json!({"error":{"code":"COMMERCE_POSTING_SETUP_REQUEST_INVALID","message":"Use one bounded posting setup request."}});
         let cases: Vec<(String, u16, Value)> = vec![
-            (post(POSTING, Some("https://evil.example.test"), Some("setup-key-0001"), BODY), 403, forbidden.clone()),
-            (get(POSTING, "acme.example.test", Some("https://evil.example.test")), 403, forbidden),
-            (post(POSTING, Some(ORIGIN), None, BODY), 422, key_required.clone()),
-            (post(POSTING, Some(ORIGIN), Some("bad key"), BODY), 422, key_required),
+            (
+                post(
+                    POSTING,
+                    Some("https://evil.example.test"),
+                    Some("setup-key-0001"),
+                    BODY,
+                ),
+                403,
+                forbidden.clone(),
+            ),
+            (
+                get(
+                    POSTING,
+                    "acme.example.test",
+                    Some("https://evil.example.test"),
+                ),
+                403,
+                forbidden,
+            ),
+            (
+                post(POSTING, Some(ORIGIN), None, BODY),
+                422,
+                key_required.clone(),
+            ),
+            (
+                post(POSTING, Some(ORIGIN), Some("bad key"), BODY),
+                422,
+                key_required,
+            ),
         ];
         for (raw, want_status, want_body) in &cases[..4] {
             let (status, body, _) = http(addr, raw.clone()).await;
             assert_eq!(status, *want_status, "{raw}");
             assert_eq!(body, *want_body, "{raw}");
         }
-        let (status, body, _) = http(addr, get(&format!("{POSTING}?x=1"), "acme.example.test", None)).await;
+        let (status, body, _) = http(
+            addr,
+            get(&format!("{POSTING}?x=1"), "acme.example.test", None),
+        )
+        .await;
         assert_eq!(status, 422);
         assert_eq!(body, malformed_body);
-        let (status, body, _) = http(addr, post(POSTING, Some(ORIGIN), Some("setup-key-0001"), "{")).await;
+        let (status, body, _) = http(
+            addr,
+            post(POSTING, Some(ORIGIN), Some("setup-key-0001"), "{"),
+        )
+        .await;
         assert_eq!(status, 422);
         assert_eq!(body, malformed_body);
-        let (status, body, _) = http(addr, post(POSTING, Some(ORIGIN), Some("setup-key-0001"), "[1]")).await;
+        let (status, body, _) = http(
+            addr,
+            post(POSTING, Some(ORIGIN), Some("setup-key-0001"), "[1]"),
+        )
+        .await;
         assert_eq!(status, 422);
         assert_eq!(body, malformed_body);
         let (status, body, _) = http(addr, get(POSTING, "other.example.test", None)).await;
         assert_eq!(status, 404);
-        assert_eq!(body, serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"error":{"code":"NOT_FOUND","message":"Not found."}})
+        );
         assert!(seen.lock().unwrap().is_empty());
     }
 
@@ -460,10 +629,21 @@ mod tests {
             "The existing Company posting mapping is retained. Initial setup cannot replace it.",
         );
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen, fail: Some(fail) }).await;
-        let (status, body, _) = http(addr, post(POSTING, Some(ORIGIN), Some("setup-key-0001"), BODY)).await;
+        let addr = server(Probe {
+            seen,
+            fail: Some(fail),
+        })
+        .await;
+        let (status, body, _) = http(
+            addr,
+            post(POSTING, Some(ORIGIN), Some("setup-key-0001"), BODY),
+        )
+        .await;
         assert_eq!(status, 409);
-        assert_eq!(body, serde_json::json!({"error":{"code":"COMMERCE_POSTING_ALREADY_CONFIGURED","message":"The existing Company posting mapping is retained. Initial setup cannot replace it."}}));
+        assert_eq!(
+            body,
+            serde_json::json!({"error":{"code":"COMMERCE_POSTING_ALREADY_CONFIGURED","message":"The existing Company posting mapping is retained. Initial setup cannot replace it."}})
+        );
     }
 
     #[test]
@@ -489,7 +669,11 @@ mod tests {
     #[tokio::test]
     async fn raw_bytes_and_transport_edges_exact() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let addr = server(Probe { seen: seen.clone(), fail: None }).await;
+        let addr = server(Probe {
+            seen: seen.clone(),
+            fail: None,
+        })
+        .await;
         let raw_body = |text: &str| text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
         let (status, _, text) = http(addr, get(POSTING, "acme.example.test", None)).await;
         assert_eq!(status, 200);
@@ -499,7 +683,11 @@ mod tests {
         );
         let (status, _, text) = http(
             addr,
-            get(POSTING, "acme.example.test", Some("https://evil.example.test")),
+            get(
+                POSTING,
+                "acme.example.test",
+                Some("https://evil.example.test"),
+            ),
         )
         .await;
         assert_eq!(status, 403);

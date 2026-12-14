@@ -12,6 +12,9 @@ pub const SALES_GOODS_OPERATION: &str = "commerce.sales-goods-posting-setup.init
 /// TS-issued receipt replays as source-changed (D3, commerce OC39 precedent;
 /// Rust-issued receipts round-trip internally).
 pub const MANUFACTURING_OPERATION: &str = "commerce.manufacturing-posting-setup.initialize";
+/// Deleted-TS POS operation (`commerce.pos-posting-setup.initialize`),
+/// named by the read assembler's census; the write pin lands with it.
+pub const POS_POSTING_OPERATION: &str = "commerce.pos-posting-setup.initialize";
 
 /// The 11 mapping fields, in TS `columns` order.
 pub const MAPPING_FIELDS: [&str; 11] = [
@@ -37,7 +40,10 @@ pub struct PostingSetupInput {
 
 impl PostingSetupInput {
     pub fn get(&self, field: &str) -> Option<&str> {
-        self.values.iter().find(|(k, _)| k == field).map(|(_, v)| v.as_str())
+        self.values
+            .iter()
+            .find(|(k, _)| k == field)
+            .map(|(_, v)| v.as_str())
     }
     pub fn same_mapping(&self, other: &PostingSetupInput) -> bool {
         MAPPING_FIELDS.iter().all(|f| self.get(f) == other.get(f))
@@ -69,7 +75,10 @@ fn js_len(value: &str) -> usize {
 }
 
 fn account(raw: &Value, field: &str, err: BusinessError) -> Result<String, BusinessError> {
-    let v = raw.get(field).and_then(Value::as_str).ok_or_else(|| err.clone())?;
+    let v = raw
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| err.clone())?;
     let t = v.trim();
     if t.is_empty() || js_len(t) > 180 || t.chars().any(char::is_control) {
         return Err(err);
@@ -79,11 +88,7 @@ fn account(raw: &Value, field: &str, err: BusinessError) -> Result<String, Busin
 
 fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, BusinessError> {
     let obj = raw.as_object().ok_or_else(|| err.clone())?;
-    let mut allowed: Vec<&str> = vec![
-        "expectedVersion",
-        "contextKey",
-        "reason",
-    ];
+    let mut allowed: Vec<&str> = vec!["expectedVersion", "contextKey", "reason"];
     allowed.extend(MAPPING_FIELDS.iter().copied());
     if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err(err);
@@ -94,7 +99,11 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
     let context_key = raw
         .get("contextKey")
         .and_then(Value::as_str)
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
         .ok_or_else(|| err.clone())?
         .to_owned();
     let currency = raw
@@ -103,7 +112,10 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
         .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
         .ok_or_else(|| err.clone())?;
     let _ = currency;
-    let reason = raw.get("reason").and_then(Value::as_str).ok_or_else(|| err.clone())?;
+    let reason = raw
+        .get("reason")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err.clone())?;
     let reason = reason.trim();
     if !(3..=1000).contains(&js_len(reason)) {
         return Err(err.clone());
@@ -134,7 +146,9 @@ pub fn parse_sales_goods_posting_setup(
     // TS: base schema extended with required-but-nullable
     // `expectedSalesDefaults`; unknown keys stay strict.
     let mut base_obj = obj.clone();
-    let defaults = base_obj.remove("expectedSalesDefaults").ok_or_else(|| err.clone())?;
+    let defaults = base_obj
+        .remove("expectedSalesDefaults")
+        .ok_or_else(|| err.clone())?;
     let expected = match &defaults {
         Value::Null => None,
         Value::Object(d) => {
@@ -164,7 +178,12 @@ pub fn parse_sales_goods_posting_setup(
 }
 
 fn readonly_keys_ok(obj: &serde_json::Map<String, Value>) -> bool {
-    let mut allowed: Vec<&str> = vec!["expectedVersion", "contextKey", "reason", "expectedSalesDefaults"];
+    let mut allowed: Vec<&str> = vec![
+        "expectedVersion",
+        "contextKey",
+        "reason",
+        "expectedSalesDefaults",
+    ];
     allowed.extend(MAPPING_FIELDS.iter().copied());
     obj.keys().all(|k| allowed.contains(&k.as_str()))
 }
@@ -234,7 +253,9 @@ mod tests {
             json!({"extra":1}),
         ] {
             let mut v = raw();
-            v.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            v.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
             assert!(parse_posting_setup(&v).is_err(), "{patch}");
         }
     }
@@ -274,7 +295,10 @@ mod tests {
 
     #[test]
     fn unavailable_reason_precedence() {
-        assert_eq!(sales_goods_unavailable_reason(true, true, true, true, true, false), None);
+        assert_eq!(
+            sales_goods_unavailable_reason(true, true, true, true, true, false),
+            None
+        );
         assert_eq!(
             sales_goods_unavailable_reason(false, true, false, false, false, false),
             Some("goods-history-requires-review")
@@ -283,6 +307,9 @@ mod tests {
             sales_goods_unavailable_reason(false, false, false, false, true, false),
             Some("sales-defaults-required")
         );
-        assert_eq!(sales_goods_unavailable_reason(false, false, false, false, false, false), None);
+        assert_eq!(
+            sales_goods_unavailable_reason(false, false, false, false, false, false),
+            None
+        );
     }
 }
