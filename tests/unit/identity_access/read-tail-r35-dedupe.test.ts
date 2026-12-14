@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { hrSeatExistsSql } from '../../../modules/identity-access/server/src/adapters/read-tail-family-r35';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
 const hash = (rel: string) => createHash('sha256').update(read(rel)).digest('hex');
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const calls = (rel: string, name: string) => (read(rel).match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length;
+const tailOracle: Record<string, string> = {};
+for (const m of read('adapters/control_read_plan.rs').matchAll(/pub const SQL_(TAIL_[A-Z0-9_]+): &str =\s*"((?:[^"\\]|\\.)*)";/g))
+  tailOracle[`pc_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+const stubTail = () => setIdentityControlReadForTest(async kind => ({ sql: tailOracle[kind] ?? '', values: [] }));
+afterEach(() => setIdentityControlReadForTest(undefined));
 
 // Verbatim pre-r35 heads captured from HEAD+ r34. SHA-256 values are
 // byte-identity oracles only, never live query sources. An escaped `${` is the
@@ -81,25 +87,26 @@ const SITES = [
   },
   {
     file: 'adapters/record-source-authority.ts', helper: 'hrSeatExistsSql',
-    call: 'hrSeatExistsSql(organization.iam_store_authority_seats_s_from,people.iam_store_hr_people_p_join,people.iam_store_hr_engagements_e_join)',
+    call: 'await hrSeatExistsSql(organization.iam_store_authority_seats_s_from,people.iam_store_hr_people_p_join,people.iam_store_hr_engagements_e_join)',
     head: HEADS[4].sql, uses: 1, bind: 'args.push(actor.companyId,actor.companyId,iam.hrAppointmentVersion,actor.userId)',
   },
   {
     file: 'adapters/queued-social-source-authority.ts', helper: 'hrSeatExistsSql',
-    call: 'hrSeatExistsSql(organization.iam_store_authority_seats_s_from,people.iam_store_hr_people_p_join,people.iam_store_hr_engagements_e_join)',
+    call: 'await hrSeatExistsSql(organization.iam_store_authority_seats_s_from,people.iam_store_hr_people_p_join,people.iam_store_hr_engagements_e_join)',
     head: HEADS[4].sql, uses: 1, bind: 's.version=${number(`${iam}->>\'hrAppointmentVersion\'`)}',
   },
 ] as const;
 
 describe('Identity access read-tail r35 byte oracles', () => {
-  test('all seven pinned heads carry the recorded SHA-256 and render byte-identically', () => {
+  test('all seven pinned heads carry the recorded SHA-256 and render byte-identically', async () => {
+    stubTail();
     for (const h of HEADS) expect(sha256(h.sql), h.name).toBe(h.sha256);
     const rendered = [
       scopeBranchExistsSql('${organizationSources.authorization_organization_nodes_b_from}', 'a-multiline'),
       scopeBranchExistsSql('${organizationSources.executive_authority_source_organization_nodes_b_from}', 'grant'),
       scopeBranchExistsSql('${organizationSources.executive_report_sources_organization_nodes_b_from}', 'g'),
       scopeBranchExistsSql('${organizationSources.workflow_command_authority_organization_nodes_b_from}', 'a'),
-      hrSeatExistsSql(SEATS, PJOIN, EJOIN),
+      await hrSeatExistsSql(SEATS, PJOIN, EJOIN),
       iamRoleAllowsAliasSql('allowed'),
       iamRoleAllowsAliasSql('ok'),
     ];
@@ -111,12 +118,13 @@ describe('Identity access read-tail r35 byte oracles', () => {
     });
   });
 
-  test('closed unions preserve company aliases, whitespace and bind order', () => {
+  test('closed unions preserve company aliases, whitespace and bind order', async () => {
+    stubTail();
     expect(scopeBranchExistsSql('F', 'a')).toBe(`SELECT 1 F WHERE b.id=n.branch_id AND b.company_id=a.company_id AND b.status='active'`);
     expect(scopeBranchExistsSql('F', 'a-multiline')).toBe(`SELECT 1 F\n                    WHERE b.id=n.branch_id AND b.company_id=a.company_id AND b.status='active'`);
     expect(scopeBranchExistsSql('F', 'grant')).toContain('b.company_id=grant_row.company_id');
     expect(scopeBranchExistsSql('F', 'g')).toContain('b.company_id=g.company_id');
-    expect(hrSeatExistsSql('S', 'P', 'E')).toBe(`SELECT 1 S P ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL E ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active'`);
+    expect(await hrSeatExistsSql('S', 'P', 'E')).toBe(`SELECT 1 S P ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL E ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active'`);
     expect(iamRoleAllowsAliasSql('allowed')).toBe('SELECT iam_role_allows($1,$2,$3) allowed');
     expect(iamRoleAllowsAliasSql('ok')).toBe('SELECT iam_role_allows($1,$2,$3) ok');
   });
@@ -128,7 +136,7 @@ describe('Identity access read-tail r35 wiring', () => {
     for (const name of ['scopeBranchExistsSql', 'iamRoleAllowsAliasSql'])
       expect((helper.match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, name).toBe(0);
     expect((helper.match(/export const hrSeatExistsSql =/g) ?? []).length).toBe(1);
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
     expect(read('adapters/iam-service.ts')).toContain('pc_role_allows_allowed');
     expect(read('adapters/iam-transactions.ts')).toContain('pc_role_allows_ok');
@@ -162,7 +170,7 @@ describe('Identity access read-tail r35 wiring', () => {
     const probeSql = read('adapters/iam-probe-sql.ts');
     expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
     expect((read('adapters/read-tail-family-r34.ts').match(/export const iamMemberVersionProbeSql =/g) ?? []).length).toBe(1);
-    expect(hash('adapters/read-tail-family-r34.ts')).toBe('8ef5ec2091fd0b66baeec7551dff9f3ac2ae673c688774b25c880e8041e5085c');
+    expect(hash('adapters/read-tail-family-r34.ts')).toBe('4af68d05177a504e2297e690314096e97b9b1571266e1be61f81cc2685d6b774');
     expect(read('adapters/workflow-command-authority.ts')).toContain("'pc_workflow_active_context_lock'");
     expect(read('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(read('adapters/iam-transactions.ts')).toContain('pc_transaction_assignment_company');
@@ -171,13 +179,13 @@ describe('Identity access read-tail r35 wiring', () => {
 
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
-      ['adapters/read-tail-family-r35.ts', '19261ce773c995efe31d9fb7ee9738e1f5c17c9090798204a2460dea8d38e305'],
+      ['adapters/read-tail-family-r35.ts', '79b58280bc96e543266027f7edf58a07654b1607c4f80a80d3634b793191e9fb'],
       ['adapters/account-authority-snapshot.ts', 'f001a1332e4282c221a44918f5b2db5f410c66cc62be79603db6c52f1d204eeb'],
       ['adapters/executive-authority-source.ts', '7391449b88631508b4f5c2815d471143fa46320c41c75ee8f8e8999633016177'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
-      ['adapters/record-source-authority.ts', '8edfe335c74407c48a69f846add67bee54f16f871e21a4597c62db17f3cd78f9'],
-      ['adapters/queued-social-source-authority.ts', '5a4ec01bbb31d17bfb17e0b326abbc8b11ede05c866d1faea13f1000b68bee36'],
+      ['adapters/record-source-authority.ts', '9fc95f99fbf05cf55bb305c436e4ff28f2fa54b02320b576ce4e474751ede006'],
+      ['adapters/queued-social-source-authority.ts', 'cd1664d111f3d46d5d04717c87554380ff572552c67b26231aa4f5ed8b7a8fac'],
       ['adapters/iam-service.ts', 'ccc2bf522925d47cbc044259e2d85328c620972b4e01a36865ae086ad54af709'],
       ['adapters/iam-transactions.ts', '9ae6626f0934002b383639c71879e5976890dfccf06a7914aa557542ccceffd4'],
     ];
@@ -186,7 +194,7 @@ describe('Identity access read-tail r35 wiring', () => {
 });
 
 describe('Identity access read-tail r35 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 9', () => {
+  test('retirement:ts-statements pins the current owner count of 3', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -197,6 +205,6 @@ describe('Identity access read-tail r35 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(459);
-    expect(total).toBe(9);
+    expect(total).toBe(3);
   });
 });

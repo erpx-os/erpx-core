@@ -14,23 +14,18 @@
  * the server-owned company/user expressions for the interpolated shapes are
  * passed in; all predicate text is selected from this closed union. */
 type IamMemberVersionProbeShape = 'cast' | 'plain' | 'grant' | 'interp' | 'report';
-export const iamMemberVersionProbeSql = (
+import {identitySourceSql} from './native-control-read-plan';
+
+export const iamMemberVersionProbeSql = async (
   shape: IamMemberVersionProbeShape,
   company: string = '',
   user: string = '',
-): string => {
-  const aliased = shape === 'interp' || shape === 'report';
-  const column = shape === 'report' ? 'm.version' : 'version';
-  const table = aliased ? 'iam_members m' : 'iam_members';
-  const companyExpr = shape === 'cast' ? '?::text'
-    : shape === 'grant' ? 'grant_row.company_id'
-    : shape === 'report' ? 'g.company_id'
-    : shape === 'interp' ? company
-    : '?';
-  const userExpr = shape === 'cast' ? '?::text'
-    : shape === 'grant' ? 'grant_row.user_id'
-    : shape === 'report' ? 'g.user_id'
-    : shape === 'interp' ? user
-    : '?';
-  return `SELECT ${column} FROM ${table} WHERE ${aliased ? 'm.company_id' : 'company_id'}=${companyExpr} AND ${aliased ? 'm.user_id' : 'user_id'}=${userExpr}`;
+): Promise<string> => {
+  switch (shape) {
+    case 'cast': return identitySourceSql('pc_tail_r34_member_version_cast');
+    case 'plain': return identitySourceSql('pc_tail_r34_member_version_plain');
+    case 'grant': return identitySourceSql('pc_tail_r34_member_version_grant');
+    case 'report': return identitySourceSql('pc_tail_r34_member_version_report');
+    case 'interp': return `${await identitySourceSql('pc_tail_r34_member_version_interp_head')}${company} AND m.user_id=${user}`;
+  }
 };

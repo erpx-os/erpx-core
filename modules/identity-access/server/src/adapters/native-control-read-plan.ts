@@ -455,6 +455,13 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_guard_pms_source_readable_head']: [],
   ['pc_guard_org_channel_assignment']: [],
   ['pc_guard_revoked_session_probe_head']: [],
+  ['pc_tail_r34_member_version_cast']: [],
+  ['pc_tail_r34_member_version_plain']: [],
+  ['pc_tail_r34_member_version_grant']: [],
+  ['pc_tail_r34_member_version_report']: [],
+  ['pc_tail_r34_member_version_interp_head']: [],
+  ['pc_tail_r35_hr_seat_head']: [],
+  ['pc_tail_r36_revoked_session_head']: [],
 };
 /** Byte-oracle SHA-256 of each owner statement: a plan with unexpected bytes is rejected. */
 const PLAN_SHAS: Readonly<Record<string, string>> = {
@@ -857,6 +864,13 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_guard_pms_source_readable_head']: 'febc240950866036438c1f164c1beccc27bc9b11e8d83d6bbb7b6e6cccd80504',
   ['pc_guard_org_channel_assignment']: 'f1da01fbb8f498b19ba40377749356800d634d4f5e547d5ab56c6a0bb103a1cf',
   ['pc_guard_revoked_session_probe_head']: '28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914',
+  ['pc_tail_r34_member_version_cast']: '5190c1793ffaed8fd14c979781ee7d3cef883fcd05f4e3d10cad5f5acda0c558',
+  ['pc_tail_r34_member_version_plain']: 'f2ad98ba42f861a1fbde3cd0aa1a03414013eaed46561e5e836b5e9d43d5e1b3',
+  ['pc_tail_r34_member_version_grant']: '0e0a94e478551bc5f432543beb5fdc2d449d6821f46a05e88619139e276d4c50',
+  ['pc_tail_r34_member_version_report']: 'da42b513f9fa635d8bf16f438685922cfef8720868bbb901902be2a4e56586b7',
+  ['pc_tail_r34_member_version_interp_head']: '03e3833f414bb75b9bc059ed7bd7180a8cad41bfdb8e7f89381d906c4389a55c',
+  ['pc_tail_r35_hr_seat_head']: 'e004ebd5b5532a4b85984a62f8ad48a81aa3460c1ca07701f386135d72cdecf5',
+  ['pc_tail_r36_revoked_session_head']: 'a7becb1c19c5c53b30f210e5b690aee231a1cafbcfc1ab5f67d47c2dd896a3f1',
 };
 
 const unavailable = (code = 'IDENTITY_CONTROL_READ_UNAVAILABLE', status = 503): never => {

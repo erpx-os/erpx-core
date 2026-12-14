@@ -6,7 +6,7 @@ import { directHttp } from '@erpx/identity-access-server/public/native-iam-assig
  * Strict transport for the mounted native IAM session-list read.
  *
  * `POST /api/v1/holdings/{holding_slug}/identity-access/session-list-read`
- * executes the former TypeScript Control SELECT in Rust. The Host header and
+ * executes the former TypeScript Control read in Rust. The Host header and
  * `x-erpx-context-user` are the only authority inputs; the body is empty and
  * no caller-supplied user id is accepted. No SQL and no TypeScript fallback:
  * an absent, malformed, unregistered or failed native read throws 503.

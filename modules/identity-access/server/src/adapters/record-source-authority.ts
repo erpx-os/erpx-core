@@ -26,9 +26,9 @@ export async function currentAssignmentReadScope(actor:StaffActor,alias:'workfor
  const args:(string|number|null)[]=[actor.assignmentId,actor.userId,actor.role,authority?.assignmentVersion??iam?.queuedAssignmentVersion??null,authority?.assignmentVersion??iam?.queuedAssignmentVersion??null,iam?.roleRevision??null,iam?.roleRevision??null,authority?.sessionId??null,actor.companyId,actor.userId,iam?.identityVersion??null,actor.companyId,actor.userId,iam?.identityVersion??null,iam?.emergencyUntil??null,iam?.emergencyUntil??null];
  let where=`${await identitySourceSql('pc_guard_actor_scope_base')}${permission?` AND iam_role_allows(g.role,g.company_id,'${permission}')`:''})
  AND NOT EXISTS(${await revokedSessionProbeSql('?','?','?')})
- AND (?::integer IS NULL OR COALESCE((${iamMemberVersionProbeSql('plain')}),0)=?)
+ AND (?::integer IS NULL OR COALESCE((${await iamMemberVersionProbeSql('plain')}),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>${now})`;
  if(authority){where+=` AND ${await identitySourceSql('pc_guard_actor_scope_authority')}`;args.push(authority.sessionId,actor.companyId,actor.userId,actor.assignmentId,authority.revision,authority.assignmentVersion);}
- if(iam?.hrAppointmentVersion!==undefined){where+=` AND EXISTS(${hrSeatExistsSql(organization.iam_store_authority_seats_s_from,people.iam_store_hr_people_p_join,people.iam_store_hr_engagements_e_join)} WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=${now} AND iam_same_person(p.user_id,?,s.company_id))`;args.push(actor.companyId,actor.companyId,iam.hrAppointmentVersion,actor.userId);}
+ if(iam?.hrAppointmentVersion!==undefined){where+=` AND EXISTS(${await hrSeatExistsSql(organization.iam_store_authority_seats_s_from,people.iam_store_hr_people_p_join,people.iam_store_hr_engagements_e_join)} WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=${now} AND iam_same_person(p.user_id,?,s.company_id))`;args.push(actor.companyId,actor.companyId,iam.hrAppointmentVersion,actor.userId);}
  return {where,args};
 }

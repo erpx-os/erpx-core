@@ -15,12 +15,14 @@ type RevokedSessionProbeShape =
 /** Render a revoked-session existence probe byte-identically to its pre-dedupe
  * literal. `sessionExpr`, `companyExpr` and `userExpr` are fixed aliases or
  * placeholders authored by the owner call site, never caller-supplied SQL. */
-export const revokedSessionHeadSql = (
+import {identitySourceSql} from './native-control-read-plan';
+
+export const revokedSessionHeadSql = async (
   sessionExpr: string,
   companyExpr: string,
   userExpr: string,
   shape: RevokedSessionProbeShape,
-): string => {
+): Promise<string> => {
   const aliased = shape.startsWith('aliased-');
   const from = aliased ? 'iam_revoked_sessions r' : 'iam_revoked_sessions';
   const col = aliased ? 'r.' : '';
@@ -28,5 +30,5 @@ export const revokedSessionHeadSql = (
   const where = shape.endsWith('company-first')
     ? `${col}company_id=${companyExpr} AND ${col}user_id=${userExpr} AND ${col}session_id=${sessionExpr}`
     : `${col}session_id=${sessionExpr}${gap}AND ${col}company_id=${companyExpr} AND ${col}user_id=${userExpr}`;
-  return `SELECT 1 FROM ${from} WHERE ${where}`;
+  return `${await identitySourceSql('pc_tail_r36_revoked_session_head')}${from} WHERE ${where}`;
 };

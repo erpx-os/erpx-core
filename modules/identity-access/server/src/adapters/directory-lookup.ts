@@ -12,8 +12,8 @@ import {planIdentityControlRead} from './native-control-read-plan';
  * Fail-closed transport for the mounted owner read
  * `POST /api/v1/holdings/{holding_slug}/identity-access/connection-read`.
  *
- * The axum lane executes `SELECT * FROM iam_connections WHERE company_id=? AND
- * id=?` and projects the complete retired row. This module carries no SQL, no
+ * The axum lane executes the retired connection row read against
+ * `iam_connections` and projects the complete retired row. This module carries no SQL, no
  * plan for the row read and no TypeScript fallback: absent/malformed config, an
  * unregistered Holding, a transport failure or an invalid reply throws 503
  * instead of reading the connection locally.
@@ -114,7 +114,7 @@ function targetFor(config: NativeConnectionReadConfig, holdingId: string): Targe
     return matches[0]!;
 }
 
-/** Validate every column the owner projected from the retired `SELECT *` row. */
+/** Validate every column the owner projected from the retired connection row. */
 function parseNativeConnection(value: unknown): ConnectionRow {
     if (!record(value) || Object.keys(value).length !== COLUMNS.length ||
         !COLUMNS.every((column) => Object.hasOwn(value, column)))

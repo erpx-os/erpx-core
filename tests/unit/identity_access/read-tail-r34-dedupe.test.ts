@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { iamMemberVersionProbeSql } from '../../../modules/identity-access/server/src/adapters/read-tail-family-r34';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
@@ -10,6 +11,11 @@ const readAbsent = (rel: string) => existsSync(resolve(srcRoot, rel)) ? read(rel
 const hash = (rel: string) => createHash('sha256').update(readAbsent(rel)).digest('hex');
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const calls = (rel: string, name: string) => (readAbsent(rel).match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length;
+const tailOracle: Record<string, string> = {};
+for (const m of readAbsent('adapters/control_read_plan.rs').matchAll(/pub const SQL_(TAIL_[A-Z0-9_]+): &str =\s*"((?:[^"\\]|\\.)*)";/g))
+  tailOracle[`pc_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+const stubTail = () => setIdentityControlReadForTest(async kind => ({ sql: tailOracle[kind] ?? '', values: [] }));
+afterEach(() => setIdentityControlReadForTest(undefined));
 
 // Verbatim pre-r34 heads captured from HEAD. SHA-256 values are byte-identity
 // oracles only, never live query sources. An escaped `${` in a head below is
@@ -97,18 +103,19 @@ const SITES = [
 ] as const;
 
 describe('Identity access read-tail r34 byte oracles', () => {
-  test('all nine pinned heads carry the recorded SHA-256 and render byte-identically', () => {
+  test('all nine pinned heads carry the recorded SHA-256 and render byte-identically', async () => {
+    stubTail();
     for (const h of HEADS) expect(sha256(h.sql), h.name).toBe(h.sha256);
     const rendered = [
       workflowRoleNodeProbeSql(WF_FROM, 'branch'),
       workflowRoleNodeProbeSql(WF_FROM, 'department'),
       iamServiceNodeSubquerySql(SVC_FROM, 'branch-first'),
       iamServiceNodeSubquerySql(SVC_FROM, 'company-first'),
-      iamMemberVersionProbeSql('cast'),
-      iamMemberVersionProbeSql('interp', '${company}', '${user}'),
-      iamMemberVersionProbeSql('grant'),
-      iamMemberVersionProbeSql('plain'),
-      iamMemberVersionProbeSql('report'),
+      await iamMemberVersionProbeSql('cast'),
+      await iamMemberVersionProbeSql('interp', '${company}', '${user}'),
+      await iamMemberVersionProbeSql('grant'),
+      await iamMemberVersionProbeSql('plain'),
+      await iamMemberVersionProbeSql('report'),
     ];
     rendered.forEach((sql, i) => {
       expect(sql, HEADS[i].name).toBe(HEADS[i].sql);
@@ -118,14 +125,15 @@ describe('Identity access read-tail r34 byte oracles', () => {
     });
   });
 
-  test('closed unions keep bind placeholders and WHERE order intact', () => {
+  test('closed unions keep bind placeholders and WHERE order intact', async () => {
+    stubTail();
     expect(iamServiceNodeSubquerySql(SVC_FROM, 'branch-first')).toContain('WHERE branch_id=? AND company_id=?');
     expect(iamServiceNodeSubquerySql(SVC_FROM, 'company-first')).toContain('WHERE company_id=? AND branch_id=?');
-    expect(iamMemberVersionProbeSql('cast')).toContain('company_id=?::text AND user_id=?::text');
-    expect(iamMemberVersionProbeSql('plain')).toContain('company_id=? AND user_id=?');
-    expect(iamMemberVersionProbeSql('grant')).toContain('company_id=grant_row.company_id AND user_id=grant_row.user_id');
-    expect(iamMemberVersionProbeSql('report')).toContain('m.company_id=g.company_id AND m.user_id=g.user_id');
-    expect(iamMemberVersionProbeSql('interp', 'A', 'B')).toBe('SELECT version FROM iam_members m WHERE m.company_id=A AND m.user_id=B');
+    expect(await iamMemberVersionProbeSql('cast')).toContain('company_id=?::text AND user_id=?::text');
+    expect(await iamMemberVersionProbeSql('plain')).toContain('company_id=? AND user_id=?');
+    expect(await iamMemberVersionProbeSql('grant')).toContain('company_id=grant_row.company_id AND user_id=grant_row.user_id');
+    expect(await iamMemberVersionProbeSql('report')).toContain('m.company_id=g.company_id AND m.user_id=g.user_id');
+    expect(await iamMemberVersionProbeSql('interp', 'A', 'B')).toBe('SELECT version FROM iam_members m WHERE m.company_id=A AND m.user_id=B');
   });
 });
 
@@ -135,16 +143,16 @@ describe('Identity access read-tail r34 wiring', () => {
     for (const name of ['workflowRoleNodeProbeSql', 'iamServiceNodeSubquerySql'])
       expect((helper.match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, name).toBe(0);
     expect((helper.match(/export const iamMemberVersionProbeSql =/g) ?? []).length).toBe(1);
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
 
     expect(calls('adapters/workflow-role-facts.ts', 'workflowRoleNodeProbeSql')).toBe(0);
     expect(calls('adapters/iam-service-reads.ts', 'iamServiceNodeSubquerySql')).toBe(0);
     // Live member-version callers keep their exact rendered calls and binds.
     expect(calls('adapters/queued-social-source-authority.ts', 'iamMemberVersionProbeSql')).toBe(2);
-    expect(readAbsent('adapters/queued-social-source-authority.ts')).toContain("iamMemberVersionProbeSql('interp',company,user)");
+    expect(readAbsent('adapters/queued-social-source-authority.ts')).toContain("await iamMemberVersionProbeSql('interp',company,user)");
     expect(calls('adapters/record-source-authority.ts', 'iamMemberVersionProbeSql')).toBe(2);
-    expect(readAbsent('adapters/record-source-authority.ts')).toContain("iamMemberVersionProbeSql('plain')");
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("await iamMemberVersionProbeSql('plain')");
     // Former cast/grant/report sites moved to native kinds; iam-store's
     // unused import of the still-live helper is retired (lane 738).
     expect(calls('adapters/iam-store.ts', 'iamMemberVersionProbeSql')).toBe(0);
@@ -188,13 +196,13 @@ describe('Identity access read-tail r34 wiring', () => {
 
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
-      ['adapters/read-tail-family-r34.ts', '9c8adf1702a657a06a8a348b9a02cbbaa50c6c4875003b0bb631850a46154a43'],
+      ['adapters/read-tail-family-r34.ts', '4af68d05177a504e2297e690314096e97b9b1571266e1be61f81cc2685d6b774'],
       ['adapters/workflow-role-facts.ts', '5080ac49f1f472858e1a5f931190107cbaca46176dd1a40b4d4dd34942371377'],
       ['adapters/iam-service-reads.ts', '1c1a16619de81aebce7db0a59bc6643ea734ac5d42b115f16484aba4cb32ca78'],
       ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
-      ['adapters/queued-social-source-authority.ts', '5a4ec01bbb31d17bfb17e0b326abbc8b11ede05c866d1faea13f1000b68bee36'],
+      ['adapters/queued-social-source-authority.ts', 'cd1664d111f3d46d5d04717c87554380ff572552c67b26231aa4f5ed8b7a8fac'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
-      ['adapters/record-source-authority.ts', 'cf672985296c1b53b047f89e15b481f2f6c4095a9f291befedcf81be13fa1489'],
+      ['adapters/record-source-authority.ts', '9fc95f99fbf05cf55bb305c436e4ff28f2fa54b02320b576ce4e474751ede006'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
@@ -214,7 +222,7 @@ describe('Identity access read-tail r34 wiring', () => {
 });
 
 describe('Identity access read-tail r34 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 9', () => {
+  test('retirement:ts-statements pins the current owner count of 3', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -225,6 +233,6 @@ describe('Identity access read-tail r34 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(468);
-    expect(total).toBe(9);
+    expect(total).toBe(3);
   });
 });

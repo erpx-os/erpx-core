@@ -15,6 +15,10 @@ const readAbsent = (rel: string) => existsSync(resolve(srcRoot, rel)) ? read(rel
 const hash = (rel: string) => createHash('sha256').update(readAbsent(rel)).digest('hex');
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const calls = (rel: string, name: string) => (readAbsent(rel).match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length;
+const tailOracle: Record<string, string> = {};
+for (const m of readAbsent('adapters/control_read_plan.rs').matchAll(/pub const SQL_(TAIL_[A-Z0-9_]+): &str =\s*"((?:[^"\\]|\\.)*)";/g))
+  tailOracle[`pc_${m[1]!.toLowerCase()}`] = m[2]!.replace(/\\"/g, '"');
+const stubTail = () => setIdentityControlReadForTest(async kind => ({ sql: tailOracle[kind] ?? '', values: [] }));
 
 // Verbatim pre-r36 revocation-probe heads captured from HEAD (454 SELECT tokens).
 // SHA-256 values are byte-identity oracles only, never live query sources. An
@@ -70,9 +74,9 @@ const HEADS = [
     file: 'queued-social-source-authority.ts',
     sql: 'SELECT 1 FROM iam_revoked_sessions r WHERE r.session_id=${session} AND r.company_id=${company} AND r.user_id=${user}',
     sha256: '4780fe68fb7e5b74ddc2a35ca8c7171ef49638dbc1066e228aa8c38633afd152',
-    call: "revokedSessionHeadSql(`${session}`, `${company}`, `${user}`, 'aliased-session-first')",
+    call: "await revokedSessionHeadSql(`${session}`, `${company}`, `${user}`, 'aliased-session-first')",
     args: ['${session}', '${company}', '${user}', 'aliased-session-first'] as const,
-    bind: "iamMemberVersionProbeSql('interp',company,user)",
+    bind: "await iamMemberVersionProbeSql('interp',company,user)",
   },
   {
     name: 'push-multiline',
@@ -86,10 +90,12 @@ const HEADS = [
 ] as const;
 
 describe('Identity access read-tail r36 byte oracles', () => {
-  test('all seven pinned heads carry the recorded SHA-256 and render byte-identically', () => {
+  afterEach(() => setIdentityControlReadForTest(undefined));
+  test('all seven pinned heads carry the recorded SHA-256 and render byte-identically', async () => {
+    stubTail();
     for (const h of HEADS) {
       expect(sha256(h.sql), h.name).toBe(h.sha256);
-      const rendered = revokedSessionHeadSql(h.args[0], h.args[1], h.args[2], h.args[3]);
+      const rendered = await revokedSessionHeadSql(h.args[0], h.args[1], h.args[2], h.args[3]);
       expect(rendered, h.name).toBe(h.sql);
       expect(sha256(rendered), h.name).toBe(h.sha256);
       expect(rendered).toContain('SELECT ');
@@ -97,16 +103,17 @@ describe('Identity access read-tail r36 byte oracles', () => {
     }
   });
 
-  test('closed-union shapes select alias qualification, predicate order and original whitespace', () => {
-    expect(revokedSessionHeadSql('?', 'a.company_id', 'a.user_id', 'aliased-company-first')).toBe(
+  test('closed-union shapes select alias qualification, predicate order and original whitespace', async () => {
+    stubTail();
+    expect(await revokedSessionHeadSql('?', 'a.company_id', 'a.user_id', 'aliased-company-first')).toBe(
       'SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=a.company_id AND r.user_id=a.user_id AND r.session_id=?',
     );
-    expect(revokedSessionHeadSql('?', '?', '?', 'unaliased-company-first')).toBe(
+    expect(await revokedSessionHeadSql('?', '?', '?', 'unaliased-company-first')).toBe(
       'SELECT 1 FROM iam_revoked_sessions WHERE company_id=? AND user_id=? AND session_id=?',
     );
-    expect(revokedSessionHeadSql('c.session_id', 'c.company_id', 'c.user_id', 'aliased-session-first-multiline')).toContain('\n      AND ');
-    expect(revokedSessionHeadSql('?', '?', '?', 'unaliased-session-first')).not.toBe(
-      revokedSessionHeadSql('?', '?', '?', 'unaliased-company-first'),
+    expect(await revokedSessionHeadSql('c.session_id', 'c.company_id', 'c.user_id', 'aliased-session-first-multiline')).toContain('\n      AND ');
+    expect(await revokedSessionHeadSql('?', '?', '?', 'unaliased-session-first')).not.toBe(
+      await revokedSessionHeadSql('?', '?', '?', 'unaliased-company-first'),
     );
     const helper = readAbsent('adapters/read-tail-family-r36.ts');
     expect(helper).toContain("| 'aliased-session-first-multiline'");
@@ -118,7 +125,7 @@ describe('Identity access read-tail r36 wiring', () => {
   test('one helper with one SELECT token; all seven sites route through it and keep their binds', () => {
     const helper = readAbsent('adapters/read-tail-family-r36.ts');
     expect((helper.match(/export const revokedSessionHeadSql =/g) ?? []).length).toBe(1);
-    expect((helper.match(/SELECT /g) ?? []).length).toBe(1);
+    expect((helper.match(/SELECT /g) ?? []).length).toBe(0);
 
     for (const h of HEADS) {
       if (h.file === 'iam-directory-refresh.ts') {
@@ -181,8 +188,8 @@ describe('Identity access read-tail r36 wiring', () => {
     // Lane 142 hashes: iam-probe keeps only the live revoked probe; r34/r35
     // keep only their live members.
     expect(hash('adapters/iam-probe-sql.ts')).toBe('5075444e5d20a133bc1cf59b2ad3afef9c31ced33ef4b2477f768615b3afb6f8');
-    expect(hash('adapters/read-tail-family-r34.ts')).toBe('9c8adf1702a657a06a8a348b9a02cbbaa50c6c4875003b0bb631850a46154a43');
-    expect(hash('adapters/read-tail-family-r35.ts')).toBe('19261ce773c995efe31d9fb7ee9738e1f5c17c9090798204a2460dea8d38e305');
+    expect(hash('adapters/read-tail-family-r34.ts')).toBe('4af68d05177a504e2297e690314096e97b9b1571266e1be61f81cc2685d6b774');
+    expect(hash('adapters/read-tail-family-r35.ts')).toBe('79b58280bc96e543266027f7edf58a07654b1607c4f80a80d3634b793191e9fb');
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
     // Lane 289: the Platform authority TS image is retired; the native owner
     // (platform_commercial_authority.rs + control_read_plan.rs) owns it.
@@ -197,13 +204,13 @@ describe('Identity access read-tail r36 wiring', () => {
 
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
-      ['adapters/read-tail-family-r36.ts', '42550f89620df619114f879b144692c6ca92aad879bdaeb3ea4dd71aca29fa02'],
+      ['adapters/read-tail-family-r36.ts', '29af87f1031fa4c547ccfb26f0d2deaeecf4ed71ad3b12e2e551de829312944e'],
       ['adapters/iam-store.ts', 'e4aa5f3b6e008d12920db90f57234d1fb26124b9c2d5ba041d0dbaba5db2a760'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
       ['adapters/iam-directory-refresh.ts', '802bedd584bd328a03fa6038907cc62bab6a4b4e30c49f36146f741222a5df34'],
       ['adapters/project-worker-startup-subject.ts', '6a4f6ed18e64a978eb5c0d2f22644eb29fe751a81682cf30d384cd743d338303'],
       ['adapters/queued-command-authority.ts', 'c06ca82de45358deaaac9e2151c9961194c7c646acb4f1c15804b5082f1974ae'],
-      ['adapters/queued-social-source-authority.ts', '5a4ec01bbb31d17bfb17e0b326abbc8b11ede05c866d1faea13f1000b68bee36'],
+      ['adapters/queued-social-source-authority.ts', 'cd1664d111f3d46d5d04717c87554380ff572552c67b26231aa4f5ed8b7a8fac'],
       ['adapters/collaboration-push-session.ts', '486ba36b3f88e4dac02eed3e2c416d649767b3c1a777d5b117afe56716adfe78'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
@@ -509,7 +516,7 @@ describe('Identity access project-worker startup native plan cutover', () => {
 });
 
 describe('Identity access read-tail r36 retirement check', () => {
-  test('retirement:ts-statements pins the current owner count of 9', () => {
+  test('retirement:ts-statements pins the current owner count of 3', () => {
     let total = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -520,6 +527,6 @@ describe('Identity access read-tail r36 retirement check', () => {
     };
     walk(srcRoot);
     expect(total).toBeLessThan(454);
-    expect(total).toBe(9);
+    expect(total).toBe(3);
   });
 });

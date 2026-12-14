@@ -266,6 +266,13 @@ pub const PC_GUARD_SOCIAL_ASSIGNMENT_HEAD: &str = "pc_guard_social_assignment_he
 pub const PC_GUARD_PMS_SOURCE_READABLE_HEAD: &str = "pc_guard_pms_source_readable_head";
 pub const PC_GUARD_ORG_CHANNEL_ASSIGNMENT: &str = "pc_guard_org_channel_assignment";
 pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";
+pub const PC_TAIL_R34_MEMBER_VERSION_CAST: &str = "pc_tail_r34_member_version_cast";
+pub const PC_TAIL_R34_MEMBER_VERSION_PLAIN: &str = "pc_tail_r34_member_version_plain";
+pub const PC_TAIL_R34_MEMBER_VERSION_GRANT: &str = "pc_tail_r34_member_version_grant";
+pub const PC_TAIL_R34_MEMBER_VERSION_REPORT: &str = "pc_tail_r34_member_version_report";
+pub const PC_TAIL_R34_MEMBER_VERSION_INTERP_HEAD: &str = "pc_tail_r34_member_version_interp_head";
+pub const PC_TAIL_R35_HR_SEAT_HEAD: &str = "pc_tail_r35_hr_seat_head";
+pub const PC_TAIL_R36_REVOKED_SESSION_HEAD: &str = "pc_tail_r36_revoked_session_head";
 pub const PC_SAME_PERSON_QUERY: &str = "pc_same_person_query";
 pub const PC_MEMBER_FOR_SHARE: &str = "pc_member_for_share";
 pub const PC_ASSIGNMENT_ACTIVE_QUERY: &str = "pc_assignment_active_query";
@@ -1676,6 +1683,18 @@ pub const SQL_GUARD_ORG_CHANNEL_ASSIGNMENT: &str =
     "EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =
     "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";
+pub const SQL_TAIL_R34_MEMBER_VERSION_CAST: &str =
+    "SELECT version FROM iam_members WHERE company_id=?::text AND user_id=?::text";
+pub const SQL_TAIL_R34_MEMBER_VERSION_PLAIN: &str =
+    "SELECT version FROM iam_members WHERE company_id=? AND user_id=?";
+pub const SQL_TAIL_R34_MEMBER_VERSION_GRANT: &str =
+    "SELECT version FROM iam_members WHERE company_id=grant_row.company_id AND user_id=grant_row.user_id";
+pub const SQL_TAIL_R34_MEMBER_VERSION_REPORT: &str =
+    "SELECT m.version FROM iam_members m WHERE m.company_id=g.company_id AND m.user_id=g.user_id";
+pub const SQL_TAIL_R34_MEMBER_VERSION_INTERP_HEAD: &str =
+    "SELECT version FROM iam_members m WHERE m.company_id=";
+pub const SQL_TAIL_R35_HR_SEAT_HEAD: &str = "SELECT 1";
+pub const SQL_TAIL_R36_REVOKED_SESSION_HEAD: &str = "SELECT 1 FROM ";
 /// Fixed probes and caller-lock reads shared by the IAM command, grant,
 /// lifecycle, technology and directory transports. The caller still opens its
 /// own unit; these rows only pin bytes, bind order and the original lock shape.
@@ -2709,6 +2728,13 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
         PC_GUARD_PMS_SOURCE_READABLE_HEAD => (SQL_GUARD_PMS_SOURCE_READABLE_HEAD, &[]),
         PC_GUARD_ORG_CHANNEL_ASSIGNMENT => (SQL_GUARD_ORG_CHANNEL_ASSIGNMENT, &[]),
         PC_GUARD_REVOKED_SESSION_PROBE_HEAD => (SQL_GUARD_REVOKED_SESSION_PROBE_HEAD, &[]),
+        PC_TAIL_R34_MEMBER_VERSION_CAST => (SQL_TAIL_R34_MEMBER_VERSION_CAST, &[]),
+        PC_TAIL_R34_MEMBER_VERSION_PLAIN => (SQL_TAIL_R34_MEMBER_VERSION_PLAIN, &[]),
+        PC_TAIL_R34_MEMBER_VERSION_GRANT => (SQL_TAIL_R34_MEMBER_VERSION_GRANT, &[]),
+        PC_TAIL_R34_MEMBER_VERSION_REPORT => (SQL_TAIL_R34_MEMBER_VERSION_REPORT, &[]),
+        PC_TAIL_R34_MEMBER_VERSION_INTERP_HEAD => (SQL_TAIL_R34_MEMBER_VERSION_INTERP_HEAD, &[]),
+        PC_TAIL_R35_HR_SEAT_HEAD => (SQL_TAIL_R35_HR_SEAT_HEAD, &[]),
+        PC_TAIL_R36_REVOKED_SESSION_HEAD => (SQL_TAIL_R36_REVOKED_SESSION_HEAD, &[]),
         PC_SAME_PERSON_QUERY => (
             SQL_SAME_PERSON_QUERY,
             &[Bind::Text, Bind::Text, Bind::Text],
@@ -4361,6 +4387,27 @@ mod tests {
             );
         }
         assert!(plan(PC_GUARD_ASSIGNMENT_READ_HEAD, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn next_read_family_seven_pins_tail_probe_statements() {
+        let cases: [(&str, &str, &str, usize, Vec<Value>); 7] = [
+            (PC_TAIL_R34_MEMBER_VERSION_CAST, SQL_TAIL_R34_MEMBER_VERSION_CAST, "5190c1793ffaed8fd14c979781ee7d3cef883fcd05f4e3d10cad5f5acda0c558", 76, vec![]),
+            (PC_TAIL_R34_MEMBER_VERSION_PLAIN, SQL_TAIL_R34_MEMBER_VERSION_PLAIN, "f2ad98ba42f861a1fbde3cd0aa1a03414013eaed46561e5e836b5e9d43d5e1b3", 64, vec![]),
+            (PC_TAIL_R34_MEMBER_VERSION_GRANT, SQL_TAIL_R34_MEMBER_VERSION_GRANT, "0e0a94e478551bc5f432543beb5fdc2d449d6821f46a05e88619139e276d4c50", 99, vec![]),
+            (PC_TAIL_R34_MEMBER_VERSION_REPORT, SQL_TAIL_R34_MEMBER_VERSION_REPORT, "da42b513f9fa635d8bf16f438685922cfef8720868bbb901902be2a4e56586b7", 91, vec![]),
+            (PC_TAIL_R34_MEMBER_VERSION_INTERP_HEAD, SQL_TAIL_R34_MEMBER_VERSION_INTERP_HEAD, "03e3833f414bb75b9bc059ed7bd7180a8cad41bfdb8e7f89381d906c4389a55c", 53, vec![]),
+            (PC_TAIL_R35_HR_SEAT_HEAD, SQL_TAIL_R35_HR_SEAT_HEAD, "e004ebd5b5532a4b85984a62f8ad48a81aa3460c1ca07701f386135d72cdecf5", 8, vec![]),
+            (PC_TAIL_R36_REVOKED_SESSION_HEAD, SQL_TAIL_R36_REVOKED_SESSION_HEAD, "a7becb1c19c5c53b30f210e5b690aee231a1cafbcfc1ab5f67d47c2dd896a3f1", 14, vec![]),
+        ];
+        for (kind, sql, sha, bytes, values) in &cases {
+            let planned = plan(kind, values).unwrap();
+            assert_eq!(planned.sql, *sql, "{kind}");
+            assert_eq!(planned.sql.len(), *bytes, "{kind}");
+            assert_eq!(sha256(planned.sql), *sha, "{kind}");
+            assert!(planned.sql.starts_with("SELECT "), "{kind}");
+        }
+        assert!(plan(PC_TAIL_R34_MEMBER_VERSION_PLAIN, &[Value::from("company-1")]).is_err());
     }
 
     #[test]
