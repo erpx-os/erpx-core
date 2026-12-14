@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 vi.mock('server-only', () => ({}));
 const workflow = vi.hoisted(() => ({ assertion: vi.fn(), assertionPlan: vi.fn() }));
 vi.mock('@erpx/workflow-server/public/command-assertions', () => ({ assertion: workflow.assertion, assertionPlan: workflow.assertionPlan }));
@@ -20,6 +21,7 @@ import {
   nativeCrmReadAll,
   nativeCrmReadFirst,
   nativeCrmGuard,
+  crmCurrentAuthorityGuards,
 } from '../../../modules/crm/server/src/adapters/native-crm-read';
 import { nativeCrmCollaborationLead } from '../../../modules/crm/server/src/adapters/native-crm-collaboration-lead';
 import { nativeCrmAttachmentAccountPolicy, nativeCrmAttachmentOpportunityPolicy } from '../../../modules/crm/server/src/adapters/native-crm-attachment-policy';
@@ -376,6 +378,95 @@ describe('native CRM workspace read registry', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
     expect(String(url)).toContain('/api/v1/holdings/acme/crm/command-plan');
     expect(JSON.parse(init.body as string)).toEqual({ kind: 'crm_guard_attachment_account_version', values, now: expect.any(Number) });
+  });
+
+  it('registers the authority guard kinds with identity-identical conditions', () => {
+    const registry = src('native_guard_sql.rs');
+    const authorityGuards: Array<[string, number, string]> = [
+      ['WORKFLOW_CONTEXT', 6, 'a16491f19581c09f922861a5fca304fc9a5445ad9bb4c87ba4e2e606eae4adb9'],
+      ['WORKFLOW_ASSIGNMENT_VERSION', 7, '42cd0da86c36cddf59f2244094b5217c3df429282abb1f5bff29686863c48f8c'],
+      ['IAM_CURRENT_AUTHORITY', 21, 'f89c859622dcafe1bfea89a642da2c828f36743e02c387c9b927e0be0d596a75'],
+      ['HR_APPOINTMENT', 4, '2f451c09af61404c8bb9e67629be7f41c9d863dcaeff57d8e449e897ea3cc1ff'],
+    ];
+    for (const [suffix, binds, hash] of authorityGuards) {
+      const kind = `crm_guard_${suffix.toLowerCase()}`;
+      expect(registry).toContain(`pub const CRM_GUARD_${suffix}: &str = "${kind}";`);
+      expect(registry).toMatch(new RegExp(`kind: CRM_GUARD_${suffix},[\\s\\S]*?bind_count: ${binds},`));
+      const condition = guardLiteral(suffix);
+      expect(condition.split('?').length - 1, suffix).toBe(binds);
+      expect(createHash('sha256').update(condition).digest('hex'), suffix).toBe(hash);
+    }
+  });
+
+  it('registers the bound locks and the assertion-clear write', () => {
+    const locks = src('native_lock_sql.rs');
+    const boundLocks: Array<[string, string, string, number]> = [
+      ['WORKFLOW_ACTIVE_CONTEXT', 'crm_lock_workflow_active_context', 'SELECT session_id FROM active_work_contexts WHERE session_id=? AND company_id=? FOR UPDATE', 2],
+      ['ASSIGNMENT_SHARE', 'crm_lock_assignment_share', 'SELECT id FROM assignments WHERE id=? FOR SHARE', 1],
+      ['FINANCE_BOOK_PROJECTION_IMMEDIATE', 'crm_lock_finance_book_projection_immediate', 'SET CONSTRAINTS finance_book_projection IMMEDIATE', 0],
+      ['FINANCE_BOOK_PROJECTION_DEFERRED', 'crm_lock_finance_book_projection_deferred', 'SET CONSTRAINTS finance_book_projection DEFERRED', 0],
+      ['FINANCE_ALL_CONSTRAINTS_IMMEDIATE', 'crm_lock_finance_all_constraints_immediate', 'SET CONSTRAINTS ALL IMMEDIATE', 0],
+    ];
+    for (const [suffix, kind, sql, binds] of boundLocks) {
+      expect(locks).toContain(`pub const CRM_LOCK_${suffix}: &str = "${kind}";`.replace(`&str = "${kind}"`, /_IMMEDIATE$|_DEFERRED$/.test(suffix) ? `&str =\n    "${kind}"` : `&str = "${kind}"`));
+      expect(locks).toContain(`sql: "${sql}"`);
+      expect(locks).toMatch(new RegExp(`kind: CRM_LOCK_${suffix},[\\s\\S]*?bind_count: ${binds},`));
+    }
+    const writes = src('native_read_sql.rs');
+    expect(writes).toContain('pub const CRM_WRITE_COMMAND_ASSERTION_CLEAR: &str = "crm_write_command_assertion_clear";');
+    expect(writes).toContain('DELETE FROM command_assertions WHERE command_id=?');
+    expect(writes).toMatch(/kind: CRM_WRITE_COMMAND_ASSERTION_CLEAR,[\s\S]*?bind_count: 1,/);
+  });
+
+  it('builds authority guards in producer order with producer binds and conditionals', async () => {
+    const fetchMock = stubFetch({ data: { statements: [{ sql: plannedSql, values: [] }] } });
+    const { db } = fakeDb();
+    const actor = {
+      authority: { sessionId: 'session-1', revision: 9, assignmentVersion: 5 },
+      iam: { queuedAssignmentVersion: 4, identityVersion: 7, emergencyUntil: 1700000000000, roleRevision: 2, hrAppointmentVersion: 3 },
+      companyId: 'company', userId: 'user-1', assignmentId: 'assign-1', role: 'role-1', branchId: 'branch-1', departmentId: 'dept-1',
+    };
+    const descriptors = await crmCurrentAuthorityGuards(db as never, actor as never, 'command-1', 'company');
+    const allCalls = fetchMock.mock.calls as unknown as Array<[URL, RequestInit]>;
+    const lockBodies = allCalls.map(([url, init]) => ({ url: String(url), body: JSON.parse(init.body as string) as { kind: string; values: unknown[] } }));
+    expect(lockBodies.map(call => [call.url, call.body.kind, call.body.values])).toEqual([
+      [expect.stringContaining('/api/v1/holdings/acme/crm/lock-plan'), 'crm_lock_workflow_active_context', ['session-1', 'company']],
+      [expect.stringContaining('/api/v1/holdings/acme/crm/lock-plan'), 'crm_lock_assignment_share', ['assign-1']],
+    ]);
+    const guards = descriptors.filter(item => (item as unknown as { __nativeWrite?: boolean }).__nativeWrite);
+    expect(guards).toHaveLength(4);
+    for (const guard of guards) await guard.run();
+    expect(workflow.assertionPlan.mock.calls.map(call => [call[1], call[2]])).toEqual([
+      ['command-1', 'work-context'],
+      ['command-1', 'assignment-version'],
+      ['command-1', 'iam-current-authority'],
+      ['command-1', 'hr-appointment-current'],
+    ]);
+    const guardBodies = allCalls.slice(2).map(([, init]) => JSON.parse(init.body as string) as { kind: string; values: unknown[] });
+    expect(guardBodies.map(body => [body.kind, body.values])).toEqual([
+      ['crm_guard_workflow_context', ['session-1', 'company', 'user-1', 'assign-1', 9, 5]],
+      ['crm_guard_workflow_assignment_version', ['assign-1', 5, 'user-1', 'role-1', 'company', 'branch-1', 'dept-1']],
+      ['crm_guard_iam_current_authority', ['session-1', 'company', 'user-1', 4, 'assign-1', 4, 'assign-1', 'company', 'user-1', 7, 7, 1700000000000, 1700000000000, 7, 'company', 'user-1', 7, 'role-1', 'company', 2, 2]],
+      ['crm_guard_hr_appointment', ['company', 'company', 3, 'user-1']],
+    ]);
+  });
+
+  it('omits workflow locks and guards without authority and the HR guard without its version', async () => {
+    const fetchMock = stubFetch({ data: { statements: [{ sql: plannedSql, values: [] }] } });
+    const { db } = fakeDb();
+    const actor = {
+      authority: undefined,
+      iam: { queuedAssignmentVersion: 4, identityVersion: 7, emergencyUntil: null, roleRevision: 2 },
+      companyId: 'company', userId: 'user-1', assignmentId: 'assign-1', role: 'role-1', branchId: null, departmentId: null,
+    };
+    const descriptors = await crmCurrentAuthorityGuards(db as never, actor as never, 'command-2', 'company');
+    expect(fetchMock).not.toHaveBeenCalled();
+    const guards = descriptors.filter(item => (item as unknown as { __nativeWrite?: boolean }).__nativeWrite);
+    expect(guards).toHaveLength(1);
+    await guards[0]!.run();
+    expect(workflow.assertionPlan.mock.calls.map(call => call[2])).toEqual(['iam-current-authority']);
+    const body = JSON.parse(((fetchMock.mock.calls as unknown as Array<[URL, RequestInit]>)[0]!)[1].body as string) as { kind: string; values: unknown[] };
+    expect(body).toMatchObject({ kind: 'crm_guard_iam_current_authority', values: [null, 'company', 'user-1', 4, 'assign-1', 4, 'assign-1', 'company', 'user-1', 7, 7, null, null, 7, 'company', 'user-1', 7, 'role-1', 'company', 2, 2] });
   });
 
   it('leaves no retired attachment, identity or analytics SQL in the adapters', () => {

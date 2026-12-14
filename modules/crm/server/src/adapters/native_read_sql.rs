@@ -144,9 +144,19 @@ const WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP: NativeWriteStatement = NativeWr
     bind_count: 3,
 };
 
+/// Native successor of the workflow command-assertion cleanup statement.
+pub const CRM_WRITE_COMMAND_ASSERTION_CLEAR: &str = "crm_write_command_assertion_clear";
+const SQL_WRITE_COMMAND_ASSERTION_CLEAR: &str = r#"DELETE FROM command_assertions WHERE command_id=?"#;
+const WRITE_COMMAND_ASSERTION_CLEAR: NativeWriteStatement = NativeWriteStatement {
+    kind: CRM_WRITE_COMMAND_ASSERTION_CLEAR,
+    sql: SQL_WRITE_COMMAND_ASSERTION_CLEAR,
+    bind_count: 1,
+};
+
 const WRITES: &[NativeWriteStatement] = &[
     WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP,
     WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP,
+    WRITE_COMMAND_ASSERTION_CLEAR,
 ];
 
 /// Resolve an allow-listed owner write kind. Write kinds are never reads.
@@ -777,6 +787,16 @@ mod tests {
         );
         assert!(write_statement("crm_rd_collab_notification_lead").is_none());
         assert!(write_statement("crm_write_not_registered").is_none());
+    }
+
+    #[test]
+    fn command_assertion_clear_matches_retired_owner_statement() {
+        let write = write_statement(CRM_WRITE_COMMAND_ASSERTION_CLEAR).expect("write kind");
+        assert_eq!(write.sql, "DELETE FROM command_assertions WHERE command_id=?");
+        assert_eq!(write.bind_count, 1);
+        assert_eq!(write.sql.matches('?').count(), 1);
+        assert!(is_write(CRM_WRITE_COMMAND_ASSERTION_CLEAR));
+        assert!(read_statement(CRM_WRITE_COMMAND_ASSERTION_CLEAR).is_none());
     }
 
 }

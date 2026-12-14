@@ -143,7 +143,10 @@ describe('crm read-tail r43 scalar-subquery head folded into canonical select-bo
     expect(p).not.toContain('crmCaseEventReceiptWitnessSql');
     expect(src('record-purchases.ts')).not.toContain('const nativeIds=');
     expect(src('record_source_scope.rs')).toContain('pub const NATIVE_IDS');
-    expect(src('attachment-purchases.ts')).toContain('await nativeClearCommandAssertions(database, actor.companyId, key)');
+    expect(src('attachment-purchases.ts')).toContain("nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[key])");
+    expect(src('attachment-purchases.ts')).not.toContain('nativeClearCommandAssertions');
+    expect(src('purchases.ts')).toContain("nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[item.key])");
+    expect(src('purchases.ts')).not.toContain('nativeClearCommandAssertions');
     expect(src('analytics.ts')).not.toContain('(SELECT MIN(stay.checked_in_at) FROM (${crmHotelAnalyticsStays}) stay');
     expect(src('analytics.ts')).toContain('crm_rd_analytics_base_rows_scoped');
     for (const [file, token] of [

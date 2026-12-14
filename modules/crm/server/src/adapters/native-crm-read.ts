@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
+import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 /**
@@ -125,7 +126,7 @@ export async function nativeCrmLock(
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<SqlStatement[]> {
-  if (!/^crm_lock_[a-z0-9_]{1,100}$/.test(kind) || values.length !== 0) return unavailable();
+  if (!/^crm_lock_[a-z0-9_]{1,100}$/.test(kind) || values.length > 64) return unavailable();
   return [nativeStatement(db, await plan(kind, values, 'lock-plan'))];
 }
 
@@ -216,4 +217,28 @@ export function nativeCrmWriteStatement(
     async raw<T = unknown[]>(): Promise<T[]> { return [] as T[]; },
   };
   return descriptor as unknown as SqlStatement;
+}
+
+/** Current-authority lock and guard descriptors in producer order: the
+ * workflow context and assignment-version pair (only with a live authority),
+ * then the IAM current-authority guard and the conditional HR appointment
+ * guard. Step names and bind arrays are copied verbatim from the retired
+ * workflow and IAM producers; the caller appends its assertion-clear write. */
+export async function crmCurrentAuthorityGuards(
+  db: SqlDatabase,
+  actor: WorkContext,
+  key: string,
+  companyId: string,
+): Promise<SqlStatement[]> {
+  const guards: SqlStatement[] = [];
+  if (actor.authority) {
+    guards.push(...await nativeCrmLock('crm_lock_workflow_active_context', [actor.authority.sessionId, actor.companyId], db));
+    guards.push(nativeCrmGuard('crm_guard_workflow_context', key, 'work-context', [actor.authority.sessionId, actor.companyId, actor.userId, actor.assignmentId, actor.authority.revision, actor.authority.assignmentVersion], db, companyId));
+    guards.push(...await nativeCrmLock('crm_lock_assignment_share', [actor.assignmentId], db));
+    guards.push(nativeCrmGuard('crm_guard_workflow_assignment_version', key, 'assignment-version', [actor.assignmentId, actor.authority.assignmentVersion, actor.userId, actor.role, actor.companyId, actor.branchId, actor.departmentId], db, companyId));
+  }
+  const iam = actor.iam;
+  guards.push(nativeCrmGuard('crm_guard_iam_current_authority', key, 'iam-current-authority', [actor.authority?.sessionId ?? null, actor.companyId, actor.userId, iam?.queuedAssignmentVersion ?? null, actor.assignmentId, iam?.queuedAssignmentVersion ?? null, actor.assignmentId, actor.companyId, actor.userId, iam?.identityVersion ?? null, iam?.identityVersion ?? null, iam?.emergencyUntil ?? null, iam?.emergencyUntil ?? null, iam?.identityVersion ?? null, actor.companyId, actor.userId, iam?.identityVersion ?? null, actor.role, actor.companyId, iam?.roleRevision ?? null, iam?.roleRevision ?? null], db, companyId));
+  if (iam?.hrAppointmentVersion !== undefined) guards.push(nativeCrmGuard('crm_guard_hr_appointment', key, 'hr-appointment-current', [actor.companyId, actor.companyId, iam.hrAppointmentVersion, actor.userId], db, companyId));
+  return guards;
 }

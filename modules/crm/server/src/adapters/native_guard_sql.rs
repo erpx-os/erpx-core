@@ -27,6 +27,18 @@ pub const CRM_GUARD_ATTACHMENT_FILE_ACCOUNT_SOURCE: &str = "crm_guard_attachment
 /// Native successor of the opportunity CRM file source witness guard.
 pub const CRM_GUARD_ATTACHMENT_FILE_OPPORTUNITY_SOURCE: &str = "crm_guard_attachment_file_opportunity_source";
 
+/// Native successor of the identity workflow context guard.
+pub const CRM_GUARD_WORKFLOW_CONTEXT: &str = "crm_guard_workflow_context";
+
+/// Native successor of the identity workflow assignment-version guard.
+pub const CRM_GUARD_WORKFLOW_ASSIGNMENT_VERSION: &str = "crm_guard_workflow_assignment_version";
+
+/// Native successor of the identity IAM current-authority guard.
+pub const CRM_GUARD_IAM_CURRENT_AUTHORITY: &str = "crm_guard_iam_current_authority";
+
+/// Native successor of the identity HR appointment guard.
+pub const CRM_GUARD_HR_APPOINTMENT: &str = "crm_guard_hr_appointment";
+
 const GUARDS: &[NativeGuardStatement] = &[
     NativeGuardStatement {
         kind: CRM_GUARD_ATTACHMENT_ACCOUNT_VERSION,
@@ -76,6 +88,43 @@ const GUARDS: &[NativeGuardStatement] = &[
  WHERE opportunity.id=? AND lead.company_id=? AND (?::text IS NULL OR lead.branch_id=?) AND (?::text IS NULL OR lead.department_id=?))::jsonb=?::jsonb"#,
         bind_count: 7,
     },
+    NativeGuardStatement {
+        kind: CRM_GUARD_WORKFLOW_CONTEXT,
+        condition: r#"EXISTS(SELECT 1 FROM active_work_contexts WHERE session_id=? AND company_id=? AND user_id=? AND assignment_id=? AND revision=? AND assignment_version=? AND expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#,
+        bind_count: 6,
+    },
+    NativeGuardStatement {
+        kind: CRM_GUARD_WORKFLOW_ASSIGNMENT_VERSION,
+        condition: r#"EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=? AND a.user_id=? AND a.role=? AND a.company_id=?
+         AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+         AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=?) OR (a.scope_kind='department' AND a.scope_node_id=?))
+         AND EXISTS(SELECT 1 FROM (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) c WHERE c.id=a.company_id AND c.status='active')
+         AND (a.scope_kind='holding' OR EXISTS(SELECT 1 FROM (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.status='active'
+           AND (n.branch_id IS NULL OR EXISTS(SELECT 1 FROM (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) b WHERE b.id=n.branch_id AND b.company_id=a.company_id AND b.status='active')))))"#,
+        bind_count: 7,
+    },
+    NativeGuardStatement {
+        kind: CRM_GUARD_IAM_CURRENT_AUTHORITY,
+        condition: r#"
+ NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=?::text AND company_id=?::text AND user_id=?::text)
+ AND (?::integer IS NULL OR EXISTS(SELECT 1 FROM assignments WHERE id=?::text AND version=?::bigint))
+ AND iam_assignment_active(?::text,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+ AND NOT EXISTS(SELECT 1 FROM iam_members m LEFT JOIN iam_identities i ON i.id=m.identity_id LEFT JOIN iam_connections c ON c.id=m.connection_id WHERE m.company_id=?::text AND m.user_id=?::text AND (m.status!='active' OR (?::integer IS NOT NULL AND m.version!=?::bigint) OR (m.login_policy='directory' AND (i.enabled IS DISTINCT FROM true OR c.status IS DISTINCT FROM 'active' OR i.observed_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint-300000))))
+ AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+ AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=?::text AND user_id=?::text),0)=?::bigint)
+ AND EXISTS(SELECT 1 FROM iam_roles WHERE id=?::text AND company_id IN ('*',?::text) AND status='active' AND (?::integer IS NULL OR published_revision=?::bigint))
+"#,
+        bind_count: 21,
+    },
+    NativeGuardStatement {
+        kind: CRM_GUARD_HR_APPOINTMENT,
+        condition: r#" EXISTS(
+      SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL
+      JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active'
+      WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint
+      AND iam_same_person(p.user_id,?,s.company_id))"#,
+        bind_count: 4,
+    },
 ];
 
 /// Resolve an owner guard condition. `None` for every unregistered
@@ -111,5 +160,21 @@ mod tests {
         }
         assert!(!is_guard("crm_rd_native_identity_exists"));
         assert!(guard_statement("crm_guard_not_registered").is_none());
+    }
+
+    #[test]
+    fn authority_guards_pin_bind_counts() {
+        let cases = [
+            (CRM_GUARD_WORKFLOW_CONTEXT, 6usize),
+            (CRM_GUARD_WORKFLOW_ASSIGNMENT_VERSION, 7usize),
+            (CRM_GUARD_IAM_CURRENT_AUTHORITY, 21usize),
+            (CRM_GUARD_HR_APPOINTMENT, 4usize),
+        ];
+        for (kind, bind_count) in cases {
+            let guard = guard_statement(kind).expect(kind);
+            assert_eq!(guard.bind_count, bind_count, "{kind}");
+            assert_eq!(guard.condition.matches('?').count(), bind_count, "{kind}");
+            assert!(is_guard(kind), "{kind}");
+        }
     }
 }

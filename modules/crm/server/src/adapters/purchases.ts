@@ -1,11 +1,9 @@
 import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
-import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
 import {randomUUID} from "node:crypto";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
-import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
-import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
+import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, purchaseCommandBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-command-boundary";
 import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
@@ -20,7 +18,7 @@ import {crmHotelSourceReadLocks} from "@erpx/pms-server/public/crm-purchase-sour
 import {crmMarketingSourceReadLocks,marketingCandidateLeadInput,marketingActionSchema} from "@erpx/marketing-server/public/crm-purchase-sources";
 import type {Row} from '@erpx/commerce-server/public/commerce';
 import {crmLeadSchema,type CRMLeadInput} from "@erpx/crm-server/domain/leads";
-import {nativeCrmReadFirst,nativeCrmLock} from './native-crm-read';
+import {nativeCrmReadFirst,nativeCrmLock,nativeCrmWriteStatement,crmCurrentAuthorityGuards} from './native-crm-read';
 
 type CRMPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
 export type CRMPurchaseTarget={kind:"lead"|"activity"|"account"|"contact"|"guest-link";id:string};
@@ -67,7 +65,7 @@ export async function requireCRMCurrentAuthority(database:SqlDatabase,actor:Work
   const row=await nativeCrmReadFirst<{allowed:boolean}>(scopeReadKind(currentScopeReads,permission),[actor.assignmentId,actor.userId,actor.role,scope.company_id,scope.branch_id,scope.department_id],database);
   if(!row?.allowed)throw new ApiError(403,"CRM_ACCESS_CHANGED","The original sales assignment is no longer current.");
  }
- await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
+ await executeWithNativeEffects(database, [...await crmCurrentAuthorityGuards(database,actor,key,actor.companyId),nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[key])], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
 export async function crmSourceAccess(database:SqlDatabase,actor:WorkContext,target?:CRMPurchaseTarget):Promise<CRMPurchaseControls|undefined>{
  const mode=await commercePackageEnforcementMode();if(mode==="disabled")return undefined;
@@ -116,7 +114,7 @@ export async function withCRMPurchasedCommand<Result>(actor:WorkContext,command:
    if(opportunity&&(await nativeCrmReadFirst<{witness:string}>('crm_rd_purchase_opportunity_witness',[command.target.id,actor.companyId],database))?.witness!==opportunity.witness)throw new ApiError(409,'CRM_SOURCE_CHANGED','The actual linked opportunity source changed before commit.');
    await requireCRMCurrentAuthority(database,actor,permissions,key,current);
    if(command.eligibleOwner&&!receipt){const valid=await nativeCrmReadFirst(command.target.kind==='activity'?'crm_rd_lead_activity_eligible_owner':'crm_rd_lead_eligible_owner',[command.target.id,actor.companyId],database);if(!valid)throw new ApiError(409,'CRM_OWNER_CHANGED','The assigned original salesperson is no longer eligible.');}
-   const observed=await runPurchaseBoundary(database,(await Promise.all(boundaries.map(async item=>[...item.boundary.after, await nativeClearCommandAssertions(database, actor.companyId, item.key)]))).flat());boundaries[0]?.boundary.observe?.(observed);};
+   const observed=await runPurchaseBoundary(database,(await Promise.all(boundaries.map(async item=>[...item.boundary.after, nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[item.key])]))).flat());boundaries[0]?.boundary.observe?.(observed);};
   await check();composition.checks.push(check);return result;
  };
  if(provided){const ownedRuntime=owner as SqlDatabase&{assertActiveTransaction?:(database:SqlDatabase)=>void};if(!ownedRuntime.assertActiveTransaction)throw new ApiError(503,"CRM_TRANSACTION_OWNERSHIP_REQUIRED","CRM requires an active owned Holding transaction.");ownedRuntime.assertActiveTransaction(provided);return execute(provided);}
@@ -147,7 +145,7 @@ export async function crmMarketingCandidateTransaction<Result>(actor:WorkContext
    const final=await nativeCrmReadFirst<Row>('crm_rd_marketing_candidate',[id,actor.companyId],database),receipt=await replayCommand<Record<string,unknown>>(database,actor,key,"marketing.candidate.handoff",id,input),childId=`lead-${key}-crm`;
    if(!final||final.status!=="handed_off"||final.crm_lead_id!==childId||final.reviewed_by!==actor.userId||Number(final.version)!==input.expectedVersion+1||!receipt||receipt.crmLeadId!==childId||["form_id","form_version","contact_name","contact_detail","consent_evidence","attribution_json","brief","branch_id","department_id","created_by"].some(field=>final[field]!==candidate[field]))throw new ApiError(409,"CRM_HANDOFF_SOURCE_CHANGED","The original candidate handoff changed before commit.");
    const child=await replayCommand<Record<string,unknown>>(database,actor,`${key}-crm`,"crm.lead.create",childId,leadInput);if(!child||child.id!==childId)throw new ApiError(409,"CRM_HANDOFF_SOURCE_CHANGED","The exact child lead receipt is required.");
-   const observed=await runPurchaseBoundary(database,(await Promise.all(boundaries.map(async item=>[...item.boundary.after, await nativeClearCommandAssertions(database, actor.companyId, item.key)]))).flat());boundaries[0]?.boundary.observe?.(observed);
+   const observed=await runPurchaseBoundary(database,(await Promise.all(boundaries.map(async item=>[...item.boundary.after, nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[item.key])]))).flat());boundaries[0]?.boundary.observe?.(observed);
   });return result;
  });
 }
