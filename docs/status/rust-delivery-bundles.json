@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43323,
+    "revision": 43328,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:58:31.538Z",
-      "expiresAt": "2026-12-14T10:28:31.538Z",
+      "heartbeatAt": "2026-12-14T10:01:42.073Z",
+      "expiresAt": "2026-12-14T10:31:42.073Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -425041,7 +425041,7 @@
         "owner": "sales",
         "title": "sales package settlement plan-only reads to native execute",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -425056,21 +425056,37 @@
         "resources": [
           "lane:retire-sales-plan-package-settlement"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:00:07.871Z",
-          "heartbeatAt": "2026-12-14T10:00:07.871Z",
-          "expiresAt": "2026-12-14T10:30:07.871Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "9ce2e9fc32ee3ee9f33a0caa2f59fc71ba4ed58c",
+        "lastPushedSha": "9ce2e9fc32ee3ee9f33a0caa2f59fc71ba4ed58c",
+        "checks": [
+          {
+            "command": "cargo test -p erpx-sales-server --lib -- read_execute native_sales_read_sql (55 passed) + package_settlement_kinds_stay_plan_only_by_exemption (1 passed) + bun execute/literals/package-settlement 15 passed",
+            "result": "passed",
+            "sourceSha": "9ce2e9fc32ee3ee9f33a0caa2f59fc71ba4ed58c",
+            "note": "Zero-edit close: S4 plan-only exemption complete at HEAD (landed 8aad10e7e2). Pool paging rejected by frozen packet R8W369/R8W404 s4: settlement facts feed revision hash inside locked transaction."
+          },
+          {
+            "command": "retirement:ts-statements modules/sales/server/src/adapters/package-obligations.ts settlement nativeSalesReadAll sites",
+            "result": "passed",
+            "sourceSha": "9ce2e9fc32ee3ee9f33a0caa2f59fc71ba4ed58c",
+            "before": 1,
+            "after": 1,
+            "residual": [
+              {
+                "path": "modules/sales/server/src/adapters/package-obligations.ts",
+                "writes": 1,
+                "removalTaskId": "retire.sales.next-read-family-11",
+                "removalCondition": "S3 cursor-batched execute on the caller transaction connection lands in composition; settlement kinds then join READ_EXECUTE_KINDS and the locked caller switches off nativeSalesReadAll without pool paging."
+              }
+            ],
+            "note": "Classified retention S4: 1 executable settlement read site remains plan-only by frozen-packet exemption; before=after=1 at 9ce2e9fc32ee3ee9f33a0caa2f59fc71ba4ed58c."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
-        "nextAction": "R8W369 BLOCKER per frozen packet (plan-only/unbounded/locked caller; bound contract prep R8W404/R8W408). Evidence: .scratch/dev/lanes/R8W369/REPORT.md.",
+        "nextAction": "done; fam11 claimed next",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
           "agentId": "muse-lead",
@@ -429098,7 +429114,7 @@
       {
         "goalId": "G4",
         "owner": "sales",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.sales.plan-calendar-facts",
           "retire.sales.plan-followup-history",
@@ -429106,7 +429122,14 @@
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T10:03:06.979Z",
+          "heartbeatAt": "2026-12-14T10:03:06.979Z",
+          "expiresAt": "2026-12-14T10:33:06.979Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -444416,20 +444439,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3657,
-      "migratedPackets": 3545,
+      "migratedPackets": 3546,
       "statusCounts": {
-        "pending": 16,
+        "pending": 15,
         "in_progress": 1,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3545,
+        "migrated": 3546,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T10:00:07.881Z",
+    "updatedAt": "2026-12-14T10:03:06.988Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
