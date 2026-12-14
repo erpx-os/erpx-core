@@ -346,6 +346,24 @@ pub fn inputs_changed() -> BusinessError {
     )
 }
 
+/// Retained `releaseAcceptance` Company-scope refusal.
+pub fn company_workspace_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "RELEASE_REVIEW_AUTHORITY_REQUIRED",
+        "Open the Company workspace.",
+    )
+}
+
+/// Retained `releaseAcceptance` refusal when no criterion permission holds.
+pub fn review_assignment_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "RELEASE_REVIEW_AUTHORITY_REQUIRED",
+        "A release review assignment is required.",
+    )
+}
+
 pub fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "RELEASE_NOT_FOUND", "Release not found.")
 }

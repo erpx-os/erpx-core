@@ -104,6 +104,18 @@ impl ReleaseScopeVersion {
             Self::Legal => LEGAL_CRITERIA,
         }
     }
+
+    /// `(id, label, owner, permission)` criteria in retained order, from
+    /// `criteriaForScope(scope)` in production-scope.ts. The release
+    /// status payload spreads the full criterion object, so the GET
+    /// assembly needs the label and owner the `(id, permission)` table
+    /// does not carry.
+    pub fn criterion_details(&self) -> &'static [(&'static str, &'static str, &'static str, &'static str)] {
+        match self {
+            Self::Production => PRODUCTION_CRITERION_DETAILS,
+            Self::Legal => LEGAL_CRITERION_DETAILS,
+        }
+    }
 }
 
 const PRODUCTION_CRITERIA: &[(&str, &str)] = &[
@@ -132,6 +144,38 @@ const LEGAL_CRITERIA: &[(&str, &str)] = &[
     ("legal_ai", "legal.manage"),
     ("legal_release", "organization.manage"),
     ("legal_operations", "organization.manage"),
+];
+
+/// `(id, label, owner, permission)` mirroring `releaseCriteria` in
+/// `platform/catalogue/src/production-scope.ts` field for field.
+const PRODUCTION_CRITERION_DETAILS: &[(&str, &str, &str, &str)] = &[
+    ("documentation", "Current plan, contracts, links and evidence checksums", "Engineering", "organization.manage"),
+    ("hotel", "Staff booking through Night Audit, corrections and checkout", "Hotel manager", "pms.approve"),
+    ("crm_analytics", "Reviewed identities, lead to confirmed Sales or PMS outcome, posted net revenue, repeat business and scoped CRM reports", "Sales / Hotel manager", "commerce.approve"),
+    ("marketing_analytics", "Form intake, campaign/source evidence, first and last touch, explicit posted costs and scoped Marketing reports", "Marketing / Finance", "records.write"),
+    ("restaurant", "Kitchen, stock, verified tenders, room charge, refunds and shift close", "Restaurant manager / Finance", "pos.approve"),
+    ("procurement", "Request, RFQ, PO, partial receipt, invoice match and supplier reconciliation", "Purchasing / Finance", "organization.manage"),
+    ("hr", "Employment, reporting manager, access, roster, time, leave, OT and payroll handoff", "HR", "people.manage"),
+    ("thai_payroll", "Independent Thai statutory expected results for every agreed employee group", "Thai payroll specialist", "payroll.approve"),
+    ("ai", "Human-confirmed purchase drafts and source-linked day-close assistance, including provider failure", "AI / Source owners", "organization.manage"),
+    ("money_access", "Independent approval, stale/repeated commands, revoked access and cross-company denial", "Finance / IT", "finance.approve"),
+    ("release", "Lint, typecheck, integration, migration upgrade and production browser acceptance", "Engineering / QA", "organization.manage"),
+    ("operations", "Off-machine restore (RPO 1h / RTO 4h), rollback and failed-job alerts", "Operations / IT", "organization.manage"),
+    ("hotel_signoff", "Real hotel configuration and two consecutive reconciled day closes", "Hotel manager", "pms.approve"),
+    ("payroll_signoff", "HR and Payroll sign-off after one independently reconciled full payroll cycle", "HR / Payroll", "payroll.approve"),
+    ("finance_signoff", "Finance sign-off on accounting, settlement and external filing controls", "Finance", "finance.approve"),
+];
+
+/// `(id, label, owner, permission)` mirroring `legalReleaseCriteria` in
+/// `platform/catalogue/src/production-scope.ts` field for field.
+const LEGAL_CRITERION_DETAILS: &[(&str, &str, &str, &str)] = &[
+    ("legal_workflows", "Scoped Legal UAT journeys, independent review and executed copies", "Legal owner / QA", "legal.manage"),
+    ("legal_content", "Named legal specialist accepts rules, templates, applicability and Company policy", "Thai legal specialist", "legal.manage"),
+    ("legal_access", "Current assignments, confidential membership and cross-Company denial", "IT / Legal reviewer", "organization.manage"),
+    ("legal_documents", "Quarantine, scanner, OCR, provenance, private files and legal holds", "IT / Legal reviewer", "legal.manage"),
+    ("legal_ai", "Company provider policy, citation evaluation, insufficient evidence and provider failure", "Legal specialist / AI owner", "legal.manage"),
+    ("legal_release", "Lint, typecheck, migration upgrade and isolated production browser acceptance", "Engineering / QA", "organization.manage"),
+    ("legal_operations", "Jobs, email, off-machine restore (RPO 1h / RTO 4h), rollback and alerts", "Operations / IT", "organization.manage"),
 ];
 
 /// `releaseRevisionTable(scope)` from the TS generator.
@@ -528,6 +572,26 @@ mod tests {
             .collect();
         assert_eq!(prod_criteria.as_slice(), ReleaseScopeVersion::Production.criteria());
         assert_eq!(prod.scope_version(), ReleaseScopeVersion::Production.version());
+        // The detailed tables carry the same ids/permissions in order;
+        // labels and owners mirror production-scope.ts verbatim.
+        for scope in [ReleaseScopeVersion::Production, ReleaseScopeVersion::Legal] {
+            let details: Vec<(&str, &str)> = scope
+                .criterion_details()
+                .iter()
+                .map(|(id, _, _, permission)| (*id, *permission))
+                .collect();
+            assert_eq!(details.as_slice(), scope.criteria());
+            assert!(scope
+                .criterion_details()
+                .iter()
+                .all(|(_, label, owner, _)| !label.is_empty() && !owner.is_empty()));
+        }
+        assert_eq!(ReleaseScopeVersion::Production.criterion_details().len(), 15);
+        assert_eq!(ReleaseScopeVersion::Legal.criterion_details().len(), 7);
+        assert_eq!(
+            ReleaseScopeVersion::Production.criterion_details()[1],
+            ("hotel", "Staff booking through Night Audit, corrections and checkout", "Hotel manager", "pms.approve")
+        );
 
         let legal = crate::adapters::legal_release::current_legal_release_catalogue().unwrap();
         let legal_criteria: Vec<(&str, &str)> = legal

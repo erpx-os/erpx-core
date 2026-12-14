@@ -8,13 +8,14 @@
 //! `native_release_acceptance_read`; status assembly over them is unchanged.
 
 use crate::public::native_release_acceptance_read::{
-    ReleaseEvidenceRow, ReleaseInputFacts, ReleaseRow,
+    ReleaseAcceptanceRead, ReleaseAcceptanceReadFuture, ReleaseEvidenceRow, ReleaseInputFacts,
+    ReleaseReviewRow, ReleaseRow, source_invalid,
 };
 use crate::adapters::native_release_acceptance_write::domain::{
     EvidenceBindInput, ReleaseAcceptanceActor, ReviewInput, RevokeInput, SubmitInput,
-    build_required, criterion_permission, criterion_scope, idempotency_conflict,
-    independent_review_required, inputs_changed, not_found, parse_scope, require_reviewer,
-    stale_version, superseded,
+    build_required, company_workspace_required, criterion_permission, criterion_scope,
+    idempotency_conflict, independent_review_required, inputs_changed, not_found, parse_scope,
+    require_reviewer, review_assignment_required, stale_version, superseded,
 };
 use crate::adapters::release_predicate::ReleaseScopeVersion;
 use erpx_platform_shared_server::public::BusinessError;
@@ -200,13 +201,12 @@ pub fn fingerprint(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
-async fn current_inputs<P: ReleaseAcceptanceWritePorts + ?Sized>(
-    ports: &mut P,
+fn inputs_from_facts(
     actor: &ReleaseAcceptanceActor,
     scope: ReleaseScopeVersion,
-) -> Result<ReleaseInputs, BusinessError> {
-    let facts = ports.input_facts(actor, scope).await?;
-    Ok(ReleaseInputs {
+    facts: ReleaseInputFacts,
+) -> ReleaseInputs {
+    ReleaseInputs {
         scope,
         software_version: actor.software_version.clone(),
         configuration_revision: facts.revision.map(|fact| fact.revision).unwrap_or(0),
@@ -215,7 +215,16 @@ async fn current_inputs<P: ReleaseAcceptanceWritePorts + ?Sized>(
         establishment_count: facts.branches.map(|fact| fact.count).unwrap_or(0),
         currency_compatible: scope == ReleaseScopeVersion::Legal
             || facts.currency.as_ref().is_some_and(|fact| fact.compatible),
-    })
+    }
+}
+
+async fn current_inputs<P: ReleaseAcceptanceWritePorts + ?Sized>(
+    ports: &mut P,
+    actor: &ReleaseAcceptanceActor,
+    scope: ReleaseScopeVersion,
+) -> Result<ReleaseInputs, BusinessError> {
+    let facts = ports.input_facts(actor, scope).await?;
+    Ok(inputs_from_facts(actor, scope, facts))
 }
 
 /// Retained `submitReleaseAcceptance`. Returns `{id, version: 1, state}`.
@@ -366,6 +375,227 @@ pub async fn bind_release_evidence<P: ReleaseAcceptanceWritePorts + ?Sized>(
         .await
 }
 
+/// Read ports behind the retained `releaseAcceptance` GET assembly. The
+/// native read family (`ReleaseAcceptanceRead`) satisfies this trait
+/// through the blanket impl below, so the composition backend serves the
+/// status from the same pool-backed reader as the private reads.
+pub trait ReleaseAcceptanceStatusPorts: Send + Sync {
+    fn input_facts<'a>(
+        &'a self,
+        company: &'a str,
+        scope: ReleaseScopeVersion,
+    ) -> ReleaseAcceptanceReadFuture<'a, ReleaseInputFacts>;
+
+    fn row<'a>(
+        &'a self,
+        company: &'a str,
+        release_id: Option<&'a str>,
+        scope: ReleaseScopeVersion,
+    ) -> ReleaseAcceptanceReadFuture<'a, Option<ReleaseRow>>;
+
+    fn latest<'a>(
+        &'a self,
+        company: &'a str,
+        scope: ReleaseScopeVersion,
+    ) -> ReleaseAcceptanceReadFuture<'a, Option<String>>;
+
+    fn reviews<'a>(
+        &'a self,
+        company: &'a str,
+        release_id: &'a str,
+        requested_by: &'a str,
+    ) -> ReleaseAcceptanceReadFuture<'a, Vec<ReleaseReviewRow>>;
+}
+
+impl<P: ReleaseAcceptanceRead + ?Sized> ReleaseAcceptanceStatusPorts for P {
+    fn input_facts<'a>(
+        &'a self,
+        company: &'a str,
+        scope: ReleaseScopeVersion,
+    ) -> ReleaseAcceptanceReadFuture<'a, ReleaseInputFacts> {
+        ReleaseAcceptanceRead::input_facts(self, company, scope)
+    }
+
+    fn row<'a>(
+        &'a self,
+        company: &'a str,
+        release_id: Option<&'a str>,
+        scope: ReleaseScopeVersion,
+    ) -> ReleaseAcceptanceReadFuture<'a, Option<ReleaseRow>> {
+        ReleaseAcceptanceRead::row(self, company, release_id, scope)
+    }
+
+    fn latest<'a>(
+        &'a self,
+        company: &'a str,
+        scope: ReleaseScopeVersion,
+    ) -> ReleaseAcceptanceReadFuture<'a, Option<String>> {
+        ReleaseAcceptanceRead::latest(self, company, scope)
+    }
+
+    fn reviews<'a>(
+        &'a self,
+        company: &'a str,
+        release_id: &'a str,
+        requested_by: &'a str,
+    ) -> ReleaseAcceptanceReadFuture<'a, Vec<ReleaseReviewRow>> {
+        ReleaseAcceptanceRead::reviews(self, company, release_id, requested_by)
+    }
+}
+
+fn inputs_value(inputs: &ReleaseInputs) -> Value {
+    json!({
+        "scopeVersion": inputs.scope.version(),
+        "softwareVersion": inputs.software_version,
+        "configurationRevision": inputs.configuration_revision,
+        "setupVersion": inputs.setup_version,
+        "setupAccepted": inputs.setup_accepted,
+        "establishmentCount": inputs.establishment_count,
+        "currencyCompatible": inputs.currency_compatible,
+    })
+}
+
+type CriterionDetail = (&'static str, &'static str, &'static str, &'static str);
+
+fn gate_value(
+    criterion: CriterionDetail,
+    state: &str,
+    reviewer_id: Option<&str>,
+    reason: Option<&str>,
+    reviewed_at: Option<i64>,
+) -> Value {
+    json!({
+        "id": criterion.0,
+        "label": criterion.1,
+        "owner": criterion.2,
+        "permission": criterion.3,
+        "state": state,
+        "reviewerId": reviewer_id,
+        "reason": reason,
+        "reviewedAt": reviewed_at,
+    })
+}
+
+/// Retained `releaseAcceptance` over `companyReleaseStatus`: the GET
+/// payload with gates, blockers and release row, behind the Company-scope
+/// and any-criterion-permission authority checks, in that order.
+pub async fn release_acceptance_status<P: ReleaseAcceptanceStatusPorts + ?Sized>(
+    ports: &P,
+    actor: &ReleaseAcceptanceActor,
+    release_id: Option<&str>,
+) -> Result<Value, BusinessError> {
+    if !actor.company_scope {
+        return Err(company_workspace_required());
+    }
+    let company = actor.company_id.as_str();
+    let row = ports
+        .row(company, release_id, ReleaseScopeVersion::Production)
+        .await?;
+    let scope = match &row {
+        Some(row) => parse_scope(&row.scope_version)?,
+        None => ReleaseScopeVersion::Production,
+    };
+    let facts = ports.input_facts(company, scope).await?;
+    let inputs = inputs_from_facts(actor, scope, facts);
+    let details = scope.criterion_details();
+    let result = match &row {
+        None => {
+            let gates: Vec<Value> = details
+                .iter()
+                .map(|criterion| gate_value(*criterion, "pending", None, None, None))
+                .collect();
+            let mut blockers: Vec<Value> = vec![json!("No release has been submitted for independent review.")];
+            if inputs.software_version == "unbuilt" {
+                blockers.push(json!("Use an isolated production release build for release acceptance."));
+            }
+            if !inputs.setup_accepted {
+                blockers.push(json!("Company setup needs current independent acceptance."));
+            }
+            if scope == ReleaseScopeVersion::Production && inputs.establishment_count != 1 {
+                blockers.push(json!("This release requires exactly one active establishment."));
+            }
+            if !inputs.currency_compatible {
+                blockers.push(json!("Company settings must use THB and Thai payroll jurisdiction."));
+            }
+            json!({
+                "state": "pending",
+                "inputs": inputs_value(&inputs),
+                "release": Value::Null,
+                "gates": gates,
+                "blockers": blockers,
+            })
+        }
+        Some(row) => {
+            let latest_id: Option<String> = if release_id.is_some() {
+                ports.latest(company, scope).await?
+            } else {
+                Some(row.id.clone())
+            };
+            let reviews = ports.reviews(company, &row.id, &row.requested_by).await?;
+            let gates: Vec<Value> = details
+                .iter()
+                .map(|criterion| {
+                    let review = reviews.iter().find(|entry| entry.criterion_id == criterion.0);
+                    let state = match review {
+                        Some(review) if review.authority_current => review.state.as_str(),
+                        _ => "pending",
+                    };
+                    gate_value(
+                        *criterion,
+                        state,
+                        review.map(|entry| entry.reviewer_id.as_str()),
+                        review.map(|entry| entry.reason.as_str()),
+                        review.map(|entry| entry.reviewed_at),
+                    )
+                })
+                .collect();
+            let mut blockers: Vec<Value> = Vec::new();
+            if latest_id.as_deref() != Some(row.id.as_str()) {
+                blockers.push(json!("A newer release superseded this acceptance."));
+            }
+            blockers.extend(input_blockers(row, &inputs).into_iter().map(|text| json!(text)));
+            blockers.extend(gates.iter().filter(|gate| gate["state"] != "passed").map(|gate| {
+                json!(format!("{}: independent acceptance pending.", gate["label"].as_str().unwrap_or_default()))
+            }));
+            let evidence: Value =
+                serde_json::from_str(&row.evidence_json).map_err(|_| source_invalid())?;
+            json!({
+                "state": if blockers.is_empty() { "passed" } else { "pending" },
+                "inputs": inputs_value(&inputs),
+                "release": {
+                    "id": row.id,
+                    "version": row.version,
+                    "requestedBy": row.requested_by,
+                    "reason": row.reason,
+                    "scopeVersion": row.scope_version,
+                    "softwareVersion": row.software_version,
+                    "configurationRevision": row.configuration_revision,
+                    "setupVersion": row.setup_version,
+                    "evidenceSha256": row.evidence_sha256,
+                    "evidence": evidence,
+                    "revokedAt": row.revoked_at,
+                    "createdAt": row.created_at,
+                },
+                "gates": gates,
+                "blockers": blockers,
+            })
+        }
+    };
+    let mut permissions: Vec<&str> = Vec::new();
+    for criterion in details {
+        if !permissions.contains(&criterion.3) {
+            permissions.push(criterion.3);
+        }
+    }
+    if !permissions.iter().any(|permission| actor.has_permission(permission)) {
+        return Err(review_assignment_required());
+    }
+    if release_id.is_some() && result["release"].is_null() {
+        return Err(not_found());
+    }
+    Ok(result)
+}
+
 pub fn conflict_error() -> BusinessError {
     idempotency_conflict()
 }
@@ -373,6 +603,120 @@ pub fn conflict_error() -> BusinessError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::native_release_acceptance_read::{
+        BranchesFact, CurrencyFact, FinanceOwnerRow, ReleaseAcceptanceReadFuture, RevisionFact,
+        SetupFact, unavailable,
+    };
+
+    struct FakeReader {
+        row: Option<ReleaseRow>,
+        latest: Option<String>,
+        reviews: Vec<ReleaseReviewRow>,
+        facts: ReleaseInputFacts,
+    }
+
+    impl FakeReader {
+        fn new(row: Option<ReleaseRow>) -> Self {
+            Self {
+                row,
+                latest: None,
+                reviews: Vec::new(),
+                facts: ReleaseInputFacts {
+                    revision: Some(RevisionFact { revision: 3 }),
+                    setup: Some(SetupFact { version: 2, status: "accepted".into() }),
+                    branches: Some(BranchesFact { count: 1 }),
+                    currency: Some(CurrencyFact { compatible: true }),
+                },
+            }
+        }
+    }
+
+    impl ReleaseAcceptanceRead for FakeReader {
+        fn input_facts<'a>(
+            &'a self,
+            _company: &'a str,
+            _scope: ReleaseScopeVersion,
+        ) -> ReleaseAcceptanceReadFuture<'a, ReleaseInputFacts> {
+            Box::pin(async { Ok(self.facts.clone()) })
+        }
+
+        fn row<'a>(
+            &'a self,
+            _company: &'a str,
+            release_id: Option<&'a str>,
+            _scope: ReleaseScopeVersion,
+        ) -> ReleaseAcceptanceReadFuture<'a, Option<ReleaseRow>> {
+            Box::pin(async move {
+                Ok(match release_id {
+                    Some(id) => self.row.clone().filter(|row| row.id == id),
+                    None => self.row.clone(),
+                })
+            })
+        }
+
+        fn latest<'a>(
+            &'a self,
+            _company: &'a str,
+            _scope: ReleaseScopeVersion,
+        ) -> ReleaseAcceptanceReadFuture<'a, Option<String>> {
+            Box::pin(async { Ok(self.latest.clone()) })
+        }
+
+        fn reviews<'a>(
+            &'a self,
+            _company: &'a str,
+            _release_id: &'a str,
+            _requested_by: &'a str,
+        ) -> ReleaseAcceptanceReadFuture<'a, Vec<ReleaseReviewRow>> {
+            Box::pin(async { Ok(self.reviews.clone()) })
+        }
+
+        fn evidence_row<'a>(
+            &'a self,
+            _company: &'a str,
+            _release_id: &'a str,
+        ) -> ReleaseAcceptanceReadFuture<'a, Option<ReleaseEvidenceRow>> {
+            Box::pin(async { Err(unavailable()) })
+        }
+
+        fn finance_owner<'a>(
+            &'a self,
+            _company: &'a str,
+            _target_id: &'a str,
+        ) -> ReleaseAcceptanceReadFuture<'a, Option<FinanceOwnerRow>> {
+            Box::pin(async { Err(unavailable()) })
+        }
+    }
+
+    fn actor() -> ReleaseAcceptanceActor {
+        ReleaseAcceptanceActor {
+            company_id: "company-001".into(),
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            company_scope: true,
+            permissions: vec!["organization.manage".into()],
+            software_version: "release-1".into(),
+        }
+    }
+
+    fn release_row() -> ReleaseRow {
+        ReleaseRow {
+            id: "release-1".into(),
+            company_id: "company-001".into(),
+            scope_version: "thai-hotel-v1-crm-analytics".into(),
+            software_version: "release-1".into(),
+            configuration_revision: 3,
+            setup_version: 2,
+            evidence_sha256: "a".repeat(64),
+            evidence_json: "[{\"criterionId\":\"hotel\"}]".into(),
+            requested_by: "user-9".into(),
+            version: 1,
+            revoked_at: None,
+            reason: "Ready for review.".into(),
+            created_at: 10,
+            updated_at: 10,
+        }
+    }
 
     #[test]
     fn blockers_mirror_the_retained_domain() {
@@ -391,5 +735,96 @@ mod tests {
             currency_compatible: true,
         };
         assert_eq!(input_blockers(&row, &inputs), vec!["The software build changed."]);
+    }
+
+    #[tokio::test]
+    async fn status_without_row_is_pending_with_all_gates() {
+        let reader = FakeReader::new(None);
+        let result = release_acceptance_status(&reader, &actor(), None).await.unwrap();
+        assert_eq!(result["state"], "pending");
+        assert!(result["release"].is_null());
+        assert_eq!(result["inputs"]["scopeVersion"], "thai-hotel-v1-crm-analytics");
+        assert_eq!(result["inputs"]["softwareVersion"], "release-1");
+        assert_eq!(result["inputs"]["configurationRevision"], 3);
+        assert_eq!(result["inputs"]["setupVersion"], 2);
+        assert_eq!(result["inputs"]["setupAccepted"], true);
+        assert_eq!(result["inputs"]["establishmentCount"], 1);
+        assert_eq!(result["inputs"]["currencyCompatible"], true);
+        assert_eq!(result["gates"].as_array().unwrap().len(), 15);
+        assert_eq!(result["gates"][1]["id"], "hotel");
+        assert_eq!(result["gates"][1]["label"], "Staff booking through Night Audit, corrections and checkout");
+        assert_eq!(result["gates"][1]["owner"], "Hotel manager");
+        assert_eq!(result["gates"][1]["permission"], "pms.approve");
+        assert_eq!(result["gates"][1]["state"], "pending");
+        assert!(result["gates"][1]["reviewerId"].is_null());
+        assert!(result["gates"][1]["reason"].is_null());
+        assert!(result["gates"][1]["reviewedAt"].is_null());
+        assert_eq!(result["blockers"], json!(["No release has been submitted for independent review."]));
+    }
+
+    #[tokio::test]
+    async fn status_passed_when_every_gate_currently_passed() {
+        let row = release_row();
+        let mut reader = FakeReader::new(Some(row.clone()));
+        reader.latest = Some(row.id.clone());
+        reader.reviews = ReleaseScopeVersion::Production
+            .criterion_details()
+            .iter()
+            .map(|(id, _, _, _)| ReleaseReviewRow {
+                criterion_id: (*id).to_owned(),
+                state: "passed".into(),
+                reviewer_id: "user-2".into(),
+                reason: "Accepted.".into(),
+                reviewed_at: 11,
+                authority_current: true,
+            })
+            .collect();
+        let result = release_acceptance_status(&reader, &actor(), Some("release-1")).await.unwrap();
+        assert_eq!(result["state"], "passed");
+        assert_eq!(result["blockers"], json!([]));
+        assert_eq!(result["release"]["id"], "release-1");
+        assert_eq!(result["release"]["version"], 1);
+        assert_eq!(result["release"]["requestedBy"], "user-9");
+        assert_eq!(result["release"]["evidence"][0]["criterionId"], "hotel");
+        assert!(result["release"]["revokedAt"].is_null());
+        assert_eq!(result["gates"][0]["state"], "passed");
+        assert_eq!(result["gates"][0]["reviewerId"], "user-2");
+    }
+
+    #[tokio::test]
+    async fn status_superseded_and_pending_gate_blockers() {
+        let row = release_row();
+        let mut reader = FakeReader::new(Some(row.clone()));
+        reader.latest = Some("release-newer".into());
+        let result = release_acceptance_status(&reader, &actor(), Some("release-1")).await.unwrap();
+        assert_eq!(result["state"], "pending");
+        assert_eq!(result["blockers"][0], "A newer release superseded this acceptance.");
+        assert_eq!(
+            result["blockers"][1],
+            "Current plan, contracts, links and evidence checksums: independent acceptance pending."
+        );
+        assert_eq!(result["blockers"].as_array().unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn status_authority_and_missing_release() {
+        let reader = FakeReader::new(None);
+        let mut scoped_out = actor();
+        scoped_out.company_scope = false;
+        let error = release_acceptance_status(&reader, &scoped_out, None).await.unwrap_err();
+        assert_eq!(error.code, "RELEASE_REVIEW_AUTHORITY_REQUIRED");
+        assert_eq!(error.message, "Open the Company workspace.");
+
+        let mut unprivileged = actor();
+        unprivileged.permissions = Vec::new();
+        let error = release_acceptance_status(&reader, &unprivileged, None).await.unwrap_err();
+        assert_eq!(error.code, "RELEASE_REVIEW_AUTHORITY_REQUIRED");
+        assert_eq!(error.message, "A release review assignment is required.");
+
+        let error = release_acceptance_status(&reader, &actor(), Some("release-404"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "RELEASE_NOT_FOUND");
+        assert_eq!(error.message, "Release not found.");
     }
 }
