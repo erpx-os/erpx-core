@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 42954,
+    "revision": 42964,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T09:03:36.750Z",
-      "expiresAt": "2026-12-14T09:33:36.750Z",
+      "heartbeatAt": "2026-12-14T09:04:00.293Z",
+      "expiresAt": "2026-12-14T09:34:00.293Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -62017,8 +62017,15 @@
           "lane:migrate-manufacturing-native-order-cancel",
           "lane:order-cancel2"
         ],
-        "status": "blocked",
-        "claim": null,
+        "status": "in_progress",
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:04:06.368Z",
+          "heartbeatAt": "2026-12-14T09:04:06.368Z",
+          "expiresAt": "2026-12-14T09:34:06.368Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -62046,7 +62053,7 @@
           }
         ],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "nextAction": "Blocked partial-complete (R8W66): native Cancel verified mounted (private_development_api.rs:12638), HTTP dispatch native, TS writer inert (503 pre-write). Remainder shared literals only; blocked by direct TS callers integration production.test.ts:700/764/767 + unit contract:339-346. Next: migrate integration cancel callers to native HTTP, then delete 4 literals. Tests native-only 2 passed + cargo cancel ok.",
         "handoff": {
           "runId": "run-20261213-muse-lead-r8",
@@ -286435,17 +286442,24 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "blocked",
+        "status": "integrating",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T09:04:05.501Z",
+          "heartbeatAt": "2026-12-14T09:04:05.501Z",
+          "expiresAt": "2026-12-14T09:34:05.501Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": "handoff",
+        "blocker": null,
         "handoff": {
           "runId": "run-20261125-g",
           "agentId": "retire-commerce",
@@ -286465,7 +286479,7 @@
         "resources": [
           "lane:retire-commerce-next-read-family-10"
         ],
-        "nextAction": "Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Purchase controls 376->373; next initial-physical-stock sources"
+        "nextAction": "lead integration"
       },
       {
         "goalId": "G4",
@@ -350252,8 +350266,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:01.816Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
+          "heartbeatAt": "2026-12-14T09:04:00.293Z",
+          "expiresAt": "2026-12-14T09:34:00.293Z",
           "generation": 357
         },
         "baseSha": null,
@@ -363130,8 +363144,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T08:55:02.570Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
+          "heartbeatAt": "2026-12-14T09:04:00.293Z",
+          "expiresAt": "2026-12-14T09:34:00.293Z",
           "generation": 357
         },
         "baseSha": null,
@@ -437543,8 +437557,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:24.064Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
+          "heartbeatAt": "2026-12-14T09:04:00.293Z",
+          "expiresAt": "2026-12-14T09:34:00.293Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440112,8 +440126,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:06.541Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
+          "heartbeatAt": "2026-12-14T09:04:00.293Z",
+          "expiresAt": "2026-12-14T09:34:00.293Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440146,23 +440160,23 @@
         "resources": [
           "lane:zverify-cutover-identity-access-assignments-active"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:59:08.263Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for cutover.identity_access.assignments-active: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Worker slices (1)(2) already landed at 5285ee2ec; no edits. Router+Port+DB cores exported; manage gate + wire verified. cargo 18 targeted + full lib 272 passed (account_profile_postgres needs ERPX_TEST_ADMIN_URL, pre-existing). Blockers: composition mount (provider_context_http.rs/private_developmen",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "ZV blocked lead composition: implement PlatformAssignmentsActivePort in platform/composition, mount platform_assignments_active_router at /api/v1/platform/assignments/active (provider_context_http.rs/private_development_api.rs), add native-api-paths+gateway entries, HTTP parity vs TS GET/POST, delete admin/product routes+package export. Owner core landed 5285ee2ec. Parked.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:04:03.586Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked lead composition: implement PlatformAssignmentsActivePort in platform/composition, mount platform_assignments_active_router at /api/v1/platform/assignments/active (provider_context_http.rs/private_development_api.rs), add native-api-paths+gateway entries, HTTP parity vs TS GET/POST, delete admin/product routes+package export. Owner core landed 5285ee2ec. Parked."
+        },
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for cutover.identity_access.assignments-active: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Worker slices (1)(2) already landed at 5285ee2ec; no edits. Router+Port+DB cores exported; manage gate + wire verified. cargo 18 targeted + full lib 272 passed (account_profile_postgres needs ERPX_TEST_ADMIN_URL, pre-existing). Blockers: composition mount (provider_context_http.rs/private_developmen"
       },
@@ -440359,8 +440373,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:00:07.386Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
+          "heartbeatAt": "2026-12-14T09:04:00.293Z",
+          "expiresAt": "2026-12-14T09:34:00.293Z",
           "generation": 357
         },
         "baseSha": null,
@@ -440716,23 +440730,23 @@
         "resources": [
           "lane:zverify-migrate-manufacturing-production-oracles"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:00:08.391Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for migrate.manufacturing.production-oracles: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead composition slice: admit session company under Profile::Test in manufacturing order router (manufacturing_order_commands.rs:2004 pin), publish ERPX_NATIVE_PLANNING_CONFIG in test proxy, register suite in COMPOSITION_SUITES, mint fixture sessions, rewrite issue/pass-qc/cancel/scrap calls (W134 s",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "ZV blocked lead composition slice: admit session company under Profile::Test in manufacturing order router (manufacturing_order_commands.rs:2004), publish ERPX_NATIVE_PLANNING_CONFIG in test proxy, register suite in COMPOSITION_SUITES, mint fixture sessions, rewrite issue/pass-qc/cancel/scrap calls. Spec: tests/integration/manufacturing/production-oracles-cutover.spec.md:351. Parked.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:04:04.478Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked lead composition slice: admit session company under Profile::Test in manufacturing order router (manufacturing_order_commands.rs:2004), publish ERPX_NATIVE_PLANNING_CONFIG in test proxy, register suite in COMPOSITION_SUITES, mint fixture sessions, rewrite issue/pass-qc/cancel/scrap calls. Spec: tests/integration/manufacturing/production-oracles-cutover.spec.md:351. Parked."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for migrate.manufacturing.production-oracles: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Lead composition slice: admit session company under Profile::Test in manufacturing order router (manufacturing_order_commands.rs:2004 pin), publish ERPX_NATIVE_PLANNING_CONFIG in test proxy, register suite in COMPOSITION_SUITES, mint fixture sessions, rewrite issue/pass-qc/cancel/scrap calls (W134 s"
@@ -440826,23 +440840,23 @@
         "resources": [
           "lane:zverify-migrate-people-payroll-native-directory-save"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:50:07.294Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
-          "generation": 357
-        },
+        "status": "blocked",
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for migrate.people_payroll.native-directory-save: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on cross-owner ports, not on code volume alone. Native PgWorkforceCommand + save_person already exist in packages/server-people_payroll/src/{adapters,application}/workforce.rs, but they require St",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "ZV zero-edit verified landed (ports in people_workforce_ports.rs, workforce_http mounted, directory POST native-only, writers 0). Lead migrates original migrate.people_payroll.native-directory-save on this verdict. Parked.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:04:01.042Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV zero-edit verified landed (ports in people_workforce_ports.rs, workforce_http mounted, directory POST native-only, writers 0). Lead migrates original migrate.people_payroll.native-directory-save on this verdict. Parked."
+        },
         "procedureRef": "executionPlan.sliceProcedure",
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for migrate.people_payroll.native-directory-save: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: BLOCKED on cross-owner ports, not on code volume alone. Native PgWorkforceCommand + save_person already exist in packages/server-people_payroll/src/{adapters,application}/workforce.rs, but they require St"
@@ -441301,25 +441315,25 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T08:59:15.367Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "handoff": null,
+        "blocker": "handoff",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:04:01.895Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV zero-edit verified landed substantively (purchase-controls delegate native kinds bf9bc32613, residual 22 SELECT lines belong fam23-26/fam4). Lead migrates original retire.commerce.next-read-family-10. Parked."
+        },
         "scopeRefinementRequired": false,
         "id": "zverify.retire-commerce-next-read-family-10",
         "owner": "commerce",
@@ -441330,7 +441344,7 @@
         "resources": [
           "lane:zverify-retire-commerce-next-read-family-10"
         ],
-        "nextAction": "Zero-edit verification verdict for retire.commerce.next-read-family-10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Purchase controls 376->373; next initial-physical-stock sources",
+        "nextAction": "ZV zero-edit verified landed substantively (purchase-controls delegate native kinds bf9bc32613, residual 22 SELECT lines belong fam23-26/fam4). Lead migrates original retire.commerce.next-read-family-10. Parked.",
         "deliverables": "Zero-edit verification verdict for retire.commerce.next-read-family-10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Purchase controls 376->373; next initial-physical-stock sources",
         "scope": "Zero-edit verification verdict for retire.commerce.next-read-family-10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: Scopes remapped from packages/* to the current modules/platform layout on 2026-12-03. Original: Purchase controls 376->373; next initial-physical-stock sources"
       },
@@ -441762,7 +441776,7 @@
         "owner": "commercial",
         "title": "Zero-edit verification of retire.commercial.read-tail-r10",
         "kind": "migration",
-        "status": "in_progress",
+        "status": "blocked",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
@@ -441772,22 +441786,22 @@
         "resources": [
           "lane:zverify-retire-commercial-read-tail-r10"
         ],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T09:00:12.256Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
         "checks": [],
         "retainedLegacy": [],
-        "blocker": null,
-        "nextAction": "Zero-edit verification verdict for retire.commercial.read-tail-r10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: FU-C2: async-ify 23 prod importer files / 10 owners to nativeCommercialCapabilityPredicate or relocate packageClockSql; at importer 0 delete purchased-capability-sql.ts + r10/r11/r27 (W97).",
-        "handoff": null,
+        "blocker": "handoff",
+        "nextAction": "ZV blocked FU-C2: purchased-capability-sql importers 23 files/10 owners unchanged; replacement nativeCommercialCapabilityPredicate exists unused. Unblock: async-ify 22 prod importer files to native predicate (or relocate packageClockSql), then delete purchased-capability-sql.ts + r10/r11/r27 sources at importer 0. Parked.",
+        "handoff": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "at": "2026-12-14T09:04:02.708Z",
+          "previousStatus": "in_progress",
+          "reason": "handoff",
+          "nextAction": "ZV blocked FU-C2: purchased-capability-sql importers 23 files/10 owners unchanged; replacement nativeCommercialCapabilityPredicate exists unused. Unblock: async-ify 22 prod importer files to native predicate (or relocate packageClockSql), then delete purchased-capability-sql.ts + r10/r11/r27 sources at importer 0. Parked."
+        },
         "scopeRefinementRequired": false,
         "deliverables": "Zero-edit verification verdict for retire.commercial.read-tail-r10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: FU-C2: async-ify 23 prod importer files / 10 owners to nativeCommercialCapabilityPredicate or relocate packageClockSql; at importer 0 delete purchased-capability-sql.ts + r10/r11/r27 (W97).",
         "scope": "Zero-edit verification verdict for retire.commercial.read-tail-r10: census before=after at HEAD, exact tests run, files changed (expect none), single unblock named. Original nextAction: FU-C2: async-ify 23 prod importer files / 10 owners to nativeCommercialCapabilityPredicate or relocate packageClockSql; at importer 0 delete purchased-capability-sql.ts + r10/r11/r27 (W97)."
@@ -442302,8 +442316,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T09:01:52.661Z",
-          "heartbeatAt": "2026-12-14T09:03:36.750Z",
-          "expiresAt": "2026-12-14T09:33:36.750Z",
+          "heartbeatAt": "2026-12-14T09:04:00.293Z",
+          "expiresAt": "2026-12-14T09:34:00.293Z",
           "generation": 357
         },
         "baseSha": null,
@@ -442846,17 +442860,17 @@
       "migratedPackets": 3493,
       "statusCounts": {
         "pending": 52,
-        "in_progress": 11,
+        "in_progress": 7,
         "ready_for_integration": 0,
-        "integrating": 0,
+        "integrating": 1,
         "migrated": 3493,
-        "blocked": 99,
+        "blocked": 102,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T09:03:45.087Z",
+    "updatedAt": "2026-12-14T09:04:08.389Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
