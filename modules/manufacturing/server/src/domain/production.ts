@@ -27,7 +27,7 @@ export const orderSchema = z.discriminatedUnion("action", [
     entryDate: date.optional(),
   }),
   z.object({
-    action: z.enum(["pass-qc", "fail-qc", "rework", "cancel", "scrap"]),
+    action: z.enum(["pass-qc", "fail-qc", "rework", "scrap"]),
     expectedVersion: version,
     reason,
     attachmentSetIds: z.array(z.string().min(1)).max(10).default([]),

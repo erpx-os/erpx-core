@@ -14,7 +14,7 @@ guardOperationSequence(key:string,value:"routing-sequence",value2:string,value3:
 prepareOperationEvent(value:string,id:string,operationId:string,next:number,laborMinutes:number,machineMinutes:number,reason:string,userId:string,now:number):Effect;
 attachmentSets(companyId:string,attachmentSetIds:string[]):Promise<{results:{id:string;purpose_key:string;component_kind:string;component_ref:string|null}[]}>;
 prepareOrderTransition(status:string,now:number,id:string):Effect;
-prepareOrderEvent(value:string,id:string,next:number,action:"cancel" | "reserve" | "issue" | "report" | "pass-qc" | "fail-qc" | "rework" | "complete-operation",userId:string,reason:string,status:string,value2:string,now:number):Effect;
+prepareOrderEvent(value:string,id:string,next:number,action:"reserve" | "issue" | "report" | "pass-qc" | "fail-qc" | "rework" | "complete-operation",userId:string,reason:string,status:string,value2:string,now:number):Effect;
 detailedOrder(id:string,companyId:string,branchId:string | null,branchId2:string | null):Promise<Row|null>;
 orderReservations(id:string):Promise<{results:Row[]}>;
 orderEvents(id:string):Promise<{results:Row[]}>;
@@ -86,11 +86,11 @@ async function changeManufacturingOrder(
         r.prepareMaterialReservation(`mfg-reservation-${key}-${n}`,id,row.warehouse_id,line.product_id,required,i.expiresAt,a.userId,now),
       );
     }
-  } else if (i.action === "issue" || i.action === "pass-qc" || i.action === "scrap" || i.action === "cancel") {
-    // Material issue, QC acceptance, scrap and unissued cancellation are owned
-    // by the native Manufacturing order command. The route dispatches all four
-    // there; reaching this retained application is a configuration failure
-    // rather than a silent write with a stale capacity release.
+  } else if (i.action === "issue" || i.action === "pass-qc" || i.action === "scrap") {
+    // Material issue, QC acceptance and scrap are owned by the native
+    // Manufacturing order command. The route dispatches all three there;
+    // reaching this retained application is a configuration failure rather
+    // than a silent write with a stale capacity release.
     throw new BusinessRuleError(
       503,
       "NATIVE_MANUFACTURING_REQUIRED",
