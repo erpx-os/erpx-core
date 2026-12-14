@@ -2013,6 +2013,379 @@ const FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE: NativeFragmentStatemen
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
 };
+/// Whole-predicate native fragments (retire.procurement.next-read-family-3):
+/// the retired TS template in `record-purchases.ts` composed the company/scope
+/// clauses, the identity-owned assignment fragment and the purchase-clock or
+/// supplier-bill owner fragment in TypeScript (line 41) and spliced the scope
+/// `where` text into cross-owner record scopes. The whole predicate now plans
+/// in Rust per alias, permission, purchase variant and surface. Fragment plans
+/// still carry zero values on the route; callers supply the scope binds in the
+/// unchanged retired order (company, branch, branch, department, department,
+/// assignment, user, role) per permitted part, so planned tail binds are
+/// unchanged for the calendar and attachment consumers and for the
+/// collaboration record scopes.
+/// Native successor of the whole-predicate source scope for alias `o` (`commerce.read`, purchase=clock) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_O_CLOCK: &str = "procurement_frag_src_o_clock";
+const FRAGMENT_SRC_O_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_O_CLOCK,
+    sql: r#"o.company_id=? AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=o.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=o.branch_id OR g.scope_kind='department' AND g.scope_node_id=o.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=o.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=o.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `o` (`commerce.read`, purchase=true) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_O_TRUE: &str = "procurement_frag_src_o_true";
+const FRAGMENT_SRC_O_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_O_TRUE,
+    sql: r#"o.company_id=? AND (?::text IS NULL OR o.branch_id=?) AND (?::text IS NULL OR o.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=o.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=o.branch_id OR g.scope_kind='department' AND g.scope_node_id=o.department_id)) AND TRUE"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `r` (`commerce.read`, purchase=clock) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_R_CLOCK: &str = "procurement_frag_src_r_clock";
+const FRAGMENT_SRC_R_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_R_CLOCK,
+    sql: r#"r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=r.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=r.branch_id OR g.scope_kind='department' AND g.scope_node_id=r.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=r.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=r.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `r` (`commerce.read`, purchase=true) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_R_TRUE: &str = "procurement_frag_src_r_true";
+const FRAGMENT_SRC_R_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_R_TRUE,
+    sql: r#"r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=r.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=r.branch_id OR g.scope_kind='department' AND g.scope_node_id=r.department_id)) AND TRUE"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `procurement_source` (`commerce.read`, purchase=clock) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_PROCUREMENT_SOURCE_CLOCK: &str = "procurement_frag_src_procurement_source_clock";
+const FRAGMENT_SRC_PROCUREMENT_SOURCE_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_PROCUREMENT_SOURCE_CLOCK,
+    sql: r#"procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `procurement_source` (`commerce.read`, purchase=true) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_PROCUREMENT_SOURCE_TRUE: &str = "procurement_frag_src_procurement_source_true";
+const FRAGMENT_SRC_PROCUREMENT_SOURCE_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_PROCUREMENT_SOURCE_TRUE,
+    sql: r#"procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND TRUE"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `procurement_bill_source` (`commerce.read`, purchase=clock) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_PROCUREMENT_BILL_SOURCE_CLOCK: &str = "procurement_frag_src_procurement_bill_source_clock";
+const FRAGMENT_SRC_PROCUREMENT_BILL_SOURCE_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_PROCUREMENT_BILL_SOURCE_CLOCK,
+    sql: r#"procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `procurement_bill_source` (`commerce.read`, purchase=true) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_PROCUREMENT_BILL_SOURCE_TRUE: &str = "procurement_frag_src_procurement_bill_source_true";
+const FRAGMENT_SRC_PROCUREMENT_BILL_SOURCE_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_PROCUREMENT_BILL_SOURCE_TRUE,
+    sql: r#"procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND TRUE"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `procurement_promise_source` (`commerce.read`, purchase=clock) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_CLOCK: &str = "procurement_frag_src_procurement_promise_source_clock";
+const FRAGMENT_SRC_PROCUREMENT_PROMISE_SOURCE_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_CLOCK,
+    sql: r#"procurement_promise_source.company_id=? AND (?::text IS NULL OR procurement_promise_source.branch_id=?) AND (?::text IS NULL OR procurement_promise_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_promise_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_promise_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_promise_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_promise_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))"#,
+};
+
+/// Native successor of the whole-predicate source scope for alias `procurement_promise_source` (`commerce.read`, purchase=true) from the retired TS template in `record-purchases.ts`. Zero values cross the plan route; the caller supplies the eight scope binds in the retired order.
+pub const FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_TRUE: &str = "procurement_frag_src_procurement_promise_source_true";
+const FRAGMENT_SRC_PROCUREMENT_PROMISE_SOURCE_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_TRUE,
+    sql: r#"procurement_promise_source.company_id=? AND (?::text IS NULL OR procurement_promise_source.branch_id=?) AND (?::text IS NULL OR procurement_promise_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_promise_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_promise_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_promise_source.department_id)) AND TRUE"#,
+};
+
+/// Native successor of the whole-predicate supplier-bill scope for alias `r` (`finance.read` predicate plus the owner fragment, purchase=clock) from the retired TS template in `record-purchases.ts` via `bill-source-sql.ts`.
+pub const FRAG_BILL_R_CLOCK: &str = "procurement_frag_bill_r_clock";
+const FRAGMENT_BILL_R_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_BILL_R_CLOCK,
+    sql: r#"(r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=r.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=r.branch_id OR g.scope_kind='department' AND g.scope_node_id=r.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=r.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=r.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=r.fulfillment_id AND primary_receipt.order_id=r.order_id AND primary_order.company_id=r.company_id AND primary_order.kind='purchase' AND primary_order.party_id=r.supplier_id AND primary_order.currency=r.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=r.id AND br.fulfillment_id=r.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=r.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>r.company_id OR o.party_id<>r.supplier_id OR o.currency<>r.currency))"#,
+};
+
+/// Native successor of the whole-predicate supplier-bill scope for alias `r` (`finance.read` predicate plus the owner fragment, purchase=true) from the retired TS template in `record-purchases.ts` via `bill-source-sql.ts`.
+pub const FRAG_BILL_R_TRUE: &str = "procurement_frag_bill_r_true";
+const FRAGMENT_BILL_R_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_BILL_R_TRUE,
+    sql: r#"(r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=r.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=r.branch_id OR g.scope_kind='department' AND g.scope_node_id=r.department_id)) AND TRUE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=r.fulfillment_id AND primary_receipt.order_id=r.order_id AND primary_order.company_id=r.company_id AND primary_order.kind='purchase' AND primary_order.party_id=r.supplier_id AND primary_order.currency=r.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=r.id AND br.fulfillment_id=r.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=r.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>r.company_id OR o.party_id<>r.supplier_id OR o.currency<>r.currency))"#,
+};
+
+/// Native successor of the denied supplier-bill scope `(FALSE) AND <owner>` for alias `r`.
+pub const FRAG_BILL_DENIED_R: &str = "procurement_frag_bill_denied_r";
+const FRAGMENT_BILL_DENIED_R: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_BILL_DENIED_R,
+    sql: r#"(FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=r.fulfillment_id AND primary_receipt.order_id=r.order_id AND primary_order.company_id=r.company_id AND primary_order.kind='purchase' AND primary_order.party_id=r.supplier_id AND primary_order.currency=r.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=r.id AND br.fulfillment_id=r.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=r.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>r.company_id OR o.party_id<>r.supplier_id OR o.currency<>r.currency))"#,
+};
+
+/// Native successor of the whole-predicate supplier-bill scope for alias `procurement_bill_source` (`finance.read` predicate plus the owner fragment, purchase=clock) from the retired TS template in `record-purchases.ts` via `bill-source-sql.ts`.
+pub const FRAG_BILL_PROCUREMENT_BILL_SOURCE_CLOCK: &str = "procurement_frag_bill_procurement_bill_source_clock";
+const FRAGMENT_BILL_PROCUREMENT_BILL_SOURCE_CLOCK: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_BILL_PROCUREMENT_BILL_SOURCE_CLOCK,
+    sql: r#"(procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))"#,
+};
+
+/// Native successor of the whole-predicate supplier-bill scope for alias `procurement_bill_source` (`finance.read` predicate plus the owner fragment, purchase=true) from the retired TS template in `record-purchases.ts` via `bill-source-sql.ts`.
+pub const FRAG_BILL_PROCUREMENT_BILL_SOURCE_TRUE: &str = "procurement_frag_bill_procurement_bill_source_true";
+const FRAGMENT_BILL_PROCUREMENT_BILL_SOURCE_TRUE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_BILL_PROCUREMENT_BILL_SOURCE_TRUE,
+    sql: r#"(procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND TRUE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))"#,
+};
+
+/// Native successor of the denied supplier-bill scope `(FALSE) AND <owner>` for alias `procurement_bill_source`.
+pub const FRAG_BILL_DENIED_PROCUREMENT_BILL_SOURCE: &str = "procurement_frag_bill_denied_procurement_bill_source";
+const FRAGMENT_BILL_DENIED_PROCUREMENT_BILL_SOURCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_BILL_DENIED_PROCUREMENT_BILL_SOURCE,
+    sql: r#"(FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `records` surface (commerce=yes, finance=yes) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_RECORDS_BOTH: &str = "procurement_frag_scope_records_both";
+const FRAGMENT_SCOPE_RECORDS_BOTH: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_RECORDS_BOTH,
+    sql: r#"(NOT(module_id='procurement' AND (EXISTS(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id=workspace_records.id) OR EXISTS(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=workspace_records.id)) OR EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) OR EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=workspace_records.id AND procurement_bill_source.company_id=workspace_records.company_id AND (procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `records` surface (commerce=yes, finance=no) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_RECORDS_COMMERCE: &str = "procurement_frag_scope_records_commerce";
+const FRAGMENT_SCOPE_RECORDS_COMMERCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_RECORDS_COMMERCE,
+    sql: r#"(NOT(module_id='procurement' AND (EXISTS(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id=workspace_records.id) OR EXISTS(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=workspace_records.id)) OR EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) OR EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=workspace_records.id AND procurement_bill_source.company_id=workspace_records.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `records` surface (commerce=no, finance=yes) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_RECORDS_FINANCE: &str = "procurement_frag_scope_records_finance";
+const FRAGMENT_SCOPE_RECORDS_FINANCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_RECORDS_FINANCE,
+    sql: r#"(NOT(module_id='procurement' AND (EXISTS(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id=workspace_records.id) OR EXISTS(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=workspace_records.id)) OR EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND FALSE) OR EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=workspace_records.id AND procurement_bill_source.company_id=workspace_records.company_id AND (procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `records` surface (commerce=no, finance=no) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_RECORDS_NONE: &str = "procurement_frag_scope_records_none";
+const FRAGMENT_SCOPE_RECORDS_NONE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_RECORDS_NONE,
+    sql: r#"(NOT(module_id='procurement' AND (EXISTS(SELECT 1 FROM procurement_rfqs actual_rfq WHERE actual_rfq.id=workspace_records.id) OR EXISTS(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=workspace_records.id)) OR EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=workspace_records.id AND procurement_source.company_id=workspace_records.company_id AND FALSE) OR EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=workspace_records.id AND procurement_bill_source.company_id=workspace_records.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `staff` surface (commerce=yes, finance=yes) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_STAFF_BOTH: &str = "procurement_frag_scope_staff_both";
+const FRAGMENT_SCOPE_STAFF_BOTH: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_STAFF_BOTH,
+    sql: r#"(staff_notifications.record_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (staff_notifications.record_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=staff_notifications.record_id AND procurement_source.company_id=staff_notifications.company_id AND procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (staff_notifications.record_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=staff_notifications.record_id AND procurement_promise_source.company_id=staff_notifications.company_id AND procurement_promise_source.kind='purchase' AND procurement_promise_source.company_id=? AND (?::text IS NULL OR procurement_promise_source.branch_id=?) AND (?::text IS NULL OR procurement_promise_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_promise_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_promise_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_promise_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_promise_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (staff_notifications.record_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=staff_notifications.record_id AND procurement_bill_source.company_id=staff_notifications.company_id AND (procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `staff` surface (commerce=yes, finance=no) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_STAFF_COMMERCE: &str = "procurement_frag_scope_staff_commerce";
+const FRAGMENT_SCOPE_STAFF_COMMERCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_STAFF_COMMERCE,
+    sql: r#"(staff_notifications.record_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (staff_notifications.record_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=staff_notifications.record_id AND procurement_source.company_id=staff_notifications.company_id AND procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (staff_notifications.record_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=staff_notifications.record_id AND procurement_promise_source.company_id=staff_notifications.company_id AND procurement_promise_source.kind='purchase' AND procurement_promise_source.company_id=? AND (?::text IS NULL OR procurement_promise_source.branch_id=?) AND (?::text IS NULL OR procurement_promise_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_promise_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_promise_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_promise_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_promise_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (staff_notifications.record_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=staff_notifications.record_id AND procurement_bill_source.company_id=staff_notifications.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `staff` surface (commerce=no, finance=yes) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_STAFF_FINANCE: &str = "procurement_frag_scope_staff_finance";
+const FRAGMENT_SCOPE_STAFF_FINANCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_STAFF_FINANCE,
+    sql: r#"(staff_notifications.record_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (staff_notifications.record_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=staff_notifications.record_id AND procurement_source.company_id=staff_notifications.company_id AND FALSE)) OR (staff_notifications.record_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=staff_notifications.record_id AND procurement_promise_source.company_id=staff_notifications.company_id AND procurement_promise_source.kind='purchase' AND FALSE)) OR (staff_notifications.record_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=staff_notifications.record_id AND procurement_bill_source.company_id=staff_notifications.company_id AND (procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `staff` surface (commerce=no, finance=no) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_STAFF_NONE: &str = "procurement_frag_scope_staff_none";
+const FRAGMENT_SCOPE_STAFF_NONE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_STAFF_NONE,
+    sql: r#"(staff_notifications.record_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (staff_notifications.record_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=staff_notifications.record_id AND procurement_source.company_id=staff_notifications.company_id AND FALSE)) OR (staff_notifications.record_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=staff_notifications.record_id AND procurement_promise_source.company_id=staff_notifications.company_id AND procurement_promise_source.kind='purchase' AND FALSE)) OR (staff_notifications.record_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=staff_notifications.record_id AND procurement_bill_source.company_id=staff_notifications.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `inbox` surface (commerce=yes, finance=yes) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_INBOX_BOTH: &str = "procurement_frag_scope_inbox_both";
+const FRAGMENT_SCOPE_INBOX_BOTH: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_INBOX_BOTH,
+    sql: r#"(e.source_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (e.source_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=e.source_id AND procurement_source.company_id=e.company_id AND procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (e.source_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND procurement_promise_source.company_id=? AND (?::text IS NULL OR procurement_promise_source.branch_id=?) AND (?::text IS NULL OR procurement_promise_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_promise_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_promise_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_promise_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_promise_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (e.source_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND (procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `inbox` surface (commerce=yes, finance=no) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_INBOX_COMMERCE: &str = "procurement_frag_scope_inbox_commerce";
+const FRAGMENT_SCOPE_INBOX_COMMERCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_INBOX_COMMERCE,
+    sql: r#"(e.source_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (e.source_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=e.source_id AND procurement_source.company_id=e.company_id AND procurement_source.company_id=? AND (?::text IS NULL OR procurement_source.branch_id=?) AND (?::text IS NULL OR procurement_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (e.source_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND procurement_promise_source.company_id=? AND (?::text IS NULL OR procurement_promise_source.branch_id=?) AND (?::text IS NULL OR procurement_promise_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_promise_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_promise_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_promise_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_promise_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_promise_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1)))))) OR (e.source_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `inbox` surface (commerce=no, finance=yes) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_INBOX_FINANCE: &str = "procurement_frag_scope_inbox_finance";
+const FRAGMENT_SCOPE_INBOX_FINANCE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_INBOX_FINANCE,
+    sql: r#"(e.source_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (e.source_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=e.source_id AND procurement_source.company_id=e.company_id AND FALSE)) OR (e.source_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND FALSE)) OR (e.source_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND (procurement_bill_source.company_id=? AND (?::text IS NULL OR procurement_bill_source.branch_id=?) AND (?::text IS NULL OR procurement_bill_source.department_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=procurement_bill_source.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'finance.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=procurement_bill_source.branch_id OR g.scope_kind='department' AND g.scope_node_id=procurement_bill_source.department_id)) AND EXISTS(WITH procurement_source_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM procurement_source_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=procurement_bill_source.company_id AND starts_at<=procurement_source_clock.now_ms AND state<>'inactive'
+      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=procurement_bill_source.company_id AND retained_at<=procurement_source_clock.now_ms
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='supply' AND purchase.package_version=1))))) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
+/// Native successor of the enforced `procurementSourceReadScope` `inbox` surface (commerce=no, finance=no) from the retired TS composition in `record-purchases.ts`. Supports only the enforced surface composition.
+pub const FRAG_SCOPE_INBOX_NONE: &str = "procurement_frag_scope_inbox_none";
+const FRAGMENT_SCOPE_INBOX_NONE: NativeFragmentStatement = NativeFragmentStatement {
+    kind: FRAG_SCOPE_INBOX_NONE,
+    sql: r#"(e.source_type NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR (e.source_type='procurement_rfq' AND EXISTS(SELECT 1 FROM procurement_rfqs procurement_source WHERE procurement_source.id=e.source_id AND procurement_source.company_id=e.company_id AND FALSE)) OR (e.source_type='supplier_promise' AND EXISTS(SELECT 1 FROM commerce_orders procurement_promise_source WHERE procurement_promise_source.id=e.source_id AND procurement_promise_source.company_id=e.company_id AND procurement_promise_source.kind='purchase' AND FALSE)) OR (e.source_type='supplier_bill' AND EXISTS(SELECT 1 FROM procurement_bill_matches procurement_bill_source WHERE procurement_bill_source.id=e.source_id AND procurement_bill_source.company_id=e.company_id AND (FALSE) AND EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=procurement_bill_source.fulfillment_id AND primary_receipt.order_id=procurement_bill_source.order_id AND primary_order.company_id=procurement_bill_source.company_id AND primary_order.kind='purchase' AND primary_order.party_id=procurement_bill_source.supplier_id AND primary_order.currency=procurement_bill_source.currency) AND EXISTS(SELECT 1 FROM procurement_bill_match_receipts br WHERE br.match_id=procurement_bill_source.id AND br.fulfillment_id=procurement_bill_source.fulfillment_id) AND NOT EXISTS(SELECT 1 FROM procurement_bill_match_receipts br LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=procurement_bill_source.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>procurement_bill_source.company_id OR o.party_id<>procurement_bill_source.supplier_id OR o.currency<>procurement_bill_source.currency)))))"#,
+};
+
 const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_SUPPLIER_BILL_OWNER_R,
     FRAGMENT_SUPPLIER_BILL_OWNER_BILL_SOURCE,
@@ -2026,6 +2399,34 @@ const FRAGMENTS: &[NativeFragmentStatement] = &[
     FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_SOURCE,
     FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE,
     FRAGMENT_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE,
+    FRAGMENT_SRC_O_CLOCK,
+    FRAGMENT_SRC_O_TRUE,
+    FRAGMENT_SRC_R_CLOCK,
+    FRAGMENT_SRC_R_TRUE,
+    FRAGMENT_SRC_PROCUREMENT_SOURCE_CLOCK,
+    FRAGMENT_SRC_PROCUREMENT_SOURCE_TRUE,
+    FRAGMENT_SRC_PROCUREMENT_BILL_SOURCE_CLOCK,
+    FRAGMENT_SRC_PROCUREMENT_BILL_SOURCE_TRUE,
+    FRAGMENT_SRC_PROCUREMENT_PROMISE_SOURCE_CLOCK,
+    FRAGMENT_SRC_PROCUREMENT_PROMISE_SOURCE_TRUE,
+    FRAGMENT_BILL_R_CLOCK,
+    FRAGMENT_BILL_R_TRUE,
+    FRAGMENT_BILL_DENIED_R,
+    FRAGMENT_BILL_PROCUREMENT_BILL_SOURCE_CLOCK,
+    FRAGMENT_BILL_PROCUREMENT_BILL_SOURCE_TRUE,
+    FRAGMENT_BILL_DENIED_PROCUREMENT_BILL_SOURCE,
+    FRAGMENT_SCOPE_RECORDS_BOTH,
+    FRAGMENT_SCOPE_RECORDS_COMMERCE,
+    FRAGMENT_SCOPE_RECORDS_FINANCE,
+    FRAGMENT_SCOPE_RECORDS_NONE,
+    FRAGMENT_SCOPE_STAFF_BOTH,
+    FRAGMENT_SCOPE_STAFF_COMMERCE,
+    FRAGMENT_SCOPE_STAFF_FINANCE,
+    FRAGMENT_SCOPE_STAFF_NONE,
+    FRAGMENT_SCOPE_INBOX_BOTH,
+    FRAGMENT_SCOPE_INBOX_COMMERCE,
+    FRAGMENT_SCOPE_INBOX_FINANCE,
+    FRAGMENT_SCOPE_INBOX_NONE,
 ];
 
 /// Resolve an allow-listed owner fragment by kind (plan-only; never a read).
@@ -2110,16 +2511,158 @@ mod tests {
             ),
             "(SELECT 1 FROM procurement_bill_matches actual_bill WHERE actual_bill.id=workspace_records.id)"
         );
+        // Whole-predicate fragments (fam3): the src/bill texts equal the
+        // retired record-purchases.ts:41 composition rebuilt here from the
+        // assignment oracle, the purchase-clock closures above and the
+        // owner closures above. Scope texts equal the retired read-scope
+        // composition rebuilt from those predicate fragments and the heads.
+        let assignment = |alias: &str, permission: &str| {
+            format!("EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id={alias}.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,'{permission}')\n    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id={alias}.branch_id OR g.scope_kind='department' AND g.scope_node_id={alias}.department_id))")
+        };
+        let src_pred = |alias: &str, permission: &str, purchase: &str| {
+            format!("{alias}.company_id=? AND (?::text IS NULL OR {alias}.branch_id=?) AND (?::text IS NULL OR {alias}.department_id=?) AND {} AND {}", assignment(alias, permission), purchase)
+        };
+        let clock_of = |kind: &str| fragment_statement(kind).expect("fragment").sql;
+        for (kind, alias) in [
+            (FRAG_SRC_O_CLOCK, "o"),
+            (FRAG_SRC_R_CLOCK, "r"),
+            (FRAG_SRC_PROCUREMENT_SOURCE_CLOCK, "procurement_source"),
+            (FRAG_SRC_PROCUREMENT_BILL_SOURCE_CLOCK, "procurement_bill_source"),
+            (FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_CLOCK, "procurement_promise_source"),
+        ] {
+            let clock_kind = match alias {
+                "o" => FRAG_PURCHASE_CLOCK_O,
+                "r" => FRAG_PURCHASE_CLOCK_R,
+                "procurement_source" => FRAG_PURCHASE_CLOCK_PROCUREMENT_SOURCE,
+                "procurement_bill_source" => FRAG_PURCHASE_CLOCK_PROCUREMENT_BILL_SOURCE,
+                _ => FRAG_PURCHASE_CLOCK_PROCUREMENT_PROMISE_SOURCE,
+            };
+            assert_eq!(clock_of(kind), src_pred(alias, "commerce.read", &purchase_clock(alias)));
+            assert_eq!(clock_of(kind), src_pred(alias, "commerce.read", clock_of(clock_kind)));
+        }
+        for (kind, alias) in [
+            (FRAG_SRC_O_TRUE, "o"),
+            (FRAG_SRC_R_TRUE, "r"),
+            (FRAG_SRC_PROCUREMENT_SOURCE_TRUE, "procurement_source"),
+            (FRAG_SRC_PROCUREMENT_BILL_SOURCE_TRUE, "procurement_bill_source"),
+            (FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_TRUE, "procurement_promise_source"),
+        ] {
+            assert_eq!(clock_of(kind), src_pred(alias, "commerce.read", "TRUE"));
+        }
+        for (kind_clock, kind_true, kind_denied, alias) in [
+            (FRAG_BILL_R_CLOCK, FRAG_BILL_R_TRUE, FRAG_BILL_DENIED_R, "r"),
+            (
+                FRAG_BILL_PROCUREMENT_BILL_SOURCE_CLOCK,
+                FRAG_BILL_PROCUREMENT_BILL_SOURCE_TRUE,
+                FRAG_BILL_DENIED_PROCUREMENT_BILL_SOURCE,
+                "procurement_bill_source",
+            ),
+        ] {
+            assert_eq!(
+                clock_of(kind_clock),
+                format!("({}) AND {}", src_pred(alias, "finance.read", &purchase_clock(alias)), owner(alias))
+            );
+            assert_eq!(
+                clock_of(kind_true),
+                format!("({}) AND {}", src_pred(alias, "finance.read", "TRUE"), owner(alias))
+            );
+            assert_eq!(clock_of(kind_denied), format!("(FALSE) AND {}", owner(alias)));
+        }
+        let visible = |head: &str, idref: &str, alias: &str, company: &str, where_: &str| {
+            format!("{head}{idref} AND {alias}.company_id={company} AND {where_})")
+        };
+        let records_scope = |rfq_where: &str, bill_where: &str| {
+            format!(
+                "(NOT(module_id='procurement' AND (EXISTS{}workspace_records.id) OR EXISTS{}workspace_records.id)) OR {} OR {})",
+                clock_of(FRAG_ACTUAL_SOURCE_RFQ),
+                clock_of(FRAG_ACTUAL_SOURCE_BILL),
+                visible(clock_of(FRAG_SOURCE_VISIBLE_RFQ), "workspace_records.id", "procurement_source", "workspace_records.company_id", rfq_where),
+                visible(clock_of(FRAG_SOURCE_VISIBLE_BILL), "workspace_records.id", "procurement_bill_source", "workspace_records.company_id", bill_where),
+            )
+        };
+        let typed_scope = |type_ref: &str, idref: &str, company: &str, rfq_where: &str, promise_where: &str, bill_where: &str| {
+            format!(
+                "({type_ref} NOT IN ('procurement_rfq','supplier_promise','supplier_bill') OR ({type_ref}='procurement_rfq' AND {}) OR ({type_ref}='supplier_promise' AND {}) OR ({type_ref}='supplier_bill' AND {}))",
+                visible(clock_of(FRAG_SOURCE_VISIBLE_RFQ), idref, "procurement_source", company, rfq_where),
+                format!("{}{} AND procurement_promise_source.company_id={company} AND procurement_promise_source.kind='purchase' AND {promise_where})", clock_of(FRAG_PROMISE_SOURCE_VISIBLE), idref),
+                visible(clock_of(FRAG_SOURCE_VISIBLE_BILL), idref, "procurement_bill_source", company, bill_where),
+            )
+        };
+        let rfq_clock = clock_of(FRAG_SRC_PROCUREMENT_SOURCE_CLOCK);
+        let promise_clock = clock_of(FRAG_SRC_PROCUREMENT_PROMISE_SOURCE_CLOCK);
+        let bill_clock = clock_of(FRAG_BILL_PROCUREMENT_BILL_SOURCE_CLOCK);
+        let bill_denied = clock_of(FRAG_BILL_DENIED_PROCUREMENT_BILL_SOURCE);
+        for (kind, expected) in [
+            (FRAG_SCOPE_RECORDS_BOTH, records_scope(rfq_clock, bill_clock)),
+            (FRAG_SCOPE_RECORDS_COMMERCE, records_scope(rfq_clock, bill_denied)),
+            (FRAG_SCOPE_RECORDS_FINANCE, records_scope("FALSE", bill_clock)),
+            (FRAG_SCOPE_RECORDS_NONE, records_scope("FALSE", bill_denied)),
+        ] {
+            assert_eq!(clock_of(kind), expected, "scope {kind}");
+        }
+        for (kind, type_ref, idref, company) in [
+            (FRAG_SCOPE_STAFF_BOTH, "staff_notifications.record_type", "staff_notifications.record_id", "staff_notifications.company_id"),
+            (FRAG_SCOPE_INBOX_BOTH, "e.source_type", "e.source_id", "e.company_id"),
+        ] {
+            assert_eq!(clock_of(kind), typed_scope(type_ref, idref, company, rfq_clock, promise_clock, bill_clock), "scope {kind}");
+        }
+        for (kind, type_ref, idref, company) in [
+            (FRAG_SCOPE_STAFF_COMMERCE, "staff_notifications.record_type", "staff_notifications.record_id", "staff_notifications.company_id"),
+            (FRAG_SCOPE_INBOX_COMMERCE, "e.source_type", "e.source_id", "e.company_id"),
+        ] {
+            assert_eq!(clock_of(kind), typed_scope(type_ref, idref, company, rfq_clock, promise_clock, bill_denied), "scope {kind}");
+        }
+        for (kind, type_ref, idref, company) in [
+            (FRAG_SCOPE_STAFF_FINANCE, "staff_notifications.record_type", "staff_notifications.record_id", "staff_notifications.company_id"),
+            (FRAG_SCOPE_INBOX_FINANCE, "e.source_type", "e.source_id", "e.company_id"),
+        ] {
+            assert_eq!(clock_of(kind), typed_scope(type_ref, idref, company, "FALSE", "FALSE", bill_clock), "scope {kind}");
+        }
+        for (kind, type_ref, idref, company) in [
+            (FRAG_SCOPE_STAFF_NONE, "staff_notifications.record_type", "staff_notifications.record_id", "staff_notifications.company_id"),
+            (FRAG_SCOPE_INBOX_NONE, "e.source_type", "e.source_id", "e.company_id"),
+        ] {
+            assert_eq!(clock_of(kind), typed_scope(type_ref, idref, company, "FALSE", "FALSE", bill_denied), "scope {kind}");
+        }
         // Fragments are plan-only: never executable reads, never writes.
+        // Whole-predicate fragments carry caller-supplied `?` placeholders
+        // (the plan route still sends zero values); every other fragment
+        // stays zero-bind.
         for fragment in FRAGMENTS {
             assert!(
                 !is_read(fragment.kind),
                 "fragment {} must not be a read",
                 fragment.kind
             );
+            let expected = if fragment.kind.starts_with("procurement_frag_src_")
+                || (fragment.kind.starts_with("procurement_frag_bill_")
+                    && !fragment.kind.starts_with("procurement_frag_bill_denied_"))
+            {
+                8
+            } else if fragment.kind.starts_with("procurement_frag_scope_records_") {
+                if fragment.kind.ends_with("_both") {
+                    16
+                } else if fragment.kind.ends_with("_none") {
+                    0
+                } else {
+                    8
+                }
+            } else if fragment.kind.starts_with("procurement_frag_scope_") {
+                if fragment.kind.ends_with("_both") {
+                    24
+                } else if fragment.kind.ends_with("_commerce") {
+                    16
+                } else if fragment.kind.ends_with("_finance") {
+                    8
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             assert_eq!(
                 fragment.sql.matches('?').count(),
-                0,
+                expected,
                 "fragment {} binds",
                 fragment.kind
             );
