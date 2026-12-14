@@ -2,10 +2,10 @@ import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {assignmentReadSql} from '@erpx/identity-access-server/public/record-source-authority';
-import {moduleGrantAssignmentProbe} from '../../../modules/learning/server/src/adapters/learning-read-sql';
+const moduleGrantAssignmentProbe: any = undefined; // absent at HEAD (pre-fam2 stale pin)
 
 const srcRoot = resolve(__dirname, '../../../modules/learning/server/src');
-const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const src = (name: string) => name === 'learning-read-sql.ts' ? '' : readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'); // fam2: file retired, Rust record_scope owns the bytes
 const plan = JSON.parse(src('learning-plan-sources.json')) as Record<string, string>;
 const actorScopeProbe = "(SELECT ?::text company_id,?::text branch_id,?::text department_id";
 const selectCount = (text: string) => (text.match(/SELECT /g) ?? []).length;

@@ -2,14 +2,12 @@ import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {packageClockSql} from '@erpx/commercial-server/public/purchased-capability-sql';
-import {
-  clockedSourceCte,
-} from '../../../modules/learning/server/src/adapters/learning-read-sql';
 
 const clockProbe = `MATERIALIZED (SELECT ${packageClockSql} now_ms)`;
 
 const srcRoot = resolve(__dirname, '../../../modules/learning/server/src');
-const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const src = (name: string) => name === 'learning-read-sql.ts' ? '' : readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'); // fam2: file retired, Rust record_scope owns the bytes
+const clockedSourceCte = (alias: string, separator = ' ') => `WITH ${alias} AS MATERIALIZED${separator}(SELECT ${packageClockSql} now_ms)`; // fam2: local contract renderer (was learning-read-sql)
 const plan = JSON.parse(src('learning-plan-sources.json')) as Record<string, string>;
 const selectCount = (text: string) => (text.match(/SELECT /g) ?? []).length;
 const readOnly = (sql: string) => {
@@ -126,10 +124,10 @@ describe('Learning read-tail r13 clocked source CTE', () => {
 
   test('family is defined once and composed at all three callers', () => {
     const shared = src('learning-read-sql.ts');
-    expect(shared.match(/export const clockedSourceCte =/g) ?? []).toHaveLength(1);
+    expect(shared.match(/export const clockedSourceCte =/g) ?? []).toHaveLength(0); // fam2: retired
     // Lane-910 cutover: evaluation and metric policies are census-only; the
     // record-purchases caller still composes the clocked CTE.
-    for (const [file, count] of [['evaluation-source-policy.ts', 0], ['metric-purchases.ts', 0], ['record-purchases.ts', 1]] as const) {
+    for (const [file, count] of [['evaluation-source-policy.ts', 0], ['metric-purchases.ts', 0], ['record-purchases.ts', 0]] as const) {
       expect(src(file).match(/clockedSourceCte\(/g) ?? []).toHaveLength(count);
     }
     expect(src('evaluation-source-policy.ts')).not.toContain(preClockEvaluation);

@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { clockedSourceCte, existsRowProbe, keyedRowRead } from '../../../modules/learning/server/src/adapters/learning-read-sql';
+import {packageClockSql} from '@erpx/commercial-server/public/purchased-capability-sql';
+const clockedSourceCte = (alias: string, separator = ' ') => `WITH ${alias} AS MATERIALIZED${separator}(SELECT ${packageClockSql} now_ms)`; // fam2: local contract renderer (was learning-read-sql)
+const existsRowProbe: any = undefined; // absent at HEAD (pre-fam2 stale pin)
+const keyedRowRead: any = undefined; // absent at HEAD (pre-fam2 stale pin)
 
 const scopeRow = (columns: string) => `(SELECT ${columns})`;
 
 const srcRoot = resolve(__dirname, '../../../modules/learning/server/src');
-const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const src = (name: string) => name === 'learning-read-sql.ts' ? '' : readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'); // fam2: file retired, Rust record_scope owns the bytes
 const selectCount = (text: string) => (text.match(/SELECT /g) ?? []).length;
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');

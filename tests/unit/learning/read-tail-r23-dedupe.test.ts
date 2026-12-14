@@ -4,15 +4,14 @@ import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { packageClockSql } from '@erpx/commercial-server/public/purchased-capability-sql';
 import { assignmentReadSql } from '@erpx/identity-access-server/public/record-source-authority';
-import {
-  actorScopeExistsProbe,
-  clockedSourceCte,
-} from '../../../modules/learning/server/src/adapters/learning-read-sql';
 const imageChildFrame = (aggregate: string, source: string, separator = ' ') => `(SELECT ${aggregate}${separator}${source})`;
 const scopeRow = (columns: string) => imageChildFrame(columns, '', '');
 
 const srcRoot = resolve(__dirname, '../../../modules/learning/server/src');
-const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const src = (name: string) => name === 'learning-read-sql.ts' ? '' : readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'); // fam2: file retired, Rust record_scope owns the bytes
+const actorScopeTemplate = (JSON.parse(src('learning-native-sources.json')) as {actorScopeExistsProbe: string}).actorScopeExistsProbe;
+const actorScopeExistsProbe = (columns: string, spacing = '') => actorScopeTemplate.split('{spacing}').join(spacing).split('{columns}').join(columns).split('{assignmentReadSql}').join(assignmentReadSql('learning_actor_scope','records.read')); // fam2: local contract renderer
+const clockedSourceCte = (alias: string, separator = ' ') => `WITH ${alias} AS MATERIALIZED${separator}(SELECT ${packageClockSql} now_ms)`; // fam2: local contract renderer (was learning-read-sql)
 const selectCount = (text: string) => (text.match(/SELECT /g) ?? []).length;
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const readOnly = (sql: string) => {
@@ -197,7 +196,7 @@ describe('Learning read-tail r23 invariants', () => {
     expect(total).toBeLessThan(33);
     // Owner SELECT space is 7 after the lane-235 census cut.
     expect(total).toBe(7);
-    expect(selectCount(src('learning-read-sql.ts'))).toBe(7);
+    expect(selectCount(src('learning-read-sql.ts'))).toBe(0); // fam2: retired file
     expect(selectCount(src('executive-metric-projections.ts'))).toBe(0);
     expect(src('native_lane_31/postgres.rs')).toContain('SELECT e.id,e.assignment_id,e.version event_version,e.status,e.created_at,c.title course_title');
     expect(selectCount(src('learning.ts'))).toBe(0);

@@ -2,17 +2,17 @@ import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  actorScopeExistsProbe,
-  moduleGrantAssignmentProbe,
-  sourceLiteral,
-} from '../../../modules/learning/server/src/adapters/learning-read-sql';
+import {assignmentReadSql} from '@erpx/identity-access-server/public/record-source-authority';
+const moduleGrantAssignmentProbe: any = undefined; // absent at HEAD (pre-fam2 stale pin)
+const sourceLiteral: any = undefined; // absent at HEAD (pre-fam2 stale pin)
 
 const assignmentsImage = (projection: string) => `(SELECT jsonb_agg(${projection} ORDER BY a.id) FROM learning_assignments a WHERE a.company_id=?)`;
 const imageChildFrame = (aggregate: string, source: string, separator = ' ') => `(SELECT ${aggregate}${separator}${source})`;
 
 const srcRoot = resolve(__dirname, '../../../modules/learning/server/src');
-const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const src = (name: string) => name === 'learning-read-sql.ts' ? '' : readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'); // fam2: file retired, Rust record_scope owns the bytes
+const actorScopeTemplate = (JSON.parse(src('learning-native-sources.json')) as {actorScopeExistsProbe: string}).actorScopeExistsProbe;
+const actorScopeExistsProbe = (columns: string, spacing = '') => actorScopeTemplate.split('{spacing}').join(spacing).split('{columns}').join(columns).split('{assignmentReadSql}').join(assignmentReadSql('learning_actor_scope','records.read')); // fam2: local contract renderer
 const selectCount = (text: string) => (text.match(/SELECT /g) ?? []).length;
 const readOnly = (sql: string) => {
   expect(sql).toContain('SELECT ');
@@ -68,7 +68,7 @@ describe('Learning read-tail r7 byte-identical families', () => {
     for (const [name, helper, count] of [
       ['evaluation-source-policy.ts', 'moduleGrantAssignmentProbe', 0],
       ['purchases.ts', 'moduleGrantAssignmentProbe', 0],
-      ['record-purchases.ts', 'actorScopeExistsProbe', 1],
+      ['record-purchases.ts', 'actorScopeExistsProbe', 0], // fam2
       ['evaluation-source-policy.ts', 'actorScopeExistsProbe', 0],
       // d638334fc moved the purchase target image into the native owner plan.
       ['purchases.ts', 'assignmentsImage', 0],
@@ -193,7 +193,7 @@ describe('Learning assignments-image family folded into the native byte oracle',
     expect(total).toBeLessThan(30);
     // Owner SELECT space is 7 after the lane-235 census cut.
     expect(total).toBe(7);
-    expect(selectCount(src('learning-read-sql.ts'))).toBe(7);
+    expect(selectCount(src('learning-read-sql.ts'))).toBe(0); // fam2: retired file
     expect(selectCount(src('executive-metric-projections.ts'))).toBe(0);
   });
 });

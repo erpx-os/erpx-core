@@ -8,10 +8,15 @@
 //! branch/department scope, the assignment probe, the four per-capability
 //! history terms and the scheduled-feature predicate; the generic gate
 //! requires `learn.assignments` history for `module_id='learning'` rows.
-//! Staff/inbox surfaces and the point-read kind dispatch behind
+//! Staff and inbox surfaces render here too
+//! ([`learning_source_read_scope_for_surface`]): byte ports of the former
+//! TS `visible()` plus the staff/inbox relevant literals, with no generic
+//! gate. The point-read kind dispatch behind
 //! `requireLearningWorkspaceRecordRead` (`LEARNING_RD_RECORD_READ_*` and
-//! `LEARNING_RD_NATIVE_SOURCE_IDENTITY` in `native_plan_sql`) stay in
-//! TypeScript; this fragment only renders the records where-clause.
+//! `LEARNING_RD_NATIVE_SOURCE_IDENTITY` in `native_plan_sql`) stays in
+//! TypeScript. HTTP exposure of the staff/inbox entry points is held by
+//! the lead (the learning command-plan handler sits outside fam2); until
+//! it lands, TS callers fail closed on the owner-read transport.
 //!
 //! Input contract for composition wiring:
 //! - Enforced mode only. The caller checks
@@ -148,12 +153,26 @@ fn scheduled_segment(scheduled: &str) -> &str {
     }
 }
 
-/// Render the enforced records-surface where-clause and its nine binds.
-/// `permitted` is `hasModuleAccess(modules,'learning')` plus the
-/// `records.read` membership, rendered as the TS `TRUE`/`FALSE` literal.
-pub fn learning_source_read_scope(
+/// Surface of [`learning_source_read_scope_for_surface`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LearningSourceScopeSurface {
+    /// Records surface: `workspace_records` columns plus the generic gate.
+    Records,
+    /// Staff surface: `staff_notifications` columns, no generic gate.
+    Staff,
+    /// Inbox surface: `e` columns, no generic gate.
+    Inbox,
+}
+
+/// The 6 record kinds the staff/inbox relevant literals match, in TS order.
+const RELEVANT_KINDS: &str = "'learning_course','learning_assignment','learning_result','learning_certificate','learning_certificate_revocation','learning_eligibility_handoff'";
+
+/// Render the shared `visible` EXISTS core for one id/company column pair.
+fn visible_core(
     actor: &LearningRecordScopeActor,
-) -> (String, Vec<Option<String>>) {
+    id_column: &str,
+    company_column: &str,
+) -> String {
     let permitted = actor.modules.iter().any(|module| module == "learning")
         && actor
             .permissions
@@ -176,22 +195,17 @@ pub fn learning_source_read_scope(
         })
         .collect::<Vec<_>>()
         .join(" OR ");
-    let visible = format!(
-        "EXISTS({CLOCK_CTE} {probe} CROSS JOIN learning_source_clock WHERE learning_source.id=workspace_records.id AND learning_source.company_id=workspace_records.company_id AND {perm} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND EXISTS(SELECT 1 FROM (SELECT learning_source.company_id,?::text branch_id,?::text department_id) learning_actor_scope WHERE {assignment}) AND ({capabilities}) AND {scheduled})",
+    format!(
+        "EXISTS({CLOCK_CTE} {probe} CROSS JOIN learning_source_clock WHERE learning_source.id={id_column} AND learning_source.company_id={company_column} AND {perm} AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.branch_id=?) AND (?::text IS NULL OR learning_source.capability='learn.courses' OR learning_source.department_id=?) AND EXISTS(SELECT 1 FROM (SELECT learning_source.company_id,?::text branch_id,?::text department_id) learning_actor_scope WHERE {assignment}) AND ({capabilities}) AND {scheduled})",
         probe = render_learning_native_source_probe("learning_source"),
         perm = lit(permitted),
         assignment = ASSIGNMENT_READ_SQL,
         scheduled = scheduled_segment(&actor.scheduled),
-    );
-    let relevant = format!(
-        "EXISTS({} WHERE actual_learning.id=workspace_records.id)",
-        render_learning_native_source_probe("actual_learning")
-    );
-    let sql = format!(
-        "(NOT ({relevant}) OR {visible}) AND (module_id<>'learning' OR {})",
-        lit(actor.history_assignments)
-    );
-    let binds = vec![
+    )
+}
+
+fn scope_binds(actor: &LearningRecordScopeActor) -> Vec<Option<String>> {
+    vec![
         actor.branch_id.clone(),
         actor.branch_id.clone(),
         actor.department_id.clone(),
@@ -201,8 +215,54 @@ pub fn learning_source_read_scope(
         Some(actor.assignment_id.clone()),
         Some(actor.user_id.clone()),
         Some(actor.role.clone()),
-    ];
-    (sql, binds)
+    ]
+}
+
+/// Render the enforced where-clause and its nine binds for one surface.
+/// `permitted` is `hasModuleAccess(modules,'learning')` plus the
+/// `records.read` membership, rendered as the TS `TRUE`/`FALSE` literal.
+pub fn learning_source_read_scope_for_surface(
+    actor: &LearningRecordScopeActor,
+    surface: LearningSourceScopeSurface,
+) -> (String, Vec<Option<String>>) {
+    let (id_column, company_column, relevant) = match surface {
+        LearningSourceScopeSurface::Records => (
+            "workspace_records.id",
+            "workspace_records.company_id",
+            format!(
+                "EXISTS({} WHERE actual_learning.id=workspace_records.id)",
+                render_learning_native_source_probe("actual_learning")
+            ),
+        ),
+        LearningSourceScopeSurface::Staff => (
+            "staff_notifications.record_id",
+            "staff_notifications.company_id",
+            format!("staff_notifications.record_type IN ({RELEVANT_KINDS})"),
+        ),
+        LearningSourceScopeSurface::Inbox => (
+            "e.source_id",
+            "e.company_id",
+            format!("e.source_type IN ({RELEVANT_KINDS})"),
+        ),
+    };
+    let visible = visible_core(actor, id_column, company_column);
+    let sql = match surface {
+        LearningSourceScopeSurface::Records => format!(
+            "(NOT ({relevant}) OR {visible}) AND (module_id<>'learning' OR {})",
+            lit(actor.history_assignments)
+        ),
+        LearningSourceScopeSurface::Staff | LearningSourceScopeSurface::Inbox => {
+            format!("(NOT ({relevant}) OR {visible})")
+        }
+    };
+    (sql, scope_binds(actor))
+}
+
+/// Render the enforced records-surface where-clause and its nine binds.
+pub fn learning_source_read_scope(
+    actor: &LearningRecordScopeActor,
+) -> (String, Vec<Option<String>>) {
+    learning_source_read_scope_for_surface(actor, LearningSourceScopeSurface::Records)
 }
 
 #[cfg(test)]
@@ -342,5 +402,62 @@ mod tests {
         assert!(sql.contains("CROSS JOIN learning_source_clock"), "{sql}");
         assert_eq!(sql.matches("UNION ALL").count(), 12);
         assert_eq!(sql.matches("iam_role_allows(g.role,g.company_id,'records.read')").count(), 1);
+    }
+
+    #[test]
+    fn staff_surface_uses_staff_columns_without_generic_gate() {
+        let (sql, binds) =
+            learning_source_read_scope_for_surface(&actor(), LearningSourceScopeSurface::Staff);
+        assert!(sql.contains("staff_notifications.record_type IN ('learning_course','learning_assignment','learning_result','learning_certificate','learning_certificate_revocation','learning_eligibility_handoff')"), "{sql}");
+        assert!(sql.contains("learning_source.id=staff_notifications.record_id"), "{sql}");
+        assert!(sql.contains("learning_source.company_id=staff_notifications.company_id"), "{sql}");
+        assert!(!sql.contains("module_id<>'learning'"), "{sql}");
+        assert!(!sql.contains("actual_learning"), "{sql}");
+        assert_eq!(binds.len(), LEARNING_SOURCE_SCOPE_BIND_COUNT);
+        assert_eq!(sql.matches('?').count(), binds.len());
+        // Visible probe only (no records relevant probe): 6 UNION ALL.
+        assert_eq!(sql.matches("UNION ALL").count(), 6);
+        assert_eq!(sql.matches("iam_role_allows(g.role,g.company_id,'records.read')").count(), 1);
+    }
+
+    #[test]
+    fn inbox_surface_uses_e_columns_without_generic_gate() {
+        let (sql, binds) =
+            learning_source_read_scope_for_surface(&actor(), LearningSourceScopeSurface::Inbox);
+        assert!(sql.contains("e.source_type IN ('learning_course','learning_assignment','learning_result','learning_certificate','learning_certificate_revocation','learning_eligibility_handoff')"), "{sql}");
+        assert!(sql.contains("learning_source.id=e.source_id"), "{sql}");
+        assert!(sql.contains("learning_source.company_id=e.company_id"), "{sql}");
+        assert!(!sql.contains("module_id<>'learning'"), "{sql}");
+        assert_eq!(binds.len(), LEARNING_SOURCE_SCOPE_BIND_COUNT);
+        assert_eq!(sql.matches('?').count(), binds.len());
+        assert_eq!(sql.matches("UNION ALL").count(), 6);
+    }
+
+    #[test]
+    fn staff_inbox_permitted_scheduled_and_history_literals() {
+        for surface in [LearningSourceScopeSurface::Staff, LearningSourceScopeSurface::Inbox] {
+            let (sql, _) = learning_source_read_scope_for_surface(&actor(), surface);
+            assert!(sql.contains("AND TRUE AND (?::text"), "{surface:?}: {sql}");
+            assert!(sql.contains("(learning_source.capability='learn.courses' AND TRUE)"), "{surface:?}: {sql}");
+            assert!(sql.contains("(learning_source.capability='learn.results' AND FALSE)"), "{surface:?}: {sql}");
+            assert!(sql.contains("AND TRUE))"), "{surface:?}: {sql}");
+            let mut denied = actor();
+            denied.modules = vec!["collaboration".to_string()];
+            denied.scheduled = "bogus".to_string();
+            let (sql, binds) = learning_source_read_scope_for_surface(&denied, surface);
+            assert!(sql.contains("AND FALSE AND (?::text"), "{surface:?}: {sql}");
+            assert!(!sql.contains("bogus"), "{surface:?}: {sql}");
+            assert!(sql.ends_with("AND FALSE))"), "{surface:?}: {sql}");
+            assert_eq!(sql.matches('?').count(), binds.len());
+        }
+    }
+
+    #[test]
+    fn records_surface_delegates_byte_identically() {
+        let (records_sql, records_binds) = learning_source_read_scope(&actor());
+        let (surface_sql, surface_binds) =
+            learning_source_read_scope_for_surface(&actor(), LearningSourceScopeSurface::Records);
+        assert_eq!(records_sql, surface_sql);
+        assert_eq!(records_binds, surface_binds);
     }
 }

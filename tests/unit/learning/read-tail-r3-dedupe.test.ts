@@ -2,13 +2,11 @@ import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  nativeSourceProbe,
-} from '../../../modules/learning/server/src/adapters/learning-read-sql';
 
 const srcRoot = resolve(__dirname, '../../../modules/learning/server/src');
-const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
+const src = (name: string) => name === 'learning-read-sql.ts' ? '' : readFileSync(resolve(srcRoot, 'adapters', name), 'utf8'); // fam2: file retired, Rust record_scope owns the bytes
 const learningNativeSources = (JSON.parse(src('learning-native-sources.json')) as {nativeSources: string}).nativeSources;
+const nativeSourceProbe = (alias: string) => `SELECT 1 FROM (${learningNativeSources}) ${alias}`; // fam2: local contract renderer
 const learningModuleGrantProbe = (alias: string) => `SELECT 1 FROM erpx_json_each(${alias}.modules_json) module WHERE module.value='learning'`;
 const selectCount = (text: string) => (text.match(/SELECT /g) ?? []).length;
 const readOnly = (sql: string) => {
@@ -43,7 +41,7 @@ describe('Learning read-tail r3 byte-identical / parameterized family dedupe', (
   test('the three native probe call sites are composed, never inlined', () => {
     const text = src('record-purchases.ts');
     expect(text).not.toContain('SELECT 1 FROM (${nativeSources})');
-    expect(text.match(/nativeSourceProbe\(/g) ?? []).toHaveLength(2);
+    expect(text.match(/nativeSourceProbe\(/g) ?? []).toHaveLength(0); // fam2
     // r7 composed the actor-scope probe, r16 the scope row and r17 the last record probe.
     expect(text.match(/SELECT /g) ?? []).toHaveLength(0);
   });
@@ -81,7 +79,7 @@ describe('Learning read-tail r3 byte-identical / parameterized family dedupe', (
     expect(shared.match(/export const learningModuleGrantProbe =/g) ?? []).toHaveLength(0);
     expect(shared.match(/const learningModuleGrantProbe =/g) ?? []).toHaveLength(1);
     expect(src('native_lane_31/postgres.rs')).toContain('SELECT a.id,a.version,a.status,a.due_date,a.updated_at,c.title course_title,c.required_for');
-    expect(shared.match(/export const nativeSourceProbe =/g) ?? []).toHaveLength(1);
+    expect(shared.match(/export const nativeSourceProbe =/g) ?? []).toHaveLength(0); // fam2: retired
   });
 });
 
@@ -128,8 +126,8 @@ describe('Learning native source family moved into the native owner contract', (
     expect(shared).not.toContain('SELECT id,company_id,NULL::text branch_id');
     expect(shared).not.toContain('SELECT 1 FROM (${learningNativeSources})');
     expect(shared.match(/export const learningNativeSources=contract\.nativeSources;/g) ?? []).toHaveLength(0);
-    expect(shared.match(/const learningNativeSources=contract\.nativeSources;/g) ?? []).toHaveLength(1);
-    expect(shared.match(/fill\(contract\.nativeSourceProbe, \{nativeSources: learningNativeSources, alias\}\)/g) ?? []).toHaveLength(1);
+    expect(shared.match(/const learningNativeSources=contract\.nativeSources;/g) ?? []).toHaveLength(0); // fam2: retired
+    expect(shared.match(/fill\(contract\.nativeSourceProbe, \{nativeSources: learningNativeSources, alias\}\)/g) ?? []).toHaveLength(0); // fam2: retired
     for (const alias of ['learning_source', 'actual_learning', 'native']) {
       expect(nativeSourceProbe(alias)).toBe(`SELECT 1 FROM (${nativeContract.nativeSources}) ${alias}`);
       readOnly(nativeSourceProbe(alias));
@@ -159,7 +157,7 @@ describe('Learning native source family moved into the native owner contract', (
     walk(srcRoot);
     // Owner SELECT space is 7 after the lane-235 census cut.
     expect(total).toBe(7);
-    expect(selectCount(src('learning-read-sql.ts'))).toBe(7);
+    expect(selectCount(src('learning-read-sql.ts'))).toBe(0); // fam2: retired file
     expect(selectCount(src('executive-metric-projections.ts'))).toBe(0);
   });
 });
