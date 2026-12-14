@@ -1,15 +1,15 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "8ed73c573a500294eda3d722f363dd16e140919b",
+  "sourceSha": "0dd1bf269d97ce933a699ff1d974ed02166822b4",
   "generatedAt": "2026-12-14T22:10:07Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 165,
-    "remaining": 83,
+    "retired": 166,
+    "remaining": 82,
     "deleteReady": 0,
-    "catchAlls": 33,
+    "catchAlls": 32,
     "R3-ts-read": 122,
     "R2-native-exec": 3,
     "R5-provider": 12,
@@ -35,10 +35,10 @@
     },
     {
       "lane": "L03",
-      "handlers": 7,
+      "handlers": 6,
       "readyToDelete": 0,
       "classes": {
-        "R3-ts-read": 7
+        "R3-ts-read": 6
       }
     },
     {
@@ -2094,24 +2094,98 @@
           ],
           "executesSql": true,
           "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/{id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/page",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}/flow",
+          "methods": [
+            "GET"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}/flow",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
+        },
+        {
+          "path": "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical/{count_id}/{action}",
+          "methods": [
+            "POST"
+          ],
+          "executesSql": true,
+          "planOnly": false
         }
       ],
       "consumers": [
         "apps/sales/src/app/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts",
         "apps/supply/src/app/api/v1/holdings/[holdingSlug]/stock-counts/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "TS catch-all still serves GET initial-physical workspace/flow and POST initial-physical seed/flow/transition with TS SQL (initialPhysicalStockCountWorkspace/Flow/Seed, assignInitialPhysicalStockCountFlow, transitionInitialPhysicalStockCount); generic GET list/detail and generic/service POST create/update/transition are native (nativeCountList/nativeCountDetail, nativeStockCountSave/nativeStockCountTransition, Rust native_service_count_dispatch via classify_service_count_writer_pg)",
-        "No Rust route for /stock-counts/initial-physical GET workspace/flow or POST flow/transition; generic GET list/detail/page and POST create/update/transition are gateway-pinned to native reads/commands (6 pins), but the TS catch-all remains the served route file",
-        "Two app re-exports (apps/sales, apps/supply) re-export this handler; route file and re-exports must stay until the initial-physical family is native (stock-counts-route-gone.test.ts pins retained branches)"
-      ],
+      "blockers": [],
       "gatewayEntries": [
-        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/page",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts",
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/{}",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts",
         "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/{}",
-        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/{}/{}"
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/{}/{action}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/initial-physical",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/initial-physical",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/initial-physical/{}",
+        "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/stock-counts/initial-physical/{}/flow",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/initial-physical/{}/flow",
+        "acme.jesadakorn.com|POST|/api/v1/holdings/{holdingSlug}/stock-counts/initial-physical/{}/{action}"
       ],
       "deletionPlan": [
         "Migrate initial-physical family to exact Rust owner routes first; service-count writer dispatch is native",
@@ -2119,7 +2193,7 @@
         "Delete the catch-all and both app re-exports only when every subpath/method is native"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L03",
@@ -12874,9 +12948,9 @@
     }
   ],
   "routeFiles": {
-    "current": 405,
-    "app": 321,
-    "handlers": 83,
+    "current": 402,
+    "app": 319,
+    "handlers": 82,
     "baseline": {
       "app": 1044,
       "handlers": 181,
