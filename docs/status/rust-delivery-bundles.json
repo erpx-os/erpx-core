@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41150,
+    "revision": 41153,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426531,22 +426531,39 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T01:24:53.860Z",
-          "heartbeatAt": "2026-12-14T01:31:26.878Z",
-          "expiresAt": "2026-12-14T02:01:26.878Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "3541f29f09b5a2d5beb967d2b4e8033a003b5330",
+        "implementedCommit": "bc29de08199821137fb8850facff3e87405eff4c",
+        "lastPushedSha": "bc29de08199821137fb8850facff3e87405eff4c",
+        "checks": [
+          {
+            "command": "bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/workflow",
+            "result": "passed",
+            "sourceSha": "bc29de08199821137fb8850facff3e87405eff4c"
+          },
+          {
+            "command": "cargo test -p erpx-workflow-server read_fragments",
+            "result": "passed",
+            "sourceSha": "bc29de08199821137fb8850facff3e87405eff4c"
+          },
+          {
+            "command": "bun scripts/testing/ts-sql-execution-audit.ts",
+            "result": "passed",
+            "sourceSha": "bc29de08199821137fb8850facff3e87405eff4c"
+          },
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/workflow/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "bc29de08199821137fb8850facff3e87405eff4c",
+            "before": 0,
+            "after": 0,
+            "flatZero": true
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -426572,7 +426589,7 @@
         "resources": [
           "owner:workflow"
         ],
-        "nextAction": "R8W729 census at 444f639514: workflow-read-fragments-sql.json holds 29 keys with 31 SELECT tokens; TypeScript reads it through adapters/read-fragments.ts (fragments plus fill) at 22 code references over 20 keys in 9 consumer files, with 7 fill call sites in 4 files rendering parameterised templates (tableExistsGuard, jsonEach, participant, participantRoleCheck, orderFulfilledExists, expensePolicyExists, payrollPaymentBatch). Nine keys have no TS reference at HEAD (approvalStepsStar, approvalInstancesStarWhere, projectWorkerAudit, projectWorkerOutbox, projectWorkerReceipts, workSettlementDecisions, workSettlementRoutineOutbox, workSettlementRoutineAudits, financeAiRequestUsage) and need a Rust-consumer check before deletion. Move rendering to parameterised native planner kinds or Rust builders that reproduce every closed parameter set byte-identically (a worker must not freeze caller tails, expressions or cross-owner from-fragments into zero-bind literals), keep the exported shapes (selectHeadSql, tableExistsGuardSql, auditEventsSql, approverUnionProjectionSql, participantSql, hospitalityOwnerProjectionSources, peoplePayrollFinalOwnerProjections, financeSourceRevisionSql), then delete read-fragments.ts, the JSON contract, and the read_fragments.rs oracle rows last. removalCondition: fragments and fill references are 0 in all 10 adapter files, the JSON contract is deleted with its Rust twin trimmed in the same landing, byte-pin suites (read-tail-r55 fragment contract plus the r32-r54 dedupe pins) pass at claim HEAD, and cross-owner consumers (operations participantSql sites, people-payroll expense and workforce sites, finance finance-ai-source re-export) stay byte-identical or are stamped by the lead. Land after family-4 and before family-5. Re-derive counts at claim HEAD."
+        "nextAction": "Migrated Train R8-202"
       },
       {
         "goalId": "G4",
@@ -427345,20 +427362,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3505,
-      "migratedPackets": 3275,
+      "migratedPackets": 3276,
       "statusCounts": {
         "pending": 72,
-        "in_progress": 12,
+        "in_progress": 11,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3275,
+        "migrated": 3276,
         "blocked": 143,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T01:36:33.267Z",
+    "updatedAt": "2026-12-14T01:37:04.132Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
