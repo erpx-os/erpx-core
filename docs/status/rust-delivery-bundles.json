@@ -10000,15 +10000,15 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 43417,
+    "revision": 43422,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
       "runId": "run-20261214-muse-lead-r9",
       "agentId": "muse-lead",
       "startedAt": "2026-12-14T06:25:22.016Z",
-      "heartbeatAt": "2026-12-14T11:06:12.492Z",
-      "expiresAt": "2026-12-14T11:36:12.492Z",
+      "heartbeatAt": "2026-12-14T11:16:13.238Z",
+      "expiresAt": "2026-12-14T11:46:13.238Z",
       "generation": 357,
       "tokenHash": "08ebe64ec2a4db628b65fbc91b531d53f9842e38c8b15bf2f45832f7b4a72a43"
     },
@@ -430257,11 +430257,18 @@
       {
         "goalId": "G4",
         "owner": "commerce",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261214-muse-lead-r9",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T11:17:43.027Z",
+          "heartbeatAt": "2026-12-14T11:17:43.027Z",
+          "expiresAt": "2026-12-14T11:47:43.027Z",
+          "generation": 357
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -441965,8 +441972,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:37:54.215Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
+          "heartbeatAt": "2026-12-14T11:16:13.238Z",
+          "expiresAt": "2026-12-14T11:46:13.238Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444667,8 +444674,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:30.780Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
+          "heartbeatAt": "2026-12-14T11:16:13.238Z",
+          "expiresAt": "2026-12-14T11:46:13.238Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444704,8 +444711,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:31.509Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
+          "heartbeatAt": "2026-12-14T11:16:13.238Z",
+          "expiresAt": "2026-12-14T11:46:13.238Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444735,22 +444742,41 @@
       {
         "goalId": "G4",
         "owner": "platform_administration",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261214-muse-lead-r9",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T10:43:32.221Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
-          "generation": 357
-        },
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "31007284ded1b482759f962a5a9b440ac6dd350e",
+        "lastPushedSha": "31007284ded1b482759f962a5a9b440ac6dd350e",
+        "checks": [
+          {
+            "command": "cargo check -p erpx-platform-composition (rc0, existing-business default)",
+            "result": "passed",
+            "sourceSha": "31007284ded1b482759f962a5a9b440ac6dd350e",
+            "note": "ReleaseAcceptanceBackend resolves holding session via HoldingWorkAuthorizer; status via PgReleaseAcceptanceRead, writes via owner on-pool executors."
+          },
+          {
+            "command": "cargo test -p erpx-platform-administration-server --lib (134 passed)",
+            "result": "passed",
+            "sourceSha": "31007284ded1b482759f962a5a9b440ac6dd350e"
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/platform_administration/native-releases-route-gone.test.ts (2 passed)",
+            "result": "passed",
+            "sourceSha": "31007284ded1b482759f962a5a9b440ac6dd350e",
+            "note": "Gateway expansion verified: 6 holding entries GET/POST releases incl review/revoke/evidence. Deep-tail (>1 segment GET) returns generic gateway 404 after deletion (template matcher exact-segment; accepted divergence)."
+          },
+          {
+            "command": "retirement:ts-statements business-readiness releases catch-all",
+            "result": "passed",
+            "sourceSha": "31007284ded1b482759f962a5a9b440ac6dd350e",
+            "before": 2,
+            "after": 0,
+            "note": "Deleted products/admin source route + apps/admin copy; native release_acceptance_router mounted per holding."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -444766,7 +444792,12 @@
         "resources": [
           "owner:platform_administration"
         ],
-        "nextAction": "Deletion-first (ORDER wave a/b): register present 2-blocker handler(s) business-readiness/releases catch-all. Blockers: release acceptance uses TS SQL + owner-statement binds; no exact Rust catch-all route. Implement exact Rust route(s) in owner, lead pins gateway, delete route.ts + app re-exports in same wave, route-gone test, lead regens register. Census HEAD 9710ada0b2 rev43359."
+        "nextAction": "Verified landed; routes deleted same wave",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -444779,8 +444810,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.001Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
+          "heartbeatAt": "2026-12-14T11:16:13.238Z",
+          "expiresAt": "2026-12-14T11:46:13.238Z",
           "generation": 357
         },
         "baseSha": null,
@@ -444815,8 +444846,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T10:43:33.750Z",
-          "heartbeatAt": "2026-12-14T11:06:12.492Z",
-          "expiresAt": "2026-12-14T11:36:12.492Z",
+          "heartbeatAt": "2026-12-14T11:16:13.238Z",
+          "expiresAt": "2026-12-14T11:46:13.238Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445000,8 +445031,8 @@
           "runId": "run-20261214-muse-lead-r9",
           "agentId": "muse-lead",
           "claimedAt": "2026-12-14T11:14:41.855Z",
-          "heartbeatAt": "2026-12-14T11:14:41.855Z",
-          "expiresAt": "2026-12-14T11:44:41.855Z",
+          "heartbeatAt": "2026-12-14T11:16:13.238Z",
+          "expiresAt": "2026-12-14T11:46:13.238Z",
           "generation": 357
         },
         "baseSha": null,
@@ -445036,20 +445067,20 @@
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
       "totalPackets": 3665,
-      "migratedPackets": 3559,
+      "migratedPackets": 3560,
       "statusCounts": {
-        "pending": 4,
+        "pending": 3,
         "in_progress": 7,
         "ready_for_integration": 0,
         "integrating": 0,
-        "migrated": 3559,
+        "migrated": 3560,
         "blocked": 95,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 357,
-    "updatedAt": "2026-12-14T11:14:41.863Z",
+    "updatedAt": "2026-12-14T11:21:18.489Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",

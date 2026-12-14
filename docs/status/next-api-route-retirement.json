@@ -1,13 +1,13 @@
 {
   "version": 1,
   "planRef": "docs/production-plan.md#rust-migration-current",
-  "sourceSha": "61986114b64837fdad8b6068fd64b0b9a7e46ebf",
+  "sourceSha": "31007284ded1b482759f962a5a9b440ac6dd350e",
   "generatedAt": "2026-12-14T09:05:09Z",
   "interpretation": "Scout snapshot across the 250 shared/package API handlers. deleteReady is strict: exact native route/method, Rust SQL execution, no TS SQL/fallback, gateway entry, and a route-gone/native-payload test. The current cutover wave and subsequent Rust read ports must update this register. The routeFiles totals count app and package route modules from the 90c79de52 Git baseline.",
   "counts": {
     "handlers": 248,
-    "retired": 145,
-    "remaining": 103,
+    "retired": 146,
+    "remaining": 102,
     "deleteReady": 0,
     "catchAlls": 35,
     "R3-ts-read": 122,
@@ -4319,16 +4319,13 @@
       "consumers": [
         "apps/admin/src/app/api/v1/holdings/[holdingSlug]/business-readiness/releases/[[...path]]/route.ts"
       ],
-      "blockers": [
-        "Catch-all release acceptance still uses TS SQL and owner-statement binds in TypeScript",
-        "No exact Rust release-acceptance catch-all route"
-      ],
+      "blockers": [],
       "gatewayEntries": [],
       "deletionPlan": [
         "Port release acceptance commands and reads to native before deleting catch-all"
       ],
       "estimatedEffort": "large",
-      "status": "present"
+      "status": "retired"
     },
     {
       "lane": "L05",
@@ -12635,16 +12632,16 @@
     }
   ],
   "routeFiles": {
-    "current": 474,
-    "app": 370,
-    "handlers": 104,
+    "current": 472,
+    "app": 369,
+    "handlers": 103,
     "baseline": {
       "app": 1044,
       "handlers": 181,
       "total": 1225
     },
     "retired": 702,
-    "retiredApp": 674,
-    "retiredHandlers": 77
+    "retiredApp": 675,
+    "retiredHandlers": 78
   }
 }
