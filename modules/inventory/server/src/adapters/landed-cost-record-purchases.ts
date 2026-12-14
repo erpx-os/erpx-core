@@ -12,7 +12,7 @@ export async function landedCostSourceReadScope(database:SqlDatabase,actor:WorkC
  const mode=await commercePackageEnforcementMode();if(mode!=="enforced"){if(mode==="shadow")await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:"supply.advanced-inventory"});return {where:"TRUE",args:[] as unknown[]};}
  const id=surface==="staff"?"staff_notifications.record_id":surface==="inbox"?"e.source_id":"workspace_records.id",company=surface==="staff"?"staff_notifications.company_id":surface==="inbox"?"e.company_id":"workspace_records.company_id",relevant=surface==="records"?`${nativeRecordExistsSql('inventory_landed_costs','actual_landed_cost',id)}`:`${surface==="staff"?"staff_notifications.record_type":"e.source_type"}='landed_cost'`;
  if(actor.departmentId||!hasPermission(actor,"finance.read"))return {where:`NOT (${relevant})`,args:[]};
- const visible=clockScopedPurchaseExistsSql('landed_source',sourceScopeRowsSql(landedCostPurchaseSourceRows,'s'),id,company,'finance.read',["supply.advanced-inventory","supply.receiving","supply.stock"].map(capability=>purchasedCapabilityPredicate("landed_source.company_id",capability,"history","landed_source_clock.now_ms")).join(" AND "));
+ const visible=await clockScopedPurchaseExistsSql('landed_source',sourceScopeRowsSql(landedCostPurchaseSourceRows,'s'),id,company,'finance.read',["supply.advanced-inventory","supply.receiving","supply.stock"].map(capability=>purchasedCapabilityPredicate("landed_source.company_id",capability,"history","landed_source_clock.now_ms")).join(" AND "));
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]};
 }
 

@@ -147,8 +147,8 @@ export const sourceScopeRowsSql = (rows: string, alias: string) =>
  *  sources, count adapters and the native registry stay untouched, and the
  *  count-record-purchases count source is deliberately not folded in. r11-r33
  *  helpers above are left unchanged. */
-export const clockScopedPurchaseExistsSql = (alias: string, rows: string, id: string, company: string, permission: string, capability: string) =>
-  `EXISTS(WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM (${rows}) ${alias} CROSS JOIN ${alias}_clock WHERE ${alias}.id=${id} AND ${alias}.company_id=${company} AND ${branchScopeTupleSql(alias)} AND ${assignmentReadSql(alias, permission)} AND ${capability})`;
+export const clockScopedPurchaseExistsSql = async (alias: string, rows: string, id: string, company: string, permission: string, capability: string) =>
+  `EXISTS(WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM (${rows}) ${alias} CROSS JOIN ${alias}_clock WHERE ${alias}.id=${id} AND ${alias}.company_id=${company} AND ${branchScopeTupleSql(alias)} AND ${await assignmentReadSql(alias, permission)} AND ${capability})`;
 /** r36: parameterized executive position source CTE and projection anchor. The
  *  available-stock and stocked-location reads share one byte-identical reservation
  *  CTE and projection through the warehouse scope; only the warehouse projection

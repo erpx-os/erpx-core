@@ -24,15 +24,16 @@ const sites: [alias: string, rows: string, permission: string, capability: strin
   ['transfer_source', '<TRANSFER_SOURCES>', 'inventory.read', transferCapability],
   ['landed_source', sourceScopeRowsSql('<LANDED_SOURCE_ROWS>', 's'), 'finance.read', landedCapability],
 ];
-const preDedupe = (alias: string, rows: string, permission: string, capability: string) =>
-  `EXISTS(WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM (${rows}) ${alias} CROSS JOIN ${alias}_clock WHERE ${alias}.id=id AND ${alias}.company_id=company AND ${branchScopeTupleSql(alias)} AND ${assignmentReadSql(alias, permission)} AND ${capability})`;
+const preDedupe = async (alias: string, rows: string, permission: string, capability: string) =>
+  `EXISTS(WITH ${alias}_clock AS MATERIALIZED (SELECT ${packageClockSql} now_ms) SELECT 1 FROM (${rows}) ${alias} CROSS JOIN ${alias}_clock WHERE ${alias}.id=id AND ${alias}.company_id=company AND ${branchScopeTupleSql(alias)} AND ${await assignmentReadSql(alias, permission)} AND ${capability})`;
 
 describe('Inventory read-tail r34 parameterized clock-scoped purchase dedupe', () => {
-  test('helper reproduces both pre-dedupe literals byte-identically and stays read-only', () => {
+  test('helper reproduces both pre-dedupe literals byte-identically and stays read-only', async () => {
     for (const [alias, rows, permission, capability] of sites) {
-      const sql = clockScopedPurchaseExistsSql(alias, rows, 'id', 'company', permission, capability);
-      expect(sql).toBe(preDedupe(alias, rows, permission, capability));
-      expect(selectCount(sql)).toBe(selectCount(preDedupe(alias, rows, permission, capability)));
+      const sql = await clockScopedPurchaseExistsSql(alias, rows, 'id', 'company', permission, capability);
+      const expected = await preDedupe(alias, rows, permission, capability);
+      expect(sql).toBe(expected);
+      expect(selectCount(sql)).toBe(selectCount(expected));
       // The helper template itself carries exactly two SELECT tokens; the rest
       // come from the shared clock/assignment SQL constants at both sites.
       expect(selectCount(src('read-tail-sql.ts').split('clockScopedPurchaseExistsSql =')[1].split('\n')[1])).toBe(2);
@@ -40,14 +41,14 @@ describe('Inventory read-tail r34 parameterized clock-scoped purchase dedupe', (
     }
   });
 
-  test('the two pre-dedupe envelopes share one skeleton after parameter masking', () => {
+  test('the two pre-dedupe envelopes share one skeleton after parameter masking', async () => {
     const mask = (s: string, alias: string, rows: string, permission: string, capability: string) => s
       .split(capability).join('<CAP>')
       .split(rows).join('<ROWS>')
       .split(permission).join('<PERM>')
       .split(alias).join('<ALIAS>');
-    const rendered = sites.map(([alias, rows, permission, capability]) =>
-      mask(clockScopedPurchaseExistsSql(alias, rows, 'id', 'company', permission, capability), alias, rows, permission, capability));
+    const rendered = await Promise.all(sites.map(async ([alias, rows, permission, capability]) =>
+      mask(await clockScopedPurchaseExistsSql(alias, rows, 'id', 'company', permission, capability), alias, rows, permission, capability)));
     expect(rendered[0]).toBe(rendered[1]);
   });
 

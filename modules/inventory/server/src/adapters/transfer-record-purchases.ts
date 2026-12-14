@@ -21,7 +21,7 @@ export async function transferSourceReadScope(database:SqlDatabase,actor:WorkCon
  if(actor.departmentId||!hasPermission(actor,"inventory.read"))return {where:`NOT (${relevant})`,args:[]};
  const parent=`FROM inventory_transit d JOIN inventory_transfers t ON t.id=d.transfer_id AND t.company_id=d.company_id AND t.source_warehouse_id=d.source_warehouse_id AND t.target_warehouse_id=d.target_warehouse_id AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id AND t.delivery_mode='transit'`;
  const sources=`SELECT id,company_id,source_branch_id branch_id,NULL::text department_id FROM inventory_transfers UNION ALL SELECT id,company_id,target_branch_id,NULL::text FROM inventory_transfers UNION ALL ${transferDetailHeadSql}NULL::text ${parent} UNION ALL SELECT d.id,d.company_id,d.target_branch_id,NULL::text ${parent}`;
- const visible=clockScopedPurchaseExistsSql('transfer_source',sources,id,company,'inventory.read',purchasedCapabilityPredicate("transfer_source.company_id","supply.transfers","history","transfer_source_clock.now_ms"));
+ const visible=await clockScopedPurchaseExistsSql('transfer_source',sources,id,company,'inventory.read',purchasedCapabilityPredicate("transfer_source.company_id","supply.transfers","history","transfer_source_clock.now_ms"));
  return {where:`(NOT (${relevant}) OR ${visible})`,args:[actor.branchId,actor.branchId,actor.assignmentId,actor.userId,actor.role]};
 }
 

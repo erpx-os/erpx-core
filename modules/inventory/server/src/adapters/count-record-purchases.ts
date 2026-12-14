@@ -55,15 +55,15 @@ export async function countSourceReadScope(database:SqlDatabase,actor:WorkContex
  // unmarked, and one disjoint CASE branch each (negated higher-priority
  // markers), unioning exactly to the unsplit where. Binds are exact: only
  // the visible authority head carries placeholders.
- const visibleWith=(branchPredicate:string)=>`EXISTS(WITH ${clockCteSql('count_source_clock')} SELECT 1 FROM ${countAuthorityScopeSql('count_source')} CROSS JOIN count_source_clock WHERE count_source.id=${id} AND count_source.company_id=${company} AND ${branchScopeTupleSql('count_source')} AND ${assignmentReadSql("count_source","inventory.read")} AND ${branchPredicate})`;
- const visible=visibleWith(allowed);
+ const visibleWith=async(branchPredicate:string)=>`EXISTS(WITH ${clockCteSql('count_source_clock')} SELECT 1 FROM ${countAuthorityScopeSql('count_source')} CROSS JOIN count_source_clock WHERE count_source.id=${id} AND count_source.company_id=${company} AND ${branchScopeTupleSql('count_source')} AND ${await assignmentReadSql("count_source","inventory.read")} AND ${branchPredicate})`;
+ const visible=await visibleWith(allowed);
  const branches=await countSourcePurchaseBranches('count_source.id','count_source.company_id','history','count_source_clock.now_ms');
  const guardBranches=await countSourcePurchaseBranches(id,company,'history','count_source_clock.now_ms');
  const guardFor=(index:number)=>[...guardBranches.slice(0,index).map(branch=>`NOT (${branch.marked})`),...(guardBranches[index].marked?[`(${guardBranches[index].marked})`]:[])].join(' AND ');
- const branchAlternatives=branches.map((branch,index)=>({where:`(${relevant} AND ${guardFor(index)} AND ${visibleWith(branch.predicate)})`,args:visibleArgs}));
+ const branchAlternatives=await Promise.all(branches.map(async(branch,index)=>({where:`(${relevant} AND ${guardFor(index)} AND ${await visibleWith(branch.predicate)})`,args:visibleArgs})));
  const alternatives=mode==='enforced'
   ? [{where:`NOT (${relevant})`,args:[] as unknown[]},...branchAlternatives]
-  : [{where:`NOT (${relevant})`,args:[] as unknown[]},{where:`(${relevant} AND NOT (${initialMarked}))`,args:[] as unknown[]},...branches.map((branch,index)=>({where:`(${relevant} AND ${initialMarked} AND ${guardFor(index)} AND ${visibleWith(branch.predicate)})`,args:visibleArgs}))];
+  : [{where:`NOT (${relevant})`,args:[] as unknown[]},{where:`(${relevant} AND NOT (${initialMarked}))`,args:[] as unknown[]},...(await Promise.all(branches.map(async(branch,index)=>({where:`(${relevant} AND ${initialMarked} AND ${guardFor(index)} AND ${await visibleWith(branch.predicate)})`,args:visibleArgs}))))];
  return {where:mode==='enforced'?`(NOT (${relevant}) OR ${visible})`:`(NOT (${relevant}) OR NOT (${initialMarked}) OR ${visible})`,args:visibleArgs,alternatives};
 }
 /** Resolve only native validated owner destinations after the shared reader's
