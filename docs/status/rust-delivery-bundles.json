@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41486,
+    "revision": 41493,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -424106,7 +424106,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.talent.detail-page-composition",
         "title": "Retire talent detail-page TS composition over the native detail route",
         "kind": "migration",
@@ -424124,7 +424124,22 @@
         "resources": [
           "owner:talent"
         ],
-        "nextAction": "Refined R8W984 at HEAD e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 (branch codex/rust-backend-migration). Ledger row retire.talent.detail-page-composition is pending, unclaimed, scopeRefinementRequired true, stamped allowedPaths [modules/talent/server/src/public/native-talent-detail-page.ts, tests/unit/talent/**], resources [owner:talent], dependsOn [retire.talent.caller-unit-planned-reads] (migrated). Sibling retire.talent.detail-page-planned-reads (R8W941) is migrated and pushed at 193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3, ancestor of HEAD; claim this row only after re-checking claim is null and owner:talent is free at claim HEAD, with dependsOn extended to include retire.talent.detail-page-planned-reads. Census at HEAD over modules/talent/server/src/**/*.ts (29 files): SELECT word ruler 0, executeCommand 0. Detail page is 186 lines, both rulers 0, and the working tree for modules/talent and tests/unit/talent is clean against HEAD (266 unrelated dirty paths elsewhere in the tree, none in this slice), so HEAD blobs are the census source and no frozen uncommitted W941 remnant remains in slice. Beyond the landed planned-reads swap (owners and receipt now via nativeTalentPlan plus executeNativeAll/executeNativeFirst at lines 162-171), the remaining TS composition in nativeTalentDetailPage (public/native-talent-detail-page.ts:113-186) is: owners from kind talent_rd_recruiter_references binds [companyId, Date.now(), Date.now()] (lines 163-166); purchases from talentPurchaseControls(actor, database) on holdingResources(holdingId).write (lines 162,167); offerDocumentsEditable from the accepted-offer plus handoff short-circuit and kind talent_rd_consume_hire_handoff_receipt binds [handoff.id, companyId] (lines 168-171); canWrite from hasPermission(actor, records.write) (line 183). Design: extend the mounted Rust detail payload from the current 8 owner-local fields (domain/native_talent_detail.rs TalentDetail: application, history, proposal, offer, handoff, actorId, canReview, canManageDocuments; application/native_talent_detail.rs TalentDetailQuery/Handler; adapters/native_talent_detail/postgres.rs PgTalentDetailRead with DETAIL_*_SQL; adapters/native_talent_detail/http.rs router; mount platform/composition/src/native_lane_mounts.rs:1783) to the full 12-field TalentDetailView shape (lines 14-27) inside the talent owner: add owners and offerDocumentsEditable execution to PgTalentDetailRead reusing the registered RD_RECRUITER_REFERENCES and RD_CONSUME_HIRE_HANDOFF_RECEIPT statements in adapters/native_talent_read_sql.rs (lines 417 and 74) within the same serializable unit, mirroring the canManageDocuments wire-fact pattern for canWrite (new query/header fact snapshotted by the handler, as TalentDetailQuery.can_manage_documents already does), and purchases via the existing TalentPurchaseControl port successors in application/talent_purchase.rs and domain/talent_purchase.rs (Commercial CapabilityDecisionPort accesses bound by composition; the talent crate carries no Commercial dependency, so that wiring hunk in platform/composition is lead-held and outside worker allowedPaths). Then shrink the TS file to transport only: keep configuration() (lines 46-97), access() (99-105), the nativeRequest GET /api/v1/holdings/{holdingSlug}/talent/applications/{id}/detail, header carry including a records.write fact, and payload validation widened from 8 keys to the 12-field shape; delete executeNativeAll/executeNativeFirst/nativeTalentPlan/talentPurchaseControls/holdingResources imports and lines 162-183 composition; export name, signature, error codes (NATIVE_TALENT_DETAIL_UNAVAILABLE, NATIVE_TALENT_CONFIGURATION_INVALID) and TalentDetailView shape stay byte-stable so consumers need no edit: platform/workplace talent [id] screen (nativeTalentDetailPage call, data.purchases and data.offerDocumentsEditable use), modules/collaboration staff-notifications talentDetail inward import (line 142), and modules/talent/ui talent-console detail prop type Awaited ReturnType plus detail.owners/purchases/canWrite/offerDocumentsEditable/canManageDocuments use. Suite pins to flip or extend: tests/unit/talent/native-talent-exec-read.test.ts lines 207-216 (assert detail file now has zero nativeTalentPlan/executeNative planned-read calls for both kinds), native-talent-requisition-transport.test.ts (line 21 import, lines 435-459 config rejection before dispatch, lines 1166-1172 detail route present and no SELECT), talent-read-tail-r30-dedupe.test.ts lines 73-77 (error codes, reserved set line verbatim, no prepare), talent-read-tail-r33-dedupe.test.ts line 70 consumer map; Rust http detail_payload_matches_every_owner_field test extends to 12 fields. Shape-preserving suites outside stamped paths need no edit and stay lead-verified: tests/integration/talent/talent.test.ts lines 19 and 419-429 (503 fail-closed) and tests/unit/learning/learning-talent-services.test.ts line 92 mock. Held items: composition wiring for the purchase port (lead-owned path), the two-Date.now() bind parity decision for owners (W941 kept both evaluations separate and unhoisted in TS; in Rust snapshot pick one now value only with lead agreement and pin it), and any consumer edit if the lead instead chooses full file deletion over transport retention. Re-derive all counts at claim HEAD before editing."
+        "nextAction": "Refine-ready packet from prep R8W1070 at HEAD f380699f5241e5e27072a41fb54354fec1cfaf44 (census.py, census.json, impl-sheet.md and REPORT.md beside this file in .scratch/dev/lanes/R8W1070/). Lead: apply this refine to retire.talent.detail-page-composition (pending, unclaimed, 21 keys, no scope, deliverables or cutover keys at the pin; refinement flag true; dependsOn already lists both migrated prerequisites; owner:talent unclaimed at the pin), re-derive the census at claim HEAD, then claim. The worker lands the talent crate, TS transport and unit tests on stamped paths following impl-sheet.md; the lead lands the composition purchase binding in the same train from platform/composition paths outside the stamp. Land the full 12-field payload together, or land the 11-field stage with purchases named as the single residual and its removal condition recorded. Successor after this row is retire.talent.owner-route-transports (pending; its nextAction text names itself next-read family 2 of the R8W594 census), then retire.talent.standing-delegation-residue which depends on both. No new row is minted: the residual composition at lines 162-183 is exactly the pending row scope, so an add payload would duplicate it.",
+        "scope": "Residual detail-page composition after retire.talent.detail-page-planned-reads (migrated at 193a274da0cf6c4fe9e2007bb60bfc0ea3a874e3) and retire.talent.next-read-family-1 (migrated at 54b024439103ed1f18f68198ab82be5947f534b2), both ancestors of the R8W984 refinement pin e0a98d2ffa9ee67743a7c5eac89f9ba91821a1f8 and of prep pin f380699f5241e5e27072a41fb54354fec1cfaf44. Census at the prep pin over modules/talent/server/src/**/*.ts: 29 files, 1000 lines, SELECT split/word/substring 0, executeCommand 0. In modules/talent/server/src/public/native-talent-detail-page.ts (186 lines), nativeTalentDetailPage still composes four fields in TypeScript after the native 8-field detail GET returns: owners via kind talent_rd_recruiter_references with binds [companyId, Date.now(), Date.now()] (lines 163-166), purchases via talentPurchaseControls on the write database (lines 162 and 167), offerDocumentsEditable via the accepted-offer and handoff short-circuit plus kind talent_rd_consume_hire_handoff_receipt with binds [handoff.id, companyId] (lines 168-171), and canWrite via hasPermission records.write (line 183), assembled at lines 172-185. Extend the talent-owned Rust detail stack (domain TalentDetail with 8 fields at native_talent_detail.rs:142-151, application TalentDetailQuery and TalentDetailHandler, PgTalentDetailRead serializable unit, http router mounted at platform/composition/src/native_lane_mounts.rs:1783) to the full 12-field TalentDetailView (TS lines 14-27): owners and offerDocumentsEditable execute inside the Pg unit reusing SQL_RD_RECRUITER_REFERENCES and SQL_RD_CONSUME_HIRE_HANDOFF_RECEIPT from adapters/native_talent_read_sql.rs (bind counts 3 and 2), canWrite is snapshotted from a new wire fact mirroring can_manage_documents, and purchases resolves through the talent-owned TalentPurchaseRead surface (application/talent_purchase.rs talent_purchase_controls over TalentCapability::ALL, composition TalentPurchaseAdapter in platform/composition/src/talent_lifecycle.rs) with disabled mode encoded as null on the wire and mapped back to undefined in TS so the TalentDetailView shape stays byte-stable. The TS file shrinks to transport only: configuration() lines 46-97 and access() lines 99-105 stay, header carry gains the records.write fact (and assignment and role facts if the lead elects authority-witness parity for purchases), payload validation widens from exactly 8 keys at line 149 to the 12-field shape, and lines 162-183 plus the executeNativeAll, executeNativeFirst, nativeTalentPlan, talentPurchaseControls and holdingResources imports are deleted. Export name, signature, error codes NATIVE_TALENT_DETAIL_UNAVAILABLE and NATIVE_TALENT_CONFIGURATION_INVALID, and consumer-visible shape stay stable for the workplace talent screen, talent-console, and collaboration staff-notifications talentDetail entry, so no consumer edit is needed. The composition binding for the purchase resolver stays lead-owned outside stamped paths and lands in the same train; if it slips, the 11-field stage lands and the TS purchases call remains as the single named residual with its removal condition.",
+        "deliverables": [
+          "Rust domain and application: TalentDetail gains owners, offerDocumentsEditable, canWrite and purchases (null in disabled mode, else one control per TalentCapability::ALL entry in ALL order with newWork, settleExisting, history and revision); TalentDetailQuery gains can_write plus assignment and role facts only if the authority-witness parity decision requires them; domain tests pin SELECT-only projections and bind counts for the new owners and receipt statements.",
+          "PgTalentDetailRead: owners and the hire-consumption receipt existence check execute inside the same serializable unit as the five current DETAIL_* reads, reusing the registered RD_RECRUITER_REFERENCES and RD_CONSUME_HIRE_HANDOFF_RECEIPT statement texts converted to Postgres binds; one now snapshot feeds both recruiter binds unless the lead directs otherwise; a talent-owned purchase resolver port runs on the same connection when composition has bound one.",
+          "HTTP ingress: documents() fact pattern repeats for the canWrite header (absent or 0 or false is false, 1 or true is true, anything else invalid); duplicate headers fail closed as today; detail_payload_matches_every_owner_field extends to all 12 fields including owners, offerDocumentsEditable, canWrite and purchases null-versus-controls.",
+          "TS transport: native-talent-detail-page.ts keeps configuration(), access(), the nativeRequest GET to the detail route and the 503 fail-closed mapping, widens validation to 12 keys with owners as scalar rows, booleans checked, purchases as null or a four-capability record mapped null to undefined, and deletes the database acquisition, both planned reads, the talentPurchaseControls call, the short-circuit, and the five composition-only imports.",
+          "Lead composition hunk (outside stamped paths, same train): bind the purchase resolver at the detail mount in platform/composition/src/native_lane_mounts.rs reusing TalentPurchaseAdapter from platform/composition/src/talent_lifecycle.rs (Commercial CapabilityDecisionPort accesses over the unit connection), resolve enforcement mode composition-side as the lifecycle workspace flow does, and replicate the records.read and records.review authority witness before accesses if the lead elects parity with talentPurchaseControls; TS purchases deletion lands only with this binding in place.",
+          "Test pins flipped or extended on stamped paths: tests/unit/talent/native-talent-exec-read.test.ts lines 207-216 (zero nativeTalentPlan, executeNativeAll and executeNativeFirst in the detail page), tests/unit/talent/native-talent-requisition-transport.test.ts lines 435-459 (config rejection before dispatch, unchanged) and lines 1156-1172 (pg still has no fetch_all if owners use the scalar json pattern; page source still carries the detail route and no SELECT word), tests/unit/talent/talent-read-tail-r30-dedupe.test.ts lines 73-77 (error codes and reserved set line verbatim, no prepare call), r33 pin line 70 consumer map unchanged.",
+          "Verification at landing: cargo test -p erpx-talent-server detail tests green; talent unit suites named above green under the official runner; three-ruler census over modules/talent/server/src/**/*.ts stays 0; typecheck and structure check results recorded with pre-existing failures named; shape-stable suites outside stamped paths (integration talent fail-closed case, learning mock) re-run by the lead without edits."
+        ],
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -430845,7 +430860,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.workflow.next-read-family-6",
         "title": "Workflow read-fragment residual contract to native fragment kinds and builders",
         "kind": "migration",
@@ -430893,7 +430908,7 @@
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
+        "scopeRefinementRequired": false,
         "id": "retire.legal.next-read-family-24",
         "title": "legal next read family 24 (Rust guard planner entry and JSON seed proof)",
         "kind": "migration",
@@ -431250,6 +431265,170 @@
           "Census rulers over modules/support/server/src stay split 0, word 0, substring 0 with strict audit TS_SQL_EXECUTION_AUDIT:0; named support suites pass at claim HEAD."
         ],
         "nextAction": "Lead adds retire.support.next-read-family-10 from add-payload.json in this packet (23 keys, blocker null, dependsOn fam9), applies refine-ready.json from this packet to clear scopeRefinementRequired with paths and resources present, then claims owner:support only after retire.support.next-read-family-9 stamps migrated (claim gates at validator lines 350-355). Worker re-derives every anchor at the claim base, lands the four comment rewords plus guard pins in the six allowed paths, and stops to hand back if fam9 left different bridge anchors beyond line shifts or if a new ReadPlan consumer appears. Packet: .scratch/dev/lanes/R8W1066/REPORT.md; census: census.json beside it (census.py). Census HEAD 38a45069b28ecd594a8dda08ee5af2377cdfa042; ledger revision 41454 with 4045 tasks at final prep read (concurrent lead trains move both; lead re-reads at stamp)."
+      },
+      {
+        "goalId": "G4",
+        "owner": "people-payroll",
+        "status": "pending",
+        "dependsOn": [
+          "retire.people-payroll.write-prose-zero-guard-sql"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": false,
+        "id": "retire.people-payroll.terminal-zero-guard-sql",
+        "title": "Pin terminal bare and lowercase zero guard (people-payroll)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/people-payroll/server/src/adapters/worker-startup.ts",
+          "tests/unit/people_payroll/read-tail-r21-dedupe.test.ts"
+        ],
+        "resources": [
+          "owner:people-payroll"
+        ],
+        "nextAction": "Prep packet by R8W1075 (REPORT.md and impl-sheet.md in .scratch/dev/lanes/R8W1075/). Census pin HEAD e71a483db5d2a730a73ea03dfd9bf30cc5e42b3a over 512 tracked .ts files under modules/people-payroll/server/src/ (26067 lines; working tree identical, scoped paths clean; ledger read from the committed blob at the pin, revision 41454, 4045 tasks; lead re-reads revision, HEAD, counts and claimants at stamp and pins baseSha at claim). Family D (retire.people-payroll.word-prose-zero-guard-sql, index 4028) is migrated at e97d2fc8dc5b0f94b7f71238f60f69550d098a4d with split and uppercase word pinned at 0 in the r21 owner walk. Family E (retire.people-payroll.write-prose-zero-guard-sql, index 4043) is pending and unclaimed and owns the write-word comments and 3 lowercase comments, landing lowercase at exactly 1 naming worker-startup.ts:77; this row depends on it alone and claims no credit for its 8 rewords. Lead: (1) confirm the primary allowlist design (bare ruler pinned to its sole hit, fragment file untouched) against the coordinated fragment rename and the case-insensitive widening recorded in the packet; (2) add this task (no retire.people-payroll.terminal-zero-guard-sql row and no dependents at the pin; no live claim on owner:people-payroll at the pin); (3) at claim, after Family E stamps migrated, re-run the census at the claim base expecting split 0, uppercase word 0, write words 0, lowercase exactly 1, bare exactly 1, case-insensitive 12 (11 if Family E also reworded the Select-star comment); (4) oracle-first in the settled r21 walk (flip the lowercase pin to 0, add the bare allowlist block), then reword worker-startup.ts:77, then rerun to green. Removal condition: split 0, uppercase word 0, write words 0, lowercase 0 and bare exactly 1 confined to application/spending-templates.ts over modules/people-payroll/server/src/**/*.ts at the claim base; one message-string diff in worker-startup.ts; r21 owner walk green.",
+        "scope": "Terminal slice after Family D (retire.people-payroll.word-prose-zero-guard-sql, migrated at e97d2fc8dc5b0f94b7f71238f60f69550d098a4d, uppercase word 9 to 0) and Family E (retire.people-payroll.write-prose-zero-guard-sql, pending at the pin, write words 5/8/4 to 0 and lowercase 4 to exactly 1). Census at HEAD e71a483db5d2a730a73ea03dfd9bf30cc5e42b3a over 512 tracked .ts files under modules/people-payroll/server/src/: split SELECT-space 0, uppercase word SELECT 0 (both pinned in read-tail-r21-dedupe.test.ts:128-132), word INSERT 5, word UPDATE 8, word DELETE 4 (Family E), lowercase word select 4 (3 Family E comments at expense-company-history-scope.ts:8, people-app-entrypoint-facts.ts:17, people-lifecycle.ts:357, plus the user-facing 409 message at worker-startup.ts:77), case-insensitive word 15 (11 capitalised hits retained unpinned), bare substring SELECT 1 (the EXCEPTION_SELECTOR_REQUIRED error code at application/spending-templates.ts:7), executeCommand 0. After Family E the live counts are lowercase 1 and bare 1, which this row owns and no stamped family owns. Slice: reword the worker-startup.ts:77 message from Explicitly select and link to Explicitly choose and link (status 409, LINK_REQUIRED code construction and guard condition unchanged; no people_payroll suite pins the wording), flip the Family E lowercase pin from 1 to 0 in the same r21 owner walk, and add a bare-ruler allowlist assertion confining the sole bare hit to application/spending-templates.ts. The fragment code stays byte-identical because its Rust twin carries the same code for the same rule in the organization owner (native_spending_template domain, application and http sites) with a TS pin in people-services.test.ts; a TS-only rename would split one rule across two codes. Coordinated rename across all six sites and case-insensitive widening across the 11 capitalised survivors stay lead alternates, not primary scope. No Rust edit, no new suite file, no registry change.",
+        "deliverables": [
+          "One message-string reword at modules/people-payroll/server/src/adapters/worker-startup.ts:77 (Explicitly select and link to Explicitly choose and link) so the case-sensitive lowercase word count falls 1 to 0 at the claim base (4 to 0 measured at the prep pin, with Family E owning the first 3); status, code construction and guard condition byte-identical, no comment or export change.",
+          "tests/unit/people_payroll/read-tail-r21-dedupe.test.ts owner walk flips the lowercase pin toBe(0) and gains a bare-ruler allowlist block asserting exactly one bare-hit file, application/spending-templates.ts, written oracle-first against the settled Family E file (lowercase fails 1 pre-reword, passes post-reword; the bare block passes throughout as a regression pin).",
+          "Census delta at claim over modules/people-payroll/server/src/**/*.ts: split SELECT 0, uppercase word SELECT 0, write words INSERT/UPDATE/DELETE 0, lowercase 1 to 0, bare 1 to 1 allowlisted, case-insensitive 12 to 11 unpinned (11 to 10 if Family E took the Select-star reword); strict audit stays TS_SQL_EXECUTION_AUDIT:0.",
+          "Retained verify-only residue recorded in the stamp: the EXCEPTION_SELECTOR_REQUIRED code at application/spending-templates.ts:7 and its organization Rust twin sites stay byte-identical under the allowlist pin, and the 11 capitalised case-insensitive survivors (10 error strings plus the Select-star comment at pp-read-tail-r25-sources.ts:8) stay unpinned as ordinary sentence-initial English.",
+          "people-payroll unit run for the r21 suite via the sanctioned runner (bun scripts/testing/test.ts unit --suite=people_payroll.read-tail-r21-dedupe.unit); owner-walk test green on every ruler, with the pre-existing roster-scope failure from the Family D record rechecked and reported separately if it persists."
+        ]
+      },
+      {
+        "id": "retire.marketing.next-read-family-6",
+        "goalId": "G4",
+        "owner": "marketing",
+        "kind": "migration",
+        "title": "marketing next read family 6: native-plan tail frames to the select-head contract",
+        "status": "pending",
+        "scopeRefinementRequired": true,
+        "dependsOn": [
+          "retire.marketing.next-read-family-5"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "resources": [
+          "owner:marketing"
+        ],
+        "allowedPaths": [
+          "modules/marketing/server/src/adapters/marketing-select-head.json",
+          "modules/marketing/server/src/adapters/marketing_select_head.rs",
+          "modules/marketing/server/src/public/marketing_select_head.rs",
+          "modules/marketing/server/src/adapters/campaigns.ts",
+          "modules/marketing/server/src/adapters/marketing.ts",
+          "modules/marketing/server/src/adapters/attachment-purchases.ts",
+          "tests/unit/marketing/**"
+        ],
+        "scope": "Move the three native-plan tail frames that remain in TypeScript after fam3, fam4, and fam5 into the Rust-owned select-head contract: the campaign-exists guard frame in adapters/campaigns.ts, the candidate-point lock tail in adapters/marketing.ts, and the jsonb source-witness frame in adapters/attachment-purchases.ts. Extend marketing_select_head.rs beside the fam3, fam4, and fam5 fields and re-export in public/marketing_select_head.rs only if a new accessor function is added, then rewrite the three modules to fill contract segments while keeping every exported name, call shape, bind list, and render byte-identical. record-purchases.ts stays untouched (fam4 path), select-head-sql.ts stays as the generic renderer, and the H3 generic projection helper plus the H4 bridge and orchestration files stay in place. Every render and bind order stays byte-identical.",
+        "deliverables": [
+          "marketing-select-head.json carries the fam6 native-plan tail segments beside selectHead and beside the fam3, fam4, and fam5 segments; marketing_select_head.rs exposes them and its in-crate tests pin every segment byte for byte, with the JSON length assertion re-pinned at the fam6 base.",
+          "campaigns.ts, marketing.ts, and attachment-purchases.ts carry no inline native-plan tail frame text; the campaign assertion binds, the candidate-point plan values, and the attachment witness values keep their exact lists and order, and record-purchases.ts and select-head-sql.ts are unchanged.",
+          "Named marketing suites stay green with byte oracles unchanged and only the listed containment pins flipped (campaigns EXISTS pins in campaigns-read-tail, r40, and r56; the FOR UPDATE append pin in local-point-read); census over modules/marketing/server/src stays split 0, word 0, substring 0, true executed 0."
+        ],
+        "nextAction": "Add-payload drafted in R8W1074 at HEAD 188003c1b23312d683b4c93a79bf962e62579eda. Ledger at HEAD (revision 41470): 67 retire.marketing rows, 65 migrated, retire.marketing.next-read-family-4 pending with refinement required, retire.marketing.next-read-family-5 pending with refinement cleared, and no retire.marketing.next-read-family-6 row exists, so this family depends on fam5 and serializes on the shared contract files. Census at HEAD over modules/marketing/server/src/**/*.ts: 67 files, 2368 lines, split 0, word 0, substring 0, case-insensitive word 19 prose and import-path hits, executeCommand 1 comment-only hit, true executed 0; the marketing tree is identical to the R8W988 census pin. Lead stamps claim and baseSha only after fam4 and fam5 land, re-derives the census and the JSON byte length at the claim base (2873 bytes at HEAD, fam3 segments only), decides the per-file contract-import and lock-tail calls in the R8W1074 report, then refines and claims owner:marketing for the seven allowed paths."
+      },
+      {
+        "goalId": "G4",
+        "owner": "procurement",
+        "status": "pending",
+        "dependsOn": [
+          "retire.procurement.next-read-family-6"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.procurement.next-read-family-7",
+        "title": "Retire procurement supplier-bill policy GET transport to caller-unit bridge reads (family 7)",
+        "kind": "migration",
+        "allowedPaths": [
+          "modules/procurement/server/src/adapters/native-supplier-bill-policy-read.ts",
+          "modules/procurement/server/src/adapters/native_read_sql.rs",
+          "tests/unit/procurement/**"
+        ],
+        "resources": [
+          "owner:procurement"
+        ],
+        "nextAction": "Mint retire.procurement.next-read-family-7 from add-payload.json in .scratch/dev/lanes/R8W1073/ (23-key sibling shape, gating field null, status pending, checks empty), then claim only after fam6 migrates and pin baseSha at claim HEAD. Prep census pin HEAD 188003c1b23312d683b4c93a79bf962e62579eda (revision 41470, 4048 tasks; full counts in census.json beside the payload, census.py rerun twice identical). Sequence: fam4 owns both JSON contracts (lock-plan-sources.json 8 keys, 17 SELECT and 3 LOCK TABLE occurrences; owner-projection-head-sources.json 3 keys, 3 SELECT occurrences) and the sole split census token, the comment at adapters/commerce-source-locks.ts:5, which fam4 nextAction states dies with the fam4 slice; fam5 migrated zero-delta at dae6657fc59d0df7b84d38e9ee03954d6638a94a and classified both bespoke transports, leaving this row the fam5 retainedLegacy[1] removal condition verbatim; fam6 (dependsOn fam4) removes the metric plan-plus-execute pair at adapters/executive-metric-projections.ts:21-22 and verifies the comment token closed, so this row depends on fam6 instead of running beside either row (fam6 stamps the tests glob under owner:procurement). At claim, re-derive all SELECT rulers plus fetchCall over modules/procurement/server/src/**/*.ts before and after, run cargo test -p erpx-procurement-server --lib, vitest tests/unit/procurement, bun run typecheck, bun scripts/testing/ts-sql-execution-audit.ts and bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes. Packet: R8W1073 REPORT.md plus impl-sheet.md beside the payload. Lead decisions at claim: confirm purchase-overlay and company-authority equivalence for the caller-unit grain before editing; confirm fam6 migrated first.",
+        "scope": "Successor slice after fam4 (both JSON contracts plus the commerce-source-locks.ts:5 comment token), fam5 (zero-delta classification, retainedLegacy entries for the metric pair and the policy GET fetch), and fam6 (metric plan-plus-execute pair removal plus comment verification, dependsOn fam4; prep packet R8W953). Census at HEAD 188003c1b23312d683b4c93a79bf962e62579eda (revision 41470, 4048 tasks; fam7 absent, 0 rows and no dependsOn holders; fam1 to fam3 migrated, fam4 pending, fam5 migrated, fam6 pending on fam4, so 7 is the next unused procurement family number) over modules/procurement/server/src/**/*.ts from committed blobs: 74 files, 2062 lines, split (uppercase SELECT) 1, word (case-insensitive) 4, substring 39, true-executed 0, audit TS_SQL_EXECUTION_AUDIT:0; sequenced after fam4 and fam6 land, split 0, word 3, substring 38, true 0. Slice (fam5 retainedLegacy[1] removal condition verbatim: the mounted owner policy route gains caller-unit execution behind the bridge, or workplace presenters consume the bridge read shape directly; then the bespoke GET fetch transport at native-supplier-bill-policy-read.ts:144 is deleted): register policy head and events statements in adapters/native_read_sql.rs as bind_count-1 kinds byte-identical to the Pg literals in adapters/supplier_bill_policy_read.rs head query (:48) and events query (:81) modulo placeholder dialect (? in the registry, $1 in Pg, one bind each), then rewrite adapters/native-supplier-bill-policy-read.ts (172 lines at the pin) to caller-unit bridge reads through nativeProcurementReadFirst and nativeProcurementReadAll on a unit opened by the withSupplierBillPurchasedRead pattern (adapters/bill-purchases.ts:23, the same helper supplierBillWorkspace uses at adapters/supplier-bills.ts:67), keeping the nativeSupplierBillPolicy(actor) signature at :168, the NativeSupplierBillPolicy projection with snake-case event fields, the canManage gate (finance.approve plus company authority, events revealed only then, mirroring domain/supplier_bill_policy_read.rs project_policy and application invoice_policy), and the purchase overlay shape {newWork, settleExisting, history, revision} supplied by the same purchased-read helper at :28. The bespoke GET fetch at :144 and the duplicated settings, host, cookie and context forwarding at :60-165 are deleted in the same landing; fail-closed behaviour without configuration stays fail-closed under the mapping the lead pins at claim. The mounted Rust policy route (adapters/supplier_bill_policy_http.rs, composed at platform/composition private_development_api.rs:7801 and :13034 at the pin) stays lead-owned and untouched by the worker; route retirement is a later lead cutover, not this stamp. Stamp arithmetic for this row, sequenced after fam4 and fam6: split 0 to 0, word 3 to 3, substring 38 to 37 (the :10 header verb leaves with the bespoke transport; new prose avoids the substring), true-executed 0 to 0, owner fetchCall 2 to 1 (the bridge plan POST at adapters/native-procurement-read.ts:70 stays retained-live as the plan transport for every other read kind). The three word hits are English error prose at adapters/application/rfqs.ts:63, adapters/domain/rfqs.ts:69 and adapters/domain/supplier-payments.ts:20, byte-pinned by Rust parity carriers, so they stay. Presenter-direct consumption is the rejected primary grain: both workplace presenters (supplier-bills screen :13 and commerce orders screen :207 at the pin) call nativeSupplierBillPolicy(actor) with WorkContext only and no caller unit, so that grain widens the stamp to platform/workplace presenter paths and duplicates unit opening plus purchase-overlay assembly per presenter; it remains a conditional widening only if the lead rules the signature must move. Writer rows stay theirs: retire.procurement.rfq-writers, retire.procurement.supplier-promise-evidence, retire.procurement.employee-request-links and parent retire.procurement. Guards at claim: re-derive all SELECT rulers plus fetchCall over modules/procurement/server/src/**/*.ts before and after, cargo test -p erpx-procurement-server --lib, vitest tests/unit/procurement, bun run typecheck, bun scripts/testing/ts-sql-execution-audit.ts, bun run structure:check.",
+        "deliverables": [
+          "Two registry kinds in modules/procurement/server/src/adapters/native_read_sql.rs (policy head, policy events), each bind_count 1 with one placeholder, SQL byte-identical to the Pg literals in adapters/supplier_bill_policy_read.rs head and events modulo the placeholder dialect (? versus $1), pinned by cargo exact tests (kind, bind_count, placeholder count, full SQL equality, head and events projection parity with project_policy in domain/supplier_bill_policy_read.rs: snake-case event fields, merged-identity predicate kept, company mismatch refused).",
+          "Rewrite of modules/procurement/server/src/adapters/native-supplier-bill-policy-read.ts to caller-unit bridge reads: bespoke GET fetch at :144 deleted, settings/host/cookie/context forwarding at :60-165 deleted, nativeSupplierBillPolicy(actor) signature and NativeSupplierBillPolicy return shape unchanged, canManage gate and events-only-when-canManage preserved, purchase overlay supplied through the withSupplierBillPurchasedRead helper (adapters/bill-purchases.ts:23) with the pinned equivalence, fail-closed mapping pinned by the lead at claim and covered in tests.",
+          "Oracle pins in tests/unit/procurement/** written before the rewrite: head row absent and present, events hidden when canManage is false and revealed when true, purchase overlay present and absent, company mismatch refused, projection field names byte-identical to the current route data shape; existing re-export chain (adapters/supplier-bills.ts:69, public/native/supplier-bills.ts:1) untouched while the signature holds.",
+          "Census record at claim base and at landing over modules/procurement/server/src/**/*.ts under split, word and substring SELECT rulers plus fetchCall: sequenced baseline split 0, word 3, substring 38, fetchCall 2; landing split 0, word 3, substring 37, fetchCall 1, true-executed 0.",
+          "Guards recorded with actual results at stamp: cargo test -p erpx-procurement-server --lib, vitest tests/unit/procurement, bun run typecheck, bun scripts/testing/ts-sql-execution-audit.ts, bun run structure:check (add-payload checks stay empty; lead stamps actuals).",
+          "Explicit non-goals: composition mount of the Rust policy route untouched (lead-owned later cutover), workplace presenters untouched unless the lead chooses the presenter-direct grain and widens the stamp, bridge plan POST at native-procurement-read.ts:70 retained-live, the three pinned word-prose errors untouched, writer rows untouched."
+        ]
+      },
+      {
+        "id": "retire.identity_access.next-read-family-9",
+        "goalId": "G4",
+        "owner": "identity_access",
+        "kind": "migration",
+        "title": "Identity Access queued-social reply predicate fragments to native segment kinds and terminal comment sweep",
+        "status": "pending",
+        "scopeRefinementRequired": true,
+        "dependsOn": [
+          "retire.identity_access.next-read-family-8"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "resources": [
+          "owner:identity_access"
+        ],
+        "allowedPaths": [
+          "modules/identity-access/server/src/adapters/queued-social-source-authority.ts",
+          "modules/identity-access/server/src/adapters/control_read_plan.rs",
+          "modules/identity-access/server/src/adapters/native-control-read-plan.ts",
+          "modules/identity-access/server/src/adapters/iam-probe-sql.ts",
+          "modules/identity-access/server/src/adapters/private-session-read.ts",
+          "tests/unit/identity_access/native-control-read-plan-literalize.test.ts",
+          "tests/unit/identity_access/read-tail-r34-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r35-dedupe.test.ts",
+          "tests/unit/identity_access/read-tail-r36-dedupe.test.ts"
+        ],
+        "scope": "Terminal identity-access slice after fam6 (migrated at c45063b261d491eb4f619bc07581e94140a76f23 with eight pc_guard kinds), fam7 (refined R8W983, pending, dependsOn fam6: r34/r35/r36 builders to seven pc_tail kinds, splice awaits in record-source-authority and queued-social-source-authority, the collaboration consumer await, and two doc-comment rewords), and fam8 (refined R8W1041, pending: the verified() first-token regex in native-control-read-plan.ts deleted behind the PLAN_SHAS sha pin). Census at HEAD f380699f5241e5e27072a41fb54354fec1cfaf44 over modules/identity-access/server/src/**/*.ts (393 TS files, 721 files in total): split SELECT 9, word 12, word-CI 45, substring 12, executeCommand 0, String.fromCharCode 0, identical to the R8W1041 stamp because the identity server diff from cdfca5db70032dee2aef94e3ebbc15e403c98d12 to HEAD is empty. Minus the fam7 slice (6 split removed: three builder tokens plus three comment tokens) and the fam8 slice (bridge word tokens SELECT 2, INSERT 1, UPDATE 1, WITH 1 removed; split unchanged), the projected residue is queued-social-source-authority.ts split 3 and word 3 on lines 14 and 18, iam-probe-sql.ts line 7 word 1 in a doc comment, and a token-only UPDATE 1 and DELETE 1 pair in the private-session-read.ts line 24 comment outside the SELECT ruler family. Fam9 owns exactly that residue: two new zero-bind kinds in control_read_plan.rs, pc_queued_social_assignment_exists (the assignments EXISTS fragment including its nested roles EXISTS) and pc_queued_social_active_context_exists (the active_work_contexts EXISTS fragment), whose bytes are the fully expanded fixed derivations of queuedSocialReplyAuthorityPredicate (the predicate takes no arguments; every interpolation derives from the fixed pending row alias and fixed JSON paths, verified by substitution against the HEAD template in census.json), BINDS and PLAN_SHAS entries in native-control-read-plan.ts, predicate splices in queued-social-source-authority.ts (async after fam7; prefix derivations, the three builder splices, and the cross-owner consumer call stay unchanged), token-free rewords of the two comment lines, and table plus file-hash pins in four suites. removalCondition: split SELECT over queued-social-source-authority.ts goes 3 to 0 and owner split goes 3 to 0 after fam6 plus fam7 plus fam8 plus fam9; owner word SELECT goes 4 to 0 (queued-social 3 plus the iam-probe comment token); INSERT, UPDATE, DELETE, and WITH word counts over all owner TS go to 0 (bridge tokens leave with fam8, the private-session comment pair leaves here); word-CI residue is 33 in 13 neither-family files (lowercase select method names and English prose, true SQL count 0) and stays stamped as residue; caller statement shapes, splice order, and bind order unchanged; the four listed suites pass at the landing SHA.",
+        "deliverables": [
+          "Two zero-bind kinds in control_read_plan.rs (pc_queued_social_assignment_exists, pc_queued_social_active_context_exists) with plan() arms and a sha/length pin test in the fam5 shape; BINDS [] and PLAN_SHAS entries in native-control-read-plan.ts (403 entries per side expected after fam7, 405 after fam9; re-derive at claim).",
+          "queuedSocialReplyAuthorityPredicate plans both EXISTS fragments through identitySourceSql and splices the returned bytes; prefix derivations (actor CASE, number() transforms, version) and the revoked-session, member-version interp, emergency, and hr-seat splices stay byte-identical; the export stays async after fam7 and the collaboration consumer file needs no edit.",
+          "Token-free comment rewords with meaning preserved: iam-probe-sql.ts line 7 and private-session-read.ts line 24; no behavior change in either file (droppable at refine time without affecting the kind design).",
+          "native-control-read-plan-literalize pins both new kinds in both tables; read-tail-r34/r35/r36 dedupe suites re-derive the queued-social file hash pin (5a4ec01bbb31d17bfb17e0b326abbc8b11ede05c866d1faea13f1000b68bee36 at HEAD) while builder call counts and call strings stay unchanged under the await prefix.",
+          "Landing stamps over modules/identity-access/server/src: split 0, word 0, substring 0, INSERT/UPDATE/DELETE/WITH word 0, executeCommand 0, String.fromCharCode 0; word-CI 33 residue in 13 files named in census.json with true SQL count 0."
+        ],
+        "nextAction": "Add-payload drafted in R8W1067 at census HEAD f380699f5241e5e27072a41fb54354fec1cfaf44 (HEAD-blob census over modules/identity-access/server/src/**/*.ts; census.py and census.json beside REPORT.md in this lane; impl sheet in impl-sheet.md beside it; ledger revision 41461 and 4046 tasks at final read, moving under concurrent lead trains, lead re-reads at stamp). No retire.identity_access.next-read-family-9 row exists at read; fam6 (index 4002) stands migrated with refinement applied and 44 exact paths, fam7 (index 4003) stands pending with refinement applied and 19 exact paths depending on fam6, fam8 (index 4004) stands pending with refinement applied and 18 exact paths. Lead adds this row pending (23-key sibling shape, gating field null, dependsOn fam8, scopeRefinementRequired true), refines on the nine exact allowed paths (or drops either comment path and stamps its token residue), then claims owner:identity_access only on a post-fam7 and post-fam8 baseSha (the fam7 async predicate is the splice surface fam9 edits; pin baseSha at claim and re-run census.py). Re-derive every count, line anchor, table count, and file hash at claim HEAD. Worker: no composition, register, ledger, or Git edits."
       }
     ],
     "migrationProgress": {
@@ -431258,10 +431437,10 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3540,
+      "totalPackets": 3544,
       "migratedPackets": 3324,
       "statusCounts": {
-        "pending": 64,
+        "pending": 68,
         "in_progress": 8,
         "ready_for_integration": 3,
         "integrating": 0,
@@ -431272,7 +431451,7 @@
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T03:13:50.921Z",
+    "updatedAt": "2026-12-14T03:14:15.674Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
