@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41436,
+    "revision": 41443,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -426747,24 +426747,86 @@
         "resources": [
           "owner:pms"
         ],
-        "status": "in_progress",
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:34:09.591Z",
-          "heartbeatAt": "2026-12-14T02:59:47.277Z",
-          "expiresAt": "2026-12-14T03:29:47.277Z",
-          "generation": 356
-        },
+        "status": "migrated",
+        "claim": null,
         "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "implementedCommit": "ba94470a191db7bee0a5718bbbd32b101c1ffda9",
+        "lastPushedSha": "ba94470a191db7bee0a5718bbbd32b101c1ffda9",
+        "checks": [
+          {
+            "command": "retirement:ts-statements modules/pms/server/src",
+            "result": "passed",
+            "sourceSha": "ba94470a191db7bee0a5718bbbd32b101c1ffda9",
+            "before": 18,
+            "after": 10,
+            "residual": [
+              {
+                "path": "ba94470a191db7bee0a5718bbbd32b101c1ffda9:modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Removed when bound sibling family lands (W991 residual)."
+              }
+            ],
+            "note": "Bare SELECT ruler W991 census 18->10 over 168 TS files (spaced 17->9): 10 keys appended to read-tail-fragments.json (18 total), r44/r45/r49/r50/r53 modules rewired renders unchanged; residual re-derived per file at stamp SHA bound fam17 (source pair 4) + fam18 (6)."
+          },
+          {
+            "command": "cargo erpx-pms-server + site/KPI suites + audit",
+            "result": "passed",
+            "sourceSha": "ba94470a191db7bee0a5718bbbd32b101c1ffda9",
+            "note": "Cargo read_tail_fragments 5 passed, full lib 508 passed; sites+regression 9 files/53 passed (baseline-identical count); KPI packet 38 files/211 passed; audit exit 0; structure pass."
+          },
+          {
+            "command": "retirement:ts-statements modules/pms/server/src",
+            "result": "passed",
+            "sourceSha": "ba94470a191db7bee0a5718bbbd32b101c1ffda9",
+            "before": 18,
+            "after": 10,
+            "residual": [
+              {
+                "path": "ba94470a191db7bee0a5718bbbd32b101c1ffda9:modules/pms/server/src/adapters/finance-record-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Removed when bound sibling family lands (W991 residual)."
+              },
+              {
+                "path": "ba94470a191db7bee0a5718bbbd32b101c1ffda9:modules/pms/server/src/adapters/hospitality-owner-projection-sources.ts",
+                "writes": 1,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Removed when bound sibling family lands (W991 residual)."
+              },
+              {
+                "path": "ba94470a191db7bee0a5718bbbd32b101c1ffda9:modules/pms/server/src/adapters/native-pms-read.ts",
+                "writes": 4,
+                "removalTaskId": "retire.pms.next-read-family-18",
+                "removalCondition": "Removed when bound sibling family lands (W991 residual)."
+              },
+              {
+                "path": "ba94470a191db7bee0a5718bbbd32b101c1ffda9:modules/pms/server/src/adapters/pms/source-query.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.next-read-family-17",
+                "removalCondition": "Removed when bound sibling family lands (W991 residual)."
+              },
+              {
+                "path": "ba94470a191db7bee0a5718bbbd32b101c1ffda9:modules/pms/server/src/adapters/pms/source.ts",
+                "writes": 2,
+                "removalTaskId": "retire.pms.next-read-family-17",
+                "removalCondition": "Removed when bound sibling family lands (W991 residual)."
+              }
+            ],
+            "note": "Bare SELECT ruler W991 census 18->10 over 168 TS files (spaced 17->9): 10 keys appended to read-tail-fragments.json, r44/r45/r49/r50/r53 rewired renders unchanged; residual bound fam17 source pair + fam18 singles/native-pms-read heads."
+          },
+          {
+            "command": "cargo erpx-pms-server + site/KPI suites + audit",
+            "result": "passed",
+            "sourceSha": "ba94470a191db7bee0a5718bbbd32b101c1ffda9",
+            "note": "Cargo read_tail_fragments 5 passed, full lib 508 passed; sites+regression 9 files/53 passed; KPI packet 38 files/211 passed; audit exit 0; structure pass."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": false,
-        "nextAction": "Refine-ready payload for retire.pms.next-read-family-16 (ledger index 3971, pending, unclaimed), measured in R8W920 at HEAD ce75d0336db99a579d06e598873ccd4d22c49691 (ledger revision 41258; 168 TS files under modules/pms/server/src; bare 18, spaced 17, 10 files). Fam15 migrated at 109275c5d0 into the 8-key read-tail-fragments.json contract; this family appends 10 keys (18 total) and rewrites the five TS modules r44 (3 occ on line 31), r45 (2 occ on lines 11 and 21), r49 (1 occ on line 16), r50 (1 occ on line 10), r53 (1 occ on line 11) to read the contract, exported names and renders byte-identical, with the r58 and r60 interpolations staying live. Guard stamp proposal: before 18, after 10 (spaced 17 to 9); residual fam17 4 (source.ts 2, source-query.ts 2) and fam18 6 bare / 5 spaced (finance-record-sources.ts 1, hospitality-owner-projection-sources.ts 1, native-pms-read.ts 4). Lead widens allowedPaths to the payload list (the contract trio was created by fam15 and already has its mod lines), sets claim and baseSha, re-censuses at base, sweeps the 36 exact KPI suites (bare form to 10, spaced form to 9), and re-points residual rows at fam17 and fam18. Segment byte counts and hashes cross-check against the r44, r45, r49, r50 and r53 suite HEAD_SHA oracles in the R8W920 packet; six held decisions for the lead are listed there.",
+        "nextAction": "closed pms fam16 fragment keys (residual fam17/fam18)",
         "scope": "Append the ten fam16 fragment segments (payment-union heads and tails, record-property join head, CRM guest join render, settlement source-key head, settled projection head, postings projection) to the Rust-owned read-tail-fragments.json contract from fam15, extend read_tail_fragments.rs and its public port, and rewrite the five TypeScript modules to read the contract under their existing exported names.",
         "deliverables": [
           "Contract carries 18 keys (8 from fam15 plus 10 fam16); the five TS modules carry zero bare token occurrences and each reads read-tail-fragments.json.",
@@ -426772,9 +426834,9 @@
           "Guard retirement:ts-statements over modules/pms/server/src records before 18 and after 10, with residual rows bound to fam17 (4) and fam18 (6 bare)."
         ],
         "cutover": {
-          "clientParity": false,
-          "routeAuthority": false,
-          "presenterParity": false
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
         }
       },
       {
@@ -428669,7 +428731,8 @@
         "kind": "migration",
         "title": "crm command-guard composition in TypeScript for authority and attachment boundaries",
         "dependsOn": [
-          "retire.crm.next-read-family-17"
+          "retire.crm.next-read-family-17",
+          "retire.crm.next-read-family-18"
         ],
         "requiredPorts": [],
         "allowedPaths": [
@@ -428677,6 +428740,11 @@
           "modules/crm/server/src/adapters/attachment-purchases.ts",
           "modules/crm/server/src/adapters/attachments-service-facts.ts",
           "modules/crm/server/src/adapters/native-crm-read.ts",
+          "modules/crm/server/src/adapters/native_guard_sql.rs",
+          "modules/crm/server/src/adapters/native_lock_sql.rs",
+          "modules/crm/server/src/adapters/native_read_sql.rs",
+          "modules/crm/server/src/public/attachment-purchases.ts",
+          "modules/crm/server/src/public/attachments-service-facts.ts",
           "tests/unit/crm/**"
         ],
         "resources": [
@@ -428697,8 +428765,22 @@
         ],
         "blocker": null,
         "handoff": null,
-        "scopeRefinementRequired": true,
-        "nextAction": "Prep census R8W730 at 444f639514f7b3cf7b30e226c5cb461c68afaad6: after the fam17 fragments, crm TypeScript still assembles command guards by hand. requireCRMCurrentAuthority (purchases.ts:110-118) batches workContextGuards + iamMutationGuards + nativeClearCommandAssertions through executeWithNativeEffects; crmAttachmentCommandBoundary (attachment-purchases.ts:37-42) assembles before/after guard arrays from workContextGuards, iamMutationGuards, nativeCrmGuard kinds, nativeClearCommandAssertions and financeDeferredEffectStatements; attachments-service-facts.ts uses nativeCrmGuard/nativeCrmWriteStatement; the guard/write descriptors live at native-crm-read.ts:137-219 on top of assertionPlan (:149). Minor residue: attachment-purchases.ts:5 imports assignmentReadSql with no other occurrence in the file. Removal condition: authority and attachment guards execute as owner-planned native kinds inside the Rust command composition, crm adapters pass kind and values only, and no guard-statement assembly remains under modules/crm. Guard proposal: grep for workContextGuards/iamMutationGuards/nativeClearCommandAssertions under modules/crm/server/src is zero, scoped suites green. Needs identity/workflow owner guard kinds, so scopeRefinementRequired is true; sequence after fam17 (shares purchases.ts and native-crm-read.ts)."
+        "scopeRefinementRequired": false,
+        "nextAction": "Refined R8W1003 at HEAD cdfca5db70032dee2aef94e3ebbc15e403c98d12 (committed-HEAD ledger revision 41426, worktree revision 41427 at final read, generation 356, run run-20261213-muse-lead-r8, validate true, strict audit 0; stamped tree clean and unchanged since fam18 migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8): task retire.crm.next-read-family-21 is pending and unclaimed at index 4006, dependsOn fam17 (migrated ac7fab007bea570f7a5e78ab3cfc057004e7a2ee) plus fam18 added per R8W855 (migrated, edge satisfied), resources [owner:crm] free in both reads and no active reservation over the stamped paths; owner:collaboration is held by retire.collaboration.next-read-family-19 (in_progress, index 4030) and fam19 at index 3984 waits on it (collab18 migrated at 784082376d57eb0fb8b5b84960d954943e9c8ba5), which does not touch fam21 resources or paths. Census at HEAD over modules/crm/server/src (49 TS files, 3071 lines): SELECT split, word and substring rulers 0, String.fromCharCode 0, executeCommand 0; producer-helper occurrences workContextGuards 4, iamMutationGuards 4, nativeClearCommandAssertions 7, financeDeferredEffectStatements 2 (17 total), nativeCrmGuard 7, nativeCrmWriteStatement 3, executeWithNativeEffects 2, assertionPlan 2, requireCRMCurrentAuthority 8, assignmentReadSql 1 (dead import attachment-purchases.ts:5 only). Sites: purchases.ts:70 batch inside requireCRMCurrentAuthority :63-71 (calls :74,110,117,134,161 and attachment-purchases.ts:29), clear after-sites purchases.ts:119 and :150, attachment guards() :40 and after array :41, attachments-service-facts.ts:16,18,31 already kind-only, descriptors native-crm-read.ts:137-219 with single-statement rule :93 and nativeCrmLock zero-bind rejection :128. Frozen design: add crm_guard_workflow_context (6), crm_guard_workflow_assignment_version (7), crm_guard_iam_current_authority (20) and crm_guard_hr_appointment (4, conditional) to native_guard_sql.rs GUARDS copying identity control_read_plan.rs SQL bytes and hashes (see scope); add crm_lock_workflow_active_context (2, authority-conditional), crm_lock_assignment_share (1, authority-conditional) and the three finance SET CONSTRAINTS crm_lock kinds (0) to native_lock_sql.rs with nativeCrmLock relaxed to bound locks; add crm_write_command_assertion_clear (1) to native_read_sql.rs WRITES; centralize producer order in crmCurrentAuthorityGuards in native-crm-read.ts; keep step names work-context, assignment-version, iam-current-authority, hr-appointment-current and every bind array and conditional exactly as workflow-command-authority.ts:8-15 and iam-store.ts:106-115; delete the dead assignmentReadSql import; keep executeWithNativeEffects as the runner at purchases.ts:70 (generic runner, not guard assembly) and keep both public barrels and the before, after, observe and versionGuard, versionStep shapes so files-owner paths stay out of scope. Removal condition: grep for workContextGuards, iamMutationGuards, nativeClearCommandAssertions and financeDeferredEffectStatements under modules/crm/server/src returns zero, assignmentReadSql in attachment-purchases.ts returns zero, guard and lock and clear execution order with unchanged binds is pinned in tests/unit/crm and cargo tests, SELECT rulers and strict audit stay 0. Lead stamps at claim: baseSha at integrated HEAD, the two retainedLegacy rows (purchases.ts, attachment-purchases.ts) via the update path since retainedLegacy is not a refine key, and confirms fam20 sequencing on native-crm-read.ts (ReadPlan :179-184 disjoint from guard lines) before claiming.",
+        "scope": "R8W1003 impl-ready refresh for retire.crm.next-read-family-21 at HEAD cdfca5db70032dee2aef94e3ebbc15e403c98d12 (ledger index 4006, pending and unclaimed, scopeRefinementRequired true; committed-HEAD ledger revision 41426, worktree revision 41427, generation 356, run run-20261213-muse-lead-r8; validate true, strict audit TS_SQL_EXECUTION_AUDIT:0). Refreshes the R8W855 prep at ledger stamp 4516ca047dc6f149594d1f0ed5be46680600dbcf: fam17 migrated at ac7fab007bea570f7a5e78ab3cfc057004e7a2ee and fam18 migrated at c19344f563c4e86011cd5a0b1363a8e98f09a4c8, so both dependency edges hold; diff c19344f563..HEAD over the stamped paths is empty and the stamped tree is clean at HEAD, so the census below is a census at HEAD. Census over modules/crm/server/src/**/*.ts (49 files, 3071 lines): split SELECT-space 0, word SELECT 0, substring SELECT 0, String.fromCharCode 0, executeCommand 0; guard assembly is the remaining surface: workContextGuards 4 occurrences in 2 files, iamMutationGuards 4 in 2, nativeClearCommandAssertions 7 in 2, financeDeferredEffectStatements 2 in 1 (17 producer-helper occurrences in total, imports included), nativeCrmGuard 7 in 3, nativeCrmWriteStatement 3 in 2, executeWithNativeEffects 2 in 1, assertionPlan 2 in 1, requireCRMCurrentAuthority 8 in 2, assignmentReadSql 1 in 1 (sole hit is the dead import at attachment-purchases.ts:5). Assembly sites at HEAD: purchases.ts (168 lines) requireCRMCurrentAuthority :63-71 with the executeWithNativeEffects batch at :70 spreading workContextGuards and iamMutationGuards plus awaited nativeClearCommandAssertions, call sites :74,110,117,134,161 plus attachment-purchases.ts:29, and clear-assertion after-sites purchases.ts:119 and :150 inside runPurchaseBoundary arrays; attachment-purchases.ts (43 lines) crmAttachmentCommandBoundary :37-42 with guards() at :40 (workContextGuards plus iamMutationGuards plus nativeCrmGuard kinds crm_guard_attachment_file_authority and the account or opportunity file-source kind plus awaited nativeClearCommandAssertions) and the after array at :41 leading with financeDeferredEffectStatements; attachments-service-facts.ts (39 lines) already kind-only via nativeCrmGuard at :16,18 and nativeCrmWriteStatement at :31; native-crm-read.ts (219 lines) nativeCrmGuard :137-173 planning at :148 wrapped by assertionPlan at :149, nativeCrmLock :123-130 rejecting non-empty values at :128, nativeCrmWriteStatement :191-219, and the single-statement plan rule at :93. Producer order and binds to preserve verbatim: workContextGuards (workflow command-guards.ts:8 over identity workflow-command-authority.ts:8-15) emits, only when actor.authority is present, lock pc_workflow_active_context_lock [sessionId, companyId], assertion step work-context kind pc_workflow_context_guard [sessionId, companyId, userId, assignmentId, revision, assignmentVersion], lock pc_assignment_share [assignmentId], assertion step assignment-version kind pc_workflow_assignment_version_guard [assignmentId, assignmentVersion, userId, role, companyId, branchId, departmentId]; iamMutationGuards (identity iam-store.ts:106-115) emits assertion step iam-current-authority kind pc_iam_current_authority_guard with its 20 binds copied from :114, plus step hr-appointment-current kind pc_hr_appointment_guard [companyId, companyId, hrAppointmentVersion, userId] only when hrAppointmentVersion is not undefined; nativeClearCommandAssertions (collaboration native-command-assertions.ts:6-10) emits kind workflow_command_assertion_clear DELETE FROM command_assertions WHERE command_id=? with [commandId] (notification_statement.rs:1396); financeDeferredEffectStatements (finance finance-transactions.ts:10-12) emits lock kinds finance_lock_book_projection_immediate, finance_lock_book_projection_deferred, finance_lock_all_constraints_immediate with zero binds (native_finance_lock_sql.rs:132-147). Frozen grain: four new assertion conditions in native_guard_sql.rs (crm_guard_workflow_context 6 binds, crm_guard_workflow_assignment_version 7, crm_guard_iam_current_authority 20, crm_guard_hr_appointment 4) copying the condition bytes of SQL_WORKFLOW_CONTEXT_GUARD, SQL_WORKFLOW_ASSIGNMENT_VERSION_GUARD, SQL_IAM_CURRENT_AUTHORITY_GUARD and SQL_HR_APPOINTMENT_GUARD from identity control_read_plan.rs (:1374, :1375, :608, :617; pinned hashes a16491f19581c09f922861a5fca304fc9a5445ad9bb4c87ba4e2e606eae4adb9, 42cd0da86c36cddf59f2244094b5217c3df429282abb1f5bff29686863c48f8c, f89c859622dcafe1bfea89a642da2c828f36743e02c387c9b927e0be0d596a75, 2f451c09af61404c8bb9e67629be7f41c9d863dcaeff57d8e449e897ea3cc1ff), resolved by the existing dispatch at native_command_http.rs:316 and carried by nativeCrmGuard with the producer step names unchanged; the two bound locks plus the three finance SET CONSTRAINTS locks become crm_lock kinds in native_lock_sql.rs (lock-plan route already validates bind_count at native_command_http.rs:293-297, so nativeCrmLock in native-crm-read.ts relaxes its zero-bind rejection at :128 while keeping the crm_lock prefix and value cap); the clear DELETE becomes crm_write_command_assertion_clear in the native_read_sql.rs WRITES registry carried by nativeCrmWriteStatement. A single builder in native-crm-read.ts (crmCurrentAuthorityGuards(db, actor, key, companyId)) returns the lock, assertion, conditional hr, and clear descriptors in producer order for both purchases.ts:70 and attachment-purchases.ts guards(); purchases.ts:119 and :150 and attachment-purchases.ts:41 replace their clear calls with the crm_write descriptor at the same array positions; attachments-service-facts.ts needs no edit unless the builder changes a descriptor signature it uses. Resources: owner:crm only, free in both ledger reads with no active reservation over the stamped paths; fam19 (retire.crm.next-read-family-19, index 3984, pending) needs owner:crm plus owner:collaboration, and owner:collaboration is held at HEAD by retire.collaboration.next-read-family-19 (index 4030, in_progress) now that collab18 has migrated at 784082376d57eb0fb8b5b84960d954943e9c8ba5, so fam19 claims only after that lane releases it; fam21 neither needs that resource nor shares fam19 paths. Retained rows for the lead stamp (not refine keys): purchases.ts and attachment-purchases.ts, two rows with removalTaskId retire.crm.next-read-family-21. Sequence: after fam18 (satisfied); fam20 shares native-crm-read.ts lines 179-184 disjoint from guard lines 137-219, run sequentially or with disjoint hunks confirmed; fam22 already depends on fam21 for the shared bridge file.",
+        "deliverables": [
+          "Four new guard kinds in native_guard_sql.rs (crm_guard_workflow_context 6 binds, crm_guard_workflow_assignment_version 7, crm_guard_iam_current_authority 20, crm_guard_hr_appointment 4) byte-copying the identity control_read_plan.rs conditions with their pinned hashes, registered in GUARDS and resolved at native_command_http.rs:316; the guard test pins SELECT-only shape and bind counts for old and new kinds",
+          "Bound lock kinds in native_lock_sql.rs (crm_lock_workflow_active_context 2 binds and crm_lock_assignment_share 1, both only when actor.authority is present, plus crm_lock_finance_book_projection_immediate, crm_lock_finance_book_projection_deferred and crm_lock_finance_all_constraints_immediate at 0 binds copying finance lock SQL) and crm_write_command_assertion_clear (1 bind, DELETE FROM command_assertions WHERE command_id=?) in native_read_sql.rs WRITES; lock and write registry tests pin binds and statements",
+          "crmCurrentAuthorityGuards builder in native-crm-read.ts returning descriptors in exact producer order (work-context lock, context assertion, assignment-share lock, assignment-version assertion, iam-current-authority assertion, hr-appointment assertion only when hrAppointmentVersion is not undefined, clear write last) with producer bind arrays copied verbatim from workflow-command-authority.ts:8-15 and iam-store.ts:106-115; nativeCrmLock relaxation from zero-bind-only to route-validated bound locks keeping the crm_lock prefix, the 64-value cap and the single-statement plan rule at :93",
+          "purchases.ts requireCRMCurrentAuthority :63-71 rebuilt over the builder through the unchanged executeWithNativeEffects runner (permission loop :65-69 unchanged), clear after-sites :119 and :150 switched to the crm_write descriptor at the same array positions; attachment-purchases.ts guards() :40 and after array :41 rebuilt in the same order with finance locks first in after, the dead assignmentReadSql import at :5 deleted, and crmAttachmentCommandBoundary before, after, observe plus attachments-service-facts.ts versionGuard and versionStep shapes unchanged so files hospitality-purchases.ts:71, service.ts:136,138 and policy.ts:127 consumers need no edit",
+          "Test pins updated in the same landing: tests/unit/crm/read-tail-r43-dedupe.test.ts:146 clear pin moved to crm_write_command_assertion_clear (:101 and :133 file-authority pins stay), tests/unit/crm/native-crm-read-plan.test.ts guard rows :303-307 extended with the four new kinds and a nativeCrmGuard pin in the :373-378 shape, cargo tests for the three registries green, tests/unit/crm suites green at claim HEAD",
+          "Lane REPORT with before and after census counts, symbol-grep closure evidence (the four producer helpers and assignmentReadSql zero under modules/crm/server/src) and bind and order parity results; SELECT rulers split, word and substring and the strict execution audit read 0 before and after"
+        ],
+        "cutover": {
+          "clientParity": false,
+          "routeAuthority": false,
+          "presenterParity": false
+        }
       },
       {
         "id": "retire.crm.next-read-family-22",
@@ -428789,7 +428871,19 @@
         "blocker": null,
         "handoff": null,
         "scopeRefinementRequired": true,
-        "nextAction": "Prep census R8W730 at 444f639514f7b3cf7b30e226c5cb461c68afaad6: the nine strict native bridges total 2080 lines and each defines its own configuration() parser (native-crm-read.ts:28 219 lines; native-crm-command.ts:23 116; native-activity-workspace.ts:335 695 with its own node:http Agent/request transport; native-crm-workspace-detail.ts:68 205; native-crm-calendar-lead-facts.ts:69 205; native-crm-collaboration-lead.ts:28 114; native-crm-sales-projection.ts:62 212; native-crm-attachment-policy.ts:58 188; native-guest-history.ts:35 126). Six bridges already call the shared nativeRequest helper; the activity-workspace bridge does not. Removal condition: exactly one configuration parser serves every crm bridge from the platform-runtime shared transport (grep count of function configuration under modules/crm/server/src equals 0) and the bridges keep only kind routing and payload validation, with transport suites green. Guard proposal: that grep plus native transport test files green. Touches the shared platform-runtime surface, so scopeRefinementRequired is true and the lead stamps platform paths; sequence after fam21 because native-crm-read.ts is shared."
+        "nextAction": "Prep census R8W1004 at HEAD 1d8e69aac2ca9fddaf1ac3f03ab120c63a8f87b8 (committed tree read with git show and git grep on HEAD blobs; ledger revision 41436, generation 356, run run-20261213-muse-lead-r8; all sixteen stamped paths clean against HEAD): task retire.crm.next-read-family-22 is pending and unclaimed at index 4007, dependsOn retire.crm.next-read-family-21 (pending, dependsOn fam17) per prep R8W855, so fam22 stays held until fam21 lands; scopeRefinementRequired true, nine retainedLegacy rows (one per bridge). Census over modules/crm/server/src at HEAD (49 TS files, 3071 lines; 173 tracked files with 123 Rust and 1 SQL): split SELECT 0 in 0 files (per R8W903 and R8W945 rulers), executeCommand 0, function configuration 9 occurrences in 9 files, const reservedPorts 9 in the same 9 files, crmWorkConfig 2 in leads.ts (fam23 tenth parser, untouched here). The nine bridges total 2080 lines, unchanged since R8W730: native-crm-read.ts 219 (Settings line 19, reservedPorts 26, configuration 28-54, fetch post in plan lines 58-90), native-crm-command.ts 116 (Settings 14, reservedPorts 21, configuration 23-44, fetch post lines 70-85), native-activity-workspace.ts 695 (reservedPorts 134, configuration over a parsed object 335-381, inline directHttp Agent and request client 503-546, env JSON parse nativeCrmActivityWorkspaceConfiguration 548-573, env reads 658 and 679), native-crm-workspace-detail.ts 205 (Settings 18, reservedPorts 66, configuration over a raw string 68-93, dual-env fallback 140-142), native-crm-calendar-lead-facts.ts 205 (Settings 21, reservedPorts 67, configuration 69-95), native-crm-collaboration-lead.ts 114 (Settings 19, reservedPorts 26, configuration 28-54), native-crm-sales-projection.ts 212 (Settings 22, reservedPorts 60, configuration 62-88), native-crm-attachment-policy.ts 188 (Settings 20, reservedPorts 56, configuration 58-84), native-guest-history.ts 126 (Settings 18, reservedPorts 23, configuration 35-61). Shared rules identical in eight parsers: privateBaseUrl must be an http loopback origin (127.0.0.1 or ::1) with a port outside reservedPorts {3000,3001,3100,3101,3103,5432,5433,5435,8080} and outside 3200-3299, no credentials, exact origin string; timeoutMs a safe integer from 250 to 30000; holdings 1 to 64, each https origin canonical with slug matching ^[a-z0-9_-]+$ and identifier companyId. Divergences the shared signature must absorb: activity takes a parsed object, keys holdings in a Map by host, allows absent companyId, and fails with NATIVE_CRM_ACTIVITY_CONFIGURATION_INVALID; guest-history validates slug and ids with slugValue and text helpers and adds a host field; workspace-detail takes a raw string and falls back from ERPX_NATIVE_CRM_WORKSPACE_DETAIL_CONFIG to ERPX_NATIVE_CRM_CONFIG when no holding matches the actor (lines 140-142); the other seven read ERPX_NATIVE_CRM_CONFIG directly; each bridge keeps its own unavailable error code (CRM_NATIVE_READ_UNAVAILABLE, CRM_NATIVE_COMMAND_UNAVAILABLE, CRM_NATIVE_WORKSPACE_DETAIL_UNAVAILABLE, CRM_NATIVE_CALENDAR_LEAD_FACTS_UNAVAILABLE, CRM_NATIVE_COLLABORATION_LEAD_UNAVAILABLE, CRM_NATIVE_SALES_PROJECTION_UNAVAILABLE, CRM_NATIVE_ATTACHMENT_POLICY_UNAVAILABLE, CRM_NATIVE_GUEST_HISTORY_UNAVAILABLE, plus the activity pair above). Transport split today: six bridges call shared nativeRequest (2 occurrences each in workspace-detail, calendar-lead-facts, collaboration-lead, sales-projection, attachment-policy, guest-history); native-crm-read plan and native-crm-command post use fetch; activity-workspace uses its own directHttp. Platform successors at HEAD: native-http.ts (66 lines) exports nativeRequest at line 11 with a header stating every native transport that selects a registered Holding uses it; native-plan.ts (81 lines) exports statement executors only and no configuration help; no shared configuration parser and no reservedPorts set exists under platform/runtime at HEAD, so this slice mints the first one; both subpaths are already package exports (package.json lines 167-168), so either home needs no package edit. No Rust successor is needed: no SQL or kind surface is claimed and every bridge already calls its Rust route. Slice beyond the fam21 guard scope (prep R8W855: purchases.ts, attachment-purchases.ts, attachments-service-facts.ts, and the nativeCrmGuard, nativeCrmWriteStatement, and assertionPlan spans at native-crm-read.ts lines 137-219): fam22 claims in native-crm-read.ts only the Settings type (line 19), reservedPorts (line 26), configuration (28-54), and the plan post span (58-90), and claims none of purchases.ts, attachment-purchases.ts, or attachments-service-facts.ts; fam21 guard test pins (native-crm-read-plan, read-tail-r43-dedupe) stay with fam21. Test pins at HEAD: native-crm-calendar-lead-facts.test.ts (127 lines) mocks native-http nativeRequest at line 6 and sets ERPX_NATIVE_CRM_CONFIG at 48,78,102,118; native-crm-sales-projection.test.ts (161 lines) mocks at line 6 and sets the same env at 55,78,97,132,152; native-crm-activity-workspace.test.ts (354 lines) sets ERPX_NATIVE_CRM_ACTIVITY_WORKSPACE_CONFIG at 133,144,201-213 and ERPX_NATIVE_CRM_WORK_CONFIG at 137,279-287 with the leads.ts env pin at line 322 belonging to fam23 and untouched here; native-crm-command-transport.test.ts (281 lines) and native-crm-pipeline-transport.test.ts (244 lines) exercise the sales UI sibling clients (ERPX_NATIVE_CRM_COMMAND_CONFIG, ERPX_NATIVE_CRM_PIPELINE_CONFIG; sales ui parsers at native-crm-command.ts line 78, native-crm-pipeline.ts line 388, native-crm-pipeline-page.ts line 63), outside the modules/crm grep scope, so the base grain leaves both suites green unchanged. Removal condition: exactly one shared platform-runtime configuration parser serves every crm bridge (grep count of function configuration under modules/crm/server/src equals 0 against 9 today, and const reservedPorts equals 0 against 9 today), bridges keep only kind routing and payload validation with env grains, the workspace-detail fallback, timeout bounds, holding validation variants, and per-bridge error codes unchanged, and the five stamped transport suites stay green. Guard proposal: those two greps zero, node:http gone from native-activity-workspace.ts if the transport fold is frozen (2 lines today: import line 2 and ProxyEnv line 515), function configuration grep stays zero after fam23 with crmWorkConfig handled there, all five stamped suites green with pins updated only where the parser surface moved. Held decisions at stamp: parser home (native-http.ts recommended, since six bridges already import it and native-plan.ts owns statement execution; stamp lists both files and the worker touches one); shared signature grain (raw string in, parsed object for activity, env name, and per-bridge failure factory, covering the guest-history and activity holding variants); transport fold grain (base folds activity directHttp onto nativeRequest and keeps fetch in native-crm-read plan and native-crm-command post, versus widening to fold those two fetch posts as well, which drops redirect error and cache no-store options nativeRequest does not carry); sales UI sibling parsers stay their owner family unless the lead stamps owner:sales paths; sequence after fam21 (shared native-crm-read.ts and owner:crm), with baseSha pinned at claim time from the integrated tree. The leads.ts tenth parser (crmWorkConfig, ERPX_NATIVE_CRM_WORK_CONFIG) stays fam23, the leads and identities commit sequencing stays fam24, and no statement-text surface remains at HEAD.",
+        "scope": "Only the configuration and transport duplication across the nine strict native bridges (native-crm-read, native-crm-command, native-activity-workspace, native-crm-workspace-detail, native-crm-calendar-lead-facts, native-crm-collaboration-lead, native-crm-sales-projection, native-crm-attachment-policy, native-guest-history) plus the shared platform-runtime home that replaces their nine parsers, and the five stamped transport suites. In native-crm-read.ts this slice claims only Settings (line 19), reservedPorts (26), configuration (28-54), and the plan post span (58-90); the fam21 guard descriptors (nativeCrmGuard 137, assertionPlan 149, nativeCrmWriteStatement 191 through line 219) stay fam21, as do purchases.ts, attachment-purchases.ts, and attachments-service-facts.ts in full. No kind routing, payload validation, guard assembly, fragment, analytics-scope, work-queue, or commit-sequencing surface is claimed. The leads.ts tenth parser stays fam23 and the sales UI sibling parsers stay their owner family under the base grain.",
+        "deliverables": [
+          "One shared platform-runtime configuration parser serves all nine bridges; no bridge defines function configuration or const reservedPorts",
+          "Activity-workspace inline directHttp client folds onto shared nativeRequest transport; fetch posts fold only if the lead freezes that grain",
+          "Env names, workspace-detail dual-env fallback, timeout bounds, holding validation variants, and per-bridge error codes unchanged",
+          "Five stamped transport suites green with pins updated only where the parser surface moved"
+        ],
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "goalId": "G4",
@@ -429548,13 +429642,20 @@
       {
         "goalId": "G4",
         "kind": "migration",
-        "status": "pending",
+        "status": "in_progress",
         "dependsOn": [
           "retire.commercial.next-read-family-1"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": null,
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T03:01:23.309Z",
+          "heartbeatAt": "2026-12-14T03:01:23.309Z",
+          "expiresAt": "2026-12-14T03:31:23.309Z",
+          "generation": 356
+        },
         "baseSha": null,
         "implementedCommit": null,
         "lastPushedSha": null,
@@ -430529,6 +430630,36 @@
           "owner:collaboration"
         ],
         "nextAction": "Add-payload for retire.collaboration.next-read-family-20, drafted in R8W1027 as the successor to retire.collaboration.next-read-family-19. No row with this id exists in the ledger at the prep snapshot (revision 41375, 4034 tasks, HEAD 744668c38990d2212f3531ee60c0f4b01011aaca; recheck revision, counts and claims at stamp time as ledger commits landed during prep). Lead sequence: land retire.collaboration.next-read-family-18 first (in_progress, claimed by muse-lead; its roster overlaps this family on notification_statement.rs, native-social-home-published-reads.test.ts and native-work-social-guard-read.test.ts), then land retire.collaboration.next-read-family-19 (pending, dependsOn fam18; overlaps on notification_statement.rs and native-work-social-guard-read.test.ts), then add the pending fam20 row from this payload and refine it, supersede or repoint the non-active broad collaboration grants and the direct notification_statement.rs listings so no wide grant keeps covering this surface, re-derive the census at the claim base (prep census at HEAD 744668c38990d2212f3531ee60c0f4b01011aaca, identical at 150db84d693fc0e34acff58a3255e8c97aaaa374: 320 TS files, 12127 lines, SELECT 2 as 0 code and 2 comments, executeCommand 1 comment, fragment calls 61 of which 1 sits in messaging-attachment-purchases.ts outside fam18 and fam19 files), confirm segment-kind grain for the messaging-attachment guard predicate before editing (segment grain assumed here), and pin baseSha at claim. Record checks with actual results and sourceShas: cargo test -p erpx-collaboration-server, bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/collaboration, bun scripts/testing/ts-sql-execution-audit.ts, retirement:ts-statements over modules/collaboration/server/src/**/*.ts staying 0, and the grep guard over the three fam20 TS files. No composition, register or public-shim edits by the worker; social-agent.ts scheduledReply composition and notification-chunks.ts planning joins stay in TS unless the lead adds them at stamp time with recorded reasons."
+      },
+      {
+        "goalId": "G4",
+        "kind": "migration",
+        "status": "pending",
+        "dependsOn": [
+          "retire.finance.next-read-family-15"
+        ],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": null,
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "scopeRefinementRequired": true,
+        "id": "retire.finance.next-read-family-16",
+        "owner": "finance",
+        "title": "Finance residual closeout to zero (prose floor and pin sweep)",
+        "allowedPaths": [
+          "modules/finance/server/src/adapters/document-purchases.ts",
+          "tests/unit/finance/**"
+        ],
+        "resources": [
+          "owner:finance"
+        ],
+        "nextAction": "Stamp-ready ADD payload from R8W1006 at HEAD 0180cbca0aba47f1e502c9390110959ddb7f73af (ledger read read-only at revision 41426, 4040 tasks, moving during prep; retire.finance.next-read-family-16 absent, 0 rows and no dependsOn holders; retire.finance.next-read-family-15 pending on fam14, fam14 pending on retire.finance.read-tail-fragments-sql, fragments in_progress under muse-lead). Census at HEAD over modules/finance/server/src/**/*.ts from committed blobs: 532 files, 28400 lines, split ruler (SELECT plus space) 46, word ruler 48, substring ruler 49, executeCommand 0; true executed 41, prose splits 5. Finance tree diff from the W949 base f946c803594b and the W981 base e0a98d2ffa9e is empty, so the 46 reading is unchanged. Coverage of the 46 re-derived line by line: fragments row 39 true plus prose at document-purchases.ts:331; fam14 notification body 11 true already inside that 39 (overlap for the lead to resolve, see held decisions); fam15 row sequenced remainder (S4 commerce-page-sources.ts:2 and S5 crm-purchase-sources.ts:6 true, 150 and 53 bytes, sha256 6e295e60190d4deba88ea61a8015ea5ea2d5bb1763b56c263d15db5872d7ac3e and 20d0e6b81248ddaea658c41a30c3e61e27f40cb2cf8ecc51d78e40a14504c4c2, plus 4 prose splits and word-only prose at purchase-boundary.ts:106 and refund-purchases.ts:65 and substring-only prose at native-lane-4/client.ts:8). Beyond fragments, fam14 and fam15 the only residual is the conditional floor at adapters/document-purchases.ts:331 (doc comment: 'The final native SELECT repeats purchase, release and current role/version'). If the fragments row rewords that comment during its edits, this family is verification-only at sequenced 0; if the comment remains, reword that one line in meaning (for example 'The final native read repeats purchase, release and current role/version') with no behavior change. This family adds no native kind and makes no registry edit: READS.len() stays at its sequenced value (1110 at HEAD plus fragments and fam15 additions; delta 0 here). Stamp arithmetic sequenced after fragments, fam14 and fam15 land deduplicated: split 1 to 0, word 1 to 0, substring 1 to 0, true 0 to 0 (0 to 0 when the floor is already gone). Direct at HEAD for reference: split 46 to 45, word 48 to 47, substring 49 to 48. Pins at HEAD: 39 toBe(46) in 19 finance suites, 0 toBe(58), plan-suite registry pins on 1110; re-derive census and registry pins at claim HEAD and sweep census pins only if the floor remains. Lead actions at stamp: resolve the fragments third-landing and fam14 overlap on the notification body, correct the stale fragments text that binds S4/S5 to fam14 (the fam15 row owns them), and rebind umbrella retire.finance.next-sql-residual from stale bound 79 to 0 when this family lands. Guards at claim: three rulers over modules/finance/server/src/**/*.ts before and after, cargo test -p erpx-finance-server --lib (registry unchanged), finance plan and pin suites then the full tests/unit/finance set, bun run typecheck, bun run structure:check. Worker edits only stamped paths; no composition, register, ledger or Git writes."
       }
     ],
     "migrationProgress": {
@@ -430537,21 +430668,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3529,
-      "migratedPackets": 3317,
+      "totalPackets": 3530,
+      "migratedPackets": 3318,
       "statusCounts": {
         "pending": 58,
         "in_progress": 10,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3317,
+        "migrated": 3318,
         "blocked": 141,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:59:51.140Z",
+    "updatedAt": "2026-12-14T03:01:25.619Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
