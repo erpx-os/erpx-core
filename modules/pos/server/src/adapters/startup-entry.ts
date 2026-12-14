@@ -3,7 +3,6 @@ import {createHash} from 'node:crypto';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {loadIamAuthority} from '@erpx/identity-access-server/public/iam-store';
-import {assignmentReadSql} from '@erpx/identity-access-server/public/record-source-authority';
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-command-boundary';
 import { nativePosStartupEntryAutoStatement } from "./native-pos-core-statement";
 import { engineeringVerificationContext } from '@erpx/platform-administration-server/public/engineering-verification';
@@ -17,12 +16,12 @@ export async function posStartupProductEntry(database:SqlDatabase,scope:PosStart
  let iam:Awaited<ReturnType<typeof loadIamAuthority>>;try{iam=await loadIamAuthority(database,scope.companyId,scope.userId,scope.role,scope.sessionId);}catch(error){if(error instanceof ApiError&&(error.status===401||error.status===403))return null;throw error;}
  const access=await readPurchasedAccesses(database,'enforced',scope.companyId,capabilities);if(!capabilities.every(capability=>access[capability].history))return null;
  const permissionArgs:(string|number|null)[]=[];
- const permission=(name:string)=>{permissionArgs.push(scope.assignmentId,scope.userId,scope.role);return assignmentReadSql('pos_startup_scope',name);};
+ const permission=()=>{permissionArgs.push(scope.assignmentId,scope.userId,scope.role);};
  // Permission binds in the retired order (finance segment only when
  // non-branch, then the stock segment); the segments themselves are
  // planned in Rust.
- if(!scope.branchId){permission('finance.read');permission('finance.write');permission('finance.approve');}
- permission('inventory.read');permission('inventory.prepare');
+ if(!scope.branchId){permission();permission();permission();}
+ permission();permission();
  /** Every shape is planned in Rust from typed deployment facts: the
   * production flag and the engineering attestation facts (or null). The
   * Rust planner selects the dev/prod-unbuilt/prod-built/prod-eng segment,

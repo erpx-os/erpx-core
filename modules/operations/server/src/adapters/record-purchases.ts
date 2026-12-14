@@ -28,8 +28,8 @@ import {operationsTableExists} from './identity-policy-version-guard';
  */
 async function handbookReadScope(actor:WorkContext){
  if(await appsPackageEnforcementMode()!=='enforced')return {where:'TRUE',args:[] as (string|number|null)[]};
- const current=currentAssignmentReadScope(actor,'workforce_actor_scope');
- return {where:operationsTableExists(`${operationsActorScopeInput('a.company_id','?::text branch_id','?::text department_id')}workforce_actor_scope`,`${current.where} AND ${scheduledFeaturePredicate('a.company_id','collaboration')}`),args:[actor.branchId,actor.departmentId,...current.args]};
+ const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');
+ return {where:operationsTableExists(`${operationsActorScopeInput('a.company_id','?::text branch_id','?::text department_id')}workforce_actor_scope`,`${current.where} AND ${await scheduledFeaturePredicate('a.company_id','collaboration')}`),args:[actor.branchId,actor.departmentId,...current.args]};
 }
 async function handbookSourceReadScope(actor:WorkContext,surface:'records'|'staff'|'inbox'){
  if(await appsPackageEnforcementMode()!=='enforced')return {where:'TRUE',args:[] as (string|number|null)[]};
@@ -51,7 +51,7 @@ export async function workSourceReadScope(database:SqlDatabase,actor:WorkContext
   *  fragment and the records project-task witness below remain TS-side. */
  const handbook=await handbookSourceReadScope(actor,surface);
  if(surface!=='records')return handbook;
- const current=authority(actor),projectTaskExists=(await nativeOperationsReadSql('operations_rd_work_record_project_exists_records')).sql;
+ const current=await authority(actor),projectTaskExists=(await nativeOperationsReadSql('operations_rd_work_record_project_exists_records')).sql;
  return {where:`(module_id<>'operations' OR ${projectTaskExists} OR ${operationsPurchasedActorScopeClockExists('workspace_records.company_id company_id','workspace_records.branch_id','workspace_records.department_id',current.where)}) AND ${handbook.where}`,args:[...current.args,...handbook.args]};
 }
 /** Fragment gate for the three probes below: the Rust template owns the
@@ -94,7 +94,7 @@ export async function filterWorkTaskWork(database:SqlDatabase,actor:WorkContext,
  * original metric cohort still determines which visible tasks are counted. */
 export async function workTaskProjectionReadScope(database:SqlDatabase,actor:WorkContext){
  if(await appsPackageEnforcementMode()==='disabled'&&await projectsPackageEnforcementMode()==='disabled')return {where:'TRUE',args:[] as unknown[]};
- const work=await workTaskReadScope(database,actor),project=await projectTaskReadScope(database,actor),social=await workTaskSocialReadScope(database,actor),current=authority(actor),viewer='work_projection_viewer',policy=(await nativeOperationsReadSql('operations_rd_work_projection_task_record_policy')).sql,head=(await nativeOperationsReadSql('operations_rd_work_projection_viewer_clock_head')).sql;
+ const work=await workTaskReadScope(database,actor),project=await projectTaskReadScope(database,actor),social=await workTaskSocialReadScope(database,actor),current=await authority(actor),viewer='work_projection_viewer',policy=(await nativeOperationsReadSql('operations_rd_work_projection_task_record_policy')).sql,head=(await nativeOperationsReadSql('operations_rd_work_projection_viewer_clock_head')).sql;
  return {where:`(${work.where}) AND (${project.where}) AND (${social.where}) AND ${head}${viewer} CROSS JOIN LATERAL${OPERATIONS_TASK_SCOPE_SQL}workforce_actor_scope WHERE ${current.where} AND ${policy})`,args:[...work.args,...social.args,actor.userId,actor.assignmentId,...current.args]};
 }
 export async function workMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){
@@ -208,7 +208,7 @@ export async function workMetricHistoryAccess(database:SqlDatabase,actor:WorkCon
   * args length — 27/28 authority, 31/32 authority+HR, 21/22 base, 25/26
   * HR-only — under the enforced flags. No fragment fallback; an unselected
   * shape fails closed. Binds and `.first()` truthiness unchanged. */
- const routineArgs=mode==='enforced'||projectMode==='enforced'?[actor.companyId,actor.branchId,actor.departmentId,...authority(actor).args,actor.userId,actor.assignmentId,...(projectMode==='enforced'?[actor.role]:[])]:[];
+ const routineArgs=mode==='enforced'||projectMode==='enforced'?[actor.companyId,actor.branchId,actor.departmentId,...(await authority(actor)).args,actor.userId,actor.assignmentId,...(projectMode==='enforced'?[actor.role]:[])]:[];
  const routineKind=!routineArgs.length?'operations_rd_metric_routine_project_probe_true'
   :routineArgs.length===27&&mode==='enforced'&&projectMode!=='enforced'?'operations_rd_metric_routine_project_probe_work_auth'
   :routineArgs.length===31&&mode==='enforced'&&projectMode!=='enforced'?'operations_rd_metric_routine_project_probe_work_auth_hr'

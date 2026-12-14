@@ -325,7 +325,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
     }
     if (id === "routines") {
         const [mode, projectMode] = await Promise.all([appsPackageEnforcementMode(), projectsPackageEnforcementMode()]);
-        const routineArgs = mode === 'enforced' || projectMode === 'enforced' ? [a.companyId,a.branchId,a.departmentId,...currentAssignmentReadScope(a,'workforce_actor_scope').args,a.userId,a.assignmentId,...(projectMode === 'enforced' ? [a.role] : [])] : [];
+        const routineArgs = mode === 'enforced' || projectMode === 'enforced' ? [a.companyId,a.branchId,a.departmentId,...(await currentAssignmentReadScope(a,'workforce_actor_scope')).args,a.userId,a.assignmentId,...(projectMode === 'enforced' ? [a.role] : [])] : [];
         values = [...scopeArgs, a.userId,...routineArgs];
         if (!routineArgs.length) kind = OPERATIONS_RD_EXEC_METRIC_ROUTINES;
         else if ((kind = await routinesEnforcedKind(routineArgs))) { /* enforced-shape kind above; values unchanged */ }

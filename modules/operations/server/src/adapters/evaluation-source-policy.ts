@@ -6,7 +6,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-command-boundary';
 import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
 
-export function authority(actor:WorkContext){return currentAssignmentReadScope(actor,'workforce_actor_scope');}
+export async function authority(actor:WorkContext){return currentAssignmentReadScope(actor,'workforce_actor_scope');}
 /** Ordinary-task visibility is Rust-owned (embedded in the native
  *  people-evaluation / record-work probe kinds); no TS fragment remains. */
 export async function evaluationOrdinaryTaskReadScope(database:SqlDatabase,actor:WorkContext){

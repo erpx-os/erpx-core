@@ -29,13 +29,13 @@ const rows=marketingPurchaseUnionSql([
  * the NOT wrapper and the non-enforced TRUE branch stay in place. */
 const fill = (template: string, values: Record<string, string>): string =>
   template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
-function scope(actor:WorkContext,id:string,company:string){
+async function scope(actor:WorkContext,id:string,company:string){
  const history=purchasedCapabilityPredicate('marketing_source.company_id','sales.marketing','history','marketing_clock.now_ms');
- return {where:fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,visible:hasPermission(actor,'records.read')&&actor.modules.includes('marketing')?'TRUE':'FALSE',history,authority:marketingRecordScopeAuthoritySql('marketing_source','marketing_authority'),member:marketingModuleMemberSql('selected')}),args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
+ return {where:fill(contract.recordScopeWhere,{frame:marketingClockedReportFrameSql('marketing_clock','', '1', rows, 'marketing_source'),id,company,visible:hasPermission(actor,'records.read')&&actor.modules.includes('marketing')?'TRUE':'FALSE',history,authority:await marketingRecordScopeAuthoritySql('marketing_source','marketing_authority'),member:marketingModuleMemberSql('selected')}),args:[actor.branchId,actor.branchId,actor.departmentId,actor.departmentId,actor.branchId,actor.departmentId,actor.assignmentId,actor.userId,actor.role,actor.assignmentId]};
 }
 export async function marketingSourceReadScope(database:SqlDatabase,actor:WorkContext,surface:'records'|'staff'|'inbox'){
  const mode=await commercePackageEnforcementMode();if(mode!=='enforced'){if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['sales.marketing']);return {where:'TRUE',args:[] as unknown[]};}
- const spec=contract.recordScopeSurfaces[surface],id=spec.id,company=spec.company,type=spec.type,actual=`${marketingSourceRowGuardSql('('+nativeIds+') native_marketing','native_marketing.id='+id)}`,relevant=surface==='records'?actual:`(${type} IN ('${contract.relevantSourceTypes.join("','")}') OR ${actual})`,source=scope(actor,id,company);
+ const spec=contract.recordScopeSurfaces[surface],id=spec.id,company=spec.company,type=spec.type,actual=`${marketingSourceRowGuardSql('('+nativeIds+') native_marketing','native_marketing.id='+id)}`,relevant=surface==='records'?actual:`(${type} IN ('${contract.relevantSourceTypes.join("','")}') OR ${actual})`,source=await scope(actor,id,company);
  return {where:`(NOT ${relevant} OR ${source.where})`,args:source.args};
 }
 export async function filterMarketingPurchasedWork(database:SqlDatabase,actor:WorkContext,items:WorkItem[]){

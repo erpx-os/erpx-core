@@ -13,7 +13,7 @@ import {marketingSelectHeadSql} from './select-head-sql';
 const fill = (template: string, values: Record<string, string>): string =>
   template.replace(/\{([A-Za-z]+)\}/g, (_match, key: string) => values[key] ?? _match);
 
-export const marketingRecordScopeAuthoritySql=(source:string,authority:string)=>marketingSourceRowGuardSql(
+export const marketingRecordScopeAuthoritySql=async(source:string,authority:string)=>marketingSourceRowGuardSql(
   fill(contract.recordScopeAuthority,{scope:marketingSelectHeadSql(fill(contract.recordScopeTuple,{source})),authority}),
-  assignmentReadSql(authority,'records.read'),
+  await assignmentReadSql(authority,'records.read'),
 );

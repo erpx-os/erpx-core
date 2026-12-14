@@ -142,12 +142,12 @@ export async function workTaskAttachmentCommandBoundary(database:SqlDatabase,sco
   * to fixed native texts; production/engineering/handover and
   * authority-absent/unselected shapes are gated to the fragment kind
   * (see socialSourceGuard). Binds/order unchanged. */
- const guards=(phase:string)=>unique.flatMap((scope,index)=>{
-  const actor=scope.actor,key=`work-task-file-${phase}:${randomUUID()}`,current=currentAssignmentReadScope(actor,'workforce_actor_scope');
+ const guards=async (phase:string)=>(await Promise.all(unique.map(async (scope,index)=>{
+  const actor=scope.actor,key=`work-task-file-${phase}:${randomUUID()}`,current=await currentAssignmentReadScope(actor,'workforce_actor_scope');
   const fileSourceKind=TASK_ATTACHMENT_FILE_SOURCE_KINDS.get(`${scope.ownedAction}:${scope.writer}:${current.args.length}`);
   if(!fileSourceKind)throw new ApiError(503,'OPERATIONS_NATIVE_PLAN_UNAVAILABLE','The native Operations plan is unavailable.');
   return [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),staffGuard(database,key,actor.companyId,actor.userId,'work-task-file-staff'),nativeOperationsGuard(database,key,'work-task-file-source',fileSourceKind,[actor.userId,actor.assignmentId,scope.targetId,scope.companyId,scope.witness,actor.companyId,actor.branchId,actor.departmentId,...current.args]),socialSourceGuard(database,key,actor,social[index],mode==='enforced',projectMode==='enforced',pmsMode==='enforced'),clearWorkflowCommandAssertions(database, key)];
- });
- return {before:[...boundaries.flatMap(item=>item.boundary.before),...guards('before')],after:[...financeDeferredEffectStatements(database),...guards('after'),...boundaries.flatMap(item=>item.boundary.after),...boundaries.map(item=>clearWorkflowCommandAssertions(database, item.key))],observe:mode==='shadow'?observePurchaseResults:undefined};
+ }))).flat();
+ return {before:[...boundaries.flatMap(item=>item.boundary.before),...(await guards('before'))],after:[...financeDeferredEffectStatements(database),...(await guards('after')),...boundaries.flatMap(item=>item.boundary.after),...boundaries.map(item=>clearWorkflowCommandAssertions(database, item.key))],observe:mode==='shadow'?observePurchaseResults:undefined};
 }
 export function workTaskAttachmentFailure(error:unknown){let cause=error;for(let depth=0;depth<5&&cause&&typeof cause==='object';depth++){const item=cause as {code?:string;detail?:string;cause?:unknown};if(item.code==='23514'&&(item.detail?.includes('work-task-file-before:')||item.detail?.includes('work-task-file-after:')))return new ApiError(409,'WORK_TASK_ATTACHMENT_CHANGED','The original task evidence, current assignment or purchased source changed.');cause=item.cause;}return null;}

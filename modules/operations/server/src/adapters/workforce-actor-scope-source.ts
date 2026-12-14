@@ -26,7 +26,7 @@ const WORKFORCE_ACTOR_SCOPE_KINDS = new Map<number,string>([
  *  on the caller's open unit. The authority/HR shape is closed and enumerated;
  *  an unexpected scope fails closed instead of composing caller SQL. */
 export async function nativeWorkforceActorScopeExists(database:SqlDatabase,actor:StaffActor):Promise<boolean>{
-  const scope=currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=WORKFORCE_ACTOR_SCOPE_KINDS.get(scope.args.length);
+  const scope=await currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=WORKFORCE_ACTOR_SCOPE_KINDS.get(scope.args.length);
   if(!kind)throw new ApiError(503,'OPERATIONS_NATIVE_PLAN_UNAVAILABLE','The native Operations plan is unavailable.');
   return !!(await nativeOperationsReadFirst(kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args],database));
 }
@@ -41,7 +41,7 @@ const WORKFORCE_ACTOR_SCOPE_FEATURE_KINDS = new Map<number,string>([
 /** Evaluate the current workforce scope with the fixed Operations feature
  *  predicate, matching the original Work task readiness probe. */
 export async function nativeWorkforceActorScopeFeatureExists(database:SqlDatabase,actor:StaffActor):Promise<boolean>{
-  const scope=currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=WORKFORCE_ACTOR_SCOPE_FEATURE_KINDS.get(scope.args.length);
+  const scope=await currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=WORKFORCE_ACTOR_SCOPE_FEATURE_KINDS.get(scope.args.length);
   if(!kind)throw new ApiError(503,'OPERATIONS_NATIVE_PLAN_UNAVAILABLE','The native Operations plan is unavailable.');
   return !!(await nativeOperationsReadFirst(kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args],database));
 }
@@ -54,10 +54,10 @@ const WORKFORCE_ACTOR_SCOPE_GUARD_KINDS = new Map<number,string>([
 ]);
 
 /** Prepare the closed current-workforce guard (with the Operations feature
- *  predicate) for the caller's assertion writer. Retained synchronous command
- *  ports receive a lazy descriptor planned on their open unit. */
-export function nativeWorkforceActorScopeGuard(database:SqlDatabase,key:string,step:string,actor:StaffActor){
-  const scope=currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=WORKFORCE_ACTOR_SCOPE_GUARD_KINDS.get(scope.args.length);
+ *  predicate) for the caller's assertion writer. Callers await the
+ *  descriptor planned on their open unit. */
+export async function nativeWorkforceActorScopeGuard(database:SqlDatabase,key:string,step:string,actor:StaffActor){
+  const scope=await currentAssignmentReadScope(actor,'workforce_actor_scope'),kind=WORKFORCE_ACTOR_SCOPE_GUARD_KINDS.get(scope.args.length);
   if(!kind)throw new ApiError(503,'OPERATIONS_NATIVE_PLAN_UNAVAILABLE','The native Operations plan is unavailable.');
   return nativeOperationsGuard(database,key,step,kind,[actor.companyId,actor.branchId,actor.departmentId,...scope.args]);
 }
