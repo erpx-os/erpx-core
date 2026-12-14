@@ -10000,7 +10000,7 @@
       }
     ],
     "schemaVersion": 2,
-    "revision": 41292,
+    "revision": 41298,
     "targetBranch": "codex/rust-backend-migration",
     "planRef": "docs/production-plan.md#rust-migration-current",
     "coordinator": {
@@ -427580,24 +427580,33 @@
       {
         "goalId": "G4",
         "owner": "workflow",
-        "status": "in_progress",
+        "status": "migrated",
         "dependsOn": [
           "retire.workflow.next-read-family-3"
         ],
         "requiredPorts": [],
         "workflowIds": [],
-        "claim": {
-          "runId": "run-20261213-muse-lead-r8",
-          "agentId": "muse-lead",
-          "claimedAt": "2026-12-14T02:17:14.682Z",
-          "heartbeatAt": "2026-12-14T02:30:21.521Z",
-          "expiresAt": "2026-12-14T03:00:21.521Z",
-          "generation": 356
-        },
-        "baseSha": null,
-        "implementedCommit": null,
-        "lastPushedSha": null,
-        "checks": [],
+        "claim": null,
+        "baseSha": "d4975f160d5e7aa00853999a0a4b9f3cd03c759d",
+        "implementedCommit": "90f8cc14333cc60e1b8bf9470dfa9c3543137974",
+        "lastPushedSha": "90f8cc14333cc60e1b8bf9470dfa9c3543137974",
+        "checks": [
+          {
+            "command": "retirement:ts-statements -- ':(glob)modules/workflow/server/src/**/*.ts'",
+            "result": "passed",
+            "sourceSha": "90f8cc14333cc60e1b8bf9470dfa9c3543137974",
+            "before": 0,
+            "after": 0,
+            "residual": [],
+            "note": "FlatZero (R8W912): stamped slice landed flow_state_sql/flow_recipient_sql successors + verbatim CASE assembly extraction; TS rulers 0, JSON contract 11 keys untouched (follow-up stamp owns wave3 wire cut + JSON deletion + guard25). Sibling fam1/2/3 glob stamps after=0 satisfy flatZeroOk."
+          },
+          {
+            "command": "bun scripts/testing/test.ts unit tests/unit/workflow/approval-point-reads-native.test.ts",
+            "result": "passed",
+            "sourceSha": "90f8cc14333cc60e1b8bf9470dfa9c3543137974",
+            "note": "17/17 (worker packet + lead rerun). Cargo flow_advance 3 + read_fragments 3 passed (packet). 2 r55 failures proven pre-existing by stash comparison."
+          }
+        ],
         "retainedLegacy": [],
         "blocker": null,
         "handoff": null,
@@ -427614,7 +427623,12 @@
         "resources": [
           "owner:workflow"
         ],
-        "nextAction": "R8W851 prep census at HEAD ref 817d4b15fe656c5dd9f4f97085a2723937b9726b (read from .git/refs/heads/codex/rust-backend-migration; ledger executionPlan revision 41205, 4016 tasks, sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf; counts are working-tree counts at that ref and the lead pins baseSha at claim). Ledger verified: retire.workflow.next-read-family-3 migrated (tasks[3998], implementedCommit bc29de08199821137fb8850facff3e87405eff4c); retire.workflow.next-read-family-4 pending (tasks[3999]); retire.workflow.next-read-family-5 pending (tasks[4000], dependsOn fam3, scopeRefinementRequired true, claim null); the W729 draft file for fam5 is field-identical to the stamped ledger row; no task lists fam5 in dependsOn and no in-progress task holds owner:workflow at this read. Census (modules/workflow/server/src, 150 TS files, 5252 lines): split SELECT-space 0, word SELECT 0, substring SELECT 0, INSERT/UPDATE/DELETE split tokens 0/0/0. flow-advance-sql.json unchanged from R8W729: 11 keys (one UPDATE per FlowKind), 26 embedded SELECT tokens, 11 UPDATE tokens. flow-planning-ports.ts (166 lines) executes the selected statement at line 61 via nativeStatement with values [kind, key, companyId, id], keeps the W625 lazy finance join at line 56 (order kind only), assembles the state CASE at line 57 and the recipient CASE at line 58 (consumed as recipientSql at line 59), and splices flowDefaultsMaxRevision in guard25 at line 126. Drift since the W729 draft: fam3 deleted the read-fragments bridge (owner fragments. refs 0, fill( sites 0) and trimmed workflow-read-fragments-sql.json to 20 keys and 22 SELECT tokens; flow-planning-ports.ts now reads that JSON directly at line 5 and splices contract keys orderFulfilledExists (line 11), flowDefaultsMaxRevision (line 13), approvalIndex (line 54), expensePolicyExists and payrollPaymentBatch (line 57). removalCondition: planner kinds per FlowKind return the byte-identical UPDATE preserving bind order [kind, key, companyId, id]; the state and recipient CASE assembly leaves flow-planning-ports.ts (planner-returned recipientSql or a Rust expression kind spliced by the collaboration notification port); the W625 lazy finance join stays lazy per order kind or moves planner-side with identical bytes; flow-advance-sql.json is deleted with domain/flow_advance.rs trimmed in the same landing (twin binds the JSON via include_str at flow_advance.rs:46); the read-tail-r55 recipient hash oracles plus tests/unit/workflow pass at claim HEAD. Held for the lead at refine time: (1) guard25 still reads contract.flowDefaultsMaxRevision from workflow-read-fragments-sql.json, which is outside the stamped allowedPaths; widen with that JSON plus a domain/read_fragments.rs trim, or narrow the removalCondition to the recipient assembly only and keep the guard read. (2) Fam4 remains pending and keeps owner:workflow serial; the stamped dependsOn fam3 gate is already met, so sequencing fam5 ahead of fam4 is a lead choice to record, not a ledger gate. Packet: .scratch/dev/lanes/R8W851/REPORT.md."
+        "nextAction": "Migrated stamped slice at 90f8cc14333cc60e1b8bf9470dfa9c3543137974; wave3 wire cut + JSON deletion + guard25 held for follow-up stamp.",
+        "cutover": {
+          "clientParity": true,
+          "routeAuthority": true,
+          "presenterParity": true
+        }
       },
       {
         "id": "retire.identity_access.next-read-family-5",
@@ -428647,6 +428661,56 @@
           "owner:collaboration"
         ],
         "nextAction": "Proposed new entry, refined by census R8W802, corrected by R8W846, reconciled by R8W936. No entry with this id exists in the ledger at revision 41272 (4018 tasks, updatedAt 2026-12-14T02:27:31.741Z, ledger sourceHead 4516ca047dc6f149594d1f0ed5be46680600dbcf); the lead creates the entry from this draft and pins baseSha at claim (recheck revision, counts and holders at stamp time, as the ledger and HEAD moved during prep). Predecessor retire.collaboration.next-read-family-17 is migrated at implementedCommit 94bda2dbcf2ed995522725be9cedb88ff87fcc1f with retirement:ts-statements for modules/collaboration/server/src/**/*.ts recorded 24 to 0; fam16 recorded 19 to 1 with the sole residual bound to fam17 (final-root-owner-projection-sources.ts, writes 1, removalTaskId retire.collaboration.next-read-family-17), so the residual chain closed 1 to 0. Census at worktree HEAD a07b5eb21ae19f4fdcbf52b7a6717b3b5fa0ff07 (modules/collaboration/server/src is clean in the worktree, so filesystem reads equal HEAD; recheck at claim): 320 TS files, 12127 lines; SELECT 2 split as 0 in code and 2 in doc comments, INSERT INTO 0, DELETE FROM 0, UPDATE word 0, executeCommand 1, FROM 1, JOIN 2, EXISTS 8, WHERE 5, UNION ALL 0, MATERIALIZED 0. Both SELECT hits and the executeCommand hit are doc comments (handover-receipts.ts line 8, work-task-read-policy.ts line 21, native-command-commit.ts line 63); canonical-read-heads.json holds the fam17 SELECT/FROM head and stays. Literal fragment text remains only in three policy composers: social-source-policy.ts (32 lines, sourceAccessSql line 14 and socialPostScope line 26, 10 nativeInboxSqlFragment calls and 1 operations read kind), work-social-read-policy.ts (103 lines, actorScope line 30, projectRead line 42, purchasedReadWhere line 47, pmsRead line 54, workSocialPresentation line 66, 23 fragment calls over 15 unique kinds), and work-task-read-policy.ts (23 lines, scopeFor line 12 with the LEFT JOIN origin guard at line 17, 2 fragment calls). Rust fragment successors already exist in notification_statement.rs (kind table near lines 1724-1790: social_purchase_actor_cte_head/close, social_purchase_actor_exists_head, social_purchase_actor_feature_head, workforce_actor_scope_exists_head, project_purchase_source_absent_head/join/tail, social_post_source_rows, social_post_source_absent_head/mid, social_post_source_pms_guard_head/mid, social_source_access_participants_head/tail, social_source_access_team_head/mid/tail, social_source_access_pms_tail_head/mid/company, social_task_origin_guard_head, social_operational_handover_cte/exists_head). Consumers keep the exported names and the {prefix,where,args} and {sql,bindings} shapes: collaboration social.ts, social-source.ts, social-home.ts, handover-receipts.ts, work-social-purchases.ts, work-social-draft-policy.ts, executive-main-evidence-sources.ts, executive-metric-projections.ts, profile-posts.ts, native-social-text.ts; operations executive-task-cohort.ts, handover-acknowledgement-read.ts, record-purchases.ts, task-attachment-purchases.ts, work-task-purchases.ts. Repin the 20 exact tests/unit/collaboration suites in allowedPaths. Overlap at snapshot: retire.operations.handover-access-fragments-sql is now migrated at implementedCommit b51b3d9d99a38c296b5ca1ee7423650973105d81 and lists social-source-policy.ts (handover leg at line 22/24), so it holds no active claim over that leg, and no in-progress or ready entry lists a roster path; held retire.collaboration.native-inbox-read lists notification_statement.rs; lead confirms the fragment-kind grain touches only the kind table near lines 1724-1790 and rechecks holders before claim. removalCondition: no template literal in social-source-policy.ts, work-social-read-policy.ts or work-task-read-policy.ts contains literal EXISTS, FROM, JOIN or WHERE fragment text (doc comments reworded with the builders), the audience, actor-scope, purchase, project, PMS, handover and task-origin predicates are served by Rust fragment or whole kinds with byte-identical rendered text and unchanged bind order for every consumer above, and retirement:ts-statements for the collaboration server scope stays at 0. Proposed guard at claim: that grep over the three files, bunx vitest run --config tests/config/vitest.unit.config.mts tests/unit/collaboration, cargo test -p erpx-collaboration-server, bun scripts/testing/ts-sql-execution-audit.ts, and retirement:ts-statements staying 0 with sourceSha set to the implementing commit. Lead confirms fragment-kind versus whole-kind grain before editing (the operations handover entry is already migrated, so no split is needed for that leg unless holders change at stamp time); no composition, register or public-shim edits by the worker."
+      },
+      {
+        "id": "retire.marketing.next-read-family-3",
+        "goalId": "G4",
+        "owner": "marketing",
+        "kind": "migration",
+        "title": "marketing next read family 3: fragment segments to the select-head contract",
+        "status": "in_progress",
+        "scopeRefinementRequired": false,
+        "dependsOn": [],
+        "requiredPorts": [],
+        "workflowIds": [],
+        "claim": {
+          "runId": "run-20261213-muse-lead-r8",
+          "agentId": "muse-lead",
+          "claimedAt": "2026-12-14T02:31:48.386Z",
+          "heartbeatAt": "2026-12-14T02:31:48.386Z",
+          "expiresAt": "2026-12-14T03:01:48.386Z",
+          "generation": 356
+        },
+        "baseSha": null,
+        "implementedCommit": null,
+        "lastPushedSha": null,
+        "checks": [],
+        "retainedLegacy": [],
+        "blocker": null,
+        "handoff": null,
+        "resources": [
+          "owner:marketing"
+        ],
+        "allowedPaths": [
+          "modules/marketing/server/src/adapters/marketing-select-head.json",
+          "modules/marketing/server/src/adapters/marketing_select_head.rs",
+          "modules/marketing/server/src/public/marketing_select_head.rs",
+          "modules/marketing/server/src/adapters/crm-purchase-sources.ts",
+          "modules/marketing/server/src/adapters/module-membership.ts",
+          "modules/marketing/server/src/adapters/owner-projection-source.ts",
+          "modules/marketing/server/src/adapters/record-scope-authority.ts",
+          "modules/marketing/server/src/adapters/marketing-purchase-rows-sql.ts",
+          "modules/marketing/server/src/adapters/hospitality-owner-projection-sources.ts",
+          "modules/marketing/server/src/adapters/last-audit-owner-projection-sources.ts",
+          "tests/unit/marketing/**"
+        ],
+        "scope": "Append the fixed fragment segments now authored inline in TypeScript (CRM candidate source head, module-membership predicate variants, owner projection sources, record-scope authority tuple, purchase-rows variant spec) to the Rust-owned select-head contract in marketing-select-head.json, extend marketing_select_head.rs and its public re-export with segment accessors, and rewrite the seven named TypeScript modules to read contract segments under their existing exported names. Every render stays byte-identical, binds and lock tails stay at call sites, and the record-purchases scope composer stays held for a separate family.",
+        "deliverables": [
+          "marketing-select-head.json carries the fam3 segments beside selectHead; marketing_select_head.rs exposes them and its in-crate tests pin every segment byte for byte.",
+          "The seven rewritten TypeScript modules carry no inline SQL fragment literals and keep their exported names and renders unchanged (crmMarketingCandidateSources, marketingModuleMemberSql, marketingProjectionSourceSql, marketingRecordScopeAuthoritySql, marketingPurchaseRowsSql, hospitalityOwnerProjectionSources, lastAuditOwnerProjectionSources).",
+          "Named marketing dedupe suites stay green with byte oracles unchanged; only source-containment pins flip. Census over modules/marketing/server/src stays split 0, word 0, substring 0, executeCommand 0 true."
+        ],
+        "nextAction": "Lead stamped fam3 paths as-is from W933 add payload; impl per packet (bridge segments to marketing-select-head contract, byte-identical renders)."
       }
     ],
     "migrationProgress": {
@@ -428655,21 +428719,21 @@
       "surfaceDenominator": 7,
       "workflowDenominator": 206,
       "baselineAssessment": "source inventory pending",
-      "totalPackets": 3508,
-      "migratedPackets": 3299,
+      "totalPackets": 3509,
+      "migratedPackets": 3300,
       "statusCounts": {
         "pending": 53,
         "in_progress": 11,
         "ready_for_integration": 3,
         "integrating": 0,
-        "migrated": 3299,
+        "migrated": 3300,
         "blocked": 142,
         "deferred": 0,
         "done": 0
       }
     },
     "lastCoordinatorGeneration": 356,
-    "updatedAt": "2026-12-14T02:30:34.935Z",
+    "updatedAt": "2026-12-14T02:31:48.396Z",
     "handoff": {
       "fromRun": "run-20261207-g5-lead-r34",
       "verifiedPushedCheckpoint": "639a7544b7e0013b9780112cb13790ed4239cddc",
