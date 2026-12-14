@@ -31,6 +31,7 @@ pub mod pms_social_event;
 pub mod pms_work;
 pub mod pms_workspace;
 pub mod property_cutover;
+pub mod public_booking_http;
 pub mod record_source;
 pub mod refund;
 pub mod report;

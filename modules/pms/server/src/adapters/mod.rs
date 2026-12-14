@@ -45,6 +45,7 @@ pub mod pms_social_event;
 pub mod pms_work;
 pub mod pms_workspace_postgres;
 pub mod property_cutover_postgres;
+pub mod public_booking_http;
 pub mod quote_postgres;
 pub(crate) mod record_source;
 pub mod refund_postgres;
