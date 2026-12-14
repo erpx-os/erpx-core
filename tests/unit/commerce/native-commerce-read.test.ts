@@ -652,8 +652,9 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
       if (file !== 'commerce.ts') expect(text).not.toContain('RD_FULFILLMENT_ORDER_ID');
     }
     const finance = await readFile(adapters('finance-record-sources.ts'), 'utf8');
-    expect(finance.split('SELECT company_id,id FROM finance_payments WHERE FALSE').length - 1).toBe(1); // shared const only
-    expect(finance.split('COMMERCE_PAYMENT_EMPTY_SOURCE_SQL').length - 1).toBe(3);
+    expect(finance.split('SELECT company_id,id FROM finance_payments WHERE FALSE').length - 1).toBe(0);
+    expect(finance.split('COMMERCE_PAYMENT_EMPTY_SOURCE_SQL').length - 1).toBe(0);
+    expect(finance.split('supplierBatchHead("company_id,id"').length - 1).toBe(1);
 
     const attachment = await readFile(adapters('attachment-read-sources.ts'), 'utf8');
     expect(attachment.split('EXISTS(SELECT 1 FROM commerce_fulfillments f WHERE f.id=child.fulfillment_id AND f.order_id=o.id)').length - 1).toBe(0); // both fragments now owned by the native source-image kinds

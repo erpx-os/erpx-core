@@ -44,7 +44,11 @@ describe('Commerce r30 sales-fulfillment tail dedupe (family-12)', () => {
   test('consumers compose from the helper; tail text lives in one file only', () => {
     const finance = read('finance-sales-sources.ts');
     const goods = read('sales-goods-posting-sources.ts');
-    expect(finance).toContain('COMMERCE_SALES_FULFILLMENT_FROM_SQL');
+    // Family-21: commerceFinanceSalesSources.invoiceScope retired from
+    // TypeScript (Finance Rust embeds the same bytes); only the hub and
+    // the sales-goods posting source still compose the tail.
+    expect(finance).not.toContain('COMMERCE_SALES_FULFILLMENT_FROM_SQL');
+    expect(finance).not.toContain('commerceFinanceSalesSources');
     expect(goods).toContain('COMMERCE_SALES_FULFILLMENT_FROM_SQL');
     expect(finance).not.toContain(TAIL);
     expect(goods).not.toContain(TAIL);
@@ -53,8 +57,9 @@ describe('Commerce r30 sales-fulfillment tail dedupe (family-12)', () => {
   });
 
   test('exports and SELECT census are preserved', () => {
-    expect(read('finance-sales-sources.ts')).toContain('export const commerceFinanceSalesSources');
+    expect(read('finance-sales-sources.ts')).not.toContain('commerceFinanceSalesSources');
+    expect(read('finance-sales-sources.ts')).toContain('export async function commerceInvoiceSalesLines');
     expect(read('sales-goods-posting-sources.ts')).toContain('export const salesGoodsPostingFulfillmentSources');
-    expect(count(src, /SELECT /g)).toBe(46);
+    expect(count(src, /SELECT /g)).toBe(38);
   });
 });

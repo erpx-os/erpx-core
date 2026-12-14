@@ -14,6 +14,7 @@ import {
   COMMERCE_SETTINGS_SQL,
   COMMERCE_WAREHOUSES_SQL,
 } from '../../../modules/commerce/server/src/adapters/projection-source-dedupe-sql';
+import { commerceFinanceRecordSources } from '../../../modules/commerce/server/src/adapters/finance-record-sources';
 
 const root = resolve(import.meta.dirname ?? process.cwd(), '../../..');
 const adapters = resolve(root, 'modules/commerce/server/src/adapters');
@@ -133,6 +134,46 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(finance).toContain('supplierBatchHead("company_id,id"');
   });
 
+  /** Family-21 (retire.commerce.next-read-family-21): the repeated
+   * owned-invoice, allocation, UNION-branch and batch-instruction probe
+   * literals in finance-record-sources fold into single-copy builders;
+   * every sales/purchase render stays byte-identical to its pre-fold
+   * oracle. The remaining unique literals stay in TypeScript until the
+   * Rust registry plus Finance consumer cutover is stamped. */
+  const FINANCE_RECORD_ORACLES = {
+    sales: {
+      invoice: '0f2ea4453e74d9ca57b586d736acaaaade5a46ec94b7d70526ae9f3c3c09775b',
+      journal: '8870be6a4188dba7f206b8f5dc93dcdaddc2c1d846af265600f9be99e9c6dacb',
+      payment: '786f0c7add720451ac1e6df232ee349b801c8511686fca4926f07504432e9148',
+      refund: '7e85d736846f47de55a9529e43b522d1043d6fdb542ee2b83f605d9e3ab1765b',
+      'supplier-batch': 'd62e21035ec88e311d63aadb21b772b297313f4f05641cc2992d4817f9902cbd',
+    },
+    purchase: {
+      invoice: 'd3ead6294e0fc1ab1cb923a11ecb646b27a6981dc2bb24c2a44617a09d778dd5',
+      journal: '5fa1ccdb1d11434530746c5dd31fd87dbfb6a6f95279455a072ec26f6cd95b38',
+      payment: '213eb6c5604038b9728500444fa1cc095262102715feaea0d9ee782b14b989cc',
+      refund: 'c27e8e4e5bf109fe6c1161ef46ea5e8175ead3e9f7060b911841c9a1ec7e5068',
+      'supplier-batch': '3482fd86fc167a41c69de7a88f9e0c60560f4971bf8afe104f68a9c7c99e8cfc',
+    },
+  } as const;
+
+  test('finance record probes live once and renders match pre-fold oracles (family-21)', () => {
+    expect(textCopies('const ownedInvoiceProbe=')).toBe(1);
+    expect(textCopies('const allocationProbe=')).toBe(1);
+    expect(textCopies('const unionSelect=')).toBe(1);
+    expect(textCopies('const batchInstructionProbe=')).toBe(1);
+    expect(textCopies('UNION SELECT g.company_id,g.journal_id id FROM commerce_goods_valuations')).toBe(0);
+    expect(textCopies('SELECT 1 FROM finance_allocations a WHERE a.payment_id=p.id AND (a.company_id<>p.company_id')).toBe(0);
+    expect(textCopies('SELECT 1 FROM finance_supplier_instructions item WHERE item.batch_id=b.id AND NOT EXISTS')).toBe(0);
+    for (const kind of ['sales', 'purchase'] as const) {
+      for (const part of ['invoice', 'journal', 'payment', 'refund', 'supplier-batch'] as const) {
+        expect(sha(commerceFinanceRecordSources[kind][part]), `${kind}.${part}`).toBe(FINANCE_RECORD_ORACLES[kind][part]);
+      }
+    }
+    expect((read('finance-record-sources.ts').match(/SELECT /g) ?? []).length).toBe(12);
+    expect((read('finance-sales-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
+  });
+
   test('quality return-origin heads live once', () => {
     const quality = read('quality-purchase-sources.ts');
     expect(textCopies('const returnOriginsHead=')).toBe(1);
@@ -164,6 +205,6 @@ describe('Commerce r31 snapshot/workflow projection dedupe (family-19)', () => {
     expect(read('finance-owned-snapshot-sources.ts')).toContain('export function financeOwnedSnapshotSources');
     expect(read('workflow-final-owner-projections.ts')).toContain('export function workflowFinalOwnerProjections');
     expect(read('projection-source-dedupe-sql.ts')).toContain('export const COMMERCE_FULFILLMENTS_WITH_COMPLETION_SQL');
-    expect(count(src, /SELECT /g)).toBe(46);
+    expect(count(src, /SELECT /g)).toBe(38);
   });
 });

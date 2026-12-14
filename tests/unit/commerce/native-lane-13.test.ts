@@ -313,8 +313,8 @@ describe('native Commerce invoice/delivery contract (multi-holding)', () => {
     expect(target).toContain('nativeCommerceInvoiceTarget');
     expect(target).not.toContain('commerce_fulfillments f');
     const sales = readFileSync(adapters('finance-sales-sources.ts'), 'utf8');
-    expect((sales.match(/SELECT /g) ?? []).length).toBe(1);
-    expect(sales).toContain('invoiceScope: "SELECT f.invoice_id');
+    expect((sales.match(/SELECT /g) ?? []).length).toBe(0);
+    expect(sales).not.toContain('commerceFinanceSalesSources');
     expect(sales).toContain('nativeCommerceInvoiceSalesLines');
     expect(sales).not.toContain('fl.quantity_milli');
   });

@@ -126,7 +126,7 @@ describe('Commerce r26 order-source image family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(46);
+    expect(count(src, /SELECT /g)).toBe(38);
     expect((read('crm-attachment-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('support-attachment-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('sales-package-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);

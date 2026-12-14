@@ -133,7 +133,7 @@ describe('Commerce r28 products master-selector family native cutover', () => {
   });
 
   test('retirement:ts-statements pins the owner TypeScript SELECT KPI at 275 (before 337)', () => {
-    expect(count(src, /SELECT /g)).toBe(46);
+    expect(count(src, /SELECT /g)).toBe(38);
     expect((read('initial-physical-stock-count-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((read('inventory-counts-sources.ts').match(/SELECT /g) ?? []).length).toBe(0);
   });
