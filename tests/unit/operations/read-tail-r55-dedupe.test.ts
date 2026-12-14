@@ -171,7 +171,7 @@ describe('operations read-tail r55 EXISTS-head consolidation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(4);
     expect(total).toBeLessThan(71);
   });
 });
@@ -191,9 +191,25 @@ describe('operations caller-unit fragment contract (W470)', () => {
     expect(Object.keys(contract)).toEqual(['lock', 'write', 'fragment']);
     const fragment = contract.fragment!;
     expect(Object.keys(fragment).sort()).toEqual([
+      'operations_fragment_delegation_project_task_record_viewer',
+      'operations_fragment_delegation_staff_task_t_floor_clock',
+      'operations_fragment_delegation_work_task_file_source_viewer',
       'operations_fragment_executive_delegation_window',
       'operations_fragment_exists_head',
       'operations_fragment_exists_head_open_nl4',
+      'operations_fragment_handover_approver_ht_completion_a_user_id',
+      'operations_fragment_handover_approver_ht_completion_bound',
+      'operations_fragment_handover_approver_ht_completion_hu',
+      'operations_fragment_handover_approver_ht_start_a_user_id',
+      'operations_fragment_handover_approver_ht_start_bound',
+      'operations_fragment_handover_approver_ht_start_hu',
+      'operations_fragment_handover_delegation_hd_a_user_id',
+      'operations_fragment_handover_delegation_hd_bound',
+      'operations_fragment_handover_delegation_hd_empty_tail',
+      'operations_fragment_handover_delegation_hd_hu',
+      'operations_fragment_handover_staff_task_head_hp',
+      'operations_fragment_handover_staff_task_head_p',
+      'operations_fragment_handover_staff_task_head_social_stories',
       'operations_fragment_settlement_delegations',
       'operations_fragment_settlement_exception_events',
       'operations_fragment_settlement_exceptions',
@@ -202,6 +218,9 @@ describe('operations caller-unit fragment contract (W470)', () => {
       'operations_fragment_settlement_schedules',
       'operations_fragment_settlement_tasks',
       'operations_fragment_settlement_templates',
+      'operations_fragment_task_approver_project_task_record_completion_v_user_id',
+      'operations_fragment_task_approver_project_task_record_start_v_user_id',
+      'operations_fragment_task_approver_t_completion_v_user_id',
       'operations_fragment_task_completion_approver',
       'operations_fragment_task_start_approver',
       'operations_fragment_workforce_actor_scope_exists_both_empty',

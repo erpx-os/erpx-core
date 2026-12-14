@@ -63,7 +63,7 @@ describe('operations read-tail r57 explicit-column projection head is native-own
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(4);
     expect(total).toBeLessThan(67);
   });
 });

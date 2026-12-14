@@ -146,7 +146,7 @@ describe('operations read-tail r53 task/routine head consolidation', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(4);
     expect(total).toBeLessThan(75);
   });
 });

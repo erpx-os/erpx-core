@@ -57,7 +57,7 @@ describe('operations read-tail r61 jsonb image head retirement', () => {
       }
     };
     await walk(srcRoot);
-    expect(total).toBe(7);
+    expect(total).toBe(4);
     expect(total).toBeLessThan(63);
   });
 });

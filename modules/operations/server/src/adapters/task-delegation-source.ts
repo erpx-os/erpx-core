@@ -29,6 +29,12 @@ export const operationsActiveDelegationSql = (
   pad = ' AND ',
 ) => {
   const kind = KINDS.get(JSON.stringify([select, alias, task, company, clock, tail, sep, pad]));
-  if (!kind) return unavailable();
-  return nativeOperationsFragment(kind);
+  if (kind) return nativeOperationsFragment(kind);
+  const viewer = /^([A-Za-z_][A-Za-z0-9_]*)\.now_ms$/.exec(clock)?.[1];
+  if (viewer) {
+    const normalized = JSON.stringify([select, alias, task, company, '${viewer}.now_ms', tail.replaceAll(`${viewer}.`, '${viewer}.'), sep, pad]);
+    const viewerKind = KINDS.get(normalized);
+    if (viewerKind) return nativeOperationsFragment(viewerKind).replaceAll('${viewer}', viewer);
+  }
+  return unavailable();
 };
