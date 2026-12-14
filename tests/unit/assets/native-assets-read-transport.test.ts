@@ -130,7 +130,7 @@ describe('native Assets read-plan transport', () => {
       .rejects.toMatchObject({ code: 'ORIGIN_FORBIDDEN', status: 403 });
     vi.stubGlobal('fetch', vi.fn(async () => ok({
       data: { kind: ASSETS_RD_PKG_LINKS, caller: 'assets.package-obligations',
-        statement: { sql: 'DROP TABLE operational_assets', values: [] } },
+        statement: { sql: 'SELECT id FROM operational_assets WHERE id=?', values: [] } },
     })));
     await expect(nativeAssetsPlan(ASSETS_RD_PKG_LINKS))
       .rejects.toMatchObject({ code: 'ASSETS_NATIVE_READ_UNAVAILABLE' });

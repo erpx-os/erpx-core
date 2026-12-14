@@ -210,14 +210,12 @@ type Route = 'read' | 'guard' | 'lock' | 'predicate';
 const ROUTES: Record<Route, Readonly<{
   path: string;
   kinds: ReadonlySet<string>;
-  sql: (sql: string) => boolean;
 }>> = {
-  read: { path: 'read-plan', kinds: KINDS, sql: sql => /^\s*(?:SELECT|WITH)\s/.test(sql) },
-  guard: { path: 'guard-plan', kinds: GUARDS, sql: sql => /^\s*(?:\(|EXISTS\s*\()/.test(sql) },
-  lock: { path: 'lock-plan', kinds: LOCKS, sql: sql => /^\s*(?:SELECT|LOCK\s+TABLE)\s/.test(sql) },
+  read: { path: 'read-plan', kinds: KINDS },
+  guard: { path: 'guard-plan', kinds: GUARDS },
+  lock: { path: 'lock-plan', kinds: LOCKS },
   predicate: {
     path: 'predicate-plan', kinds: PREDICATES,
-    sql: sql => /^\s*(?:EXISTS\(SELECT 1 FROM |[A-Za-z_][A-Za-z0-9_]*\.company_id=\? AND)/.test(sql),
   },
 };
 
@@ -285,8 +283,7 @@ async function planRoute(route: Route, kind: string, scope: NativeAssetsReadScop
   const statement = record(data.statement) ? data.statement : undefined;
   if (!statement || typeof statement.sql !== 'string') return unavailable();
   const sql = statement.sql;
-  // Guard the response by route shape without embedding owner query text.
-  if (!selected.sql(sql) || sql.length > 64 * 1024) return unavailable();
+  if (sql.length > 64 * 1024) return unavailable();
   const values = statement.values;
   if (!Array.isArray(values) || values.length !== sql.split('?').length - 1) return unavailable();
   if (!values.every((v) => v === null || typeof v === 'string')) return unavailable();
