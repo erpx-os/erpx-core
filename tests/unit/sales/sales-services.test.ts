@@ -464,7 +464,7 @@ test('keeps binds-only Sales follow-up metric source with no plan for the retire
  expect(source).not.toContain("const kind=enforced?'sales_rd_followup_metric_source':'sales_rd_followup_metric_projection';");
  expect(source).not.toContain('nativeSalesPlan(');
  expect(source).toContain("nativeSalesReadRows<{allowed:boolean}>('sales_rd_metric_authority'");
- expect(source).toContain('return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
+ expect(source).toContain('return {args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
  expect(source).not.toContain('return {sql:planned.sql,args:planned.values};');
  expect(source).not.toContain('followupSourceSelect=');
  expect(source).not.toContain('${followupMetricPrefix} FROM customer_followups followup JOIN ');

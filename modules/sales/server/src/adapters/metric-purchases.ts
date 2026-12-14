@@ -21,5 +21,5 @@ export async function salesFollowupMetricHistoryAccess(database:SqlDatabase,acto
 export async function salesFollowupMetricSource(database:SqlDatabase,actor:WorkContext){
  if(!(await salesFollowupMetricHistoryAccess(database,actor))["overdue-followups"])throw new ApiError(403,"METRIC_SOURCE_UNAVAILABLE","Original Sales history and current source authority are required.");
  const enforced=await commercePackageEnforcementMode()==="enforced";
- return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};
+ return {args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};
 }

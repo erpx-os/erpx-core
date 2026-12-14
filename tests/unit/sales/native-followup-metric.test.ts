@@ -27,7 +27,7 @@ describe('native Sales followup metric reads', () => {
     expect(metric).not.toContain('nativeSalesPlan');
     expect(metric).not.toContain('sales_rd_followup_metric_projection');
     expect(metric).not.toContain('sales_rd_followup_metric_source');
-    expect(metric).toContain('return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
+    expect(metric).toContain('return {args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
     expect(metric).not.toContain('WITH sales_metric_clock');
     expect(metric).not.toContain('purchasedCapabilityPredicate');
     expect(metric).toContain("'sales_rd_metric_authority'");

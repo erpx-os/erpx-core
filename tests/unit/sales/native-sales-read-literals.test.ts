@@ -44,18 +44,19 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
   test('calendar, metric and package consumers carry string literals', () => {
     expect(calendar).toContain("'sales_rd_calendar_followups_purchase_read':'sales_rd_calendar_followups_purchase_deny'");
     expect(calendar).toContain("'sales_rd_calendar_followups_true'");
-    expect(metric).toContain('return {sql:"",args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
+    expect(metric).toContain('return {args:enforced?[actor.assignmentId,actor.userId,actor.role,actor.assignmentId]:[] as unknown[]};');
     expect(metric).not.toContain('sales_rd_followup_metric_projection');
     expect(metric).not.toContain('sales_rd_followup_metric_source');
     expect(metric).toContain("'sales_rd_metric_authority'");
     expect(obligations).toContain("const kind=selection==='ecommerce'?'sales_rd_package_settlement_ecommerce':'sales_rd_package_settlement_sales';");
     expect(obligations).toContain("nativeSalesLock('sales_lock_package_obligations',[],database)");
-    // Price-list facts page at 500 on the cursor: owned-transaction
-    // handle (locked editor) via caller-unit plan, autocommit handle
-    // (overview) via Rust read-execute; the old single-call binds are gone.
+    // Price-list facts page at 500 on the cursor over the Rust
+    // read-execute pool on every handle (locked editor and overview
+    // alike); the old single-call binds are gone.
     expect(commerceFacts).toContain("nativeSalesReadRows<Row>('sales_rd_price_list_active'");
     expect(commerceFacts).toContain("nativeSalesReadRows<Row>('sales_rd_price_list_items_active'");
-    expect(commerceFacts).toContain('isOwnedTransactionDatabase');
+    expect(commerceFacts).not.toContain('isOwnedTransactionDatabase');
+    expect(commerceFacts).not.toContain('nativeSalesReadAll');
     expect(commerceFacts).not.toContain("nativeSalesReadAll<Row>('sales_rd_price_list_active',[facts.companyId],db)");
     expect(commerceFacts).not.toContain("nativeSalesReadAll<Row>('sales_rd_price_list_items_active',[facts.companyId],db)");
     expect(commerceFacts).toContain("nativeSalesGuard(db,facts.key,facts.guardId,'sales_guard_price_list_active',facts.values)");
@@ -182,7 +183,7 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
     };
     walk(srcRoot);
     expect(files).toBe(51);
-    expect(lines).toBe(1556);
+    expect(lines).toBe(1555);
     expect(selects).toBe(0);
     // guard-split-1: one retained sync guard contract, five binds.
     const guardText = read('sales-guard-plans.json');

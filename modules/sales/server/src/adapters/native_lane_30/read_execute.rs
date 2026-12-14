@@ -11,8 +11,8 @@
 //! adapter-side at 500 ids per execute), the pricing-resolver
 //! family (active-list `LIMIT 1` reads; items filtered to the ordered
 //! products by a joined-id `ANY` bind) and the price-list family
-//! (cursor `LIMIT ?` paged adapter-side at 500; the transaction arm
-//! stays on caller-unit plan pages) and the calendar followup family
+//! (cursor `LIMIT ?` paged adapter-side at 500 over this pool on
+//! every handle) and the calendar followup family
 //! (cursor `LIMIT ?` paged adapter-side at 500 honoring the packet total).
 //!
 //! The allow-listed kinds resolve to the exact owner statements in
@@ -81,7 +81,7 @@ pub trait SalesReadExecute: Send + Sync {
 /// `LIMIT ?` behind a cursor predicate — NULLS-LAST-safe arms over
 /// the nullable `customer_id`, null-guard row-value over
 /// `UNIQUE(price_list_id,ordinal)`; the TS facts adapter pages at
-/// 500 on the autocommit arm and on the transaction arm alike) and
+/// 500 over this pool on every handle alike) and
 /// calendar followup family (every statement ends
 /// `ORDER BY c.due_date,c.id LIMIT ?` behind the (due_date,id) cursor
 /// predicate; the TS facts adapter binds page size 500 capped by the
@@ -642,9 +642,9 @@ mod tests {
     fn price_list_family_kinds_are_bounded_by_limit_bind() {
         // Both price statements end in a cursor `LIMIT ?`; the TS
         // facts adapter binds page size 500 and loops on the last
-        // row's cursor until a short page (on the owned-transaction
-        // arm via plan transport, on the autocommit arm via this
-        // pool), so each execute returns at most 500 rows — safely
+        // row's cursor until a short page (over this pool on every
+        // handle, the locked-editor transaction arm included), so
+        // each execute returns at most 500 rows — safely
         // under the transport cap — while the complete-set contracts
         // hold. Lists: nullable `customer_id` sorts NULLS LAST, so
         // the arm predicate admits null-customer rows only behind
