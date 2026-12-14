@@ -97,7 +97,8 @@ pub mod read_tail_sql {
 /// Native Collaboration published-post source policy port.
 pub mod social_source_policy {
     pub use crate::adapters::social_source_policy::{
-        PublishedPost, SourceItem, into_business, read_published_post, source_guard, source_hash,
+        PublishedPost, SnapshotSource, SourceItem, SourceSnapshot, into_business,
+        read_published_post, source_guard, source_hash, source_snapshot,
     };
 }
 

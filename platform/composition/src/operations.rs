@@ -1930,6 +1930,7 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                 &actor.user_id,
                 actor.branch_id.as_deref(),
                 actor.department_id.as_deref(),
+                Some(&actor.assignment_id),
                 &witness.post_id,
                 self.now,
             )
@@ -1963,6 +1964,7 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                 &actor.company_id,
                 post.version,
                 &actor.user_id,
+                Some(&actor.assignment_id),
                 self.now,
             )
             .await

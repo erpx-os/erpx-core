@@ -19,7 +19,7 @@ const PMS_HOME_SOURCE_ACCESS: &str = "EXISTS(SELECT 1 FROM assignments a WHERE a
 /// fence, split at the fence insertion point. The with-assignment variant
 /// inserts SOCIAL_SOURCE_PUBLISHED_ASSIGNMENT_FENCE between the two spans;
 /// every other byte (audience, handover and PMS source predicates) is fixed.
-const SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD: &str = r#"EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (
+pub(crate) const SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD: &str = r#"EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=p.company_id AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (
     (p.branch_id IS NULL AND p.department_id IS NULL)
     OR (p.department_id IS NOT NULL AND a.scope_kind='department' AND a.scope_node_id=p.department_id)
     OR (p.department_id IS NULL AND p.branch_id IS NOT NULL AND (
@@ -40,7 +40,7 @@ const SOCIAL_SOURCE_PUBLISHED_ACCESS_HEAD: &str = r#"EXISTS(SELECT 1 FROM assign
       AND (pr.owner_user_id=a.user_id OR EXISTS(
         SELECT 1 FROM staff_project_members pm WHERE pm.project_id=pr.id AND pm.user_id=a.user_id))))
   ) "#;
-const SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL: &str = r#"
+pub(crate) const SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL: &str = r#"
   AND (p.purpose<>'handover' OR NOT EXISTS(
     SELECT 1 FROM (SELECT "post_id","ordinal","source_kind","source_id" FROM social_post_sources) hs WHERE hs.post_id=p.id AND (
       (hs.source_kind='staff_task' AND NOT EXISTS(
@@ -92,7 +92,7 @@ const SOCIAL_SOURCE_PUBLISHED_ACCESS_TAIL: &str = r#"
       OR (pr.kind='shift' AND (iam_role_allows(pa.role,pa.company_id,'pms.approve') OR iam_role_allows(pa.role,pa.company_id,'pms.audit') OR (iam_role_allows(pa.role,pa.company_id,'pms.cashier') AND pr.data->>'userId'=pa.user_id)))
       OR (pr.kind='night' AND (iam_role_allows(pa.role,pa.company_id,'pms.audit') OR iam_role_allows(pa.role,pa.company_id,'pms.reports')))
     )))))"#;
-const SOCIAL_SOURCE_PUBLISHED_ASSIGNMENT_FENCE: &str = r#"AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)"#;
+pub(crate) const SOCIAL_SOURCE_PUBLISHED_ASSIGNMENT_FENCE: &str = r#"AND (NOT EXISTS(SELECT 1 FROM social_post_sources ps WHERE ps.post_id=p.id AND ps.source_kind='pms_record') OR a.id=?::text)"#;
 // Staff-notification finance clock fragment (staff-notifications.ts): the
 // only non-empty clock the finance scope helper renders for surface "staff".
 const STAFF_NOTIFICATION_CLOCK: &str = "WITH finance_notice_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) ";
