@@ -482,7 +482,7 @@ test('Sales read-tail cross-file prefixes share one byte-identical SQL constant 
  }
  expect((await readFile(new URL('followups.ts',base),'utf8')).match(/evidencePrefix/g)).toBeNull();
  expect(await readFile(new URL('followups.ts',base),'utf8')).toContain("'sales_rd_followup_evidence_true'");
- expect((await readFile(new URL('executive-followup-evidence-sources.ts',base),'utf8')).match(/evidencePrefix/g)).toHaveLength(2);
+ const executive=await readFile(new URL('executive-followup-evidence-sources.ts',base),'utf8');expect(executive.match(/evidencePrefix/g)).toBeNull();expect(executive).toContain('sales_rd_executive_search_source');expect(executive).toContain('sales_rd_executive_search_projection');
  for(const file of ['metric-purchases.ts','followup-purchases.ts']){
   const source=await readFile(new URL(file,base),'utf8');
   expect(source).not.toContain('SELECT followup.*,actual.branch_id,actual.department_id,actual.kind order_kind');
