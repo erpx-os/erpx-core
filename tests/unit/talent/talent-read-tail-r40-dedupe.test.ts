@@ -25,7 +25,7 @@ describe('Talent read-tail r40 straggler projection-head family', () => {
     expect(existsSync(resolve(adapters, 'talent-scope-sql.ts'))).toBe(false);
     expect(src('attachment-read-sources.ts')).toContain('talent_rd_attachment_source_locks');
     expect(src('attachment-purchases.ts')).toContain('talent_rd_assignment_share_lock');
-    expect(src('people-hire-handoff-facts.ts')).toContain('talent_rd_consume_hire_candidate_lock');
+    expect(readFileSync(resolve(__dirname, '../../../modules/people-payroll/server/src/adapters/people-handoffs.ts'), 'utf8')).toContain('talent_rd_consume_hire_candidate_lock');
     expect(src('native-talent-read.ts')).toContain('nativeTalentReadFirst');
     expect(existsSync(resolve(adapters, 'talent-read-tail-r36-sources.ts'))).toBe(false);
     expect(src('package-obligations.ts')).toContain('talent_rd_package_obligation_locks');

@@ -9,6 +9,7 @@ const execTransport = new URL('../../../modules/talent/server/src/adapters/nativ
 const detailPage = new URL('../../../modules/talent/server/src/public/native-talent-detail-page.ts', import.meta.url);
 const privacyFacade = new URL('../../../modules/talent/server/src/public/candidate-privacy-workspace.ts', import.meta.url);
 const srcDir = new URL('../../../modules/talent/server/src/', import.meta.url);
+const handoffs = new URL('../../../modules/people-payroll/server/src/adapters/people-handoffs.ts', import.meta.url);
 
 async function tsFiles(directory: URL): Promise<string[]> {
   const found: string[] = [];
@@ -44,7 +45,10 @@ describe('talent read-tail r30 zero-residual reconciliation', () => {
     for (const f of await tsFiles(srcDir)) {
       for (const match of (await readFile(f, 'utf8')).matchAll(/talent_(?:rd|gd|write)_[a-z0-9_]+/g)) kinds.add(match[0]);
     }
-    expect(kinds.size).toBeGreaterThanOrEqual(40);
+    // Hire kinds moved to the people-payroll consumer home
+    // (retire.talent.residual-writers); the union census stays pinned.
+    for (const match of (await readFile(handoffs, 'utf8')).matchAll(/talent_(?:rd|gd|write)_[a-z0-9_]+/g)) kinds.add(match[0]);
+    expect(kinds.size).toBe(36);
     for (const kind of kinds) expect(rust, kind).toContain(kind);
     // Dynamic owner-source image/witness kinds built in purchases.ts.
     for (const prefix of ['talent_rd_', 'talent_gd_'] as const) {

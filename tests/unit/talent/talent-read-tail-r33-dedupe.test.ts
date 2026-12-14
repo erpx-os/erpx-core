@@ -47,9 +47,10 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
   });
 
   test('every TS-spelled kind and every dynamic source-image kind is Rust-owned', () => {
-    // 33: retire.talent.detail-page-composition removed the last TS spelling
-    // of talent_rd_recruiter_references (owners now read in the Pg unit).
-    expect(tsKinds.size).toBe(33);
+    // 26: retire.talent.residual-writers deleted the hire-facts factory;
+    // its seven hire kinds moved to the people-payroll consumer
+    // (pinned below and in the r29 union census).
+    expect(tsKinds.size).toBe(26);
     for (const k of tsKinds) expect(rustKinds.has(k), k).toBe(true);
     // purchases.ts composes `talent_rd_${target.kind}_source_image(_file)`
     // and the matching `talent_gd_*` witness for six target families.
@@ -74,7 +75,6 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
       'package-obligations': 'modules/commercial/server/src/adapters/owner-package-obligations.ts',
       'product-entry': 'modules/identity-access/server/src/adapters/product-workspace.ts',
       'product-presentation-request': 'modules/talent/ui/src/components/hire-handoff-page.tsx',
-      purchases: 'modules/talent/ui/src/public/native-talent-page.ts',
       'rules/product-entry': 'modules/work-projection/ui/src/lib/destination-registry.ts',
     };
     for (const [mod, rel] of Object.entries(importers)) {
@@ -83,10 +83,12 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
     }
   });
 
-  test('the dead hire-facts factory is rewired in production and retained only by its pins', () => {
-    // Production consumers use the native read port directly; the factory
-    // remains solely for tests/unit/talent pins and the generated
-    // acceptance register (lead cutover, outside this lane's allowlist).
+  test('the hire-facts factory is deleted; production uses the native port directly', () => {
+    // retire.talent.residual-writers: the people-payroll repository is
+    // the sole consumer home and calls the native transport directly.
+    expect(existsSync(resolve(adapters, 'people-hire-handoff-facts.ts'))).toBe(false);
+    expect(existsSync(resolve(root, 'modules/talent/server/src/public/people-hire-handoff-facts.ts'))).toBe(false);
+    expect(existsSync(resolve(root, 'modules/talent/server/src/public/purchases.ts'))).toBe(false);
     for (const rel of [
       'modules/people-payroll/server/src/adapters/people-handoffs.ts',
       'modules/people-payroll/server/src/adapters/hire-handoff-pay-group.ts',
@@ -96,7 +98,7 @@ describe('Talent read-tail r33 zero-residual reconciliation', () => {
       expect(at(rel), rel).not.toContain('peopleHireHandoffFacts');
     }
     expect(at('modules/people-payroll/server/src/adapters/people-handoffs.ts')).toContain('@erpx/talent-server/public/native-talent-read');
-    expect(src('people-hire-handoff-facts.ts')).toContain('talent_rd_consume_hire_candidate_lock');
-    expect(at('tests/unit/talent/native-talent-requisition-transport.test.ts')).toContain('peopleHireHandoffFacts');
+    expect(at('modules/people-payroll/server/src/adapters/people-handoffs.ts')).toContain('talent_rd_consume_hire_candidate_lock');
+    expect(at('tests/unit/talent/native-talent-requisition-transport.test.ts')).not.toContain('peopleHireHandoffFacts');
   });
 });

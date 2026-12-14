@@ -56,7 +56,7 @@ describe('Talent read-tail r37 universal projection head family', () => {
   test('locks, owner boundary and native read ports stay untouched', () => {
     expect(src('attachment-read-sources.ts')).toContain('talent_rd_attachment_source_locks');
     expect(src('attachment-purchases.ts')).toContain('talent_rd_assignment_share_lock');
-    expect(src('people-hire-handoff-facts.ts')).toContain('talent_rd_consume_hire_candidate_lock');
+    expect(readFileSync(resolve(__dirname, '../../../modules/people-payroll/server/src/adapters/people-handoffs.ts'), 'utf8')).toContain('talent_rd_consume_hire_candidate_lock');
     expect(src('native-talent-read.ts')).toContain('nativeTalentReadFirst');
     // talentActorScopeSelect retired: the native RD_SCOPE_* statements own the
     // `... allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) talent_scope` head.

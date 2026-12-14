@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-const file = new URL('../../../modules/talent/server/src/adapters/people-hire-handoff-facts.ts', import.meta.url);
+const file = new URL('../../../modules/people-payroll/server/src/adapters/people-handoffs.ts', import.meta.url);
 const registry = new URL('../../../modules/talent/server/src/adapters/native_talent_read_sql.rs', import.meta.url);
 const writeRegistry = new URL('../../../modules/talent/server/src/adapters/native_talent_write_sql.rs', import.meta.url);
 const srcDir = new URL('../../../modules/talent/server/src/', import.meta.url);
@@ -27,10 +27,9 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
 
   it('routes both guards and the candidate row fence through the native transport', async () => {
     const text = await readFile(file, 'utf8');
-    expect(text.split('nativeTalentGuard(').length - 1).toBe(2);
-    expect(text).toContain('"talent_gd_hire_source"');
-    expect(text).toContain('"talent_gd_hire_not_consumed"');
-    expect(text).toContain('nativeTalentStatement(database,"talent_rd_consume_hire_candidate_lock",[candidate_id])');
+    expect(text).toContain('nativeTalentGuard(database,args[0],args[1],"talent_gd_hire_source",args.slice(2))');
+    expect(text).toContain('nativeTalentGuard(database,args[0],args[1],"talent_gd_hire_not_consumed",args.slice(2))');
+    expect(text).toContain('nativeTalentStatement(database,"talent_rd_consume_hire_candidate_lock",args)');
     expect(text).not.toContain('existsAssertion');
     expect(text).not.toMatch(/FOR\s+SHARE|FOR\s+UPDATE|LOCK TABLE|pg_advisory/i);
   });
@@ -38,11 +37,11 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
   it('keeps source consumers and binds unchanged', async () => {
     const text = await readFile(file, 'utf8');
     for (const ref of [
-      '[id,companyId,expectedOfferVersion,expectedCandidateVersion,today]',
-      'guard9(key:string,value:"hire-source"',
-      'guard10(key:string,value:"hire-not-consumed"',
-      '[id,companyId]',
-      'executeNativeFirst<Source>(database,await nativeTalentPlan(\'talent_rd_hire_source_row\'',
+      'guard9(...args) { return nativeTalentGuard(database,args[0],args[1],"talent_gd_hire_source",args.slice(2)); }',
+      'guard10(...args) { return nativeTalentGuard(database,args[0],args[1],"talent_gd_hire_not_consumed",args.slice(2)); }',
+      "nativeTalentReadFirst<Source>('talent_rd_hire_source_row',args,database)",
+      "nativeTalentReadAll<Record<string,unknown>>('talent_rd_hire_handoff_queue',args,database)",
+      "nativeTalentWriteStatement(database,'talent_write_hire_consumption_receipt',args)",
     ]) expect(text, ref).toContain(ref);
   });
 
@@ -67,7 +66,10 @@ describe('talent read-tail r29 assertion EXISTS guard family dedupe', () => {
     for (const f of await tsFiles(srcDir)) {
       for (const match of (await readFile(f, 'utf8')).matchAll(/talent_(?:rd|gd|write)_[a-z0-9_]+/g)) kinds.add(match[0]);
     }
-    expect(kinds.size).toBeGreaterThanOrEqual(40);
+    // Hire kinds moved to the people-payroll consumer home
+    // (retire.talent.residual-writers); the union census stays pinned.
+    for (const match of (await readFile(file, 'utf8')).matchAll(/talent_(?:rd|gd|write)_[a-z0-9_]+/g)) kinds.add(match[0]);
+    expect(kinds.size).toBe(36);
     for (const kind of kinds) expect(rust, kind).toContain(kind);
     // Dynamic owner-source image/witness kinds built in purchases.ts.
     for (const prefix of ['talent_rd_', 'talent_gd_'] as const) {

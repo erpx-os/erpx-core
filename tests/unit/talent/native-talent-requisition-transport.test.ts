@@ -1,8 +1,8 @@
 import {readFile,readdir} from 'node:fs/promises';
+import {createServer} from 'node:http';
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com',cookie:'__Host-erpx-product=session'})}));
-vi.mock('@erpx/talent-server/public/purchases',()=>({talentPurchaseControls:vi.fn(async()=>undefined)}));
 const { nativeRequest } = vi.hoisted(() => ({ nativeRequest: vi.fn() }));
 vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeRequest }));
 import {
@@ -19,10 +19,8 @@ import {
   nativeTalentWorkspace,
 } from '../../../modules/talent/ui/src/public/native-talent-page';
 import {nativeTalentDetailPage} from '../../../modules/talent/server/src/public/native-talent-detail-page';
-import {nativeTalentPlan,nativeTalentReadAll,nativeTalentReadFirst} from '../../../modules/talent/server/src/adapters/native-talent-read';
+import {nativeTalentPlan,nativeTalentReadAll,nativeTalentReadFirst,nativeTalentWriteStatement} from '../../../modules/talent/server/src/adapters/native-talent-read';
 import {talentOwnerSourceImage,talentOwnerSourceWitnessAssertion} from '../../../modules/talent/server/src/adapters/purchases';
-import {peopleHireHandoffFacts} from '../../../modules/talent/server/src/adapters/people-hire-handoff-facts';
-import {talentPurchaseControls} from '../../../modules/talent/server/src/public/purchases';
 
 const config=(overrides:Record<string,unknown>={})=>JSON.stringify({
   privateBaseUrl:'http://127.0.0.1:44993',
@@ -57,6 +55,18 @@ const event={version:1,action:'create',actor_id:'creator',reason:'Hiring need dr
 const input={holdingSlug:'acme',branchSlug:'north',
   expected:{companyId:'company',assignmentId:'assignment',revision:7,assignmentVersion:3}};
 const ok=(value:unknown)=>new Response(JSON.stringify(value),{status:200,headers:{'content-type':'application/json'}});
+const workspacePage=(purchases:Record<string,unknown>)=>({requisitions:[],candidates:[],applications:[],people:[],actorId:'user',canReview:true,canWrite:true,purchases});
+async function purchaseWorkspaceServer(purchases:Record<string,unknown>){
+  const calls:string[]=[];
+  const server=createServer((request,response)=>{
+    calls.push(`${request.method} ${request.url}`);
+    response.writeHead(200,{'content-type':'application/json'});
+    response.end(JSON.stringify({data:workspacePage(purchases),context}));
+  });
+  await new Promise<void>((resolve)=>server.listen(0,'127.0.0.1',resolve));
+  const port=(server.address() as {port:number}).port;
+  return {calls,config:config({privateBaseUrl:`http://127.0.0.1:${port}`}),close:()=>new Promise<void>((resolve)=>server.close(()=>resolve()))};
+}
 
 describe('native Talent requisition transport',()=>{
  it('forwards the exact workspace Host, session and context CAS',async()=>{
@@ -186,41 +196,45 @@ describe('native Talent requisition transport',()=>{
 
  it('enforces the retained recruit.positions purchase preflight before a configured command',async()=>{
   const previous=process.env.ERPX_NATIVE_TALENT_CONFIG;
-  process.env.ERPX_NATIVE_TALENT_CONFIG=config();
-  vi.mocked(talentPurchaseControls).mockResolvedValueOnce({
-    'recruit.positions':{newWork:false,settleExisting:true,history:true,revision:'revision'},
-  } as never);
-  await expect(nativeTalentRequisitionCommand(
+  const purchaseServer=await purchaseWorkspaceServer({'recruit.positions':{newWork:false,settleExisting:true,history:true,revision:'revision'}});
+  process.env.ERPX_NATIVE_TALENT_CONFIG=purchaseServer.config;
+  try{
+   await expect(nativeTalentRequisitionCommand(
     actor as never,
     {entity:'requisition',jobTitle:'Service specialist',openings:2,targetStartDate:'2026-11-01',description:'Serve customer cases.'},
     'talent-requisition-command-12',
-  )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
-  if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
+   )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
+   expect(purchaseServer.calls).toEqual(['GET /api/v1/holdings/acme/talent/workspace']);
+  }finally{
+   await purchaseServer.close();
+   if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
+  }
  });
 
  it('enforces the recruit lifecycle purchase preflight before a configured candidate create',async()=>{
   const previous=process.env.ERPX_NATIVE_TALENT_CONFIG;
-  process.env.ERPX_NATIVE_TALENT_CONFIG=config();
-  vi.mocked(talentPurchaseControls).mockResolvedValueOnce({
-    'recruit.candidates':{newWork:false,settleExisting:true,history:true,revision:'revision'},
-  } as never);
-  await expect(nativeTalentLifecycleCommand(
+  const purchaseServer=await purchaseWorkspaceServer({'recruit.candidates':{newWork:false,settleExisting:true,history:true,revision:'revision'}});
+  process.env.ERPX_NATIVE_TALENT_CONFIG=purchaseServer.config;
+  try{
+   await expect(nativeTalentLifecycleCommand(
     new Request('https://acme.example.com/api/v1/talent',{method:'POST',headers:incoming()}),
     actor as never,
     'acme',
     {entity:'candidate',legalName:'Candidate',email:'candidate@example.test',consentEvidence:'Consent',retentionUntil:'2027-01-01'},
     'talent-lifecycle-command-1',
-  )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
-  if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
+   )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
+   expect(purchaseServer.calls).toEqual(['GET /api/v1/holdings/acme/talent/workspace']);
+  }finally{
+   await purchaseServer.close();
+   if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
+  }
  });
 
  it('enforces the recruit.offers purchase preflight before a configured offer create',async()=>{
    const previous=process.env.ERPX_NATIVE_TALENT_CONFIG;
    process.env.ERPX_NATIVE_TALENT_CONFIG=config();
-   vi.mocked(talentPurchaseControls).mockResolvedValueOnce({
-     'recruit.offers':{newWork:false,settleExisting:true,history:true,revision:'revision'},
-   } as never);
-   nativeRequest.mockReset();
+   const purchaseServer=await purchaseWorkspaceServer({'recruit.offers':{newWork:false,settleExisting:true,history:true,revision:'revision'}});
+   process.env.ERPX_NATIVE_TALENT_CONFIG=purchaseServer.config;
    try{
     await expect(nativeTalentLifecycleCommand(
      new Request('https://acme.example.com/api/v1/talent',{method:'POST',headers:incoming()}),
@@ -229,8 +243,9 @@ describe('native Talent requisition transport',()=>{
      {entity:'offer',applicationId:'application-1',applicationVersion:3,currency:'THB',baseAmount:'45000.50',startDate:'2026-11-01',expiresOn:'2026-11-15',terms:'Monthly compensation and onboarding conditions.'},
      'talent-lifecycle-command-2',
     )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
-    expect(nativeRequest).not.toHaveBeenCalled();
+    expect(purchaseServer.calls).toEqual(['GET /api/v1/holdings/acme/talent/workspace']);
    }finally{
+    await purchaseServer.close();
     if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
    }
   });
@@ -238,10 +253,8 @@ describe('native Talent requisition transport',()=>{
   it('enforces settleExisting for an offer acceptance before dispatch',async()=>{
    const previous=process.env.ERPX_NATIVE_TALENT_CONFIG;
    process.env.ERPX_NATIVE_TALENT_CONFIG=config();
-   vi.mocked(talentPurchaseControls).mockResolvedValueOnce({
-     'recruit.offers':{newWork:true,settleExisting:false,history:true,revision:'revision'},
-   } as never);
-   nativeRequest.mockReset();
+   const purchaseServer=await purchaseWorkspaceServer({'recruit.offers':{newWork:true,settleExisting:false,history:true,revision:'revision'}});
+   process.env.ERPX_NATIVE_TALENT_CONFIG=purchaseServer.config;
    try{
     await expect(nativeTalentLifecycleCommand(
      new Request('https://acme.example.com/api/v1/talent',{method:'POST',headers:incoming()}),
@@ -250,8 +263,9 @@ describe('native Talent requisition transport',()=>{
      {entity:'offer',id:'talent-offer-1',action:'accept-offer',expectedVersion:1,reason:'Candidate accepted the offer',acceptanceEvidence:'Signed offer reference'},
      'talent-lifecycle-command-3',
     )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
-    expect(nativeRequest).not.toHaveBeenCalled();
+    expect(purchaseServer.calls).toEqual(['GET /api/v1/holdings/acme/talent/workspace']);
    }finally{
+    await purchaseServer.close();
     if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
    }
   });
@@ -324,10 +338,8 @@ describe('native Talent requisition transport',()=>{
  it('requires newWork, not settleExisting, for an offer approval before dispatch',async()=>{
    const previous=process.env.ERPX_NATIVE_TALENT_CONFIG;
    process.env.ERPX_NATIVE_TALENT_CONFIG=config();
-   vi.mocked(talentPurchaseControls).mockResolvedValueOnce({
-     'recruit.offers':{newWork:false,settleExisting:true,history:true,revision:'revision'},
-   } as never);
-   nativeRequest.mockReset();
+   const purchaseServer=await purchaseWorkspaceServer({'recruit.offers':{newWork:false,settleExisting:true,history:true,revision:'revision'}});
+   process.env.ERPX_NATIVE_TALENT_CONFIG=purchaseServer.config;
    try{
     await expect(nativeTalentLifecycleCommand(
      new Request('https://acme.example.com/api/v1/talent',{method:'POST',headers:incoming()}),
@@ -336,8 +348,9 @@ describe('native Talent requisition transport',()=>{
      {entity:'offer',id:'talent-offer-1',action:'approve-offer',expectedVersion:1,reason:'Independent compensation review completed'},
      'talent-offer-command-7',
     )).rejects.toMatchObject({status:403,code:'TALENT_PURCHASE_REQUIRED'});
-    expect(nativeRequest).not.toHaveBeenCalled();
+    expect(purchaseServer.calls).toEqual(['GET /api/v1/holdings/acme/talent/workspace']);
    }finally{
+    await purchaseServer.close();
     if(previous===undefined)delete process.env.ERPX_NATIVE_TALENT_CONFIG;else process.env.ERPX_NATIVE_TALENT_CONFIG=previous;
    }
   });
@@ -702,9 +715,8 @@ describe('native Talent detail read tail', () => {
       },
     } as never;
     try {
-      const facts = peopleHireHandoffFacts(db);
-      await expect(facts.readHireSourceRow('handoff-1', 'company')).resolves.toMatchObject(sourceRow);
-      await expect(facts.readHireHandoffQueueEffect('company')).resolves.toEqual({ results: queueRows });
+      await expect(nativeTalentReadFirst('talent_rd_hire_source_row', ['handoff-1', 'company'], db)).resolves.toMatchObject(sourceRow);
+      await expect(nativeTalentReadAll('talent_rd_hire_handoff_queue', ['company'], db)).resolves.toEqual(queueRows);
       expect(seen).toEqual([sourceSql, queueSql]);
       expect(String(nativeRequest.mock.calls[0]![0])).toContain('/api/v1/holdings/acme/talent/command-plan');
       expect(nativeRequest).toHaveBeenCalledTimes(2);
@@ -720,10 +732,10 @@ describe('native Talent detail read tail', () => {
     nativeRequest.mockReset();
     const db = { prepare: () => { throw new Error('receipt must not author local SQL'); } } as never;
     try {
-      const descriptor = peopleHireHandoffFacts(db).stageConsumeHireHandoffEffect6(
+      const descriptor = nativeTalentWriteStatement(db, 'talent_write_hire_consumption_receipt', [
         'receipt-1', 'handoff-1', 'company', 'person-1', 'engagement-1', 'compensation-1',
         4, 2, 'digest-1', 'evidence-1', 'user-1', 'key-1', 123,
-      );
+      ]);
       // Lazy native write: planned owner-side at execution, no SQL here and
       // no transport call until the caller's batch runs the descriptor.
       expect((descriptor as unknown as { __nativeWrite: boolean }).__nativeWrite).toBe(true);

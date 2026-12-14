@@ -52,7 +52,7 @@ describe('Talent read-tail r43 EXISTS source-witness head family', () => {
   test('locks, native reads, prior families and cross-owner literals stay untouched', () => {
     expect(src('attachment-purchases.ts')).toContain('talent_rd_assignment_share_lock');
     expect(src('attachment-read-sources.ts')).toContain('talent_rd_attachment_source_locks');
-    expect(src('people-hire-handoff-facts.ts')).toContain('talent_rd_consume_hire_candidate_lock');
+    expect(readFileSync(resolve(__dirname, '../../../modules/people-payroll/server/src/adapters/people-handoffs.ts'), 'utf8')).toContain('talent_rd_consume_hire_candidate_lock');
     expect(src('native-talent-read.ts')).toContain('nativeTalentReadFirst');
     expect(existsSync(resolve(adapters, 'talent-read-tail-r27-sources.ts'))).toBe(false);
     expect(existsSync(resolve(adapters, 'talent-read-tail-r36-sources.ts'))).toBe(false);

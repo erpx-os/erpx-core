@@ -1,21 +1,16 @@
 import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import "server-only";
 import { nativeClearCommandAssertions } from '@erpx/collaboration-server/public/native/native-command-assertions';
-import {randomUUID} from "node:crypto";
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
-import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {executeNativeFirst,nativeStatement} from "@erpx/platform-runtime-server/public/native-plan";
 import {nativeTalentGuard,nativeTalentPlan} from "./native-talent-read";
 import {talentHirePeopleSourceReadLocks} from "@erpx/people-payroll-server/public/hire-purchase-sources";
-import {readPurchasedAccesses, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
-import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
-type TalentCapability="recruit.positions"|"recruit.candidates"|"recruit.applications"|"recruit.offers";
+import {companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-command-boundary";
 type TalentTarget={kind:"requisition"|"candidate"|"application"|"proposal"|"offer"|"handoff";id:string};
-const capabilities:readonly TalentCapability[]=["recruit.positions","recruit.candidates","recruit.applications","recruit.offers"];
 const authorityKinds:Readonly<Record<string,string>>={"records.read":"talent_rd_scope_records_read","records.review":"talent_rd_scope_records_review","records.write":"talent_rd_scope_records_write","talent.documents.read":"talent_rd_scope_talent_documents_read","talent.documents.manage":"talent_rd_scope_talent_documents_manage","people.manage":"talent_rd_scope_people_manage","legal.hold":"talent_rd_scope_legal_hold","legal.hold.release":"talent_rd_scope_legal_hold_release","legal.destroy":"talent_rd_scope_legal_destroy"};
 // All owner-source images (candidate, requisition, application, proposal,
 // offer, handoff) are now planned by the native owner read port
@@ -42,8 +37,11 @@ export async function requireTalentCurrentAuthority(database:SqlDatabase,actor:W
  for(const permission of permissions){const kind=authorityKinds[permission];if(!kind)throw new ApiError(422,"TALENT_AUTHORITY_PERMISSION_REQUIRED","Review the Recruitment authority permission.");const allowed=await executeNativeFirst<{allowed:boolean}>(database,await nativeTalentPlan(kind,[actor.assignmentId,actor.userId,actor.role,actor.companyId,actor.branchId,actor.departmentId]));if(!allowed?.allowed)throw new ApiError(403,"TALENT_ACCESS_CHANGED","Choose a current authorized Recruitment work role.");}
  await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});
 }
-export async function talentPurchaseControls(actor:WorkContext,provided?:SqlDatabase){const mode=await talentPackageEnforcementMode();if(mode==="disabled")return undefined;const database=provided??(await holdingResources(actor.holdingId)).write;await requireTalentCurrentAuthority(database,actor,["records.read","records.review"],`talent-controls:${randomUUID()}`);const purchases=await readPurchasedAccesses(database,mode,actor.companyId,capabilities);return Object.fromEntries(Object.entries(purchases).map(([capability,access])=>[capability,{newWork:access.newWork,settleExisting:access.settleExisting,history:access.history,revision:access.revision}]));}
+// talentPurchaseControls retired: page preflights read fresh controls
+// from the native workspace payload (composition Workspace command);
+// no TypeScript controls resolution remains.
 // Dead purchased-command wrappers retired (R8W165): withTalentPurchasedRead,
 // withTalentPurchasedCommand/withTalentHirePurchasedCommand and the sync
-// hire pay-group lease had zero prod consumers; talentPurchaseControls
-// remains TS pending a native controls surface (composition-owned).
+// hire pay-group lease had zero prod consumers. The retained helpers
+// above serve the attachment-purchase and product-entry consumers;
+// they retire when those callers cut over to the native owner port.

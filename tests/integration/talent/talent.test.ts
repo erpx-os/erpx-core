@@ -17,7 +17,7 @@ import {
   key,
 } from "../../support/helpers/expense-fixture";
 import {nativeTalentDetailPage} from "@erpx/talent-server/public/native-talent-detail-page";
-import { talentPurchaseControls } from "@erpx/talent-server/public/purchases";
+import { readPurchasedAccesses } from "@erpx/commercial-server/public/purchase-command-boundary";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { consumeHireHandoff,hireConsumptionSchema,hireHandoffQueue } from "@erpx/people-payroll-server/public/people-handoffs";
 import {createPerson,createPersonSchema,createPayGroup,payGroupSchema} from "@erpx/people-payroll-server/public/people-payroll";
@@ -456,7 +456,7 @@ it("surfaces an ineligible application owner for reviewed reassignment", async (
 
 it("requires the actual Recruitment package for new work and keeps bounded application withdrawal and source history while draining",async()=>{
  vi.stubEnv("ERPX_TALENT_PACKAGE_ENFORCEMENT","enforced");await seedRequisition({jobTitle:"Service specialist",openings:1,targetStartDate:"2026-11-01",description:"Serve customer cases and complete field handoffs."});expect(existsSync(new URL("../../../modules/talent/server/src/adapters/talent.ts", import.meta.url))).toBe(false);const {store,grant}=recruitmentPurchase();await store.apply({expectedVersion:0,idempotencyKey:key(),grant});const {app}=await application();await store.apply({expectedVersion:1,idempotencyKey:key(),grant:{...grant,state:"draining",version:2}});expect(existsSync(new URL("../../../modules/talent/server/src/adapters/talent.ts", import.meta.url))).toBe(false);
- const command=key(),input={action:"withdraw",expectedVersion:1,reason:"Complete the retained recruitment withdrawal"};await seedTalentTransition(creator,"application",String(app.id),input,command);expect((await talentPurchaseControls(creator))?.["recruit.applications"]).toMatchObject({newWork:false,settleExisting:true,history:true});
+ const command=key(),input={action:"withdraw",expectedVersion:1,reason:"Complete the retained recruitment withdrawal"};await seedTalentTransition(creator,"application",String(app.id),input,command);expect((await readPurchasedAccesses(db,"enforced",creator.companyId,["recruit.applications"]))["recruit.applications"]).toMatchObject({newWork:false,settleExisting:true,history:true});
 });
 async function recruitmentFileSources(){const {app,candidate}=await application();await seedTalentTransition(creator,"application",String(app.id),{action:"interview",expectedVersion:1,reason:"Native actual candidate document preparation"},key());const proposal=await seedTalentProposal(creator,{applicationId:app.id,applicationVersion:2,recommendation:"hire",scoreBps:9000,evidence:"Native independently reviewed application evidence"});await seedTalentTransition(reviewer,"proposal",String(proposal.id),{action:"accept-proposal",expectedVersion:1,reason:"Different reviewer checked actual source"},key());await seedTalentTransition(creator,"application",String(app.id),{action:"select",expectedVersion:2,reason:"Native accepted proposal before offer documents"},key());const offer=await seedTalentOffer(creator,{applicationId:app.id,applicationVersion:3,currency:"THB",baseAmount:"32000.00",startDate:"2026-11-01",expiresOn:"2026-11-15",terms:"Actual monthly offer subject to onboarding verification"},key());return [{targetType:"talent_candidate",targetId:String(candidate.id),purposeKey:"cv"},{targetType:"talent_offer",targetId:String(offer.id),purposeKey:"offer_document"}] as const;}
 

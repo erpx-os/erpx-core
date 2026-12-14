@@ -1,7 +1,6 @@
 import 'server-only';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { talentPurchaseControls } from '@erpx/talent-server/public/purchases';
 import {
   createNativeTalentClient,
   nativeTalentAvailable,
@@ -155,11 +154,30 @@ function changeBody(input: Record<string, unknown>): string {
   });
 }
 
+/**
+ * Fresh purchase controls from the native workspace read. The mounted
+ * owner re-checks current authority and resolves every capability's
+ * control before returning the page payload; disabled enforcement
+ * omits `purchases`, which admits every command exactly as the
+ * retired TypeScript controls resolution did.
+ */
+async function freshPurchaseControls(actor: WorkContext) {
+  try {
+    return (await nativeTalentWorkspacePage(actor)).purchases;
+  } catch (error) {
+    const failure = nativeTalentFailure(error);
+    if (failure) throw new ApiError(failure.status, failure.code, failure.message);
+    if (error instanceof NativeTalentError)
+      throw new ApiError(503, 'NATIVE_TALENT_UNAVAILABLE', 'The native Talent service is unavailable.');
+    throw error;
+  }
+}
+
 async function purchasePreflight(
   actor: WorkContext,
   action: string | undefined,
 ): Promise<void> {
-  const purchases = await talentPurchaseControls(actor);
+  const purchases = await freshPurchaseControls(actor);
   if (!purchases) return;
   const capability = purchases['recruit.positions'];
   const allowed =
@@ -301,7 +319,7 @@ async function lifecyclePurchasePreflight(
 ): Promise<void> {
   const capability = lifecycleCapabilities[entity];
   if (!capability) return;
-  const purchases = await talentPurchaseControls(actor);
+  const purchases = await freshPurchaseControls(actor);
   if (!purchases) return;
   const allowed =
     action && lifecycleSettleActions.has(action)
